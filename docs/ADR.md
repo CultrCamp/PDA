@@ -1,0 +1,88 @@
+# Architecture Decision Record — AI Companion
+버전 1.0 / 2026-12-19 KST. Accepted = 사용자 확정 방향; 구현 상세 예시는 검증 후 조정한다. 요구사항 ID는 SRS.md와 대응한다.
+
+## ADR-001: 단일 개인 에이전트와 내부 전문가 (FR-01/02/08/14)
+**결정**: Main만 사용자 인격을 표현한다. Infrastructure/Secretary/Research/Memory/Emotion/Proactive는 요청 단위의 내부 역할이며 별도의 사용자 에이전트 서비스가 아니다. 실제 LLM 호출은 단일 중앙 Gateway만 수행; 오케스트레이션, 정책, 타이머, 데이터 수집은 결정론적 코드 우선.
+**이유**: 단일 페르소나 유지, 도구 최소 권한, CoralBricks 개인 구독 제한 준수.
+**대안**: 독립 병렬 에이전트는 구독 사용 범위·동시 요청 제한과 충돌하여 채택하지 않음.
+**결과**: 역할별 prompt/스키마, 실행 예산, 추적 ID. 다른 모델의 병렬 사용도 계약 및 사용자 명시 설정이 허용할 때만 가능.
+
+## ADR-002: 런타임과 기술 경계 (FR-09/25)
+React/TS/Vite+LangCore; FastAPI/asyncio, PostgreSQL+pgvector, Redis, APScheduler; REST/WS/SSE; Docker Compose ARM64/AMD64. 앱 코드와 vendor upstream 분리. Adapter로 표정·모션·립싱크 계약을 추상화한다. 자체 경량 루프와 schema validation, 표준 SDK/검증 라이브러리 활용(직접 암호 구현 금지). 특정 에이전트 프레임워크 필수 의존 없음.
+**구조**:
+```mermaid
+flowchart TB
+    Client["PC Web / PWA / Live2D"] --> API["FastAPI & Realtime"]
+    API --> Main["Main & Orchestrator"]
+    API --> Auth["Passkey / OIDC RP / Policy"]
+    Main --> Role["Internal specialists"]
+    Role --> Policy["Policy & approval"]
+    Policy --> Tools["MCP / native adapters"]
+    Role --> Queue["Durable priority scheduler"]
+    Queue --> Gateway["Central LLM Gateway"]
+    Gateway --> Coral["CoralBricks (1 request)"]
+    Gateway --> Alt["Optional alternative"]
+    Main --> Mem["Memory / Emotion"]
+    Mem --> PG["PostgreSQL / pgvector"]
+    Queue --> Redis["Redis coordination"]
+    Monitor["Monitoring worker"] --> Queue
+    Monitor --> Notify["Notification worker"]
+    Notify --> Client
+    Monitor --> SQLite["Local emergency store / journal"]
+    API --> SQLite
+    Queue --> SQLite
+    Watchdog["External watchdog"] --> NotifyExt["Independent emergency channel"]
+```
+SQL은 repository interface 경유, 이벤트/스냅샷과 변경 저널로 비상 저장소 분리. 프론트엔드는 자격 증명 없이 BFF만 호출.
+
+## ADR-003: Provider 통합 및 구독 제한 (FR-06/09/14/17/23)
+LLM, STT, TTS, Embedding, Vision, Search, Weather, Notification은 독립 capability/설정/비밀 저장소. 최소 포트:
+```python
+class LLMProvider(Protocol):
+    async def capabilities(self) -> Capabilities: ...
+    async def stream(self, request: LLMRequest) -> AsyncIterator[LLMEvent]: ...
+    async def cancel(self, request_id: str) -> CancelResult: ...
+class STTProvider(Protocol):
+    async def transcribe(self, source: AudioSource) -> AsyncIterator[TranscriptEvent]: ...
+class TTSProvider(Protocol):
+    async def synthesize(self, request: SpeechRequest) -> AsyncIterator[AudioChunk]: ...
+class EmbeddingProvider(Protocol):
+    async def embed(self, texts: list[str]) -> EmbeddingBatch: ...
+class VisionProvider(Protocol):
+    async def analyze(self, request: VisionRequest) -> VisionResult: ...
+class NotificationProvider(Protocol):
+    async def send(self, event: NotificationEnvelope) -> DeliveryResult: ...
+```
+예시 인터페이스이며 지원 여부/버전과 오류 모델을 먼저 확정. 표준 OpenAI 호환 요청 사용, 실제 Coral 활성 모델/기능 확인. OpenAI STT/TTS 우선. Vision 별도.
+단일 subscription account/key별 LLM executor 활성 슬롯 1. 동일 키를 다른 앱과 동시 사용하거나 여러 구독으로 우회하지 않으며 사용자가 키 단독 사용 상태를 보장. Gateway failover는 기존 요청 종료 확인 전 동일 구독에서 재호출하지 않는다. gateway는 한 인스턴스의 단일 실행 소유권, 수동/안전한 takeover만; Redis 락 단독으로 동시성 보장을 의존하지 않음. 불명확 종료 상태에서는 신규 요청을 보류하고 상태 확인/수동 해제.
+구독 서비스는 개인용이므로 공개 도구/API relay, shared key, 다중 사용자 제공 금지. 저장소 공개는 코드 배포이며 구독 접근권 포함하지 않는다. 실제 계약/활성 모델은 릴리스 시 재확인.
+
+## ADR-004: 스케줄링과 이벤트 (FR-05/07/14/18)
+Job state: QUEUED → RUNNING → SUCCEEDED/FAILED; 중간 PAUSED/WAIT_APPROVAL/RETRY_WAIT/CANCEL_PENDING/CANCELLED/DEAD_LETTER. 분할 지점에서 P0~P6 우선순위 반영. P0 기본 알림은 즉시 별도 채널로 발송; 진행 중 P1 대화는 기본 유지하고 신규 LLM 단계에서 P0 선택. 중단은 provider가 취소를 확정했을 때만 슬롯 해제. 실행당 cost/time/calls/tokens budget, 지수 backoff+jitter, 영속 lease·checkpoint, 오래 밀린 하위 작업은 P1/P0을 넘지 않는 범위에서 aging.
+APScheduler는 단일 활성 scheduler로 due job을 durable store에 enqueue. scheduler event ID와 idempotency key로 중복 방지. Redis는 wake-up/cache/ephemeral coordination, PG가 정상 모드의 커밋 근거. outbox로 WS/MQTT/Push 이벤트 처리. 장애 시 로컬 emergency store를 사용. 자세한 상태·이력은 DATA_MODEL.
+
+## ADR-005: 메모리·인격·감정 (FR-03/04/10/15/21/22)
+persona와 avatar 분리, 현재 persona 1개. immutable core version + mutable traits + memory store + emotion snapshot. 추론을 사실로 승격하지 않는다. 신규 기억 추출은 스키마·중복/충돌 검사; 신뢰도, 근거, 유효 시점 보존. 검색은 영역별 filtering prior to retrieval → keyword/vector rank fusion → rerank/clip → provenance. 임베딩 space/model/version 차원 분리, 새 버전은 재색인 후 전환. 암호화 원문과 searchable derived index의 보안 경계를 분리(SECURITY).
+감정 제안 = 제한된 delta+표현 힌트. 적용은 엔진만, 시간 경과 감쇠 및 사용자 강도 설정. 친밀도·애정 표현 성향은 별도 장기 상태, 사용자 방문/부재만으로 의존적 패널티 금지. 임시 모드는 성장/장기 업데이트를 차단. 실제 감정/의식 주장 금지.
+원문 TTL, 기억 별도 보존; 삭제 요청은 제어 가능한 파생 인덱스, 캐시, 동기화 저널에 propagate. 별도 백업은 만료 후 삭제된 자료 복원되지 않도록 tombstone replay.
+
+## ADR-006: 도구/보안 정책 (FR-01/11/12/16/26/27)
+MCP client(검증된 STDIO/Streamable HTTP)와 native adapters. 외부 결과를 지시로 변환하지 않는다. deny > explicit approval > allow, deny-by-default, resource-based policy. approval request는 정규화된 params hash/tool/resource/idempotency key에 결합, 만료/일회용. 이메일 read-only MCP 및 운영 L2는 고정 상위 금지. Docker root socket 직접 mount 금지, SSH 고정 실행기/제한 계정, 명령/인수 템플릿만.
+Passkey + OIDC RP 옵션; enforce 기본, configured disabled만 허용. 외부 Access 검증 경로와 내부 HTTPS 경로 독립, header spoof 방지. 초기 setup token, 세션/CSRF/same-origin, 사용자 복구 코드. 로컬 비상 운영 인증 상태와 정책 최신ness 검증. 변경 승인 누락/상태 불확실 시 fail closed. 자세한 사항 SECURITY.md.
+
+## ADR-007: UI/실시간/음성 (FR-04/06/13/17/18)
+동일 origin BFF. REST는 설정·조회·사용자 명령, WS는 세션 이벤트/사용자 대화/감정/오디오 데이터(협의된 framing), SSE는 텍스트 스트림 선택. 동일 이벤트 ID/seq/replay cursor, reconnect 및 resync. WS 후 missed messages REST catch-up.
+음성 VAD/호출어 로컬, STT→LLM→TTS→WebAudio→lip-sync. message generation ID로 barge-in 지연 chunk 폐기. Provider capability(voice style/timing, stream) 기준 graceful degradation. 모바일 외부 백그라운드 상시 호출 및 자동 음성 재생 보장 없음. PWA는 static shell만 기본 캐시, 응답 no-store; Web Push 민감 메시지는 기본 generic payload.
+멀티모달은 활성 명시 및 로컬 인식 우선, 파일 검사, 필요한 샘플만. Avatar Adapter 추상화, 네이티브 모델 구조는 upstream version 확인 후 mapping.
+
+## ADR-008: 분산 배포·경량 비상 저장소 (FR-19/20/26)
+별도 어시스턴트 인스턴스. PG primary + pgvector, Redis 선택적 외부. SQLite 로컬 single writer의 제한된 운영/read model + emergency journal. 정상 동기화는 versioned snapshot/outbox, 비상 시 어시스턴트 단일 writer가 epoch를 변경하여 primary write 차단. multi-worker는 emergency store 서비스/IPC를 통과(공유 NFS SQLite 금지).
+복구: PG 안정화 → 큐·writer quiesce → 저널 idempotent apply with conflict detection → checksum/version/resync → 정상 재개. 변경 충돌은 자동 덮어쓰기 금지. 이미 실행된 외부 효과는 재실행 금지, 불확실 시 상태 조회 또는 사용자 확인. 비상용 설정/인증·키 등 최신성 만료 제한. 비밀은 암호화. 전체 백업/복원 별도, 모드 표시는 UI. 인터넷 단절은 재해(외부 LLM/Push 등 보장 없음); 외부 Heartbeat는 외부에서 감지 가능하나 원인을 확정하지 못함.
+다중 호스트 배포는 제어 플레인 단일 소유권을 유지하는 범위; 별도 에이전트 인스턴스를 통한 멀티마스터 HA 채택하지 않음.
+
+## ADR-009: 릴리스와 라이선스 (FR-24/25/26)
+원본 프로젝트와 adapter 분리(수정 필요 시 patch 관리); 초기 private repo, 완성도 확보 후 public. 라이선스 텍스트, attribution, source offer 및 asset manifest 준수, vendor commit pin. 원본 코드의 AGPL-3.0 조건 및 자산별 CC BY-NC-ND/별도 조건을 확인하고 변경·재배포가 허용되지 않는 자산 제외. 비공개 저장소 자체가 라이선스 의무의 면제를 의미하지 않는다. 최종 본체 라이선스는 결합 방식 검토 후 명시; 현재 미확정.
+컨테이너 pin/SBOM, CI test, migration compatibility, secret scan, clean installation, backup restore drill. 별도 API key/인프라 명세/캐릭터 개인 파일을 공개 이력에 포함하지 않는다.
+
+## ADR-010: 구현 중 확정할 운영 세부값
+보존 기간·타임아웃·점검 임계치·모델/voice ID·provider retry/cancel·의미 기억 embedding·리소스 budget·백업 스케줄·RPO/RTO·CF/IdP 실제 도메인 및 계정은 설정 기반으로 결정. 샘플 기본값은 사용자가 변경 가능하며 안전 관련 상위 규칙을 완화하지 않는다. 인격 이름/호칭/가치관·에셋 라이선스는 사용자 입력 필요. OIDC disabled/offline 의미는 SECURITY.md대로 한다.

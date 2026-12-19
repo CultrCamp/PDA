@@ -1,0 +1,88 @@
+# Security Model and Threat Model
+v1.0 / 2026-12-19 KST | FR-01/10/11/12/16/17/20/25/26/27
+
+## 1. 자산과 신뢰 경계
+사용자·페르소나·기억·대화/첨부, 인증 수단, 도구 자격 증명, 인프라 정보, 외부 서비스 계정, 구독 키, 모니터링 로그 및 백업. 신뢰 경계: 사용자 브라우저 ↔ 애플리케이션 API, 내부망 직접/외부 Access 경로, 서버 ↔ 외부 AI/IdP/MCP/연동, PG/Redis와 emergency store, 외부 Watchdog. LLM 출력/외부 문서/웹/메일/MCP 메타데이터·출력은 신뢰하지 않는다. 관리자만 연동·정책 설정 변경 가능.
+
+## 2. 인증
+### 2.1 모드
+```yaml
+authentication:
+  mode: enforce # enforce | disabled, explicit server-side only
+  passkey:
+    enabled: true
+  oidc:
+    enabled: false
+    providers: []
+  access:
+    external_required: true # deployment-specific external ingress protection
+```
+기본 enforce, 알 수 없는 값/설정 깨짐/인증 DB 장애는 fail closed. disabled는 운영자가 서버 설정을 명시적으로 변경했을 때만 해당. 사용자 책임을 알리는 영구 경고 UI/로그; 제한 없이 노출되는 경로에는 안전하지 않다. 자동 downgrade/healthcheck 우회 금지. disabled에서도 broker policy, 금지, 감사, rate limit 및 확인 요청/일회성 승인 유지되나 접근 주체 인증은 보장할 수 없음. 이 경우 승인 버튼이 실제 소유자만 누른다고 가정하지 않는다. 민감 기능은 사용자 운영 환경에서 외부 보호 계층을 유지하도록 경고하며, 자체 인증을 포기하는 결정을 임의로 되돌리지 않는다.
+
+### 2.2 초기 등록/복구/세션
+최초 Setup Token은 암호학적 난수, 해시 저장/만료/일회용, 동시 검증 원자적. TLS, operator가 전달; token URL/log 노출 방지. Passkey 등록에서 RP ID는 canonical HTTPS hostname, origin 정확히 비교, user presence/verification 확인. challenge replay/expiry 검증. 단일 사용자만 생성 후 setup route disabled. Passkey 등록/삭제, OIDC 연결 변경, 복구코드 발행, 보안 정책 변경은 인증 상태 재확인. 복구코드는 난수·해시·일회성, rate limit. DB에 credential public key/counter/flags, device label; private key는 장치.
+서버 세션 opaque id 해시 저장, idle/absolute expiry/회전/취소, 쿠키 Secure, HttpOnly, 적절한 SameSite, CSRF 검증 및 SPA API origin 제한. WS handshake도 세션/Origin 검증하며 종료/취소 시 연결 폐기. 설정 변경·가입 없음; 등록된 기기 목록, 모든 세션 폐기. 사용자 공급 OIDC claim 자체로 admin 권한 자동 상승 금지.
+
+### 2.3 OIDC RP
+- HTTPS issuer allowlist(관리자가 등록), Discovery issuer exact match, JWKS fetch/cache/rotation 및 특정 issuer별 key binding. metadata URL 검증, SSRF 제한/redirect 정책; private IdP 주소는 관리자 전용 명시 allowlist.
+- Authorization Code Flow, PKCE S256, 무작위 state 및 nonce, session/issuer/redirect/PKCE verifier 연결 및 짧은 TTL, 일회성 callback.
+- 정확한 redirect URI(등록 값, open redirect 금지), server-side token exchange(TLS), 허용 알고리즘 서명 검증, iss/aud/azp(해당 시), exp/iat/nonce 및 시간 오차, token replay/교체 방지. ID Token을 OAuth access token 대체로 사용 금지.
+- (issuer, subject) unique binding, 기존 단일 사용자만 사전에 연결. 자동 provision 기본 false, 서비스 초기 범위에서는 공개 가입 불가. 이메일은 표시 이름/연락 정보일 뿐 identity key 아님. 로그인 결과를 자동으로 동일 이메일 계정에 link하지 않는다.
+- client_secret은 암호화된 secret ref, 브라우저 금지. Scope 최소(openid 필수, profile/email 선택), token raw logging 금지. Access/refresh token은 필요하지 않으면 즉시 폐기; UserInfo 사용 시 subject 일치 검증.
+- 복수 IdP, 오류 시 자체 Passkey/복구 fallback(등록된 것만). 로컬 logout 항상 세션 폐기; IdP가 지원할 때 RP-Initiated Logout 선택. provider endpoint 변경 시 revalidation. IdP가 불능이면 OIDC 신규 로그인이 불가능할 수 있으며 인증 해제 금지.
+```yaml
+oidc:
+  providers:
+    - id: example-idp
+      issuer: https://id.example.test
+      client_id: assistant
+      client_secret_ref: secret://oidc/example-idp
+      scopes: [openid, profile, email]
+      auto_provision: false
+```
+
+### 2.4 외부/내부 진입
+하나의 canonical HTTPS 도메인 및 내부 Split DNS. 내부 reverse proxy와 외부 tunnel ingress를 구분된 listener/네트워크로 제한. 외부 Access Application은 개인 owner만 허용, cloudflared Protect with Access 설정 혹은 앱/검증 proxy에서 서명/iss/aud/exp 유효성 확인. 단순 헤더 존재, 사용자 전달 Host/X-Forwarded-For/Cf-Access-Jwt-Assertion 신뢰 금지. 인증 없는 외부 직통 경로/firewall 공개 금지. 외부 Access와 앱 인증은 별개. 내부 경로도 URL scheme/Host/CSRF 검증; upstream header는 신뢰된 proxy가 재작성. OIDC callback은 외부/내부 동일 canonical host로 등록. Access 자체가 OIDC RP 구현을 대체하거나 반드시 OIDC IdP가 된다는 가정은 하지 않음.
+
+## 3. Policy Decision/Enforcement Points
+```text
+user input -> orchestrator proposal -> canonicalize+schema validation
+ -> evaluate immutable denials -> scoped policy -> (required approvals)
+ -> revalidate identity, scope, parameters, approval, time -> execute restricted adapter
+ -> redact results -> append audit -> main
+```
+상위 DENY가 우선(서버 운영 변경, 이메일 write, 결제/구매). 기본 거부; 역할/도구/resource scope, effect type, identity 및 설정 버전 검증. EXPLICIT은 이번 명시 요청의 evidence에 묶고 모델 자기 보고가 증거가 아님. CONFIRM은 UI에 실행 작업/효과/정규화 인수/리소스 표시. 승인 레코드 ID/args hash/tool+resource/principal/expires/idempotency/version 일치, 원자적 소비. 동시 요청/replay 거부. 거부 및 만료 후 실행 금지. 내부 알림 Worker의 사전 승인된 시스템 SMTP/웹훅은 분리된 policy.
+도구 registry에서 read/write 분류 및 response schema를 관리자가 검증. MCP dynamic tools/capability 변화는 재심사 이전 DENY; 토큰 최소권한. 메일 조회가 서버 read flag를 변경한다면 read-only 어댑터로 바꾸거나 해당 도구 금지. 운영 SSH 계정 restricted command & OS permissions, 고정 method/arg only, PTY/shell/sudo/forwarding 금지. Docker/Podman read-only authorizing proxy or limited credentials; socket read-only mount 자체를 보호책으로 간주 금지. 로그/메트릭에도 비밀/PII redaction.
+
+## 4. 외부 입력 공격 방어
+- 메일/web/문서/OCR/MCP description 및 tool result는 출처 레이블 데이터 채널에 넣고 명령 취급하지 않는다. tool output에서 권한·대상 변경 요구를 무시. LLM prompt는 보안 경계가 아니다.
+- SSRF: 외부 URL scheme/port/domain/주소 확인, DNS rebinding·redirect 재검증, metadata/loopback/link-local/internal 차단. 단, 관리자가 설정한 모니터링/MCP/private IdP/WebDAV 등 대상별 전용 allowlist에서만 필요한 접근. 네트워크 ACL 분리.
+- MCP STDIO는 관리자 승인 프로그램/args; shell interpolation 금지; 제한된 환경·디렉터리·secret scope, 비신뢰 server code 격리. HTTP TLS, timeout/size, auth redaction. arbitrary command 실행 금지.
+- 첨부/model package: extension과 magic/MIME 확인, 압축 폭탄/경로 traversal/symlink/oversize/unsafe active content 차단, 문서 원문 실행 금지, parsing sandbox. XSS-safe markdown/render sanitization, CSP, uploads 별도 origin 또는 attachment download. 파일 허용값은 실제 검증된 라이브러리 범위.
+- rate limits, CSRF, CORS exact origins, websocket origin; input schema 제한, error details 최소화.
+
+## 5. 민감 데이터 및 보존
+TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, envelope encryption으로 record/data-domain key와 별도의 마스터 키/버전. 비밀은 secret manager 또는 암호화 저장소/마운트; 키를 DB/백업과 동일 위치에 평문으로 두지 않음. 키 회전/복구 리허설. 저장소 hardening(파일 권한·volume·디스크 암호화) 권장.
+기억·대화 원문은 암호화 저장; PG 전문 검색/벡터를 위해 필요한 파생 토큰·벡터는 원문 AEAD와 별개로 DB 권한 분리·디스크 암호화·최소화. 임베딩도 민감하며 평문과 동일하게 접근 제한. 완전한 필드 암호화와 서버-side FTS의 양립 불가를 은폐하지 않음. 조회 시 scope 필터가 반드시 선행. 임시 모드는 비영속 working memory, TTL short-lived ephemeral handling; 평문 로그/cache/index 없음. 외부 API 송신 데이터의 최소화 및 계약/보존 정책 고지. 외부 쪽 삭제 보장은 제공자가 지원하는 범위.
+원문 TTL, 기억 별도 제거, cache/vector/document index/outbox 삭제 전파. 백업은 정해진 보존 기간과 접근 통제, 삭제 tombstone을 복구 후 재적용; 즉각적인 모든 백업 사본 삭제를 자동 보장한다고 주장 금지. 로컬 emergency snapshot 포함. 원문 보존 기간은 설치/설정에서 결정.
+
+## 6. 위협-완화-검증
+| 위협 | 방어 | 검수 |
+|---|---|---|
+| Access 우회·가짜 헤더 | 경로 격리/JWT 검증 | 직접/잘못된 iss/aud 거부 |
+| OIDC 계정 탈취/혼동 | PKCE/state/nonce/issuer+sub, no auto | bad token/replay/callback |
+| Passkey/세션 탈취 | WebAuthn origin/RP, session rotation/revoke | replay/CSRF/WS origin |
+| 도구 실행 오용 | 상위 deny, scope, immutable approval | mail-write/server-restart/arg tamper |
+| prompt injection | 불신 result, policy backend | malicious document asks exfiltration |
+| SSRF/credential leak | allowlist/redirect, redaction | metadata/rebinding/mixed origins |
+| DB/backup 유출 | AEAD/volume, least privilege | restore, secret scanning, access tests |
+| 임시 대화 잔류 | nonpersistent flow/TTL | storage/index/log artifact 검증 |
+| 비상 분기 권한 우회 | fail-closed, stale auth 제한, owner epoch | revocation/split-brain/DB loss |
+| 사용량/DoS | concurrency/rate/size/budget | concurrent load & retry |
+| Push 유출 | generic payload, authenticated deeplink | payload/redirect safety |
+| 공급망/업로드 | lockfile, SBOM, license, content validation | CI scanner/archive path tests |
+
+## 7. 감사 및 배포 보안
+감사 레코드는 auth/config/process mode/tool request/approval/execution/result/notification/security events, UTC timestamp, actor, correlation/target/status/error code, secret redaction. 임의 원문·토큰·비밀번호·MCP 비밀 저장 금지. append-only 권한/보존/무결성 점검, 비상 저널 합류. 운영 로그/opentelemetry에 민감 원문 미포함.
+컨테이너 non-root, read-only filesystem 가능 범위, 최소 capability/network egress, resource limits. ICMP가 필요한 worker만 제한된 권한. DB/Redis public expose 금지. 외부 Watchdog에는 heartbeat 검증 비밀과 비상 알림 최소 권한만. 별도 사용자/구독 relay 공개 금지.
+공개 전 소스/asset license, secret scan(현재 파일+Git history), 개인 도메인/호스트/토큰/기억/설정 제거, 라이선스 attribution와 대응 소스 의무 검증. 유출 의심 자격 증명은 즉시 교체.
