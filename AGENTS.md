@@ -75,3 +75,17 @@ ai-companion/
 
 ## 6. 변경 제출 형식
 작업마다 변경 요약, 대응 FR/ADR, 테스트 명령과 결과, migration/rollback, 미검증/한계, 다음 과제를 기록한다. 특이 위험이나 요구사항 변경은 ADR 추가/수정 후 승인 받는다. 단계 완료 시 ROADMAP.md exit criteria 검수. 사용자 승인 없이 계획 범위를 확대하지 않는다.
+
+## Agent skills
+
+### Issue tracker
+
+`CultrCamp/PDA`의 GitHub Issues에서 이슈를 관리한다. [이슈 추적 지침](docs/agents/issue-tracker.md)
+
+### Triage labels
+
+`triage` 스킬의 기본 라벨 5개를 사용한다. [라벨 대응표](docs/agents/triage-labels.md)
+
+### Domain docs
+
+AI Companion은 단일 컨텍스트(single-context)로 다룬다. [도메인 문서 지침](docs/agents/domain.md)
