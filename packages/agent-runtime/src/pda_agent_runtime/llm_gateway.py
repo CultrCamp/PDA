@@ -173,4 +173,10 @@ class LLMGateway:
             result = await self._cancel(request_id, timeout=self._timeout_seconds)
             if result is CancelResult.CONFIRMED:
                 slot.release(request_id, expected_epoch=current.owner_epoch)
+            elif current.lifecycle_state == "active":
+                slot.mark_unknown(
+                    request_id,
+                    "unconfirmed_after_restart",
+                    expected_epoch=current.owner_epoch,
+                )
             return result

@@ -1,168 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { csrfToken } from "./AuthGate";
-
-type ProviderKind =
-  | "llm"
-  | "stt"
-  | "tts"
-  | "embedding"
-  | "vision"
-  | "search"
-  | "weather"
-  | "notification";
-
-type AdapterType = "openai_compatible" | "mock" | "unimplemented";
-type LimitMode = "unlimited" | "soft" | "hard";
-type UsageMetric = "requests" | "tokens" | "cost";
-type UsageWindow = "day" | "month";
-
-type ProviderCapability = {
-  text_models: string[];
-  supports_streaming: boolean;
-  supports_remote_cancel: boolean;
-  supports_usage_reporting: boolean;
-  last_tested_at: string | null;
-  last_test_status: "untested" | "ok" | "error" | "unsupported";
-  last_test_error_code: string | null;
-  last_test_latency_ms: number | null;
-};
-
-type UsagePolicy = {
-  mode: LimitMode;
-  metric: UsageMetric;
-  window: UsageWindow;
-  threshold: number | null;
-  currency: string;
-  version: number;
-};
-
-type ProviderItem = {
-  id: string;
-  kind: ProviderKind;
-  provider_key: string;
-  adapter_type: AdapterType;
-  endpoint: string;
-  model_or_voice: string | null;
-  secret_ref: string | null;
-  has_secret: boolean;
-  secret_rotated_at: string | null;
-  max_concurrent_requests: 1;
-  timeout_seconds: number;
-  is_default: boolean;
-  enabled: boolean;
-  allow_fallback: boolean;
-  fallback_order: number;
-  capability: ProviderCapability;
-  usage_policy: UsagePolicy;
-  policy_version: number;
-};
-
-type ProviderList = {
-  items: ProviderItem[];
-  personal_single_slot_enforced: true;
-  allowed_local_hosts: string[];
-};
-
-type SlotStatus = {
-  provider_id: string;
-  lifecycle_state: "idle" | "active" | "unknown" | "uninitialized";
-  request_id: string | null;
-  owner_epoch: number;
-  unknown_reason: string | null;
-  started_at: string | null;
-  updated_at: string | null;
-};
-
-type UsageEntry = {
-  id: string;
-  provider_key: string;
-  model: string;
-  outcome: string;
-  error_code: string | null;
-  total_tokens: number;
-  measured: boolean;
-  latency_ms: number;
-  estimated_cost: number | null;
-  currency: string;
-  soft_limit_warning: boolean;
-  occurred_at: string;
-};
-
-type UsageSummary = {
-  total_requests: number;
-  succeeded_count: number;
-  failed_count: number;
-  rate_limited_count: number;
-  timeout_count: number;
-  quota_blocked_count: number;
-  measured_tokens: number;
-  estimated_tokens: number;
-  estimated_cost: number;
-  currency: string;
-  recent: UsageEntry[];
-};
-
-const KIND_LABELS: Record<ProviderKind, string> = {
-  llm: "LLM (텍스트 대화)",
-  stt: "STT (음성 인식)",
-  tts: "TTS (음성 합성)",
-  embedding: "Embedding (검색 벡터)",
-  vision: "Vision (이미지 분석)",
-  search: "Search (웹 검색)",
-  weather: "Weather (날씨)",
-  notification: "Notification (알림)",
-};
-
-const STATUS_LABELS: Record<ProviderCapability["last_test_status"], string> = {
-  untested: "미검사",
-  ok: "연결·지원 확인됨",
-  error: "연결 오류",
-  unsupported: "미지원 어댑터",
-};
-
-const ERROR_LABELS: Record<string, string> = {
-  auth_failed: "인증 키가 거부되었습니다.",
-  rate_limited: "속도 제한(429)에 도달했습니다.",
-  timeout: "엔드포인트 응답 시간이 초과되었습니다.",
-  endpoint_blocked: "보안 정책상 허용되지 않는 엔드포인트입니다.",
-  connection_failed: "엔드포인트에 연결할 수 없습니다.",
-  adapter_not_implemented: "아직 구현되지 않은 Provider 종류입니다(Phase 2+ 예정).",
-  duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
-};
-
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.method && init.method !== "GET" && init.method !== "HEAD") {
-    headers.set("X-CSRF-Token", csrfToken());
-  }
-  if (init.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  const response = await fetch(`/api/v1/providers${path}`, {
-    ...init,
-    cache: "no-store",
-    headers,
-  });
-  if (!response.ok) {
-    let message = "Provider 요청을 처리할 수 없습니다.";
-    try {
-      const payload = (await response.json()) as { code?: string; message?: string };
-      message = (payload.code && ERROR_LABELS[payload.code]) || payload.message || message;
-    } catch {
-      // ignore non-JSON error body
-    }
-    throw new Error(message);
-  }
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
-}
+import { ProviderCard } from "./ProviderCard";
+import { ERROR_LABELS, KIND_LABELS, providerApiFetch } from "./providersApi";
+import type {
+  AdapterType,
+  LimitMode,
+  ProviderCapability,
+  ProviderItem,
+  ProviderKind,
+  ProviderList,
+  SlotStatus,
+  UsageMetric,
+  UsageSummary,
+  UsageWindow,
+} from "./providersApi";
 
 export function ProviderSettings() {
   const [list, setList] = useState<ProviderList | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [slots, setSlots] = useState<Record<string, SlotStatus>>({});
-  const [releaseReasons, setReleaseReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -188,13 +44,15 @@ export function ProviderSettings() {
     setError("");
     try {
       const [providersData, usageData] = await Promise.all([
-        apiFetch<ProviderList>(""),
-        apiFetch<UsageSummary>("/usage"),
+        providerApiFetch<ProviderList>(""),
+        providerApiFetch<UsageSummary>("/usage"),
       ]);
       setList(providersData);
       setUsage(usageData);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Provider 목록을 불러올 수 없습니다.");
+      setError(
+        failure instanceof Error ? failure.message : "Provider 목록을 불러올 수 없습니다.",
+      );
     } finally {
       setLoading(false);
     }
@@ -217,7 +75,7 @@ export function ProviderSettings() {
     const parsedThreshold = limitMode === "unlimited" ? null : Number(limitThreshold);
     const keyToSend = apiKey.trim() || null;
     try {
-      await apiFetch<ProviderItem>("", {
+      await providerApiFetch<ProviderItem>("", {
         method: "POST",
         body: JSON.stringify({
           kind,
@@ -239,7 +97,6 @@ export function ProviderSettings() {
           },
         }),
       });
-      // Immediately clear write-only secret from browser memory.
       setApiKey("");
       setProviderKey("");
       setEndpoint("");
@@ -257,7 +114,7 @@ export function ProviderSettings() {
     setError("");
     setNotice("");
     try {
-      const result = await apiFetch<{
+      const result = await providerApiFetch<{
         status: ProviderCapability["last_test_status"];
         models: string[];
         latency_ms: number;
@@ -268,7 +125,9 @@ export function ProviderSettings() {
           `${provider.provider_key}: 연결 확인 완료 (${result.models.length}개 활성 모델, ${result.latency_ms}ms)`,
         );
       } else if (result.status === "unsupported") {
-        setNotice(`${provider.provider_key}: ${ERROR_LABELS[result.error_code ?? ""] ?? "지원되지 않는 어댑터입니다."}`);
+        setNotice(
+          `${provider.provider_key}: ${ERROR_LABELS[result.error_code ?? ""] ?? "지원되지 않는 어댑터입니다."}`,
+        );
       } else {
         setError(
           `${provider.provider_key}: ${ERROR_LABELS[result.error_code ?? ""] ?? result.error_code ?? "연결 검사 실패"}`,
@@ -287,7 +146,7 @@ export function ProviderSettings() {
     setError("");
     setNotice("");
     try {
-      await apiFetch<ProviderItem>(`/${provider.id}`, {
+      await providerApiFetch<ProviderItem>(`/${provider.id}`, {
         method: "PATCH",
         body: JSON.stringify({ model_or_voice: model }),
       });
@@ -300,11 +159,29 @@ export function ProviderSettings() {
     }
   }
 
+  async function handleUpdate(provider: ProviderItem, patch: Record<string, unknown>) {
+    setBusyId(provider.id);
+    setError("");
+    setNotice("");
+    try {
+      await providerApiFetch<ProviderItem>(`/${provider.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      setNotice(`${provider.provider_key} 설정을 업데이트했습니다.`);
+      await refresh();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Provider 수정에 실패했습니다.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleCheckSlot(provider: ProviderItem) {
     setBusyId(provider.id);
     setError("");
     try {
-      const slot = await apiFetch<SlotStatus>(`/${provider.id}/slot`);
+      const slot = await providerApiFetch<SlotStatus>(`/${provider.id}/slot`);
       setSlots((prev) => ({ ...prev, [provider.id]: slot }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "슬롯 상태를 확인할 수 없습니다.");
@@ -313,10 +190,10 @@ export function ProviderSettings() {
     }
   }
 
-  async function handleReleaseSlot(provider: ProviderItem, slot: SlotStatus) {
+  async function handleReleaseSlot(provider: ProviderItem, slot: SlotStatus, reason: string) {
     if (!slot.request_id) return;
-    const reason = (releaseReasons[provider.id] ?? "").trim();
-    if (reason.length < 3) {
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
       setError("운영자 해제 사유를 3자 이상 입력해 주세요.");
       return;
     }
@@ -324,17 +201,18 @@ export function ProviderSettings() {
     setError("");
     setNotice("");
     try {
-      const updated = await apiFetch<SlotStatus>(`/${provider.id}/slot/release`, {
+      const updated = await providerApiFetch<SlotStatus>(`/${provider.id}/slot/release`, {
         method: "POST",
         body: JSON.stringify({
           request_id: slot.request_id,
           expected_epoch: slot.owner_epoch,
-          reason,
+          reason: cleanReason,
         }),
       });
       setSlots((prev) => ({ ...prev, [provider.id]: updated }));
-      setReleaseReasons((prev) => ({ ...prev, [provider.id]: "" }));
-      setNotice(`${provider.provider_key} 슬롯을 안전하게 해제했습니다 (epoch ${updated.owner_epoch}).`);
+      setNotice(
+        `${provider.provider_key} 슬롯을 안전하게 해제했습니다 (epoch ${updated.owner_epoch}).`,
+      );
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "슬롯 해제에 실패했습니다.");
     } finally {
@@ -347,7 +225,7 @@ export function ProviderSettings() {
     setError("");
     setNotice("");
     try {
-      await apiFetch<void>(`/${provider.id}`, { method: "DELETE" });
+      await providerApiFetch<void>(`/${provider.id}`, { method: "DELETE" });
       setNotice(`${provider.provider_key} Provider를 삭제했습니다.`);
       await refresh();
     } catch (failure) {
@@ -394,10 +272,7 @@ export function ProviderSettings() {
               onChange={(event) => setAdapterType(event.target.value as AdapterType)}
             >
               {kind === "llm" ? (
-                <>
-                  <option value="openai_compatible">OpenAI-compatible HTTP</option>
-                  <option value="mock">Mock (합성 테스트)</option>
-                </>
+                <option value="openai_compatible">OpenAI-compatible HTTP</option>
               ) : (
                 <option value="unimplemented">미구현 (향후 단계 연결 예정)</option>
               )}
@@ -543,121 +418,25 @@ export function ProviderSettings() {
         {loading ? (
           <p role="status">Provider 목록을 불러오는 중</p>
         ) : !list || list.items.length === 0 ? (
-          <p className="provider-meta">등록된 Provider가 없습니다. OpenAI-compatible source를 먼저 추가해 주세요.</p>
+          <p className="provider-meta">
+            등록된 Provider가 없습니다. OpenAI-compatible source를 먼저 추가해 주세요.
+          </p>
         ) : (
           <ul className="provider-list">
-            {list.items.map((item) => {
-              const slot = slots[item.id];
-              return (
-                <li key={item.id} className="provider-card">
-                  <div className="provider-card-header">
-                    <strong>{item.provider_key}</strong>
-                    <div className="provider-badges">
-                      <span className="badge">{item.kind}</span>
-                      <span className="badge">{item.adapter_type}</span>
-                      <span className="badge">동시 1요청</span>
-                      {item.is_default && <span className="badge badge-primary">기본</span>}
-                      <span className="badge">{STATUS_LABELS[item.capability.last_test_status]}</span>
-                    </div>
-                  </div>
-                  <p className="provider-meta">Endpoint: {item.endpoint}</p>
-                  <p className="provider-meta">
-                    비밀 참조: {item.has_secret ? `${item.secret_ref} (write-only 저장됨)` : "미설정"} ·
-                    정책: {item.usage_policy.mode}
-                    {item.usage_policy.threshold !== null
-                      ? ` (${item.usage_policy.threshold} ${item.usage_policy.metric}/${item.usage_policy.window})`
-                      : ""}
-                  </p>
-                  <p className="provider-meta">
-                    선택 모델: {item.model_or_voice ?? "미선택 (연결 검사 후 활성 모델 선택)"} ·
-                    스트리밍: {item.capability.supports_streaming ? "지원" : "미확인/미지원"} ·
-                    원격 취소 확인: {item.capability.supports_remote_cancel ? "지원" : "미지원"}
-                  </p>
-                  {item.capability.last_test_error_code && (
-                    <p className="notice" role="alert">
-                      최근 검사 오류: {ERROR_LABELS[item.capability.last_test_error_code] ?? item.capability.last_test_error_code}
-                    </p>
-                  )}
-                  {item.capability.text_models.length > 0 && (
-                    <div className="provider-models">
-                      <span>발견된 활성 모델:</span>
-                      <div className="provider-model-chips">
-                        {item.capability.text_models.map((model) => (
-                          <button
-                            key={model}
-                            type="button"
-                            className="chip chip-sm"
-                            aria-pressed={item.model_or_voice === model}
-                            disabled={busyId !== null}
-                            onClick={() => void handleSelectModel(item, model)}
-                          >
-                            {model}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="provider-actions">
-                    <button
-                      type="button"
-                      disabled={busyId !== null}
-                      onClick={() => void handleTest(item)}
-                    >
-                      {busyId === item.id ? "검사 중" : "연결·모델 검사"}
-                    </button>
-                    {item.kind === "llm" && (
-                      <button
-                        type="button"
-                        disabled={busyId !== null}
-                        onClick={() => void handleCheckSlot(item)}
-                      >
-                        슬롯 상태 확인
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busyId !== null}
-                      onClick={() => void handleDelete(item)}
-                    >
-                      삭제
-                    </button>
-                  </div>
-                  {slot && (
-                    <div className="slot-panel">
-                      <p className="provider-meta">
-                        슬롯 상태: <strong>{slot.lifecycle_state}</strong> (epoch {slot.owner_epoch})
-                        {slot.request_id ? ` · 요청 ${slot.request_id}` : ""}
-                        {slot.unknown_reason ? ` · 사유: ${slot.unknown_reason}` : ""}
-                      </p>
-                      {slot.lifecycle_state === "unknown" && slot.request_id && (
-                        <div className="slot-release-form">
-                          <label htmlFor={`release-${item.id}`}>운영자 해제 사유</label>
-                          <input
-                            id={`release-${item.id}`}
-                            value={releaseReasons[item.id] ?? ""}
-                            onChange={(event) =>
-                              setReleaseReasons((prev) => ({
-                                ...prev,
-                                [item.id]: event.target.value,
-                              }))
-                            }
-                            placeholder="원격 요청 종료 확인 사유 입력"
-                            maxLength={200}
-                          />
-                          <button
-                            type="button"
-                            disabled={busyId !== null}
-                            onClick={() => void handleReleaseSlot(item, slot)}
-                          >
-                            불명 슬롯 운영자 해제
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
+            {list.items.map((item) => (
+              <ProviderCard
+                key={item.id}
+                item={item}
+                slot={slots[item.id]}
+                busy={busyId !== null}
+                onTest={handleTest}
+                onSelectModel={handleSelectModel}
+                onUpdate={handleUpdate}
+                onCheckSlot={handleCheckSlot}
+                onReleaseSlot={handleReleaseSlot}
+                onDelete={handleDelete}
+              />
+            ))}
           </ul>
         )}
       </section>

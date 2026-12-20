@@ -483,3 +483,11 @@ button:disabled { opacity: 0.55; cursor: default; }
 }
 .slot-release-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .slot-release-form input { flex: 1; min-width: 12rem; min-height: 2.25rem; }
+.provider-edit-form {
+  margin-top: 0.45rem;
+  padding-top: 0.65rem;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}

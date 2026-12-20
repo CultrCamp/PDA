@@ -7,13 +7,15 @@ import ipaddress
 import json
 import math
 import socket
-from collections.abc import AsyncGenerator, Callable
+import ssl
+from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import httpcore2
 import httpx2
 
 from pda_providers.llm import (
@@ -79,12 +81,115 @@ def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None
         return None
 
 
-def _default_resolve_ips(host: str) -> set[str]:
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise LLMEndpointBlocked("Provider host could not be resolved") from exc
-    return {str(info[4][0]) for info in infos}
+def _is_allowlisted_host(
+    hostname: str, port: int | None, allowed_local_hosts: frozenset[str]
+) -> bool:
+    normalized_allowlist = {
+        item.strip().lower() for item in allowed_local_hosts if item.strip()
+    }
+    host_with_port = f"{hostname}:{port}" if port is not None else hostname
+    return hostname in normalized_allowlist or host_with_port in normalized_allowlist
+
+
+def _validate_resolved_ips(resolved: Iterable[str], *, is_allowlisted: bool) -> str:
+    validated: list[str] = []
+    for addr in resolved:
+        resolved_ip = _parse_ip(addr)
+        if resolved_ip is None or _is_always_blocked_ip(resolved_ip):
+            raise LLMEndpointBlocked("Resolved IP is blocked by SSRF policy")
+        if not is_allowlisted and _is_non_public_ip(resolved_ip):
+            raise LLMEndpointBlocked("External host resolved to private or loopback IP")
+        validated.append(str(resolved_ip))
+    if not validated:
+        raise LLMEndpointBlocked("Provider host resolved to no addresses")
+    return min(validated)
+
+
+async def resolve_and_validate_host(
+    host: str,
+    port: int,
+    *,
+    allowed_local_hosts: frozenset[str] = frozenset(),
+    resolve_ips: IPResolver | None = None,
+) -> str:
+    """Resolve DNS asynchronously, validate all IPs against SSRF rules, and return one pinned IP."""
+    hostname = host.strip().lower().rstrip(".")
+    if not hostname or hostname in _ALWAYS_BLOCKED_HOSTS:
+        raise LLMEndpointBlocked("Provider host is blocked by SSRF policy")
+    is_allowlisted = _is_allowlisted_host(hostname, port, allowed_local_hosts)
+    ip_literal = _parse_ip(hostname)
+    if ip_literal is not None:
+        return _validate_resolved_ips([str(ip_literal)], is_allowlisted=is_allowlisted)
+
+    if resolve_ips is not None:
+        resolved = resolve_ips(hostname)
+    else:
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise LLMEndpointBlocked("Provider host could not be resolved") from exc
+        resolved = {str(info[4][0]) for info in infos}
+    return _validate_resolved_ips(resolved, is_allowlisted=is_allowlisted)
+
+
+class SSRFSafeNetworkBackend(httpcore2.AsyncNetworkBackend):
+    """Pin TCP connections to SSRF-validated IPs to prevent DNS rebinding TOCTOU."""
+
+    def __init__(
+        self,
+        *,
+        allowed_local_hosts: frozenset[str] = frozenset(),
+        inner: httpcore2.AsyncNetworkBackend | None = None,
+        resolve_ips: IPResolver | None = None,
+    ) -> None:
+        self._allowed_local_hosts = allowed_local_hosts
+        self._inner = inner or httpcore2.AutoBackend()
+        self._resolve_ips = resolve_ips
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore2.AsyncNetworkStream:
+        pinned_ip = await resolve_and_validate_host(
+            host,
+            port,
+            allowed_local_hosts=self._allowed_local_hosts,
+            resolve_ips=self._resolve_ips,
+        )
+        return await self._inner.connect_tcp(
+            pinned_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+class _SSRFSafeTransport(httpx2.AsyncHTTPTransport):
+    def __init__(
+        self,
+        *,
+        allowed_local_hosts: frozenset[str],
+        resolve_ips: IPResolver | None = None,
+    ) -> None:
+        super().__init__(verify=True, trust_env=False)
+        self._pool = httpcore2.AsyncConnectionPool(
+            ssl_context=ssl.create_default_context(),
+            http1=True,
+            http2=False,
+            network_backend=SSRFSafeNetworkBackend(
+                allowed_local_hosts=allowed_local_hosts,
+                resolve_ips=resolve_ips,
+            ),
+        )
 
 
 def validate_provider_endpoint(
@@ -118,13 +223,7 @@ def validate_provider_endpoint(
     if ip_literal is not None and _is_always_blocked_ip(ip_literal):
         raise LLMEndpointBlocked("Provider IP is blocked by SSRF policy")
 
-    normalized_allowlist = {
-        item.strip().lower() for item in allowed_local_hosts if item.strip()
-    }
-    host_with_port = f"{hostname}:{port}" if port is not None else hostname
-    is_allowlisted = (
-        hostname in normalized_allowlist or host_with_port in normalized_allowlist
-    )
+    is_allowlisted = _is_allowlisted_host(hostname, port, allowed_local_hosts)
 
     if is_allowlisted:
         if parsed.scheme not in {"http", "https"}:
@@ -144,17 +243,7 @@ def validate_provider_endpoint(
             )
 
     if resolve_ips is not None and ip_literal is None:
-        resolved = resolve_ips(hostname)
-        if not resolved:
-            raise LLMEndpointBlocked("Provider host resolved to no addresses")
-        for addr in resolved:
-            resolved_ip = _parse_ip(addr)
-            if resolved_ip is None or _is_always_blocked_ip(resolved_ip):
-                raise LLMEndpointBlocked("Resolved IP is blocked by SSRF policy")
-            if not is_allowlisted and _is_non_public_ip(resolved_ip):
-                raise LLMEndpointBlocked(
-                    "External host resolved to private or loopback IP"
-                )
+        _validate_resolved_ips(resolve_ips(hostname), is_allowlisted=is_allowlisted)
 
     path = parsed.path.rstrip("/")
     netloc = parsed.netloc.lower()
@@ -266,16 +355,6 @@ class OpenAICompatibleLLMProvider:
     def __repr__(self) -> str:
         return f"OpenAICompatibleLLMProvider(base_url={self._base_url!r})"
 
-    def _validated_base_url(self) -> str:
-        resolver = self._resolve_ips
-        if resolver is None and self._transport is None:
-            resolver = _default_resolve_ips
-        return validate_provider_endpoint(
-            self._config.base_url,
-            allowed_local_hosts=self._config.allowed_local_hosts,
-            resolve_ips=resolver,
-        )
-
     def _headers(self, *, request_id: UUID | None = None) -> dict[str, str]:
         headers = {
             "Accept": "application/json",
@@ -293,20 +372,31 @@ class OpenAICompatibleLLMProvider:
             timeout=self._config.timeout_seconds,
             connect=self._config.connect_timeout_seconds,
         )
+        transport = self._transport or _SSRFSafeTransport(
+            allowed_local_hosts=self._config.allowed_local_hosts,
+            resolve_ips=self._resolve_ips,
+        )
         return httpx2.AsyncClient(
             timeout=timeout,
             follow_redirects=False,
-            transport=self._transport,
+            trust_env=False,
+            transport=transport,
         )
 
     async def capabilities(self) -> LLMCapabilities:
-        base_url = self._validated_base_url()
+        base_url = validate_provider_endpoint(
+            self._config.base_url,
+            allowed_local_hosts=self._config.allowed_local_hosts,
+            resolve_ips=self._resolve_ips,
+        )
         try:
             async with self._client() as client:
                 response = await client.get(
                     f"{base_url}/models",
                     headers=self._headers(),
                 )
+        except LLMEndpointBlocked:
+            raise
         except httpx2.TimeoutException as exc:
             raise LLMTimeout("Provider models discovery timed out") from exc
         except httpx2.HTTPError as exc:
@@ -343,7 +433,11 @@ class OpenAICompatibleLLMProvider:
         if request_id in self._active:
             raise LLMRequestActive("A stream with this request ID is already active")
 
-        base_url = self._validated_base_url()
+        base_url = validate_provider_endpoint(
+            self._config.base_url,
+            allowed_local_hosts=self._config.allowed_local_hosts,
+            resolve_ips=self._resolve_ips,
+        )
         body: dict[str, Any] = {
             "model": request.model,
             "messages": [
@@ -438,6 +532,8 @@ class OpenAICompatibleLLMProvider:
                                         if isinstance(content, str) and content:
                                             received_delta = True
                                             yield LLMTextDelta(request_id, content)
+                except LLMEndpointBlocked:
+                    raise
                 except httpx2.TimeoutException as exc:
                     raise LLMTimeout("Provider stream timed out") from exc
                 except httpx2.HTTPError as exc:

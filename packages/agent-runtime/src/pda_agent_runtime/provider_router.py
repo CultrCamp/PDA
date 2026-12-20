@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import time
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ from pda_providers.llm import (
     LLMTextDelta,
     LLMTimeout,
     UnsupportedLLMModel,
+    classify_llm_error,
 )
 
 type LimitMode = Literal["unlimited", "soft", "hard"]
@@ -112,8 +114,8 @@ class ProviderRoute:
             raise ValueError("key_scope_hash is required")
 
 
-type UsageReader = Callable[[UUID, UsagePolicy], float]
-type UsageRecorder = Callable[[UsageRecord], None]
+type UsageReader = Callable[[UUID, UsagePolicy], float | Awaitable[float]]
+type UsageRecorder = Callable[[UsageRecord], None | Awaitable[object]]
 
 
 def _estimate_tokens(text: str) -> int:
@@ -136,22 +138,45 @@ def _estimate_cost(
     return round(in_cost + out_cost, 6)
 
 
-def _classify_outcome(exc: Exception) -> tuple[UsageOutcome, str]:
+def _classify_route_error(exc: Exception) -> tuple[UsageOutcome, str]:
     if isinstance(exc, LLMQuotaExceeded):
         return "quota_blocked", "quota_exceeded"
-    if isinstance(exc, LLMRateLimited):
-        return "rate_limited", "rate_limited"
-    if isinstance(exc, UnsupportedLLMModel):
-        return "unsupported_model", "unsupported_model"
-    if isinstance(exc, LLMAuthenticationError):
-        return "auth_failed", "auth_failed"
-    if isinstance(exc, LLMEndpointBlocked):
-        return "endpoint_blocked", "endpoint_blocked"
-    if isinstance(exc, LLMTimeout):
-        return "timeout", "timeout"
-    if isinstance(exc, LLMRequestCancelled):
-        return "cancelled", "cancelled"
-    return "failed", "provider_error"
+    return classify_llm_error(exc)
+
+
+def _make_usage_record(
+    route: ProviderRoute,
+    request_id: UUID,
+    model: str,
+    *,
+    outcome: UsageOutcome,
+    error_code: str | None,
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int,
+    measured: bool,
+    started_monotonic: float,
+    ttft_ms: int | None,
+    soft_limit_warning: bool,
+) -> UsageRecord:
+    return UsageRecord(
+        provider_id=route.provider_id,
+        provider_key=route.provider_key,
+        request_id=request_id,
+        model=model,
+        outcome=outcome,
+        error_code=error_code,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        measured=measured,
+        latency_ms=int((time.monotonic() - started_monotonic) * 1000),
+        ttft_ms=ttft_ms,
+        estimated_cost=_estimate_cost(route.policy, prompt_tokens, completion_tokens),
+        currency=route.policy.currency,
+        soft_limit_warning=soft_limit_warning,
+        occurred_at=datetime.now(UTC),
+    )
 
 
 class PolicyLLMRouter:
@@ -175,6 +200,14 @@ class PolicyLLMRouter:
                     "Refusing duplicate key scope across routes to prevent concurrency bypass"
                 )
             seen_scopes.add(route.key_scope_hash)
+            if (
+                route.enabled
+                and route.policy.mode != "unlimited"
+                and usage_reader is None
+            ):
+                raise ValueError(
+                    "A usage_reader is required when soft or hard usage limits are configured"
+                )
         self._routes = tuple(enabled_routes)
         self._allow_fallback = allow_fallback
         self._usage_reader = usage_reader
@@ -193,20 +226,22 @@ class PolicyLLMRouter:
                 return active
         return None
 
-    def _record(self, record: UsageRecord) -> None:
-        if self._usage_recorder is not None:
-            self._usage_recorder(record)
+    async def _record(self, record: UsageRecord) -> None:
+        if self._usage_recorder is None:
+            return
+        result = self._usage_recorder(record)
+        if inspect.isawaitable(result):
+            await result
 
-    def _check_policy(self, route: ProviderRoute) -> bool:
+    async def _check_policy(self, route: ProviderRoute) -> bool:
         """Return True if soft-limit warning applies; raise LLMQuotaExceeded on hard block."""
         policy = route.policy
         if policy.mode == "unlimited" or policy.threshold is None:
             return False
-        used = (
-            self._usage_reader(route.provider_id, policy)
-            if self._usage_reader is not None
-            else 0.0
-        )
+        if self._usage_reader is None:
+            raise LLMQuotaExceeded("Usage tracking is unavailable for enforced quota")
+        raw_used = self._usage_reader(route.provider_id, policy)
+        used = float(await raw_used if inspect.isawaitable(raw_used) else raw_used)
         if used >= policy.threshold:
             if policy.mode == "hard":
                 raise LLMQuotaExceeded(
@@ -231,26 +266,22 @@ class PolicyLLMRouter:
             )
             soft_warning = False
             try:
-                soft_warning = self._check_policy(route)
+                soft_warning = await self._check_policy(route)
             except LLMQuotaExceeded as exc:
-                self._record(
-                    UsageRecord(
-                        provider_id=route.provider_id,
-                        provider_key=route.provider_key,
-                        request_id=request.request_id,
-                        model=routed_request.model,
+                await self._record(
+                    _make_usage_record(
+                        route,
+                        request.request_id,
+                        routed_request.model,
                         outcome="quota_blocked",
                         error_code="quota_exceeded",
                         prompt_tokens=0,
                         completion_tokens=0,
                         total_tokens=0,
                         measured=True,
-                        latency_ms=int((time.monotonic() - started) * 1000),
+                        started_monotonic=started,
                         ttft_ms=None,
-                        estimated_cost=0.0,
-                        currency=route.policy.currency,
                         soft_limit_warning=False,
-                        occurred_at=datetime.now(UTC),
                     )
                 )
                 last_error = exc
@@ -268,7 +299,6 @@ class PolicyLLMRouter:
                             received_chunks.append(event.text)
                             yield event
                         elif isinstance(event, LLMCompleted):
-                            latency_ms = int((time.monotonic() - started) * 1000)
                             usage = event.usage
                             if usage is not None and (
                                 usage.prompt_tokens is not None
@@ -288,26 +318,20 @@ class PolicyLLMRouter:
                                 c_tok = _estimate_tokens("".join(received_chunks))
                                 t_tok = p_tok + c_tok
                                 measured = False
-                            self._record(
-                                UsageRecord(
-                                    provider_id=route.provider_id,
-                                    provider_key=route.provider_key,
-                                    request_id=request.request_id,
-                                    model=routed_request.model,
+                            await self._record(
+                                _make_usage_record(
+                                    route,
+                                    request.request_id,
+                                    routed_request.model,
                                     outcome="succeeded",
                                     error_code=None,
                                     prompt_tokens=p_tok,
                                     completion_tokens=c_tok,
                                     total_tokens=t_tok,
                                     measured=measured,
-                                    latency_ms=latency_ms,
+                                    started_monotonic=started,
                                     ttft_ms=ttft_ms,
-                                    estimated_cost=_estimate_cost(
-                                        route.policy, p_tok, c_tok
-                                    ),
-                                    currency=route.policy.currency,
                                     soft_limit_warning=soft_warning,
-                                    occurred_at=datetime.now(UTC),
                                 )
                             )
                             yield event
@@ -321,25 +345,21 @@ class PolicyLLMRouter:
                 LLMAuthenticationError,
                 LLMEndpointBlocked,
             ) as exc:
-                outcome, err_code = _classify_outcome(exc)
-                self._record(
-                    UsageRecord(
-                        provider_id=route.provider_id,
-                        provider_key=route.provider_key,
-                        request_id=request.request_id,
-                        model=routed_request.model,
+                outcome, err_code = _classify_route_error(exc)
+                await self._record(
+                    _make_usage_record(
+                        route,
+                        request.request_id,
+                        routed_request.model,
                         outcome=outcome,
                         error_code=err_code,
                         prompt_tokens=0,
                         completion_tokens=0,
                         total_tokens=0,
                         measured=True,
-                        latency_ms=int((time.monotonic() - started) * 1000),
+                        started_monotonic=started,
                         ttft_ms=ttft_ms,
-                        estimated_cost=0.0,
-                        currency=route.policy.currency,
                         soft_limit_warning=soft_warning,
-                        occurred_at=datetime.now(UTC),
                     )
                 )
                 last_error = exc
@@ -347,30 +367,23 @@ class PolicyLLMRouter:
                     continue
                 raise
             except (LLMTimeout, LLMRequestCancelled, LLMProviderError) as exc:
-                outcome, err_code = _classify_outcome(exc)
+                outcome, err_code = _classify_route_error(exc)
                 c_est = _estimate_tokens("".join(received_chunks))
-                self._record(
-                    UsageRecord(
-                        provider_id=route.provider_id,
-                        provider_key=route.provider_key,
-                        request_id=request.request_id,
-                        model=routed_request.model,
+                p_used = prompt_est if received_chunks else 0
+                await self._record(
+                    _make_usage_record(
+                        route,
+                        request.request_id,
+                        routed_request.model,
                         outcome=outcome,
                         error_code=err_code,
-                        prompt_tokens=prompt_est if received_chunks else 0,
+                        prompt_tokens=p_used,
                         completion_tokens=c_est,
-                        total_tokens=(prompt_est + c_est) if received_chunks else 0,
+                        total_tokens=(p_used + c_est) if received_chunks else 0,
                         measured=False,
-                        latency_ms=int((time.monotonic() - started) * 1000),
+                        started_monotonic=started,
                         ttft_ms=ttft_ms,
-                        estimated_cost=_estimate_cost(
-                            route.policy,
-                            prompt_est if received_chunks else 0,
-                            c_est,
-                        ),
-                        currency=route.policy.currency,
                         soft_limit_warning=soft_warning,
-                        occurred_at=datetime.now(UTC),
                     )
                 )
                 raise

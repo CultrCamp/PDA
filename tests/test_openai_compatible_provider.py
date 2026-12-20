@@ -348,6 +348,47 @@ def test_dns_rebinding_to_private_ip_is_blocked() -> None:
         )
 
 
+def test_ssrf_network_backend_pins_validated_ip_and_blocks_rebind() -> None:
+    import httpcore2
+
+    from pda_providers.openai_compatible import SSRFSafeNetworkBackend
+
+    connected: list[tuple[str, int]] = []
+
+    class _FakeBackend(httpcore2.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout=None,
+            local_address=None,
+            socket_options=None,
+        ):
+            connected.append((host, port))
+            return httpcore2.AsyncMockStream([])
+
+        async def sleep(self, seconds: float) -> None:
+            pass
+
+    async def run() -> None:
+        ok_backend = SSRFSafeNetworkBackend(
+            inner=_FakeBackend(),
+            resolve_ips=lambda _host: {"93.184.216.34"},
+        )
+        await ok_backend.connect_tcp("api.example.test", 443)
+        assert connected == [("93.184.216.34", 443)]
+
+        rebind_backend = SSRFSafeNetworkBackend(
+            inner=_FakeBackend(),
+            resolve_ips=lambda _host: {"127.0.0.1"},
+        )
+        with pytest.raises(LLMEndpointBlocked):
+            await rebind_backend.connect_tcp("rebind.example.test", 443)
+        assert connected == [("93.184.216.34", 443)]
+
+    asyncio.run(run())
+
+
 def test_local_allowlisted_source_without_api_key_omits_auth_header() -> None:
     seen_headers: dict[str, str] = {}
 

@@ -169,13 +169,33 @@ def test_provider_crud_write_only_secret_and_duplicate_key_guard(
             assert "sk-stt-secret" not in stt.text
             assert stt.json()["has_secret"] is True
 
+            # Production API rejects mock adapter_type.
+            bad_mock = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "kind": "llm",
+                    "provider_key": "mock-not-allowed",
+                    "adapter_type": "mock",
+                    "endpoint": "https://llm.example.test/v1",
+                },
+            )
+            assert bad_mock.status_code == 422
+
             # Listing never leaks secrets.
             listed = await client.get("/api/v1/providers", headers=headers)
             assert listed.status_code == 200
             assert secret_value not in listed.text
             assert "sk-stt-secret" not in listed.text
             assert len(listed.json()["items"]) == 2
+            assert listed.json()["items"][0]["capability"]["schema_version"] == 1
             assert listed.json()["personal_single_slot_enforced"] is True
+
+            # Append-only audit events recorded with zero secrets.
+            audits = await store.list_audit(owner_id)
+            assert len(audits) == 2
+            assert {a.action for a in audits} == {"provider.created"}
+            assert all(secret_value not in a.model_dump_json() for a in audits)
 
     asyncio.run(run())
 
@@ -365,6 +385,13 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
             assert good_release.status_code == 200
             assert good_release.json()["lifecycle_state"] == "idle"
             assert good_release.json()["owner_epoch"] == 2
+            audits = await store.list_audit(owner_id)
+            release_audit = next(
+                a for a in audits if a.action == "slot.operator_released"
+            )
+            assert release_audit.metadata["reason"] == "verified upstream request ended"
+            assert release_audit.metadata["previous_epoch"] == 1
+            assert release_audit.metadata["new_epoch"] == 2
 
             # Record usage and verify /api/v1/providers/usage returns summary without secrets.
             await store.record_usage(

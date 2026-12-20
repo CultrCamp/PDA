@@ -18,14 +18,15 @@ CREATE TABLE provider (
     )),
     provider_key text NOT NULL,
     adapter_type text NOT NULL CHECK (adapter_type IN (
-        'openai_compatible', 'mock', 'unimplemented'
+        'openai_compatible', 'unimplemented'
     )),
     endpoint text NOT NULL,
     model_or_voice text,
     secret_ref_id uuid REFERENCES secret_ref(id) ON DELETE SET NULL,
     key_scope_hash text,
     max_concurrent_requests integer NOT NULL DEFAULT 1 CHECK (max_concurrent_requests = 1),
-    capability jsonb NOT NULL DEFAULT '{}'::jsonb,
+    capability jsonb NOT NULL DEFAULT '{"schema_version": 1}'::jsonb
+        CHECK (capability ? 'schema_version' AND capability->>'schema_version' = '1'),
     timeout_seconds double precision NOT NULL DEFAULT 60.0 CHECK (timeout_seconds > 0),
     is_default boolean NOT NULL DEFAULT false,
     enabled boolean NOT NULL DEFAULT true,
@@ -81,6 +82,36 @@ CREATE TABLE usage_ledger (
 
 CREATE INDEX usage_ledger_provider_time
     ON usage_ledger (owner_id, provider_id, occurred_at DESC);
+
+CREATE TABLE gateway_request (
+    request_id uuid PRIMARY KEY,
+    owner_id uuid NOT NULL REFERENCES owner(id),
+    provider_id uuid NOT NULL REFERENCES provider(id) ON DELETE CASCADE,
+    key_scope_hash text NOT NULL,
+    lifecycle_state text NOT NULL CHECK (lifecycle_state IN ('active', 'completed', 'cancelled', 'failed', 'unknown')),
+    remote_id text,
+    owner_epoch bigint NOT NULL CHECK (owner_epoch >= 0),
+    unknown_status text,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    ended_at timestamptz
+);
+
+CREATE INDEX gateway_request_provider_state
+    ON gateway_request (owner_id, provider_id, started_at DESC);
+
+CREATE TABLE provider_audit (
+    event_id uuid PRIMARY KEY,
+    owner_id uuid NOT NULL REFERENCES owner(id),
+    provider_id uuid REFERENCES provider(id) ON DELETE SET NULL,
+    action text NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT now(),
+    record jsonb NOT NULL CHECK (record ? 'schema_version' AND record->>'schema_version' = '1')
+);
+
+CREATE INDEX provider_audit_owner_time
+    ON provider_audit (owner_id, occurred_at DESC);
+
+REVOKE UPDATE, DELETE, TRUNCATE ON provider_audit FROM PUBLIC;
 
 INSERT INTO schema_version (version) VALUES (6);
 

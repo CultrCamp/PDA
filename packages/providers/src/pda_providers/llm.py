@@ -95,6 +95,34 @@ class LLMTimeout(LLMProviderError):
     """A timeout occurred. The remote request may still be executing."""
 
 
+type LLMErrorOutcome = Literal[
+    "rate_limited",
+    "unsupported_model",
+    "auth_failed",
+    "endpoint_blocked",
+    "timeout",
+    "cancelled",
+    "failed",
+]
+
+
+def classify_llm_error(exc: Exception) -> tuple[LLMErrorOutcome, str]:
+    """Map an LLM exception to a canonical (outcome, error_code) pair."""
+    if isinstance(exc, LLMRateLimited):
+        return "rate_limited", "rate_limited"
+    if isinstance(exc, UnsupportedLLMModel):
+        return "unsupported_model", "unsupported_model"
+    if isinstance(exc, LLMAuthenticationError):
+        return "auth_failed", "auth_failed"
+    if isinstance(exc, LLMEndpointBlocked):
+        return "endpoint_blocked", "endpoint_blocked"
+    if isinstance(exc, LLMTimeout):
+        return "timeout", "timeout"
+    if isinstance(exc, LLMRequestCancelled):
+        return "cancelled", "cancelled"
+    return "failed", "provider_error"
+
+
 class LLMProvider(Protocol):
     async def capabilities(self) -> LLMCapabilities: ...
 

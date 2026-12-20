@@ -64,10 +64,21 @@ test("owner manages OpenAI-compatible provider via server BFF with write-only se
   await page.getByRole("button", { name: "compat-gpt-mini" }).click();
   await expect(page.getByText("선택 모델: compat-gpt-mini")).toBeVisible();
 
+  // Edit existing provider: rotate write-only secret and set soft usage limit.
+  const rotatedSecret = "sk-e2e-rotated-secret-never-echo";
+  await page.getByRole("button", { name: "설정·키 편집" }).click();
+  const editCard = page.locator(".provider-edit-form");
+  await editCard.getByLabel("새 API Key (비워두면 기존 키 유지)").fill(rotatedSecret);
+  await editCard.getByLabel("사용량 정책").selectOption("soft");
+  await editCard.getByLabel("임계치").fill("50");
+  await editCard.getByRole("button", { name: "변경 저장" }).click();
+  await expect(page.getByText("정책: soft (50 requests/day)")).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(rotatedSecret);
+
   // Register a duplicate same-key LLM provider -> blocked by server policy (409).
   await page.getByLabel("식별자 (Provider Key)").fill("personal-openai-dup");
   await page.getByLabel("Base URL (서버에서 호출)").fill("https://compat.example.test/v1");
-  await page.getByLabel("API Key (Write-only)").fill(secretValue);
+  await page.getByLabel("API Key (Write-only)").fill(rotatedSecret);
   await page.getByRole("button", { name: "Provider 저장" }).click();
   await expect(
     page.getByRole("alert").filter({ hasText: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다." }),

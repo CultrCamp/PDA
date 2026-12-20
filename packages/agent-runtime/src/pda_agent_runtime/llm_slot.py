@@ -31,12 +31,18 @@ class SlotState:
     owner_epoch: int
     lifecycle_state: SlotLifecycle
     unknown_reason: str | None
-    started_at: str | None
-    updated_at: str | None
+    started_at: datetime | None
+    updated_at: datetime | None
 
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _parse_ts(raw: str | None) -> datetime | None:
+    if raw is None:
+        return None
+    return datetime.fromisoformat(raw)
 
 
 @contextmanager
@@ -94,65 +100,37 @@ class _LockedSlot:
     ) -> None:
         now = _utc_now()
         clean_reason = reason.strip()[:120] or "unknown"
-        if expected_epoch is not None:
-            changed = self._connection.execute(
-                """
-                UPDATE slot
-                   SET lifecycle_state = 'unknown',
-                       unknown_reason = ?,
-                       updated_at = ?
-                 WHERE singleton = 1
-                   AND request_id = ?
-                   AND owner_epoch = ?
-                """,
-                (clean_reason, now, str(request_id), expected_epoch),
-            )
-        else:
-            changed = self._connection.execute(
-                """
-                UPDATE slot
-                   SET lifecycle_state = 'unknown',
-                       unknown_reason = ?,
-                       updated_at = ?
-                 WHERE singleton = 1
-                   AND request_id = ?
-                """,
-                (clean_reason, now, str(request_id)),
-            )
+        changed = self._connection.execute(
+            """
+            UPDATE slot
+               SET lifecycle_state = 'unknown',
+                   unknown_reason = ?,
+                   updated_at = ?
+             WHERE singleton = 1
+               AND request_id = ?
+               AND (? IS NULL OR owner_epoch = ?)
+            """,
+            (clean_reason, now, str(request_id), expected_epoch, expected_epoch),
+        )
         if changed.rowcount != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
 
     def release(self, request_id: UUID, *, expected_epoch: int | None = None) -> None:
         now = _utc_now()
-        if expected_epoch is not None:
-            changed = self._connection.execute(
-                """
-                UPDATE slot
-                   SET request_id = NULL,
-                       lifecycle_state = 'idle',
-                       unknown_reason = NULL,
-                       started_at = NULL,
-                       updated_at = ?
-                 WHERE singleton = 1
-                   AND request_id = ?
-                   AND owner_epoch = ?
-                """,
-                (now, str(request_id), expected_epoch),
-            )
-        else:
-            changed = self._connection.execute(
-                """
-                UPDATE slot
-                   SET request_id = NULL,
-                       lifecycle_state = 'idle',
-                       unknown_reason = NULL,
-                       started_at = NULL,
-                       updated_at = ?
-                 WHERE singleton = 1
-                   AND request_id = ?
-                """,
-                (now, str(request_id)),
-            )
+        changed = self._connection.execute(
+            """
+            UPDATE slot
+               SET request_id = NULL,
+                   lifecycle_state = 'idle',
+                   unknown_reason = NULL,
+                   started_at = NULL,
+                   updated_at = ?
+             WHERE singleton = 1
+               AND request_id = ?
+               AND (? IS NULL OR owner_epoch = ?)
+            """,
+            (now, str(request_id), expected_epoch, expected_epoch),
+        )
         if changed.rowcount != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
 
@@ -211,8 +189,8 @@ class _LockedSlot:
             owner_epoch=int(row[2]),
             lifecycle_state=lifecycle,
             unknown_reason=row[4],
-            started_at=row[5],
-            updated_at=row[6],
+            started_at=_parse_ts(row[5]),
+            updated_at=_parse_ts(row[6]),
         )
 
 
@@ -332,6 +310,22 @@ class LLMSlotStore:
     def state(self) -> SlotState:
         with self._open() as slot:
             return slot.state()
+
+    def inspect(self) -> SlotState:
+        """Inspect slot state and reclassify crash-orphaned active slots as unknown."""
+        with self.locked() as slot:
+            if slot is None:
+                # A live gateway process currently holds the exclusive OS lock.
+                return self.state()
+            current = slot.state()
+            if current.lifecycle_state == "active" and current.request_id is not None:
+                slot.mark_unknown(
+                    current.request_id,
+                    "owner_process_dead",
+                    expected_epoch=current.owner_epoch,
+                )
+                return slot.state()
+            return current
 
     def operator_release(
         self,

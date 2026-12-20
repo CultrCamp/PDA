@@ -518,3 +518,137 @@ def test_worker_runtime_streams_openai_compatible_and_rejects_parallel_config(
     assert len(records) == 1
     assert records[0].outcome == "succeeded"
     assert records[0].total_tokens == 7
+
+
+def test_router_fails_closed_when_quota_lacks_usage_reader(tmp_path: Path) -> None:
+    gw = LLMGateway(
+        MockLLMProvider(model="m1", deltas=("a",)),
+        slot_store=LLMSlotStore.initialize(tmp_path / "s1", subscription_id=uuid4()),
+        timeout_seconds=2,
+    )
+    route = ProviderRoute(
+        provider_id=uuid4(),
+        provider_key="hard-limited",
+        model="m1",
+        key_scope_hash=compute_key_scope_hash("https://llm.example.test/v1", "k1"),
+        gateway=gw,
+        policy=UsagePolicy(mode="hard", metric="requests", threshold=10),
+    )
+    with pytest.raises(ValueError, match="usage_reader is required"):
+        PolicyLLMRouter([route], usage_reader=None)
+
+
+def test_crashed_active_slot_becomes_unknown_on_inspect_and_confirm_termination(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        sub_id = uuid4()
+        slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=sub_id)
+        orphaned_req = uuid4()
+        # Simulate a process claiming the slot then dying (OS lock released, row still 'active').
+        with slot_store.locked() as slot:
+            assert slot is not None
+            epoch = slot.claim(orphaned_req)
+            assert epoch == 1
+
+        # confirm_termination with UNCONFIRMED must reclassify active -> unknown.
+        gateway = LLMGateway(
+            _UnconfirmableHangingProvider(),
+            slot_store=slot_store,
+            timeout_seconds=2,
+        )
+        assert (
+            await gateway.confirm_termination(orphaned_req) is CancelResult.UNCONFIRMED
+        )
+        after_confirm = slot_store.state()
+        assert after_confirm.lifecycle_state == "unknown"
+        assert after_confirm.unknown_reason == "unconfirmed_after_restart"
+
+        # Separate crashed slot inspected directly without confirm_termination.
+        slot_store_2 = LLMSlotStore.initialize(
+            tmp_path / "slot2", subscription_id=sub_id
+        )
+        with slot_store_2.locked() as slot:
+            assert slot is not None
+            assert slot.claim(orphaned_req) == 1
+        inspected = slot_store_2.inspect()
+        assert inspected.lifecycle_state == "unknown"
+        assert inspected.unknown_reason == "owner_process_dead"
+
+    asyncio.run(run())
+
+
+def test_worker_from_provider_store_persists_usage_and_enforces_hard_quota(
+    tmp_path: Path,
+) -> None:
+    import json
+    import secrets
+
+    import httpx2
+
+    from pda_persistence.providers import (
+        InMemoryProviderStore,
+        ProviderCreateRecord,
+        UsagePolicyConfig,
+    )
+    from pda_persistence.settings import ChatCipher
+    from pda_worker.runtime import build_router_from_provider_store
+
+    async def handler(_request: httpx2.Request) -> httpx2.Response:
+        sse = (
+            f"data: {json.dumps({'id': 'c2', 'choices': [{'delta': {'content': 'ok'}}], 'usage': {'prompt_tokens': 3, 'completion_tokens': 2, 'total_tokens': 5}})}\n\n"
+            "data: [DONE]\n\n"
+        ).encode()
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse
+        )
+
+    async def run() -> None:
+        cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+        pstore = InMemoryProviderStore(cipher)
+        owner_id = uuid4()
+        secret = "sk-db-worker-secret"
+        created = await pstore.create_provider(
+            owner_id,
+            ProviderCreateRecord(
+                kind="llm",
+                provider_key="db-primary",
+                adapter_type="openai_compatible",
+                endpoint="https://llm.example.test/v1",
+                model_or_voice="compat-db-1",
+                api_key=secret,
+                key_scope_hash=compute_key_scope_hash(
+                    "https://llm.example.test/v1", secret
+                ),
+                timeout_seconds=10.0,
+                is_default=True,
+                enabled=True,
+                allow_fallback=False,
+                fallback_order=0,
+                usage_policy=UsagePolicyConfig(
+                    mode="hard", metric="requests", window="day", threshold=1
+                ),
+            ),
+        )
+        router = await build_router_from_provider_store(
+            pstore,
+            owner_id,
+            slot_root=tmp_path / "slots",
+            transport=httpx2.MockTransport(handler),
+            initialize_missing_slots=True,
+        )
+        # First request succeeds and persists to usage ledger.
+        events = [e async for e in router.stream(_make_request("compat-db-1"))]
+        assert isinstance(events[-1], LLMCompleted)
+        summary = await pstore.usage_summary(owner_id, provider_id=created.id)
+        assert summary.total_requests == 1
+        assert summary.measured_tokens == 5
+
+        # Second request hits hard daily quota=1 and is blocked before upstream call.
+        with pytest.raises(LLMQuotaExceeded):
+            async for _ in router.stream(_make_request("compat-db-1")):
+                pass
+        summary_after = await pstore.usage_summary(owner_id, provider_id=created.id)
+        assert summary_after.quota_blocked_count == 1
+
+    asyncio.run(run())

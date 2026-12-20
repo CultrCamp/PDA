@@ -140,6 +140,10 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
             assert summary.total_requests == 1
             assert summary.succeeded_count == 1
             assert summary.measured_tokens == 30
+            day_tokens = await store.windowed_usage(
+                owner_id, created.id, metric="tokens", window="day"
+            )
+            assert day_tokens == 30.0
     finally:
         await admin.execute(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",

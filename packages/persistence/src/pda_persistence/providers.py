@@ -1,4 +1,4 @@
-"""Provider registry, write-only encrypted secret refs, and usage ledger (FR-06/09/14/23)."""
+"""Provider registry, write-only encrypted secret refs, audit log, and usage ledger (FR-06/09/14/23)."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ type ProviderKind = Literal[
     "weather",
     "notification",
 ]
-type ProviderAdapterType = Literal["openai_compatible", "mock", "unimplemented"]
+type ProviderAdapterType = Literal["openai_compatible", "unimplemented"]
 type LimitMode = Literal["unlimited", "soft", "hard"]
 type UsageMetric = Literal["requests", "tokens", "cost"]
 type UsageWindow = Literal["day", "month"]
@@ -49,6 +49,7 @@ class ProviderUnavailable(RuntimeError):
 class ProviderCapabilityView(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    schema_version: Literal[1] = 1
     text_models: list[str] = Field(default_factory=list)
     supports_streaming: bool = False
     supports_remote_cancel: bool = False
@@ -143,6 +144,7 @@ class UsageSummary(BaseModel):
     estimated_cost: float = 0.0
     currency: str = "USD"
     recent: list[UsageLedgerEntry] = Field(default_factory=list)
+    next_cursor: datetime | None = None
 
 
 class SlotStatusView(BaseModel):
@@ -153,8 +155,25 @@ class SlotStatusView(BaseModel):
     request_id: UUID | None = None
     owner_epoch: int = 0
     unknown_reason: str | None = None
-    started_at: str | None = None
-    updated_at: str | None = None
+    started_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ProviderAuditEvent(BaseModel):
+    """Append-only sanitized audit record (SECURITY.md §7)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1] = 1
+    event_id: UUID
+    occurred_at: datetime
+    actor_id: UUID
+    provider_id: UUID | None
+    action: str
+    outcome: str
+    error_code: str | None = None
+    trace_id: UUID
+    metadata: dict[str, str | int | bool | None] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,16 +270,48 @@ class ProviderRepository(Protocol):
         self, owner_id: UUID, record: UsageRecordLike
     ) -> UsageLedgerEntry: ...
 
+    async def windowed_usage(
+        self,
+        owner_id: UUID,
+        provider_id: UUID,
+        *,
+        metric: UsageMetric,
+        window: UsageWindow,
+    ) -> float: ...
+
     async def usage_summary(
-        self, owner_id: UUID, *, provider_id: UUID | None = None, limit: int = 50
+        self,
+        owner_id: UUID,
+        *,
+        provider_id: UUID | None = None,
+        before: datetime | None = None,
+        limit: int = 50,
     ) -> UsageSummary: ...
+
+    async def append_audit(self, owner_id: UUID, event: ProviderAuditEvent) -> None: ...
+
+    async def list_audit(
+        self, owner_id: UUID, *, limit: int = 50
+    ) -> list[ProviderAuditEvent]: ...
 
 
 def _secret_binding(owner_id: UUID, logical_ref: str) -> bytes:
     return f"provider-secret:{owner_id}:{logical_ref}".encode()
 
 
-def _summarize_usage(entries: list[UsageLedgerEntry], limit: int) -> UsageSummary:
+def _window_start_utc(window: UsageWindow, now: datetime | None = None) -> datetime:
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    if window == "day":
+        return current.replace(hour=0, minute=0, second=0, microsecond=0)
+    return current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _summarize_usage(
+    entries: list[UsageLedgerEntry],
+    *,
+    before: datetime | None,
+    limit: int,
+) -> UsageSummary:
     total = len(entries)
     succeeded = sum(1 for e in entries if e.outcome == "succeeded")
     rate_limited = sum(1 for e in entries if e.outcome == "rate_limited")
@@ -276,6 +327,13 @@ def _summarize_usage(entries: list[UsageLedgerEntry], limit: int) -> UsageSummar
     estimated_tokens = sum(e.total_tokens for e in entries if not e.measured)
     estimated_cost = round(sum(e.estimated_cost or 0.0 for e in entries), 6)
     currency = entries[0].currency if entries else "USD"
+    filtered = (
+        [e for e in entries if e.occurred_at < before]
+        if before is not None
+        else entries
+    )
+    page = filtered[:limit]
+    next_cursor = page[-1].occurred_at if len(filtered) > limit and page else None
     return UsageSummary(
         total_requests=total,
         succeeded_count=succeeded,
@@ -287,7 +345,8 @@ def _summarize_usage(entries: list[UsageLedgerEntry], limit: int) -> UsageSummar
         estimated_tokens=estimated_tokens,
         estimated_cost=estimated_cost,
         currency=currency,
-        recent=entries[:limit],
+        recent=page,
+        next_cursor=next_cursor,
     )
 
 
@@ -314,6 +373,7 @@ class InMemoryProviderStore:
         self._cipher = cipher
         self._providers: dict[UUID, dict[UUID, _StoredProvider]] = {}
         self._usage: dict[UUID, list[UsageLedgerEntry]] = {}
+        self._audit: dict[UUID, list[ProviderAuditEvent]] = {}
 
     def _bucket(self, owner_id: UUID) -> dict[UUID, _StoredProvider]:
         return self._providers.setdefault(owner_id, {})
@@ -476,9 +536,11 @@ class InMemoryProviderStore:
 
         updated_view = stored.view.model_copy(
             update={
-                "endpoint": record.endpoint
-                if record.endpoint is not None
-                else stored.view.endpoint,
+                "endpoint": (
+                    record.endpoint
+                    if record.endpoint is not None
+                    else stored.view.endpoint
+                ),
                 "model_or_voice": model_val,
                 "secret_ref": secret.logical_ref if secret is not None else None,
                 "has_secret": secret is not None,
@@ -576,17 +638,52 @@ class InMemoryProviderStore:
         self._usage.setdefault(owner_id, []).insert(0, entry)
         return entry
 
+    async def windowed_usage(
+        self,
+        owner_id: UUID,
+        provider_id: UUID,
+        *,
+        metric: UsageMetric,
+        window: UsageWindow,
+    ) -> float:
+        since = _window_start_utc(window)
+        entries = [
+            e
+            for e in self._usage.get(owner_id, [])
+            if e.provider_id == provider_id
+            and e.occurred_at >= since
+            and e.outcome != "quota_blocked"
+        ]
+        if metric == "requests":
+            return float(len(entries))
+        if metric == "tokens":
+            return float(sum(e.total_tokens for e in entries))
+        return float(sum(e.estimated_cost or 0.0 for e in entries))
+
     async def usage_summary(
-        self, owner_id: UUID, *, provider_id: UUID | None = None, limit: int = 50
+        self,
+        owner_id: UUID,
+        *,
+        provider_id: UUID | None = None,
+        before: datetime | None = None,
+        limit: int = 50,
     ) -> UsageSummary:
         entries = self._usage.get(owner_id, [])
         if provider_id is not None:
             entries = [e for e in entries if e.provider_id == provider_id]
-        return _summarize_usage(entries, limit)
+        return _summarize_usage(entries, before=before, limit=limit)
+
+    async def append_audit(self, owner_id: UUID, event: ProviderAuditEvent) -> None:
+        self._audit.setdefault(owner_id, []).insert(0, event)
+
+    async def list_audit(
+        self, owner_id: UUID, *, limit: int = 50
+    ) -> list[ProviderAuditEvent]:
+        return self._audit.get(owner_id, [])[:limit]
 
 
 class PostgresProviderStore:
-    """PostgreSQL implementation for provider registry, secret_ref, and usage_ledger."""
+    """PostgreSQL implementation for provider registry, secret_ref, audit, and usage_ledger."""
 
     def __init__(self, pool: asyncpg.Pool, cipher: ChatCipher) -> None:
         self._pool = pool
@@ -1058,38 +1155,90 @@ class PostgresProviderStore:
             occurred_at=record.occurred_at,
         )
 
+    async def windowed_usage(
+        self,
+        owner_id: UUID,
+        provider_id: UUID,
+        *,
+        metric: UsageMetric,
+        window: UsageWindow,
+    ) -> float:
+        since = _window_start_utc(window)
+        expr = {
+            "requests": "COUNT(*)::double precision",
+            "tokens": "COALESCE(SUM(total_tokens), 0)::double precision",
+            "cost": "COALESCE(SUM(COALESCE(estimated_cost, 0)), 0)::double precision",
+        }[metric]
+        try:
+            async with self._pool.acquire() as conn:
+                val = await conn.fetchval(
+                    f"""
+                    SELECT {expr}
+                      FROM usage_ledger
+                     WHERE owner_id = $1
+                       AND provider_id = $2
+                       AND occurred_at >= $3
+                       AND outcome <> 'quota_blocked'
+                    """,
+                    owner_id,
+                    provider_id,
+                    since,
+                )
+        except (asyncpg.PostgresError, OSError) as exc:
+            raise ProviderUnavailable from exc
+        return float(val or 0.0)
+
     async def usage_summary(
-        self, owner_id: UUID, *, provider_id: UUID | None = None, limit: int = 50
+        self,
+        owner_id: UUID,
+        *,
+        provider_id: UUID | None = None,
+        before: datetime | None = None,
+        limit: int = 50,
     ) -> UsageSummary:
         try:
             async with self._pool.acquire() as conn:
-                if provider_id is not None:
-                    rows = await conn.fetch(
-                        """
-                        SELECT id, provider_id, provider_key, request_id, model,
-                               outcome, error_code, prompt_tokens, completion_tokens,
-                               total_tokens, measured, latency_ms, ttft_ms,
-                               estimated_cost, currency, soft_limit_warning, occurred_at
-                          FROM usage_ledger
-                         WHERE owner_id = $1 AND provider_id = $2
-                         ORDER BY occurred_at DESC
-                        """,
-                        owner_id,
-                        provider_id,
-                    )
-                else:
-                    rows = await conn.fetch(
-                        """
-                        SELECT id, provider_id, provider_key, request_id, model,
-                               outcome, error_code, prompt_tokens, completion_tokens,
-                               total_tokens, measured, latency_ms, ttft_ms,
-                               estimated_cost, currency, soft_limit_warning, occurred_at
-                          FROM usage_ledger
-                         WHERE owner_id = $1
-                         ORDER BY occurred_at DESC
-                        """,
-                        owner_id,
-                    )
+                agg = await conn.fetchrow(
+                    """
+                    SELECT COUNT(*) AS total_requests,
+                           COUNT(*) FILTER (WHERE outcome = 'succeeded') AS succeeded_count,
+                           COUNT(*) FILTER (WHERE outcome = 'rate_limited') AS rate_limited_count,
+                           COUNT(*) FILTER (WHERE outcome = 'timeout') AS timeout_count,
+                           COUNT(*) FILTER (WHERE outcome = 'quota_blocked') AS quota_blocked_count,
+                           COUNT(*) FILTER (
+                               WHERE outcome NOT IN (
+                                   'succeeded', 'cancelled', 'rate_limited', 'timeout', 'quota_blocked'
+                               )
+                           ) AS failed_count,
+                           COALESCE(SUM(total_tokens) FILTER (WHERE measured), 0) AS measured_tokens,
+                           COALESCE(SUM(total_tokens) FILTER (WHERE NOT measured), 0) AS estimated_tokens,
+                           COALESCE(SUM(COALESCE(estimated_cost, 0)), 0)::double precision AS estimated_cost,
+                           COALESCE(MAX(currency), 'USD') AS currency
+                      FROM usage_ledger
+                     WHERE owner_id = $1
+                       AND ($2::uuid IS NULL OR provider_id = $2)
+                    """,
+                    owner_id,
+                    provider_id,
+                )
+                rows = await conn.fetch(
+                    """
+                    SELECT id, provider_id, provider_key, request_id, model,
+                           outcome, error_code, prompt_tokens, completion_tokens,
+                           total_tokens, measured, latency_ms, ttft_ms,
+                           estimated_cost, currency, soft_limit_warning, occurred_at
+                      FROM usage_ledger
+                     WHERE owner_id = $1
+                       AND ($2::uuid IS NULL OR provider_id = $2)
+                       AND ($3::timestamptz IS NULL OR occurred_at < $3)
+                     ORDER BY occurred_at DESC
+                     LIMIT $4
+                    """,
+                    owner_id,
+                    provider_id,
+                    before,
+                    limit + 1,
+                )
         except (asyncpg.PostgresError, OSError) as exc:
             raise ProviderUnavailable from exc
         entries = [
@@ -1112,6 +1261,63 @@ class PostgresProviderStore:
                 soft_limit_warning=row["soft_limit_warning"],
                 occurred_at=row["occurred_at"],
             )
-            for row in rows
+            for row in rows[:limit]
         ]
-        return _summarize_usage(entries, limit)
+        next_cursor = entries[-1].occurred_at if len(rows) > limit and entries else None
+        return UsageSummary(
+            total_requests=int(agg["total_requests"]) if agg else 0,
+            succeeded_count=int(agg["succeeded_count"]) if agg else 0,
+            failed_count=int(agg["failed_count"]) if agg else 0,
+            rate_limited_count=int(agg["rate_limited_count"]) if agg else 0,
+            timeout_count=int(agg["timeout_count"]) if agg else 0,
+            quota_blocked_count=int(agg["quota_blocked_count"]) if agg else 0,
+            measured_tokens=int(agg["measured_tokens"]) if agg else 0,
+            estimated_tokens=int(agg["estimated_tokens"]) if agg else 0,
+            estimated_cost=round(float(agg["estimated_cost"]), 6) if agg else 0.0,
+            currency=str(agg["currency"]) if agg else "USD",
+            recent=entries,
+            next_cursor=next_cursor,
+        )
+
+    async def append_audit(self, owner_id: UUID, event: ProviderAuditEvent) -> None:
+        try:
+            async with self._pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO provider_audit (event_id, owner_id, provider_id, action, occurred_at, record)
+                    VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+                    """,
+                    event.event_id,
+                    owner_id,
+                    event.provider_id,
+                    event.action,
+                    event.occurred_at,
+                    event.model_dump_json(),
+                )
+        except (asyncpg.PostgresError, OSError) as exc:
+            raise ProviderUnavailable from exc
+
+    async def list_audit(
+        self, owner_id: UUID, *, limit: int = 50
+    ) -> list[ProviderAuditEvent]:
+        try:
+            async with self._pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT record
+                      FROM provider_audit
+                     WHERE owner_id = $1
+                     ORDER BY occurred_at DESC
+                     LIMIT $2
+                    """,
+                    owner_id,
+                    limit,
+                )
+        except (asyncpg.PostgresError, OSError) as exc:
+            raise ProviderUnavailable from exc
+        return [
+            ProviderAuditEvent.model_validate(
+                json.loads(r["record"]) if isinstance(r["record"], str) else r["record"]
+            )
+            for r in rows
+        ]

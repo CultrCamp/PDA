@@ -1,0 +1,159 @@
+import { csrfToken } from "./AuthGate";
+
+export type ProviderKind =
+  | "llm"
+  | "stt"
+  | "tts"
+  | "embedding"
+  | "vision"
+  | "search"
+  | "weather"
+  | "notification";
+
+export type AdapterType = "openai_compatible" | "unimplemented";
+export type LimitMode = "unlimited" | "soft" | "hard";
+export type UsageMetric = "requests" | "tokens" | "cost";
+export type UsageWindow = "day" | "month";
+
+export type ProviderCapability = {
+  schema_version: 1;
+  text_models: string[];
+  supports_streaming: boolean;
+  supports_remote_cancel: boolean;
+  supports_usage_reporting: boolean;
+  last_tested_at: string | null;
+  last_test_status: "untested" | "ok" | "error" | "unsupported";
+  last_test_error_code: string | null;
+  last_test_latency_ms: number | null;
+};
+
+export type UsagePolicy = {
+  mode: LimitMode;
+  metric: UsageMetric;
+  window: UsageWindow;
+  threshold: number | null;
+  currency: string;
+  version: number;
+};
+
+export type ProviderItem = {
+  id: string;
+  kind: ProviderKind;
+  provider_key: string;
+  adapter_type: AdapterType;
+  endpoint: string;
+  model_or_voice: string | null;
+  secret_ref: string | null;
+  has_secret: boolean;
+  secret_rotated_at: string | null;
+  max_concurrent_requests: 1;
+  timeout_seconds: number;
+  is_default: boolean;
+  enabled: boolean;
+  allow_fallback: boolean;
+  fallback_order: number;
+  capability: ProviderCapability;
+  usage_policy: UsagePolicy;
+  policy_version: number;
+};
+
+export type ProviderList = {
+  items: ProviderItem[];
+  personal_single_slot_enforced: true;
+  allowed_local_hosts: string[];
+};
+
+export type SlotStatus = {
+  provider_id: string;
+  lifecycle_state: "idle" | "active" | "unknown" | "uninitialized";
+  request_id: string | null;
+  owner_epoch: number;
+  unknown_reason: string | null;
+  started_at: string | null;
+  updated_at: string | null;
+};
+
+export type UsageEntry = {
+  id: string;
+  provider_key: string;
+  model: string;
+  outcome: string;
+  error_code: string | null;
+  total_tokens: number;
+  measured: boolean;
+  latency_ms: number;
+  estimated_cost: number | null;
+  currency: string;
+  soft_limit_warning: boolean;
+  occurred_at: string;
+};
+
+export type UsageSummary = {
+  total_requests: number;
+  succeeded_count: number;
+  failed_count: number;
+  rate_limited_count: number;
+  timeout_count: number;
+  quota_blocked_count: number;
+  measured_tokens: number;
+  estimated_tokens: number;
+  estimated_cost: number;
+  currency: string;
+  recent: UsageEntry[];
+  next_cursor: string | null;
+};
+
+export const KIND_LABELS: Record<ProviderKind, string> = {
+  llm: "LLM (텍스트 대화)",
+  stt: "STT (음성 인식)",
+  tts: "TTS (음성 합성)",
+  embedding: "Embedding (검색 벡터)",
+  vision: "Vision (이미지 분석)",
+  search: "Search (웹 검색)",
+  weather: "Weather (날씨)",
+  notification: "Notification (알림)",
+};
+
+export const STATUS_LABELS: Record<ProviderCapability["last_test_status"], string> = {
+  untested: "미검사",
+  ok: "연결·지원 확인됨",
+  error: "연결 오류",
+  unsupported: "미지원 어댑터",
+};
+
+export const ERROR_LABELS: Record<string, string> = {
+  auth_failed: "인증 키가 거부되었습니다.",
+  rate_limited: "속도 제한(429)에 도달했습니다.",
+  timeout: "엔드포인트 응답 시간이 초과되었습니다.",
+  endpoint_blocked: "보안 정책상 허용되지 않는 엔드포인트입니다.",
+  provider_error: "엔드포인트에 연결할 수 없습니다.",
+  adapter_not_implemented: "아직 구현되지 않은 Provider 종류입니다(Phase 2+ 예정).",
+  duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
+};
+
+export async function providerApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.method && init.method !== "GET" && init.method !== "HEAD") {
+    headers.set("X-CSRF-Token", csrfToken());
+  }
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(`/api/v1/providers${path}`, {
+    ...init,
+    cache: "no-store",
+    headers,
+  });
+  if (!response.ok) {
+    let message = "Provider 요청을 처리할 수 없습니다.";
+    try {
+      const payload = (await response.json()) as { code?: string; message?: string };
+      message = (payload.code && ERROR_LABELS[payload.code]) || payload.message || message;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(message);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}

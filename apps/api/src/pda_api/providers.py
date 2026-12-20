@@ -1,11 +1,7 @@
-"""Authenticated server-side Provider management, capability testing, and slot recovery API."""
+"""Thin FastAPI routes for server-side Provider management (route -> authorization -> service)."""
 
-import logging
-import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -15,46 +11,24 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
 from starlette.exceptions import HTTPException
 
-from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable
-from pda_agent_runtime.provider_router import compute_key_scope_hash
+from pda_agent_runtime.llm_slot import LLMSlotUnavailable
+from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_persistence.providers import (
     ProviderAdapterType,
-    ProviderCapabilityView,
     ProviderConflict,
-    ProviderCreateRecord,
     ProviderKind,
     ProviderNotFound,
     ProviderRepository,
     ProviderUnavailable,
-    ProviderUpdateRecord,
     ProviderView,
     SlotStatusView,
     TestStatus,
     UsagePolicyConfig,
     UsageSummary,
 )
-from pda_providers.llm import (
-    LLMAuthenticationError,
-    LLMEndpointBlocked,
-    LLMProviderError,
-    LLMRateLimited,
-    LLMTimeout,
-)
-from pda_providers.mock_llm import MockLLMProvider
-from pda_providers.openai_compatible import (
-    OpenAICompatibleConfig,
-    OpenAICompatibleLLMProvider,
-    validate_provider_endpoint,
-)
+from pda_providers.llm import LLMEndpointBlocked
 
 type OwnerAuthorize = Callable[[Request], Awaitable[UUID]]
-logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class ProviderAPISettings:
-    allowed_local_hosts: tuple[str, ...] = ()
-    slot_root: Path | None = None
 
 
 class ProviderCreateRequest(BaseModel):
@@ -170,18 +144,19 @@ def install_providers(
     app.state.providers_settings = cfg
     app.state.providers_transport = transport
 
-    def _repo(request: Request) -> ProviderRepository:
+    def _service(request: Request) -> ProviderService:
         repo = getattr(request.app.state, "providers_store", None)
         if repo is None:
             raise ProviderUnavailable("Provider store is not configured")
-        return repo
-
-    def _settings(request: Request) -> ProviderAPISettings:
-        current = getattr(request.app.state, "providers_settings", None)
-        return current if isinstance(current, ProviderAPISettings) else cfg
-
-    def _transport(request: Request) -> httpx2.AsyncBaseTransport | None:
-        return getattr(request.app.state, "providers_transport", None)
+        current_cfg = getattr(request.app.state, "providers_settings", None)
+        effective_cfg = (
+            current_cfg if isinstance(current_cfg, ProviderAPISettings) else cfg
+        )
+        return ProviderService(
+            repo,
+            settings=effective_cfg,
+            transport=getattr(request.app.state, "providers_transport", None),
+        )
 
     async def owner(request: Request) -> UUID:
         if authorize is not None:
@@ -194,12 +169,8 @@ def install_providers(
         auth = getattr(app.state, "auth", None)
         if auth is None:
             raise HTTPException(401)
-        owner_id = await auth.authorize(request)
-        if request.method not in ("GET", "HEAD") and auth.settings.mode == "enforce":
-            async with auth.transaction() as tx:
-                session = auth.session(tx.state, request, time.time())
-                auth.csrf(session, request)
-        return owner_id
+        # AuthService.authorize enforces transport, host, origin, session, and CSRF for mutations.
+        return await auth.authorize(request)
 
     Owner = Annotated[UUID, Depends(owner)]
 
@@ -255,10 +226,11 @@ def install_providers(
 
     @app.get("/api/v1/providers")
     async def list_providers(request: Request, owner_id: Owner) -> ProviderListResponse:
-        items = await _repo(request).list_providers(owner_id)
+        service = _service(request)
+        items = await service.list_providers(owner_id)
         return ProviderListResponse(
             items=items,
-            allowed_local_hosts=list(_settings(request).allowed_local_hosts),
+            allowed_local_hosts=service.allowed_local_hosts,
         )
 
     @app.get("/api/v1/providers/usage")
@@ -266,52 +238,33 @@ def install_providers(
         request: Request,
         owner_id: Owner,
         provider_id: UUID | None = None,
+        before: datetime | None = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
     ) -> UsageSummary:
-        return await _repo(request).usage_summary(
-            owner_id, provider_id=provider_id, limit=limit
+        return await _service(request).usage_summary(
+            owner_id, provider_id=provider_id, before=before, limit=limit
         )
 
     @app.post("/api/v1/providers", status_code=201)
     async def create_provider(
         request: Request, body: ProviderCreateRequest, owner_id: Owner
     ) -> ProviderView:
-        allowed = frozenset(_settings(request).allowed_local_hosts)
-        normalized_endpoint = validate_provider_endpoint(
-            body.endpoint, allowed_local_hosts=allowed
-        )
-        secret_clean = body.api_key.strip() if body.api_key else None
-        key_scope_hash = (
-            compute_key_scope_hash(normalized_endpoint, secret_clean)
-            if body.kind == "llm"
-            else None
-        )
-        created = await _repo(request).create_provider(
+        return await _service(request).create_provider(
             owner_id,
-            ProviderCreateRecord(
-                kind=body.kind,
-                provider_key=body.provider_key,
-                adapter_type=body.adapter_type,
-                endpoint=normalized_endpoint,
-                model_or_voice=body.model_or_voice or None,
-                api_key=secret_clean,
-                key_scope_hash=key_scope_hash,
-                timeout_seconds=body.timeout_seconds,
-                is_default=body.is_default,
-                enabled=body.enabled,
-                allow_fallback=body.allow_fallback,
-                fallback_order=body.fallback_order,
-                usage_policy=body.usage_policy,
-            ),
+            kind=body.kind,
+            provider_key=body.provider_key,
+            adapter_type=body.adapter_type,
+            endpoint=body.endpoint,
+            model_or_voice=body.model_or_voice,
+            api_key=body.api_key,
+            timeout_seconds=body.timeout_seconds,
+            is_default=body.is_default,
+            enabled=body.enabled,
+            allow_fallback=body.allow_fallback,
+            fallback_order=body.fallback_order,
+            usage_policy=body.usage_policy,
+            trace_id=request.state.trace_id,
         )
-        logger.info(
-            "provider_created provider_id=%s kind=%s adapter=%s trace_id=%s",
-            created.id,
-            created.kind,
-            created.adapter_type,
-            request.state.trace_id,
-        )
-        return created
 
     @app.patch("/api/v1/providers/{provider_id}")
     async def update_provider(
@@ -320,64 +273,29 @@ def install_providers(
         body: ProviderUpdateRequest,
         owner_id: Owner,
     ) -> ProviderView:
-        repo = _repo(request)
-        existing = await repo.get_provider(owner_id, provider_id)
-        allowed = frozenset(_settings(request).allowed_local_hosts)
-        normalized_endpoint = (
-            validate_provider_endpoint(body.endpoint, allowed_local_hosts=allowed)
-            if body.endpoint is not None
-            else existing.endpoint
-        )
-        update_scope = False
-        new_scope: str | None = None
-        if existing.kind == "llm" and (
-            body.endpoint is not None or body.api_key is not None or body.clear_secret
-        ):
-            update_scope = True
-            if body.clear_secret:
-                effective_secret = None
-            elif body.api_key is not None:
-                effective_secret = body.api_key.strip() or None
-            else:
-                effective_secret = await repo.read_secret(owner_id, provider_id)
-            new_scope = compute_key_scope_hash(normalized_endpoint, effective_secret)
-
-        updated = await repo.update_provider(
+        return await _service(request).update_provider(
             owner_id,
             provider_id,
-            ProviderUpdateRecord(
-                endpoint=normalized_endpoint if body.endpoint is not None else None,
-                model_or_voice=body.model_or_voice,
-                clear_model=body.clear_model,
-                api_key=body.api_key,
-                clear_secret=body.clear_secret,
-                key_scope_hash=new_scope,
-                update_key_scope_hash=update_scope,
-                timeout_seconds=body.timeout_seconds,
-                is_default=body.is_default,
-                enabled=body.enabled,
-                allow_fallback=body.allow_fallback,
-                fallback_order=body.fallback_order,
-                usage_policy=body.usage_policy,
-            ),
+            endpoint=body.endpoint,
+            model_or_voice=body.model_or_voice,
+            clear_model=body.clear_model,
+            api_key=body.api_key,
+            clear_secret=body.clear_secret,
+            timeout_seconds=body.timeout_seconds,
+            is_default=body.is_default,
+            enabled=body.enabled,
+            allow_fallback=body.allow_fallback,
+            fallback_order=body.fallback_order,
+            usage_policy=body.usage_policy,
+            trace_id=request.state.trace_id,
         )
-        logger.info(
-            "provider_updated provider_id=%s policy_version=%s trace_id=%s",
-            updated.id,
-            updated.policy_version,
-            request.state.trace_id,
-        )
-        return updated
 
     @app.delete("/api/v1/providers/{provider_id}", status_code=204)
     async def delete_provider(
         request: Request, provider_id: UUID, owner_id: Owner
     ) -> Response:
-        await _repo(request).delete_provider(owner_id, provider_id)
-        logger.info(
-            "provider_deleted provider_id=%s trace_id=%s",
-            provider_id,
-            request.state.trace_id,
+        await _service(request).delete_provider(
+            owner_id, provider_id, trace_id=request.state.trace_id
         )
         return Response(status_code=204)
 
@@ -385,144 +303,26 @@ def install_providers(
     async def test_provider(
         request: Request, provider_id: UUID, owner_id: Owner
     ) -> ProviderTestResponse:
-        repo = _repo(request)
-        item = await repo.get_provider(owner_id, provider_id)
-        started = time.monotonic()
-        tested_at = datetime.now(UTC)
-
-        if item.kind != "llm" or item.adapter_type == "unimplemented":
-            latency = int((time.monotonic() - started) * 1000)
-            capability = ProviderCapabilityView(
-                text_models=[],
-                supports_streaming=False,
-                supports_remote_cancel=False,
-                supports_usage_reporting=False,
-                last_tested_at=tested_at,
-                last_test_status="unsupported",
-                last_test_error_code="adapter_not_implemented",
-                last_test_latency_ms=latency,
-            )
-            await repo.update_capability(owner_id, provider_id, capability)
-            return ProviderTestResponse(
-                provider_id=provider_id,
-                status="unsupported",
-                models=[],
-                supports_streaming=False,
-                supports_remote_cancel=False,
-                supports_usage_reporting=False,
-                latency_ms=latency,
-                error_code="adapter_not_implemented",
-                tested_at=tested_at,
-            )
-
-        status: TestStatus = "ok"
-        error_code: str | None = None
-        models: list[str] = []
-        supports_streaming = False
-        supports_remote_cancel = False
-        supports_usage_reporting = False
-
-        try:
-            if item.adapter_type == "mock":
-                mock_provider = MockLLMProvider(
-                    model=item.model_or_voice or "mock-text", deltas=("ok",)
-                )
-                caps = await mock_provider.capabilities()
-            else:
-                secret = await repo.read_secret(owner_id, provider_id)
-                allowed = frozenset(_settings(request).allowed_local_hosts)
-                adapter = OpenAICompatibleLLMProvider(
-                    OpenAICompatibleConfig(
-                        base_url=item.endpoint,
-                        timeout_seconds=min(item.timeout_seconds, 15.0),
-                        connect_timeout_seconds=min(item.timeout_seconds, 10.0),
-                        allowed_local_hosts=allowed,
-                    ),
-                    api_key_supplier=lambda s=secret: s,
-                    transport=_transport(request),
-                )
-                caps = await adapter.capabilities()
-            models = sorted(caps.text_models)
-            supports_streaming = caps.supports_streaming
-            supports_remote_cancel = caps.supports_remote_cancel
-            supports_usage_reporting = caps.supports_usage_reporting
-        except LLMAuthenticationError:
-            status, error_code = "error", "auth_failed"
-        except LLMRateLimited:
-            status, error_code = "error", "rate_limited"
-        except LLMTimeout:
-            status, error_code = "error", "timeout"
-        except LLMEndpointBlocked:
-            status, error_code = "error", "endpoint_blocked"
-        except LLMProviderError:
-            status, error_code = "error", "connection_failed"
-
-        latency = int((time.monotonic() - started) * 1000)
-        capability = ProviderCapabilityView(
-            text_models=models,
-            supports_streaming=supports_streaming,
-            supports_remote_cancel=supports_remote_cancel,
-            supports_usage_reporting=supports_usage_reporting,
-            last_tested_at=tested_at,
-            last_test_status=status,
-            last_test_error_code=error_code,
-            last_test_latency_ms=latency,
-        )
-        await repo.update_capability(owner_id, provider_id, capability)
-        logger.info(
-            "provider_tested provider_id=%s status=%s models=%d error_code=%s latency_ms=%d trace_id=%s",
-            provider_id,
-            status,
-            len(models),
-            error_code,
-            latency,
-            request.state.trace_id,
+        result = await _service(request).test_provider(
+            owner_id, provider_id, trace_id=request.state.trace_id
         )
         return ProviderTestResponse(
-            provider_id=provider_id,
-            status=status,
-            models=models,
-            supports_streaming=supports_streaming,
-            supports_remote_cancel=supports_remote_cancel,
-            supports_usage_reporting=supports_usage_reporting,
-            latency_ms=latency,
-            error_code=error_code,
-            tested_at=tested_at,
+            provider_id=result.provider_id,
+            status=result.status,
+            models=result.models,
+            supports_streaming=result.supports_streaming,
+            supports_remote_cancel=result.supports_remote_cancel,
+            supports_usage_reporting=result.supports_usage_reporting,
+            latency_ms=result.latency_ms,
+            error_code=result.error_code,
+            tested_at=result.tested_at,
         )
-
-    def _slot_dir(request: Request, provider_id: UUID) -> Path | None:
-        root = _settings(request).slot_root
-        if root is None:
-            return None
-        return root / str(provider_id)
 
     @app.get("/api/v1/providers/{provider_id}/slot")
     async def get_slot_status(
         request: Request, provider_id: UUID, owner_id: Owner
     ) -> SlotStatusView:
-        await _repo(request).get_provider(owner_id, provider_id)
-        directory = _slot_dir(request, provider_id)
-        if directory is None or not (directory / "slot.sqlite3").is_file():
-            return SlotStatusView(
-                provider_id=provider_id,
-                lifecycle_state="uninitialized",
-            )
-        try:
-            state = LLMSlotStore(directory, subscription_id=provider_id).state()
-        except LLMSlotUnavailable:
-            return SlotStatusView(
-                provider_id=provider_id,
-                lifecycle_state="uninitialized",
-            )
-        return SlotStatusView(
-            provider_id=provider_id,
-            lifecycle_state=state.lifecycle_state,
-            request_id=state.request_id,
-            owner_epoch=state.owner_epoch,
-            unknown_reason=state.unknown_reason,
-            started_at=state.started_at,
-            updated_at=state.updated_at,
-        )
+        return await _service(request).inspect_slot(owner_id, provider_id)
 
     @app.post("/api/v1/providers/{provider_id}/slot/release")
     async def release_slot(
@@ -531,30 +331,11 @@ def install_providers(
         body: SlotReleaseRequest,
         owner_id: Owner,
     ) -> SlotStatusView:
-        await _repo(request).get_provider(owner_id, provider_id)
-        directory = _slot_dir(request, provider_id)
-        if directory is None or not (directory / "slot.sqlite3").is_file():
-            raise LLMSlotUnavailable("Slot store is uninitialized")
-        released = LLMSlotStore(
-            directory, subscription_id=provider_id
-        ).operator_release(
-            body.request_id,
+        return await _service(request).operator_release_slot(
+            owner_id,
+            provider_id,
+            request_id=body.request_id,
             expected_epoch=body.expected_epoch,
             reason=body.reason,
-        )
-        logger.warning(
-            "provider_slot_operator_released provider_id=%s request_id=%s new_epoch=%d trace_id=%s",
-            provider_id,
-            body.request_id,
-            released.owner_epoch,
-            request.state.trace_id,
-        )
-        return SlotStatusView(
-            provider_id=provider_id,
-            lifecycle_state=released.lifecycle_state,
-            request_id=released.request_id,
-            owner_epoch=released.owner_epoch,
-            unknown_reason=released.unknown_reason,
-            started_at=released.started_at,
-            updated_at=released.updated_at,
+            trace_id=request.state.trace_id,
         )
