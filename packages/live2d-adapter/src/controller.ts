@@ -10,9 +10,9 @@ import {
 } from "banana-live2d-player";
 import type {
   CharacterId,
+  CharacterRenderConfig,
   ParamId,
   ParamValues,
-  PlayerRendererLike,
   RigManifest,
 } from "banana-live2d-player";
 import { clamp, resolveLipSync, sampleMotionState } from "./motion.ts";
@@ -27,6 +27,8 @@ import type {
   AvatarGazeTarget,
   AvatarModelSource,
   AvatarMotionState,
+  AvatarRenderConfig,
+  AvatarRendererPort,
   LipSyncInput,
   Live2DAvatarController,
   Live2DAvatarControllerOptions,
@@ -37,18 +39,78 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function defaultRendererFactory(canvas: HTMLCanvasElement | null): PlayerRendererLike {
+function toVendorRenderConfig(config?: AvatarRenderConfig): CharacterRenderConfig | undefined {
+  if (!config?.bangsShadow) return undefined;
+  return {
+    bangsShadow: {
+      alpha: config.bangsShadow.alpha,
+      offsetY: config.bangsShadow.offsetY,
+    },
+  };
+}
+
+function defaultRendererFactory(canvas: HTMLCanvasElement | null): AvatarRendererPort {
   if (!canvas) {
     throw new AvatarAdapterError("WEBGL_UNAVAILABLE", "Canvas element is required for WebGL2 rendering.");
   }
+  let webglRenderer: Live2DWebGLRenderer;
   try {
-    return new Live2DWebGLRenderer(canvas);
+    webglRenderer = new Live2DWebGLRenderer(canvas);
   } catch (error) {
     throw new AvatarAdapterError(
       "WEBGL_UNAVAILABLE",
       error instanceof Error ? error.message : "Failed to initialize WebGL2 renderer.",
       error,
     );
+  }
+
+  const baseRenderOptions = createDefaultRenderOptions();
+  return {
+    loadRig(manifest, renderConfig, signal) {
+      return webglRenderer.loadRig(
+        manifest as RigManifest,
+        toVendorRenderConfig(renderConfig),
+        signal,
+      );
+    },
+    updatePartState(partStates) {
+      webglRenderer.updatePartState(partStates);
+    },
+    render(params, options) {
+      const renderOpts =
+        options.timeSec !== undefined
+          ? { ...baseRenderOptions, timeSec: options.timeSec }
+          : baseRenderOptions;
+      webglRenderer.render(params as ParamValues, renderOpts);
+    },
+    dispose() {
+      webglRenderer.dispose();
+    },
+  };
+}
+
+function blendChannels(
+  current: Partial<Record<ParamId, number>>,
+  target: Partial<Record<ParamId, number>>,
+  alpha: number,
+  restForKey: (key: ParamId) => number,
+  apply: (key: ParamId, value: number) => void,
+): void {
+  const keys = new Set<ParamId>([
+    ...(Object.keys(current) as ParamId[]),
+    ...(Object.keys(target) as ParamId[]),
+  ]);
+  for (const key of keys) {
+    const restVal = restForKey(key);
+    const cur = current[key] ?? restVal;
+    const goal = target[key] ?? restVal;
+    const next = cur + (goal - cur) * alpha;
+    if (target[key] === undefined && Math.abs(next - restVal) < 1e-3) {
+      delete current[key];
+    } else {
+      current[key] = next;
+      apply(key, next);
+    }
   }
 }
 
@@ -60,10 +122,9 @@ export function createLive2DAvatarController(
   const rendererFactory = options.rendererFactory ?? defaultRendererFactory;
   const autoPlay = options.autoPlay ?? true;
 
-  let renderer: PlayerRendererLike | null = null;
+  let renderer: AvatarRendererPort | null = null;
   const physics = new Live2DPhysicsEngine();
   const basePhysicsConfig = createDefaultPhysicsConfig();
-  const renderOptions = createDefaultRenderOptions();
 
   let state: AvatarControllerState = {
     status: "idle",
@@ -97,7 +158,11 @@ export function createLive2DAvatarController(
   let lastFrameMs: number | null = null;
   let disposed = false;
 
-  function buildExpressionMap(source?: AvatarModelSource): Map<string, Partial<Record<ParamId, number>>> {
+  const validParamKeys = new Set<string>(Object.keys(createDefaultParams()));
+
+  function buildExpressionMap(
+    source?: AvatarModelSource,
+  ): Map<string, Partial<Record<ParamId, number>>> {
     const map = new Map<string, Partial<Record<ParamId, number>>>();
     for (const preset of EXPRESSION_PRESETS) {
       map.set(preset.id, preset.params);
@@ -107,7 +172,13 @@ export function createLive2DAvatarController(
     }
     if (source?.expressions) {
       for (const expr of source.expressions) {
-        map.set(expr.id, expr.params);
+        const filtered: Partial<Record<ParamId, number>> = {};
+        for (const [key, val] of Object.entries(expr.params)) {
+          if (validParamKeys.has(key) && typeof val === "number" && Number.isFinite(val)) {
+            filtered[key as ParamId] = val;
+          }
+        }
+        map.set(expr.id, filtered);
       }
     }
     return map;
@@ -129,26 +200,30 @@ export function createLive2DAvatarController(
     emit({
       status: "error",
       playing: false,
-      errorCode: code,
-      errorMessage: message,
+      errorCode: err.code,
+      errorMessage: err.message,
     });
     return err;
   }
 
-  function ensureRenderer(): PlayerRendererLike {
+  function recordAdapterError(error: AvatarAdapterError): AvatarAdapterError {
+    emit({
+      status: "error",
+      playing: false,
+      errorCode: error.code,
+      errorMessage: error.message,
+    });
+    return error;
+  }
+
+  function ensureRenderer(): AvatarRendererPort {
     if (renderer) return renderer;
     try {
       renderer = rendererFactory(canvas);
       return renderer;
     } catch (error) {
       if (error instanceof AvatarAdapterError) {
-        emit({
-          status: "error",
-          playing: false,
-          errorCode: error.code,
-          errorMessage: error.message,
-        });
-        throw error;
+        throw recordAdapterError(error);
       }
       throw fail(
         "WEBGL_UNAVAILABLE",
@@ -206,13 +281,7 @@ export function createLive2DAvatarController(
         error instanceof AvatarAdapterError
           ? error
           : new AvatarAdapterError("LICENSE_NOT_PERMITTED", String(error), error);
-      emit({
-        status: "error",
-        playing: false,
-        errorCode: adapterErr.code,
-        errorMessage: adapterErr.message,
-      });
-      throw adapterErr;
+      throw recordAdapterError(adapterErr);
     }
 
     activeLoadAbort?.abort();
@@ -273,12 +342,11 @@ export function createLive2DAvatarController(
       let manifest: RigManifest;
       try {
         const parsed = parseRigManifest(rawJson, source.id as CharacterId);
-        const resolveUrl = source.resolveAssetUrl;
         manifest = {
           ...parsed,
           parts: parsed.parts.map((part) => ({
             ...part,
-            src: resolveUrl ? resolveUrl(part.src, source.rigUrl, part) : resolveRigAssetUrl(part.src, source.rigUrl),
+            src: resolveRigAssetUrl(part.src, source.rigUrl),
           })),
         };
       } catch (error) {
@@ -310,7 +378,6 @@ export function createLive2DAvatarController(
       }
       activeRenderer.updatePartState(partStates);
       physics.setChains(manifest.physics, manifest.physicsFps);
-      physics.setHairTuning(source.renderConfig?.hairPhysics);
       physics.reset();
       expressionMap = buildExpressionMap(source);
       expressionTarget = {};
@@ -373,40 +440,27 @@ export function createLive2DAvatarController(
 
       const motionTarget = sampleMotionState(state.motion, nowSec ?? motionClockSec);
       const motionAlpha = dt > 0 ? 1 - Math.exp(-7 * dt) : 1;
-      const motionKeys = new Set<ParamId>([
-        ...(Object.keys(motionCurrent) as ParamId[]),
-        ...(Object.keys(motionTarget) as ParamId[]),
-      ]);
-      for (const key of motionKeys) {
-        const cur = motionCurrent[key] ?? 0;
-        const target = motionTarget[key] ?? 0;
-        const next = cur + (target - cur) * motionAlpha;
-        if (motionTarget[key] === undefined && Math.abs(next) < 1e-3) {
-          delete motionCurrent[key];
-        } else {
-          motionCurrent[key] = next;
-          working[key] = working[key] + next;
-        }
-      }
+      blendChannels(
+        motionCurrent,
+        motionTarget,
+        motionAlpha,
+        () => 0,
+        (key, value) => {
+          working[key] = working[key] + value;
+        },
+      );
     }
 
     const exprAlpha = reduced || dt <= 0 ? 1 : 1 - Math.exp(-10 * dt);
-    const exprKeys = new Set<ParamId>([
-      ...(Object.keys(expressionCurrent) as ParamId[]),
-      ...(Object.keys(expressionTarget) as ParamId[]),
-    ]);
-    for (const key of exprKeys) {
-      const restVal = base[key];
-      const cur = expressionCurrent[key] ?? restVal;
-      const target = expressionTarget[key] ?? restVal;
-      const next = cur + (target - cur) * exprAlpha;
-      if (expressionTarget[key] === undefined && Math.abs(next - restVal) < 1e-3) {
-        delete expressionCurrent[key];
-      } else {
-        expressionCurrent[key] = next;
-        working[key] = next;
-      }
-    }
+    blendChannels(
+      expressionCurrent,
+      expressionTarget,
+      exprAlpha,
+      (key) => base[key],
+      (key, value) => {
+        working[key] = value;
+      },
+    );
 
     if (activeLipSync) {
       working.ParamMouthOpenY = activeLipSync.open;
@@ -421,23 +475,13 @@ export function createLive2DAvatarController(
     working.ParamEyeBallX = clamp(working.ParamEyeBallX, -1, 1);
     working.ParamEyeBallY = clamp(working.ParamEyeBallY, -1, 1);
 
-    const activePhysicsConfig = reduced
-      ? {
-          ...basePhysicsConfig,
-          enabled: false,
-          breathEnabled: false,
-          autoBlink: false,
-          ledPulse: false,
-        }
-      : basePhysicsConfig;
-
     const solved = reduced
       ? working
-      : physics.update(dt, working, activePhysicsConfig, activePhysicsConfig.autoBlink);
+      : physics.update(dt, working, basePhysicsConfig, basePhysicsConfig.autoBlink);
     latestParams = { ...solved };
-    const opts = nowSec !== undefined ? { ...renderOptions, timeSec: nowSec } : renderOptions;
+    const frameTimeSec = reduced ? 0 : nowSec;
     try {
-      renderer.render(solved, opts);
+      renderer.render(solved, frameTimeSec !== undefined ? { timeSec: frameTimeSec } : {});
     } catch (error) {
       fail(
         "RENDER_FAILED",

@@ -1,28 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import {
-  BASIC_EXPRESSION_OPTIONS,
-  PERMITTED_USER_MODELS,
-  createLive2DAvatarController,
-} from "@pda/live2d-adapter";
+import { createLive2DAvatarController } from "@pda/live2d-adapter";
 import type {
   AvatarControllerState,
+  AvatarErrorCode,
   AvatarExpressionId,
   AvatarModelSource,
   AvatarMotionState,
-  AvatarViseme,
   Live2DAvatarController,
 } from "@pda/live2d-adapter";
+import { EXPRESSION_OPTIONS, USER_AVATAR_MODELS } from "./avatarModels";
 
-const ERROR_COPY: Record<string, string> = {
+const ERROR_COPY: Record<AvatarErrorCode, string> = {
   WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
   MANIFEST_INVALID: "아바타 리깅 파일 형식을 확인할 수 없습니다.",
   ASSET_LOAD_FAILED: "아바타 모델 파일을 불러오지 못했습니다.",
   LICENSE_NOT_PERMITTED: "허용되지 않은 아바타 모델은 불러올 수 없습니다.",
   RENDER_FAILED: "아바타 화면을 그리는 중 오류가 발생했습니다.",
 };
-
-const STREAM_VISEMES: readonly AvatarViseme[] = ["A", "E", "I", "O", "U"];
 
 function readInitialReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -33,20 +28,19 @@ function readInitialReducedMotion(): boolean {
 
 export interface AvatarStageProps {
   readonly motionState: AvatarMotionState;
-  readonly speakingTick: number;
   readonly personaName: string;
 }
 
-export function AvatarStage({ motionState, speakingTick, personaName }: AvatarStageProps) {
-  const [selectedId, setSelectedId] = useState<string>(PERMITTED_USER_MODELS[0].id);
+export function AvatarStage({ motionState, personaName }: AvatarStageProps) {
+  const [selectedId, setSelectedId] = useState<string>(USER_AVATAR_MODELS[0].id);
   const [reducedMotion, setReducedMotion] = useState<boolean>(readInitialReducedMotion);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [avatarState, setAvatarState] = useState<AvatarControllerState>({
     status: "idle",
-    modelId: PERMITTED_USER_MODELS[0].id,
-    modelName: PERMITTED_USER_MODELS[0].name,
-    attribution: PERMITTED_USER_MODELS[0].attribution,
-    license: PERMITTED_USER_MODELS[0].license,
+    modelId: USER_AVATAR_MODELS[0].id,
+    modelName: USER_AVATAR_MODELS[0].name,
+    attribution: USER_AVATAR_MODELS[0].attribution,
+    license: USER_AVATAR_MODELS[0].license,
     expression: "neutral",
     expressionIntensity: 1,
     motion: "idle",
@@ -62,7 +56,7 @@ export function AvatarStage({ motionState, speakingTick, personaName }: AvatarSt
   const initialReducedRef = useRef(reducedMotion);
 
   const selectedModel: AvatarModelSource =
-    PERMITTED_USER_MODELS.find((model) => model.id === selectedId) ?? PERMITTED_USER_MODELS[0];
+    USER_AVATAR_MODELS.find((model) => model.id === selectedId) ?? USER_AVATAR_MODELS[0];
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -130,22 +124,7 @@ export function AvatarStage({ motionState, speakingTick, personaName }: AvatarSt
 
   useEffect(() => {
     controllerRef.current?.setMotion(motionState);
-    if (motionState !== "speaking") {
-      controllerRef.current?.setLipSync({ viseme: "REST" });
-    }
   }, [motionState]);
-
-  useEffect(() => {
-    if (motionState !== "speaking" || speakingTick <= 0) return;
-    const controller = controllerRef.current;
-    if (!controller) return;
-    const viseme = STREAM_VISEMES[speakingTick % STREAM_VISEMES.length];
-    controller.setLipSync({ viseme, weight: reducedMotion ? 0.45 : 0.8 });
-    const resetTimer = setTimeout(() => {
-      controller.setLipSync({ viseme: "REST" });
-    }, 180);
-    return () => clearTimeout(resetTimer);
-  }, [motionState, speakingTick, reducedMotion]);
 
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
     if (reducedMotion) return;
@@ -164,9 +143,7 @@ export function AvatarStage({ motionState, speakingTick, personaName }: AvatarSt
     controllerRef.current?.setExpression(expressionId, 1);
   }
 
-  const errorText = avatarState.errorCode
-    ? ERROR_COPY[avatarState.errorCode] ?? "아바타를 표시할 수 없습니다."
-    : null;
+  const errorText = avatarState.errorCode ? ERROR_COPY[avatarState.errorCode] : null;
 
   return (
     <section
@@ -185,6 +162,7 @@ export function AvatarStage({ motionState, speakingTick, personaName }: AvatarSt
         <canvas
           ref={canvasRef}
           className="avatar-canvas"
+          role="img"
           aria-label={`${personaName} 아바타 (${selectedModel.name})`}
         />
 
@@ -218,7 +196,7 @@ export function AvatarStage({ motionState, speakingTick, personaName }: AvatarSt
       <div className="avatar-controls">
         <div className="avatar-control-row">
           <div className="avatar-model-switcher" role="group" aria-label="허용된 아바타 모델">
-            {PERMITTED_USER_MODELS.map((model) => (
+            {USER_AVATAR_MODELS.map((model) => (
               <button
                 key={model.id}
                 type="button"
@@ -242,7 +220,7 @@ export function AvatarStage({ motionState, speakingTick, personaName }: AvatarSt
         </div>
 
         <div className="avatar-expressions" role="group" aria-label="기본 표정">
-          {BASIC_EXPRESSION_OPTIONS.map((option) => (
+          {EXPRESSION_OPTIONS.map((option) => (
             <button
               key={option.id}
               type="button"

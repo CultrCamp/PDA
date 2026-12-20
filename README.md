@@ -41,6 +41,7 @@ uv run --locked pytest -v
 ```bash
 cd packages/live2d-adapter
 npm ci
+npm run lint
 npm run typecheck
 npm test
 ```

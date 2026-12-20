@@ -65,6 +65,15 @@ async function assertCanvasDrawsVisiblePixels(page: Page): Promise<Buffer> {
 
 const IS_STANDALONE = process.env.PDA_AVATAR_STANDALONE === "1";
 
+async function routeSyntheticFixture(page: Page) {
+  await page.route("**/models/hanaka-haru/rig.json", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: SYNTHETIC_RIG }),
+  );
+  await page.route("**/models/hanaka-haru/parts/face_base.png", (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: SYNTHETIC_PNG }),
+  );
+}
+
 test.beforeEach(async ({ page }) => {
   if (IS_STANDALONE) {
     await stubStandaloneChatApi(page);
@@ -78,12 +87,7 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
   httpCredentials,
 }) => {
   // 1. Synthetic fixture WebGL2 render
-  await page.route("**/models/hanaka-haru/rig.json", (route) =>
-    route.fulfill({ status: 200, contentType: "application/json", body: SYNTHETIC_RIG }),
-  );
-  await page.route("**/models/hanaka-haru/parts/face_base.png", (route) =>
-    route.fulfill({ status: 200, contentType: "image/png", body: SYNTHETIC_PNG }),
-  );
+  await routeSyntheticFixture(page);
 
   await page.goto("/");
   const pane = page.locator(".avatar-pane");
@@ -122,12 +126,7 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
     if (IS_STANDALONE) {
       await stubStandaloneChatApi(reducedPage);
     }
-    await reducedPage.route("**/models/hanaka-haru/rig.json", (route) =>
-      route.fulfill({ status: 200, contentType: "application/json", body: SYNTHETIC_RIG }),
-    );
-    await reducedPage.route("**/models/hanaka-haru/parts/face_base.png", (route) =>
-      route.fulfill({ status: 200, contentType: "image/png", body: SYNTHETIC_PNG }),
-    );
+    await routeSyntheticFixture(reducedPage);
     await reducedPage.goto("/");
     const reducedPane = reducedPage.locator(".avatar-pane");
     await expect(reducedPane).toHaveAttribute("data-avatar-status", "ready", { timeout: 15_000 });
@@ -190,6 +189,8 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
     const mobilePane = mobile.locator(".avatar-pane");
     await expect(mobilePane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
     await assertCanvasDrawsVisiblePixels(mobile);
+    await mobile.getByRole("button", { name: "기쁨" }).click();
+    await expect(mobile.getByRole("button", { name: "기쁨" })).toHaveAttribute("aria-pressed", "true");
     if (EVIDENCE_DIR) {
       writeFileSync(path.join(EVIDENCE_DIR, "mobile-hanaka-haru.png"), await mobile.screenshot());
     }

@@ -21,7 +21,11 @@ export function App() {
   const [mockLoginAvailable, setMockLoginAvailable] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
-  const [speakingTick, setSpeakingTick] = useState(0);
+  const [compactViewport, setCompactViewport] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 56rem)").matches
+      : false,
+  );
   const pending = useRef<{ text: string; key: string } | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
@@ -81,7 +85,6 @@ export function App() {
           const id = event.stream_id;
           if (event.type === "chat.delta") {
             setPartials((previous) => ({ ...previous, [id]: (previous[id] ?? "") + (event.payload.text ?? "") }));
-            setSpeakingTick((tick) => tick + 1);
             return;
           }
           if (event.type === "chat.completed" || event.type === "chat.cancelled" || event.type === "chat.failed") {
@@ -121,6 +124,14 @@ export function App() {
   useEffect(() => {
     if (scrollNearEnd.current) end.current?.scrollIntoView({ block: "end" });
   }, [messages, partials]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(max-width: 56rem)");
+    const onChange = (event: MediaQueryListEvent) => setCompactViewport(event.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
   function reconnect() {
     retryDelay.current = 1000;
@@ -195,8 +206,10 @@ export function App() {
           ? "error"
           : "idle";
 
+  const chatHidden = !compactViewport && panelCollapsed;
+
   return (
-    <main className="companion" data-panel-collapsed={String(panelCollapsed)}>
+    <main className="companion" data-panel-collapsed={String(chatHidden)}>
       <header className="app-header">
         <span className="brand-mark" aria-hidden="true">M</span>
         <div className="app-title">
@@ -206,10 +219,10 @@ export function App() {
         <button
           type="button"
           className="panel-toggle"
-          aria-expanded={!panelCollapsed}
+          aria-expanded={!chatHidden}
           onClick={() => setPanelCollapsed((previous) => !previous)}
         >
-          {panelCollapsed ? "대화 패널 열기" : "대화 패널 접기"}
+          {chatHidden ? "대화 패널 열기" : "대화 패널 접기"}
         </button>
         <span className="connection" data-connected={connection === "연결됨"} role="status">
           {connection}
@@ -219,11 +232,10 @@ export function App() {
       <div className="companion-workspace">
         <AvatarStage
           motionState={avatarMotion}
-          speakingTick={speakingTick}
           personaName={conversation?.persona_name ?? "Main"}
         />
 
-        <div className="chat-panel" hidden={panelCollapsed}>
+        <div className="chat-panel" hidden={chatHidden}>
           <section
             className="conversation" aria-label="대화 이력" tabIndex={0}
             onScroll={({ currentTarget }) => {

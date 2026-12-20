@@ -290,18 +290,18 @@ button:disabled { opacity: 0.55; cursor: default; }
 @media (max-width: 56rem) {
   .companion { border-inline: 0; }
   .panel-toggle { display: none; }
-  .chat-panel[hidden] { display: grid; }
   .companion-workspace {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(14rem, 38dvh) minmax(0, 1fr);
+    grid-template-rows: minmax(15rem, 42dvh) minmax(0, 1fr);
   }
   .avatar-pane {
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
   .avatar-stage { min-height: 9rem; }
-  .avatar-controls { padding: 0.5rem 0.75rem; gap: 0.4rem; }
-  .avatar-expressions { display: none; }
+  .avatar-controls { padding: 0.45rem 0.75rem; gap: 0.35rem; }
+  .avatar-expressions { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 0.1rem; }
+  .avatar-expressions .chip-sm { flex: none; }
   .app-header { padding-block: 0.75rem; }
   .composer { padding-top: 0.75rem; }
 }

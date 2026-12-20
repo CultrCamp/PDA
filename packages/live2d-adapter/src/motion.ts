@@ -8,14 +8,15 @@ export interface ResolvedLipSync {
   readonly pucker: number;
 }
 
-const VISEME_SHAPES: Record<AvatarViseme, ResolvedLipSync> = {
-  REST: { open: 0, form: 0.25, funnel: 0, pucker: 0 },
+const VISEME_SHAPES: Record<Exclude<AvatarViseme, "REST">, ResolvedLipSync> = {
   A: { open: 0.95, form: 0.45, funnel: 0.15, pucker: 0 },
   I: { open: 0.34, form: 1.0, funnel: 0, pucker: 0 },
   U: { open: 0.42, form: -0.45, funnel: 0.55, pucker: 0.92 },
   E: { open: 0.62, form: 0.65, funnel: 0.05, pucker: 0 },
   O: { open: 0.82, form: -0.35, funnel: 0.95, pucker: 0.48 },
 };
+
+const REST_MOUTH_FORM = 0.25;
 
 export function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -25,21 +26,20 @@ export function clamp(value: number, min: number, max: number): number {
 export function resolveLipSync(input: LipSyncInput | null): ResolvedLipSync | null {
   if (!input) return null;
   if ("viseme" in input) {
-    const shape = VISEME_SHAPES[input.viseme] ?? VISEME_SHAPES.REST;
+    if (input.viseme === "REST") return null;
+    const shape = VISEME_SHAPES[input.viseme];
     const weight = input.weight === undefined ? 1 : clamp(input.weight, 0, 1);
-    if (input.viseme === "REST" || weight === 0) {
-      return VISEME_SHAPES.REST;
-    }
+    if (!shape || weight === 0) return null;
     return {
       open: shape.open * weight,
-      form: VISEME_SHAPES.REST.form + (shape.form - VISEME_SHAPES.REST.form) * weight,
+      form: REST_MOUTH_FORM + (shape.form - REST_MOUTH_FORM) * weight,
       funnel: shape.funnel * weight,
       pucker: shape.pucker * weight,
     };
   }
   return {
     open: clamp(input.open, 0, 1),
-    form: input.form === undefined ? VISEME_SHAPES.REST.form : clamp(input.form, -1, 1),
+    form: input.form === undefined ? REST_MOUTH_FORM : clamp(input.form, -1, 1),
     funnel: input.funnel === undefined ? 0 : clamp(input.funnel, 0, 1),
     pucker: input.pucker === undefined ? 0 : clamp(input.pucker, 0, 1),
   };

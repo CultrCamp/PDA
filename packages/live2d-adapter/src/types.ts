@@ -1,11 +1,3 @@
-import type {
-  CharacterRenderConfig,
-  Live2DPartMeta,
-  ParamId,
-  ParamValues,
-  PlayerRendererLike,
-} from "banana-live2d-player";
-
 export type AvatarAssetOrigin = "user-provided" | "synthetic-fixture";
 
 export type AvatarStatus = "idle" | "loading" | "ready" | "error" | "disposed";
@@ -17,16 +9,20 @@ export type AvatarErrorCode =
   | "ASSET_LOAD_FAILED"
   | "RENDER_FAILED";
 
-export type AvatarExpressionId =
-  | "neutral"
-  | "happy"
-  | "focused"
-  | "amused"
-  | "sleepy"
-  | "shy"
-  | "surprised"
-  | "smug"
-  | (string & {});
+export const BASIC_EXPRESSION_IDS = [
+  "neutral",
+  "happy",
+  "focused",
+  "amused",
+  "sleepy",
+  "shy",
+  "surprised",
+  "smug",
+] as const;
+
+export type BasicAvatarExpressionId = (typeof BASIC_EXPRESSION_IDS)[number];
+
+export type AvatarExpressionId = BasicAvatarExpressionId | (string & {});
 
 export type AvatarMotionState =
   | "idle"
@@ -52,9 +48,16 @@ export interface AvatarGazeTarget {
   readonly y: number;
 }
 
+export interface AvatarRenderConfig {
+  readonly bangsShadow?: {
+    readonly alpha: number;
+    readonly offsetY: number;
+  };
+}
+
 export interface AvatarExpressionOverride {
   readonly id: string;
-  readonly params: Partial<Record<ParamId, number>>;
+  readonly params: Readonly<Record<string, number>>;
 }
 
 export interface AvatarModelSource {
@@ -64,11 +67,9 @@ export interface AvatarModelSource {
   readonly license: string;
   readonly attribution: string;
   readonly origin: AvatarAssetOrigin;
-  readonly accent?: string;
   readonly avatarUrl?: string;
-  readonly renderConfig?: CharacterRenderConfig;
+  readonly renderConfig?: AvatarRenderConfig;
   readonly expressions?: readonly AvatarExpressionOverride[];
-  readonly resolveAssetUrl?: (src: string, rigUrl: string, part: Live2DPartMeta) => string;
 }
 
 export interface AvatarControllerState {
@@ -86,9 +87,37 @@ export interface AvatarControllerState {
   readonly errorMessage: string | null;
 }
 
+export type AvatarParams = Record<string, number>;
+
+export interface AvatarRenderFrameOptions {
+  readonly timeSec?: number;
+}
+
+export interface AvatarLoadedPart {
+  readonly id: string;
+  readonly src: string;
+  readonly visible: boolean;
+  readonly opacity: number;
+}
+
+export interface AvatarLoadedRig {
+  readonly parts: readonly AvatarLoadedPart[];
+}
+
+export interface AvatarRendererPort {
+  loadRig(
+    manifest: AvatarLoadedRig,
+    renderConfig?: AvatarRenderConfig,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  updatePartState(partStates: Record<string, { visible: boolean; opacity: number }>): void;
+  render(params: AvatarParams, options: AvatarRenderFrameOptions): void;
+  dispose(): void;
+}
+
 export interface AvatarFrameSnapshot {
   readonly rendered: boolean;
-  readonly params: ParamValues;
+  readonly params: AvatarParams;
   readonly reducedMotion: boolean;
   readonly expression: AvatarExpressionId;
   readonly motion: AvatarMotionState;
@@ -98,7 +127,7 @@ export interface Live2DAvatarControllerOptions {
   readonly reducedMotion?: boolean;
   readonly autoPlay?: boolean;
   readonly fetch?: typeof globalThis.fetch;
-  readonly rendererFactory?: (canvas: HTMLCanvasElement | null) => PlayerRendererLike;
+  readonly rendererFactory?: (canvas: HTMLCanvasElement | null) => AvatarRendererPort;
 }
 
 export interface Live2DAvatarController {

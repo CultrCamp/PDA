@@ -60,27 +60,22 @@ jobs:
           PDA_TEST_REDIS: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
         run: uv run --locked pytest -v
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.arch == 'AMD64'
         with:
           node-version: "26"
           package-manager-cache: false
       - run: npm ci
-        if: matrix.arch == 'AMD64'
+        working-directory: packages/live2d-adapter
+      - run: npm run lint
         working-directory: packages/live2d-adapter
       - run: npm run typecheck
-        if: matrix.arch == 'AMD64'
         working-directory: packages/live2d-adapter
       - run: npm test
-        if: matrix.arch == 'AMD64'
         working-directory: packages/live2d-adapter
       - run: npm ci
-        if: matrix.arch == 'AMD64'
         working-directory: apps/web
       - run: npm run lint
-        if: matrix.arch == 'AMD64'
         working-directory: apps/web
       - run: npm run build
-        if: matrix.arch == 'AMD64'
         working-directory: apps/web
       - name: Build and boot isolated mock Compose
         if: matrix.arch == 'AMD64'

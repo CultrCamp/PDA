@@ -16,7 +16,7 @@
 
 | Seam | 검증 대상 | 실행 명령 | 결과 |
 | --- | --- | --- | --- |
-| **S1** | Adapter 경계 (초기화/정리, 라이선스 차단, 오류 상태, idle, 표정·강도, 시선, 동작, 립싱크, 모션 감소, 팩 파서) | `npm --prefix packages/live2d-adapter test` & `typecheck` | 통과 (11개 테스트) |
+| **S1** | Adapter 경계 (초기화/정리, 라이선스 차단, 오류 상태, idle, 표정·강도, 시선, 동작, 립싱크, 모션 감소, `hanaka-haru`/`iruka` 리깅 로드) | `npm --prefix packages/live2d-adapter run lint`, `typecheck`, `test` | 통과 (11개 테스트) |
 | **S3** | Submodule 커밋 고정, 원본 무수정, 허용 모델 외 유입 차단, `rig.json` 및 전체 파츠 텍스처 정합성 | `npm --prefix packages/live2d-adapter test` | 통과 (2개 테스트) |
 | **S2** | 합성 fixture (`packages/live2d-adapter/fixtures/synthetic/`) Chromium WebGL2 실제 픽셀 렌더, 초기화 실패(`ASSET_LOAD_FAILED`) 및 재시도 복구, `prefers-reduced-motion: reduce` | `npm --prefix apps/web run test:e2e:avatar` | 통과 |
 | **S4** | 실제 허용 에셋(`hanaka-haru` 43파츠, `iruka` 41파츠) 데스크톱(`1280×820`)·모바일(`Pixel 7`) WebGL2 실제 렌더, 모델 전환, 표정 전환, 데스크톱 대화 패널 접기/열기 | `npm --prefix apps/web run test:e2e:avatar` | 통과 (Windows 11 Pro / Chrome WebGL2) |

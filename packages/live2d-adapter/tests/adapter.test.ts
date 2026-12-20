@@ -3,20 +3,16 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { BASIC_EXPRESSION_IDS, createLive2DAvatarController } from "../src/index.ts";
 import type {
-  CharacterRenderConfig,
-  ParamValues,
-  PlayerRendererLike,
-  RenderOptions,
-  RigManifest,
-} from "banana-live2d-player";
-import {
-  BASIC_EXPRESSION_OPTIONS,
-  PERMITTED_USER_MODELS,
-  createLive2DAvatarController,
-  parseCharacterPackSource,
+  AvatarControllerState,
+  AvatarLoadedRig,
+  AvatarModelSource,
+  AvatarParams,
+  AvatarRenderConfig,
+  AvatarRenderFrameOptions,
+  AvatarRendererPort,
 } from "../src/index.ts";
-import type { AvatarControllerState, AvatarModelSource } from "../src/index.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SYNTHETIC_RIG_JSON = readFileSync(
@@ -33,9 +29,9 @@ const SYNTHETIC_SOURCE: AvatarModelSource = {
   origin: "synthetic-fixture",
 };
 
-class StubRenderer implements PlayerRendererLike {
-  public loadedManifests: RigManifest[] = [];
-  public renderedFrames: Array<{ params: ParamValues; options: RenderOptions }> = [];
+class StubRenderer implements AvatarRendererPort {
+  public loadedManifests: AvatarLoadedRig[] = [];
+  public renderedFrames: Array<{ params: AvatarParams; options: AvatarRenderFrameOptions }> = [];
   public partUpdates: Array<Record<string, { visible: boolean; opacity: number }>> = [];
   public disposeCount = 0;
   public loadError: Error | null = null;
@@ -43,8 +39,8 @@ class StubRenderer implements PlayerRendererLike {
   public loadDelayMs = 0;
 
   public async loadRig(
-    manifest: RigManifest,
-    _renderConfig?: CharacterRenderConfig,
+    manifest: AvatarLoadedRig,
+    _renderConfig?: AvatarRenderConfig,
     signal?: AbortSignal,
   ): Promise<void> {
     if (this.loadDelayMs > 0) {
@@ -69,7 +65,7 @@ class StubRenderer implements PlayerRendererLike {
     this.partUpdates.push(partStates);
   }
 
-  public render(params: ParamValues, options: RenderOptions): void {
+  public render(params: AvatarParams, options: AvatarRenderFrameOptions): void {
     if (this.renderError) {
       throw this.renderError;
     }
@@ -108,17 +104,20 @@ test("S1: loads synthetic fixture through adapter, transitions idle -> loading -
   assert.equal(ready.attribution, "PDA Synthetic Test Fixture");
   assert.equal(ready.errorCode, null);
   assert.equal(renderer.loadedManifests.length, 1);
-  assert.equal(renderer.loadedManifests[0].parts[0].src, "https://fixture.local/synthetic/parts/face_base.png");
+  assert.equal(
+    renderer.loadedManifests[0].parts[0].src,
+    "https://fixture.local/synthetic/parts/face_base.png",
+  );
   assert.deepEqual(states, ["loading", "ready"]);
 
   controller.dispose();
-  controller.dispose(); // idempotent
+  controller.dispose();
   assert.equal(controller.getState().status, "disposed");
   assert.equal(renderer.disposeCount, 1);
   unsubscribe();
 });
 
-test("S1: rejects unpermitted model sources before touching fetch or renderer", async () => {
+test("S1: rejects unpermitted model sources (including upstream vendor rigUrl or avatarUrl) before fetch or render", async () => {
   const renderer = new StubRenderer();
   let fetchCalled = false;
   const controller = createLive2DAvatarController(null, {
@@ -138,6 +137,15 @@ test("S1: rejects unpermitted model sources before touching fetch or renderer", 
         rigUrl: "/vendor/langcore-live2d-studio/public/model/rig.json",
         license: "",
         attribution: "",
+      }),
+    /LICENSE_NOT_PERMITTED/,
+  );
+
+  await assert.rejects(
+    () =>
+      controller.load({
+        ...SYNTHETIC_SOURCE,
+        avatarUrl: "/vendor/langcore-live2d-studio/public/model/avatar.png",
       }),
     /LICENSE_NOT_PERMITTED/,
   );
@@ -183,7 +191,7 @@ test("S1: reports WEBGL_UNAVAILABLE, MANIFEST_INVALID, and ASSET_LOAD_FAILED err
   missingAsset.dispose();
 });
 
-test("S1: cancelling an in-flight load via AbortSignal or dispose does not corrupt state", async () => {
+test("S1: cancelling an in-flight load via AbortSignal does not corrupt state", async () => {
   const renderer = new StubRenderer();
   renderer.loadDelayMs = 40;
   const controller = createLive2DAvatarController(null, {
@@ -202,7 +210,7 @@ test("S1: cancelling an in-flight load via AbortSignal or dispose does not corru
   controller.dispose();
 });
 
-test("S1: step() renders idle breathing/blink and transitions to RENDER_FAILED if renderer throws", async () => {
+test("S1: step() renders idle breathing and transitions to RENDER_FAILED if renderer throws", async () => {
   const renderer = new StubRenderer();
   const controller = createLive2DAvatarController(null, {
     rendererFactory: () => renderer,
@@ -231,6 +239,9 @@ test("S1: step() renders idle breathing/blink and transitions to RENDER_FAILED i
 });
 
 test("S1: setExpression blends built-in and pack expressions with intensity and rejects unknown IDs", async () => {
+  assert.ok(BASIC_EXPRESSION_IDS.includes("neutral"));
+  assert.ok(BASIC_EXPRESSION_IDS.includes("happy"));
+
   const renderer = new StubRenderer();
   const controller = createLive2DAvatarController(null, {
     rendererFactory: () => renderer,
@@ -324,7 +335,7 @@ test("S1: setMotion drives semantic motion profiles and returns to idle cleanly"
   controller.dispose();
 });
 
-test("S1: setLipSync supports viseme and direct mouth weights and resets cleanly on REST/null", async () => {
+test("S1: setLipSync drives visemes/weights and REST/null releases mouth back to active expression", async () => {
   const renderer = new StubRenderer();
   const controller = createLive2DAvatarController(null, {
     rendererFactory: () => renderer,
@@ -351,13 +362,20 @@ test("S1: setLipSync supports viseme and direct mouth weights and resets cleanly
   const restFrame = controller.step(1 / 60, 0.4).params;
   assert.equal(restFrame.ParamMouthOpenY, 0);
 
+  // REST / null must NOT overwrite expression mouth shapes (e.g. surprised open mouth)
+  controller.setExpression("surprised", 1);
+  let surprisedOpen = 0;
+  for (let i = 0; i < 60; i += 1) {
+    surprisedOpen = controller.step(1 / 30, 0.5 + i / 30).params.ParamMouthOpenY;
+  }
+  assert.ok(surprisedOpen > 0.7, `REST must preserve expression mouth shape, got ${surprisedOpen}`);
+
   controller.setLipSync(null);
-  const clearedFrame = controller.step(1 / 60, 0.5).params;
-  assert.equal(clearedFrame.ParamMouthOpenY, 0);
+  assert.ok(controller.step(1 / 60, 3).params.ParamMouthOpenY > 0.7);
   controller.dispose();
 });
 
-test("S1: reducedMotion disables breathing, procedural sway, and physics oscillation while snapping expressions", async () => {
+test("S1: reducedMotion freezes breathing, sway, physics, and shader timeSec while snapping expressions", async () => {
   const renderer = new StubRenderer();
   const controller = createLive2DAvatarController(null, {
     rendererFactory: () => renderer,
@@ -381,6 +399,8 @@ test("S1: reducedMotion disables breathing, procedural sway, and physics oscilla
   assert.ok(first.ParamEyeLSmile > 0.7, `reducedMotion should snap expression on first step, got ${first.ParamEyeLSmile}`);
   assert.equal(second.ParamEyeLSmile, first.ParamEyeLSmile, "reducedMotion expression should stay snapped");
   assert.equal(second.ParamHairFront, 0, "reducedMotion should disable secondary hair physics");
+  assert.equal(renderer.renderedFrames[0].options.timeSec, 0, "reducedMotion should pin shader timeSec to 0");
+  assert.equal(renderer.renderedFrames[1].options.timeSec, 0, "reducedMotion should keep shader timeSec pinned at 0");
 
   controller.setReducedMotion(false);
   assert.equal(controller.getState().reducedMotion, false);
@@ -392,38 +412,24 @@ test("S1: reducedMotion disables breathing, procedural sway, and physics oscilla
   controller.dispose();
 });
 
-test("S1: PERMITTED_USER_MODELS exposes only user-provided models and parseCharacterPackSource parses real packs", async () => {
-  assert.deepEqual(
-    PERMITTED_USER_MODELS.map((model) => model.id),
-    ["hanaka-haru", "iruka"],
-  );
-  assert.ok(BASIC_EXPRESSION_OPTIONS.some((option) => option.id === "neutral"));
-  assert.ok(BASIC_EXPRESSION_OPTIONS.some((option) => option.id === "happy"));
-
+test("S1: user-provided model rigs (hanaka-haru and iruka) load and render through the adapter", async () => {
   const modelsRoot = path.resolve(__dirname, "../../../apps/web/public/models");
-  for (const model of PERMITTED_USER_MODELS) {
-    const rawPack = JSON.parse(
-      readFileSync(path.join(modelsRoot, model.id, "pack.json"), "utf8"),
-    ) as unknown;
-    const parsed = parseCharacterPackSource(rawPack, `/models/${model.id}`, {
-      origin: "user-provided",
-      fallbackAttribution: "fregmented",
-    });
-
-    assert.equal(parsed.id, model.id);
-    assert.equal(parsed.rigUrl, `/models/${model.id}/rig.json`);
-    assert.equal(parsed.license, "CC-BY-NC-ND-4.0");
-    assert.equal(parsed.attribution, "fregmented");
-    assert.ok(parsed.renderConfig?.bangsShadow, `${model.id} should preserve bangsShadow render config`);
-
-    const rawRig = readFileSync(path.join(modelsRoot, model.id, "rig.json"), "utf8");
+  for (const id of ["hanaka-haru", "iruka"] as const) {
+    const rawRig = readFileSync(path.join(modelsRoot, id, "rig.json"), "utf8");
     const renderer = new StubRenderer();
     const controller = createLive2DAvatarController(null, {
       rendererFactory: () => renderer,
       fetch: makeFixtureFetch(rawRig),
       autoPlay: false,
     });
-    await controller.load(parsed);
+    await controller.load({
+      id,
+      name: id,
+      rigUrl: `/models/${id}/rig.json`,
+      license: "CC-BY-NC-ND-4.0",
+      attribution: "fregmented",
+      origin: "user-provided",
+    });
     assert.equal(controller.getState().status, "ready");
     assert.equal(controller.step(1 / 60, 0.1).rendered, true);
     controller.dispose();

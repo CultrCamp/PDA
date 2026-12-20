@@ -10,7 +10,10 @@ export function assertPermittedModelSource(source: AvatarModelSource): void {
   if (!source.rigUrl.trim()) {
     throw new AvatarAdapterError("LICENSE_NOT_PERMITTED", "Model rigUrl is required.");
   }
-  if (BLOCKED_UPSTREAM_PATH_RE.test(source.rigUrl)) {
+  if (
+    BLOCKED_UPSTREAM_PATH_RE.test(source.rigUrl) ||
+    (source.avatarUrl !== undefined && BLOCKED_UPSTREAM_PATH_RE.test(source.avatarUrl))
+  ) {
     throw new AvatarAdapterError(
       "LICENSE_NOT_PERMITTED",
       "Bundled upstream LangCore assets are excluded; use only permitted user-provided or synthetic models.",
