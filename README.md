@@ -14,7 +14,9 @@
 
 - `apps/api`: FastAPI BFF, `/health/live`, `/health/ready`, `/api/v1/*`
 - `apps/worker`: 단일 LLM Gateway 소유 기반 대화 워커 (`ChatWorker`)
-- `apps/web`: React + TypeScript + Vite 웹 클라이언트 및 Playwright E2E
+- `apps/web`: React + TypeScript + Vite 웹 클라이언트 및 Playwright E2E (`apps/web/public/models/`에 사용자 제공 허용 모델 포함)
+- `packages/live2d-adapter`: LangCore / `banana-live2d-player` 추상화 TS 파사드 및 합성 테스트 fixture
+- `vendor/langcore-live2d-studio`: 공식 upstream 고정 git submodule (패치 관리: `vendor/patches/`, 라이선스 매니페스트: `vendor/ASSET_MANIFEST.md`)
 - `packages/agent-runtime`: Main 에이전트, 중앙 LLM Gateway, durable slot
 - `packages/persistence`: PostgreSQL 저장소, AES-GCM envelope 암호화, Redis wakeup, 순방향 마이그레이션
 - `packages/providers`: LLM Provider 프로토콜 및 Mock 어댑터
@@ -34,6 +36,15 @@ uv run --locked ty check apps/api apps/worker packages tests deploy
 uv run --locked pytest -v
 ```
 
+### Live2D 어댑터 (`packages/live2d-adapter`)
+
+```bash
+cd packages/live2d-adapter
+npm ci
+npm run typecheck
+npm test
+```
+
 ### 웹 프론트엔드 (`apps/web`)
 
 ```bash
@@ -41,9 +52,10 @@ cd apps/web
 npm ci
 npm run lint
 npm run build
+npm run test:e2e:avatar
 ```
 
-`npm run build`는 TypeScript 검사(`npm run typecheck`)와 Vite 번들링을 함께 실행합니다.
+`npm run build`는 TypeScript 검사(`npm run typecheck`)와 Vite 번들링을 함께 실행합니다. `npm run test:e2e:avatar`는 합성 fixture 및 허용된 사용자 모델(`hanaka-haru`, `iruka`)의 WebGL2 렌더·오류 복구·모션 감소를 검증합니다.
 
 ### 네이티브 PostgreSQL + Redis 통합 테스트
 

@@ -6,6 +6,9 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:8080",
     browserName: "chromium",
+    launchOptions: {
+      args: ["--use-gl=angle", "--enable-webgl", "--ignore-gpu-blocklist"],
+    },
     httpCredentials: {
       username: "fixture",
       password: readFileSync("../../deploy/.smoke-secrets/owner-password", "utf8").trim(),
