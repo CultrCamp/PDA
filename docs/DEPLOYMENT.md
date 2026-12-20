@@ -81,20 +81,20 @@ storage:
     encryption_key_ref: secret://emergency/key
     snapshot_interval_seconds: 60 # proposed, configurable
 providers:
-  llm:
-    primary:
-      type: coralbricks_subscription
-      base_url: https://inference.coralbricks.ai/v1
-      api_key_ref: secret://llm/coral
-      model: null # selected from supported model list at setup
+  allowed_local_hosts: [] # explicit server-side allowlist for local/private OpenAI-compatible hosts
+  sources:
+    - provider_key: primary-openai-compatible
+      adapter_type: openai_compatible
+      endpoint: https://llm.example.test/v1
+      api_key_ref: secret://provider/primary-openai-compatible
+      capabilities: [llm, stt, tts, embedding, vision]
+      capability_models: {} # selected from discovered /models at setup
       max_concurrent_requests: 1
-      limits:
+      is_default: true
+      allow_fallback: false
+      usage_policy:
         mode: unlimited
-    fallback: []
-  stt: {type: openai, api_key_ref: "secret://stt/openai"}
-  tts: {type: openai, api_key_ref: "secret://tts/openai"}
-  embedding: {type: local_or_api}
-  vision: {type: configurable}
+# Search & Weather are configured as MCP integrations; Firebase/Push notifications via server .env.
 memory:
   source_retention_days: 30 # proposed, user-configurable
   temporary_recall_default: false # proposed privacy default
@@ -115,7 +115,7 @@ Not executable config; field names and sample defaults subject to schema impleme
 ## 5. Failure modes and continuity
 | Failure | Behavior |
 |---|---|
-| Coral/LLM unavailable or limit | rule monitoring and basic alerts continue; queue/backoff; allowed alternate Provider, otherwise explicit degraded chat |
+| LLM unavailable or limit | rule monitoring and basic alerts continue; queue/backoff; allowed alternate Provider, otherwise explicit degraded chat |
 | STT/TTS unavailable | text conversation; display voice degraded; independently retry/config |
 | PG unavailable | mark DEGRADED_DB, stop primary writes, local SQLite fallback for core state and emergency journal; full history/vector search unavailable |
 | Redis unavailable | local queue coordination/polling, durable store, single gateway remains single owner; no duplicate leases |

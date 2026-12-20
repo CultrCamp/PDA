@@ -13,10 +13,10 @@ v1.0 / 2026-12-19 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 
 ## Phase 1 — Vertical Slice 및 기반
 - 저장소, vendor commit 및 에셋 허가 검증, React/Vite 및 FastAPI 초기화. provider/agent/policy/persistence interface, 실제 스키마 version, durable job/event/outbox 기초. config secret ref, mock adapters.
-- Live2D adapter 초기 render/idle/표정 테스트, 텍스트 대화 스트리밍, Coral 구독 중앙 slot, 사용자 대화 컨텍스트. 설정/모델 capability.
+- Live2D adapter 초기 render/idle/표정 테스트, 텍스트 대화 스트리밍, OpenAI-compatible 중앙 slot, 사용자 대화 컨텍스트. 설정/모델 capability.
 - Passkey, 최초 token, 세션 관리 및 복구, OIDC RP(연결 허용 계정, 다중 IdP 설정) 및 CF Access 외부 경로 검증. enforce/disabled 서버 명시 구성. 단일 사용자/인격 제한.
 - 기본 PWA install/service worker, 반응형 화면, REST/WS/SSE, Docker Compose 기본, telemetry baseline, Git CI.
-**Exit:** 실제 vendor render 또는 사용자 제공 허용 에셋 render; mock + 허용된 Coral 계정 통신, 동시 1요청 테스트, Passkey/OIDC/CF 경로 및 disabled 검증, 기본 PWA 설치·대화 재연결, secrets 없음.
+**Exit:** 실제 vendor render 또는 사용자 제공 허용 에셋 render; mock + 허용된 OpenAI-compatible 소스 통신, 동시 1요청 테스트, Passkey/OIDC/CF 경로 및 disabled 검증, 기본 PWA 설치·대화 재연결, secrets 없음.
 
 ## Phase 2 — 음성/감정
 - OpenAI STT/TTS adapters, independent Provider capability and mock, voice selection, VAD/wake-word, PTT/continuous, sentence stream, barge-in ID, AudioWorklet/lip-sync.

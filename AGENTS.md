@@ -40,7 +40,7 @@ ai-companion/
 위 구조의 worker/persistence는 승인 구조의 내부 세분화이며 별도 제품이 아니다. Python 패키지 이름은 유효한 import identifier 사용(예: agent_runtime); 하이픈은 디렉터리 표시 이름. 초기 모노레포에서 통합 테스트를 쉽게 만들고 필요 시 패키지 표준화 결정. 사용자 제공 문서 9종 중 AGENTS.md는 root, 나머지는 docs/로 배치한다.
 
 ## 3. 금지 및 필수 불변식
-1. CoralBricks subscription: 한 개인 소유의 키, 단일 활성 LLM 요청. 전문 역할은 직렬 내부 모듈. API relay로 공개하거나 다른 사용자와 공유 금지. 키를 frontend/PWA/log/git에 노출 금지. concurrency 테스트가 없는 구현 병합 금지.
+1. 개인 OpenAI-compatible LLM 소스: 한 개인 소유의 키, 단일 활성 LLM 요청. 모든 LLM 요청은 서버에서만 처리(프론트엔드는 인터페이스 전용). 전문 역할은 직렬 내부 모듈. API relay로 공개하거나 다른 사용자와 공유 금지. 키를 frontend/PWA/log/git에 노출 금지. concurrency 테스트가 없는 구현 병합 금지.
 2. 서버 L2/read-only: 임의 셸, 명령 조합, Docker 소켓 직접 접근, 쓰기/재시작 도구 금지. 이메일 MCP read-only 강제. 승인으로도 상위 금지 완화 불가.
 3. 권한 검증은 backend policy, 실행 시에도 재확인. LLM, 프론트, MCP의 자기 선언은 신뢰하지 않음. 모든 effect는 tool wrapper를 통과. 리소스 scope/argument/승인/만료 검증.
 4. 인증 enforce 기본. disabled는 명시적 서버 설정만, 자동 장애 전환 금지. disabled에서도 도구 정책/추적 유지. OIDC RP, 가입 자동 생성 금지. 외부 CF Access 검증, 내부 경로 신뢰 경계 분리.

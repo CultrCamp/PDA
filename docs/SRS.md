@@ -27,7 +27,7 @@ LangCore Live2D Studio 기반의 개인 AI 동반자·개인 비서·홈랩 운�
 | 일정 | 조회/등록/변경/삭제, CalDAV 또는 MCP |
 | 할 일 | 조회/등록/수정/삭제, CalDAV VTODO 또는 MCP |
 | 이메일 | MCP 조회·검색·요약만; 발송·삭제·이동·읽음 변경 금지 |
-| 웹 검색 | 검색 Provider/MCP로 조사·출처 제공 |
+| 웹 검색 | 검색 MCP로 조사·출처 제공 |
 | 개인 지식 | 문서 검색 및 RAG, 승인 정책 적용 |
 | 브리핑 | 일정·날씨·메일 요약·서버 상태 |
 | 리마인더 | 일회성 및 반복 일정, 알림 |
@@ -78,7 +78,7 @@ Personal Memory / Personal Knowledge / Infrastructure Knowledge / External Knowl
 ## 4. 대화·음성·인식 (FR-06, FR-17)
 ### FR-06
 - 텍스트 스트리밍, 음성 Push-to-Talk·연속 대화·호출어 활성화. Barge-in 시 출력 정지 및 이전 세대 스트림 무효화.
-- STT/TTS는 OpenAI 계열 기본, 각각 독립 Provider 어댑터. LLM/Voice와 독립. 미지원 capability는 표시 후 대체하거나 기능 축소.
+- LLM/STT/TTS는 OpenAI 호환 소스를 기본으로 하며, 하나의 OpenAI 호환 소스에서 여러 AI 기능(LLM·STT·TTS·Embedding·Vision)을 함께 연결하거나 기능별 독립 소스로 분리할 수 있다. 미지원 capability는 표시 후 대체하거나 기능 축소.
 - VAD, 호출어, 오디오 분석/립싱크는 가능한 클라이언트에서 처리. 문장 단위 TTS 스트리밍, 표정 이벤트 연동. 오인식·취소·연결 유실 처리.
 - 브라우저 마이크 허가와 오디오 재생 정책 준수; 화면 잠금/백그라운드 상시 마이크를 보장하지 않는다.
 ### FR-17
@@ -103,10 +103,10 @@ WebSocket 활성 기기, Web Push 비활성 기기, SMTP/Webhook/MQTT 비상 선
 ### FR-08
 단일 Main 인격, 내부 전문 역할(Infrastructure, Secretary, Research, Memory, Emotion, Proactive). 자체 경량 런타임. 역할별 시스템 프롬프트·도구·입력/출력 스키마·컨텍스트 격리, 중앙 오케스트레이션. 전문 역할은 독립 사용자/별도 구독 에이전트로 제공하지 않는다. 추적·중단·재개·재시도.
 ### FR-11
-메일 MCP 전용, 캘린더/할 일 MCP+CalDAV, 문서 MCP+WebDAV, 검색 MCP/API, 스마트홈 MCP/MQTT/Matterbridge, 날씨 MCP/API, 모니터링 네이티브. STDIO, Streamable HTTP, 원격 인증, 연동 등록/활성/삭제/도구 검색, 스키마 및 정책 검증. 외부 응답은 불신 데이터. STDIO 실행 대상은 관리자 검증된 실행 파일만. 도구별 읽기/쓰기/승인, 감사, 타임아웃·동시성 제한.
+메일 MCP 전용, 캘린더/할 일 MCP+CalDAV, 문서 MCP+WebDAV, 검색 MCP, 스마트홈 MCP/MQTT/Matterbridge, 날씨 MCP, 모니터링 네이티브. STDIO, Streamable HTTP, 원격 인증, 연동 등록/활성/삭제/도구 검색, 스키마 및 정책 검증. 외부 응답은 불신 데이터. STDIO 실행 대상은 관리자 검증된 실행 파일만. 도구별 읽기/쓰기/승인, 감사, 타임아웃·동시성 제한.
 ### FR-14
 중앙 LLM Gateway P0 장애 분석, P1 대화, P2 사용자 업무, P3 브리핑/능동 메시지, P4 종합 점검, P5 기억, P6 조사. 진행 중 사용자 대화 기본 유지, 하위 작업 체크포인트에서 양보. 좁은 작업 단위, 안전한 취소/완료 확인 전 중복 제출 금지, 영속 상태·재시도·기아 방지·실행/토큰/호출 횟수 제한. 긴급 기본 알림은 별도 처리. 대체 Provider 선택 등록 및 비용 정책 적용.
-- CoralBricks Subscription은 **개인 단일 사용자·동시 1요청**, 동일 구독키 여러 인스턴스/사용자 공유·병렬 호출·릴레이 공개·제한 우회 금지. 내부 역할 전부 하나의 개인 에이전트 실행기로 직렬화. 공개 저장소는 사용자가 자기 API 키로 설치하는 코드만 배포.
+- 개인 OpenAI-compatible LLM 소스는 **개인 단일 사용자·동시 1요청**을 기본 불변식으로 유지하며, 모든 LLM 요청은 서버에서만 처리한다(프론트엔드는 인터페이스 전용). 동일 키의 여러 인스턴스/사용자 공유·병렬 호출·릴레이 공개·제한 우회를 금지한다. 내부 역할 전부 하나의 개인 에이전트 실행기로 직렬화한다. 공개 저장소는 사용자가 자기 소스와 키로 설치하는 코드만 배포한다.
 - 모델 ID는 활성 키에서 조회하고 capability를 검증; 미지원 API/모델을 가정하지 않는다.
 
 ## 7. 클라이언트, 인증 (FR-12, FR-13, FR-26, FR-27)
@@ -121,7 +121,7 @@ WebSocket 활성 기기, Web Push 비활성 기기, SMTP/Webhook/MQTT 비상 선
 
 ## 8. 기술·운영·배포 (FR-09, FR-19, FR-20, FR-23~26)
 ### FR-09
-React+TypeScript+Vite, LangCore, Web Audio/AudioWorklet, PWA Service Worker/VAPID, Python FastAPI asyncio, PostgreSQL+pgvector, Redis, WebSocket/SSE, MCP Client, APScheduler, WebAuthn/OIDC, OpenTelemetry/Prometheus, Docker Compose AMD64/ARM64; 경량 로컬/외부 Embedding 및 독립 LLM/STT/TTS/Vision/Notification Provider.
+React+TypeScript+Vite, LangCore, Web Audio/AudioWorklet, PWA Service Worker/Firebase·Push(서버 env 구성), Python FastAPI asyncio, PostgreSQL+pgvector, Redis, WebSocket/SSE, MCP Client, APScheduler, WebAuthn/OIDC, OpenTelemetry/Prometheus, Docker Compose AMD64/ARM64; OpenAI-compatible AI 소스(LLM/STT/TTS/Embedding/Vision) 및 경량 로컬/외부 어댑터.
 ### FR-19/20
 어시스턴트 별도 인스턴스, 모니터링 대상과 격리. Standalone / External DB / Distributed 프로파일, 외부 Watchdog 선택(C안 목표). 인터넷 단절은 재해 및 외부 서비스 사용 불가로 처리하며 로컬 기본 검사 가능한 부분만 유지. 기존 PG/Redis 이용 가능. 로컬 SQLite 최소 비상 저장소와 변경 저널, 핵심 페르소나/설정/관계/핵심 기억/Provider·MCP 참조/인증·Push/모니터링/미처리 작업 백업. 전체 원문·벡터·과거 메트릭 백업 대상 아님(정기 전체 백업 별도). 리소스별 비상 모드, 안전한 쓰기 소유권·재생·정합성 검사·복귀. 비상 중 제한 기능 사용자 표시.
 ### FR-23
@@ -134,7 +134,7 @@ LLM 사용량/TTFT/속도/오류, STT/TTS, 에이전트/도구/큐/기억/모니
 |---|---|
 | NFR-01 | ARM64/AMD64 이미지 및 실제 아키텍처 smoke test; RPi5급 자원에서 기준 측정 후 예산 설정 |
 | NFR-02 | PWA 설치·재접속·권한 거부·푸시·다중 기기·WS 끊김 복구. 오프라인 민감 응답 캐시 금지 |
-| NFR-03 | 동시 작업·다중 Worker·Redis 장애·timeout에도 Coral 구독 동시 요청 1 보장 |
+| NFR-03 | 동시 작업·다중 Worker·Redis 장애·timeout에도 개인 LLM 소스 동시 요청 1 보장 |
 | NFR-04 | LLM 중단 상태에서도 고위험 이벤트 탐지 및 기본 알림 발송 |
 | NFR-05 | 상위 DENY, 서명된 승인, 에이전트별 도구 권한, 인젝션/SSRF 테스트 |
 | NFR-06 | PG/Redis 장애 시 비상 운영 및 idempotent replay, 인증 fail-closed; 손실 구간/RPO 문서화 |
@@ -146,6 +146,6 @@ LLM 사용량/TTFT/속도/오류, STT/TTS, 에이전트/도구/큐/기억/모니
 
 ## 10. 외부 참고 및 제약 (확인일 2026-12-19)
 - LangCore https://github.com/Misakago/langcore-live2d-studio (코드 AGPL-3.0; 에셋별 별도 라이선스, 원본 README/라이선스 검증 필수).
-- CoralBricks https://www.coralbricks.ai/subscriptions ; https://www.coralbricks.ai/terms §5.4 ; https://www.coralbricks.ai/docs/getting-started (개인 이용·동시 1요청·자격 증명 비공개, 모델 정보는 활성 키 기준).
+- OpenAI-compatible HTTP API (`/v1/models`, `/v1/chat/completions` SSE 스트리밍; 모델 ID는 고정하지 않고 활성 엔드포인트에서 조회·검증, 프론트엔드 직통 호출 금지).
 - Cloudflare Access JWT 검증 https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/ ; Tunnel 설정 https://developers.cloudflare.com/tunnel/reference/origin-parameters/
 - OIDC Core https://openid.net/specs/openid-connect-core-1_0.html ; OAuth PKCE https://www.rfc-editor.org/rfc/rfc7636 (구현 시 공식 규격·지원 라이브러리 최신 보안 정책 확인).

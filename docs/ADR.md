@@ -3,7 +3,7 @@
 
 ## ADR-001: 단일 개인 에이전트와 내부 전문가 (FR-01/02/08/14)
 **결정**: Main만 사용자 인격을 표현한다. Infrastructure/Secretary/Research/Memory/Emotion/Proactive는 요청 단위의 내부 역할이며 별도의 사용자 에이전트 서비스가 아니다. 실제 LLM 호출은 단일 중앙 Gateway만 수행; 오케스트레이션, 정책, 타이머, 데이터 수집은 결정론적 코드 우선.
-**이유**: 단일 페르소나 유지, 도구 최소 권한, CoralBricks 개인 구독 제한 준수.
+**이유**: 단일 페르소나 유지, 도구 최소 권한, 개인 OpenAI-compatible 소스 단일 슬롯 제한 준수.
 **대안**: 독립 병렬 에이전트는 구독 사용 범위·동시 요청 제한과 충돌하여 채택하지 않음.
 **결과**: 역할별 prompt/스키마, 실행 예산, 추적 ID. 다른 모델의 병렬 사용도 계약 및 사용자 명시 설정이 허용할 때만 가능.
 
@@ -20,7 +20,7 @@ flowchart TB
     Policy --> Tools["MCP / native adapters"]
     Role --> Queue["Durable priority scheduler"]
     Queue --> Gateway["Central LLM Gateway"]
-    Gateway --> Coral["CoralBricks (1 request)"]
+    Gateway --> LLM["OpenAI-compatible source (1 request)"]
     Gateway --> Alt["Optional alternative"]
     Main --> Mem["Memory / Emotion"]
     Mem --> PG["PostgreSQL / pgvector"]
@@ -35,8 +35,8 @@ flowchart TB
 ```
 SQL은 repository interface 경유, 이벤트/스냅샷과 변경 저널로 비상 저장소 분리. 프론트엔드는 자격 증명 없이 BFF만 호출.
 
-## ADR-003: Provider 통합 및 구독 제한 (FR-06/09/14/17/23)
-LLM, STT, TTS, Embedding, Vision, Search, Weather, Notification은 독립 capability/설정/비밀 저장소. 최소 포트:
+## ADR-003: AI Provider 통합 및 단일 슬롯 제한 (FR-06/09/14/17/23)
+AI Provider는 모델 추론 기능(**LLM, STT, TTS, Embedding, Vision**)만 담당한다. 하나의 OpenAI-compatible 소스(단일 Base URL + write-only 암호화 `secret_ref`)에 여러 AI 기능과 기능별 모델을 함께 바인딩하거나, 필요 시 기능별 별도 소스를 등록할 수 있다. 검색·날씨는 MCP 연동(`/settings/integrations`), 알림(Firebase/FCM 등)은 서버 `.env` 기반 알림 하위 시스템으로 분리한다. 최소 포트:
 ```python
 class LLMProvider(Protocol):
     async def capabilities(self) -> Capabilities: ...
@@ -53,9 +53,9 @@ class VisionProvider(Protocol):
 class NotificationProvider(Protocol):
     async def send(self, event: NotificationEnvelope) -> DeliveryResult: ...
 ```
-예시 인터페이스이며 지원 여부/버전과 오류 모델을 먼저 확정. 표준 OpenAI 호환 요청 사용, 실제 Coral 활성 모델/기능 확인. OpenAI STT/TTS 우선. Vision 별도.
-단일 subscription account/key별 LLM executor 활성 슬롯 1. 동일 키를 다른 앱과 동시 사용하거나 여러 구독으로 우회하지 않으며 사용자가 키 단독 사용 상태를 보장. Gateway failover는 기존 요청 종료 확인 전 동일 구독에서 재호출하지 않는다. gateway는 한 인스턴스의 단일 실행 소유권, 수동/안전한 takeover만; Redis 락 단독으로 동시성 보장을 의존하지 않음. 불명확 종료 상태에서는 신규 요청을 보류하고 상태 확인/수동 해제.
-구독 서비스는 개인용이므로 공개 도구/API relay, shared key, 다중 사용자 제공 금지. 저장소 공개는 코드 배포이며 구독 접근권 포함하지 않는다. 실제 계약/활성 모델은 릴리스 시 재확인.
+예시 인터페이스이며 지원 여부/버전과 오류 모델을 먼저 확정. 표준 OpenAI 호환 요청(`/v1/models`, `/v1/chat/completions`)을 서버에서만 실행하며(프론트엔드는 BFF 인터페이스 전용), 기본 HTTPS + SSRF IP pinning 및 명시적 서버 allowlist 로컬 호스트만 허용한다.
+단일 계정/키별 LLM executor 활성 슬롯 1(`owner_epoch` 영속 생명주기). 동일 키 해시 중복 등록이나 병렬 우회를 금지한다. Gateway failover는 기존 요청 종료 확인 전 동일 키에서 재호출하지 않는다. gateway는 한 인스턴스의 단일 실행 소유권, 수동/안전한 takeover만; Redis 락 단독으로 동시성 보장을 의존하지 않음. 불명확 종료 상태에서는 신규 요청을 보류하고 상태 확인 또는 `(request_id, owner_epoch, reason)` 결합 운영자 해제로 복구한다.
+개인 키는 서버 전용이므로 공개 도구/API relay, shared key, 다중 사용자 제공 금지. 저장소 공개는 코드 배포이며 개인 접근권·호스트·자격 증명을 포함하지 않는다.
 
 ## ADR-004: 스케줄링과 이벤트 (FR-05/07/14/18)
 Job state: QUEUED → RUNNING → SUCCEEDED/FAILED; 중간 PAUSED/WAIT_APPROVAL/RETRY_WAIT/CANCEL_PENDING/CANCELLED/DEAD_LETTER. 분할 지점에서 P0~P6 우선순위 반영. P0 기본 알림은 즉시 별도 채널로 발송; 진행 중 P1 대화는 기본 유지하고 신규 LLM 단계에서 P0 선택. 중단은 provider가 취소를 확정했을 때만 슬롯 해제. 실행당 cost/time/calls/tokens budget, 지수 backoff+jitter, 영속 lease·checkpoint, 오래 밀린 하위 작업은 P1/P0을 넘지 않는 범위에서 aging.
@@ -103,3 +103,20 @@ Passkey + OIDC RP 옵션; enforce 기본, configured disabled만 허용. 외부 
 **검수 기준**
 
 두 클라이언트의 동시 접속·입력·재접속에서 활성 대화가 하나로 유지되고 동일한 감정 상태를 받는지 확인한다. 다중 워커 및 소유권 전환 테스트에서 활성 인스턴스가 중복되지 않는지 확인한다. 임시 모드 진입·종료 시 활성 대화가 하나로 유지되고 임시 상태가 영속화되지 않는지 검증한다.
+
+## ADR-012: OpenAI-compatible 단일 AI 소스 통합 및 비-AI 설정 분리 (2026-12-20, FR-06/09/11/14/18/23)
+
+**결정**
+
+- CoralBricks 전용 연동 대신 **표준 OpenAI-compatible HTTP 소스**를 기본 AI 백엔드로 사용한다. 모든 LLM 요청은 서버 Gateway에서만 실행하며 프론트엔드는 BFF 인터페이스 전용으로 동작한다.
+- AI Provider 설정은 AI 모델 기능(`llm`, `stt`, `tts`, `embedding`, `vision`)만 관리한다. 하나의 소스(Base URL + write-only 암호화 비밀 참조)에서 여러 AI 기능을 함께 활성화하고 기능별 활성 모델을 개별 지정할 수 있으며, 필요 시 별도 소스를 추가할 수 있다.
+- 검색·날씨는 Provider가 아니라 **MCP 연동**으로 관리하고, 푸시·알림 채널(Firebase 등)은 **서버 `.env` 및 알림 설정**으로 분리한다.
+- 기본 HTTPS + 비동기 DNS 검증 및 IP pinning으로 SSRF를 차단하고, 홈랩·로컬 OpenAI-compatible 호스트는 서버 환경 변수(`PDA_PROVIDER_ALLOWED_LOCAL_HOSTS`)의 명시적 allowlist에 등록된 경우에만 HTTP를 허용한다.
+
+**이유**
+
+홈랩 게이트웨이·사설 OpenAI 호환 서버에서 단일 엔드포인트/키로 LLM·STT·TTS·Embedding을 함께 제공하는 운영 현실을 반영해 중복 등록을 없애고, 도메인 경계(AI 모델 vs MCP 도구 vs 서버 알림 인프라)를 명확히 유지하기 위함이다.
+
+**검수 기준**
+
+단일 소스 등록으로 다중 AI 기능과 기능별 모델이 저장·조회되고, `search`/`weather`/`notification`이 Provider API에서 거부(422)되며, 실제 OpenAI-compatible 엔드포인트에서 서버 경유 `/v1/models` 조회 및 `/v1/chat/completions` 스트리밍이 동작함을 확인한다.

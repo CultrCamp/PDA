@@ -45,10 +45,11 @@ Owner와 활성 persona는 초기 DB/서비스에서 각각 1개(invariant uniqu
 | device | owner_id, label, device_type, last_seen, revoked_at |
 | setup_token | token_hash, expires_at, consumed_at; only setup_pending state |
 | settings | scope,key,value/schema_version, updated_by, version; unique(scope,key) |
-| provider | kind, provider_key, endpoint, model_or_voice, credential_ref, capability, timeout, default, enabled, fallback_order, policy_version |
+| provider | provider_key unique per owner, adapter_type(openai_compatible), endpoint, capabilities[](llm/stt/tts/embedding/vision), capability_models(jsonb schema_version), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
 | secret_ref | logical secret identifier, key_version, encrypted blob or external ref, rotated_at; not exposed in DTO |
 | usage_policy | provider_id, metric/unit, window, mode(unlimited/soft/hard), nullable threshold, on_limit, version |
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
+| provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |

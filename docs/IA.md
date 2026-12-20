@@ -24,12 +24,12 @@
 │  └─ /approvals/:id
 └─ /settings
    ├─ /character               [외형·음성·페르소나·감정]
-   ├─ /providers               [LLM / STT / TTS / Vision / Embedding / 기타]
+   ├─ /providers               [OpenAI-compatible AI 소스 · LLM / STT / TTS / Embedding / Vision]
    ├─ /integrations            [MCP / native adapters]
    ├─ /permissions             [도구·역할·리소스]
    ├─ /monitoring              [대상·룰·주기·의존성]
    ├─ /automation              [행동·반복·방해금지]
-   ├─ /notifications           [Push·SMTP·Webhook·MQTT]
+   ├─ /notifications           [Firebase·Push(서버 env)·SMTP·Webhook·MQTT]
    ├─ /memory                  [TTL/임시/검색·삭제]
    ├─ /security                [Passkey/OIDC/기기/세션]
    ├─ /operations              [메트릭·큐·비용·감사]
@@ -66,7 +66,7 @@ PC는 좌측 네비게이션 + 주 패널, 모바일은 주요 화면 하단 네
 | 기능 | 입력 및 행동 | 검증/피드백 |
 |---|---|---|
 | Character | 패키지 import/export, 모델 선택, parameter mapping, persona version, voice, 표현 강도 | 라이선스/형식/preview, 핵심 인격 변경은 사용자 명시 편집 |
-| Providers | 종류, endpoint/model/credential ref, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 표시 및 제한 준수 |
+| Providers | OpenAI-compatible 소스(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 env 분리) |
 | Integrations | STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, tools | discovery→검토→권한 부여; 미승인 도구 기본 DENY |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |
 | Monitoring | target, type, labels, interval, threshold, deps, SSH 제한 template | 연결 검사 결과·마지막 시각, 상태 변경 도구 제공 금지 |
