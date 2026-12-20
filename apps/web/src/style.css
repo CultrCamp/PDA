@@ -36,6 +36,34 @@ button:disabled { opacity: 0.55; cursor: default; }
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+.chrome-collapse {
+  --chrome-h: 0px;
+  height: 0;
+  overflow: clip;
+  transition: height 220ms ease;
+}
+
+.chrome-collapse[data-shown="true"] {
+  height: var(--chrome-h, auto);
+}
+
+.chrome-collapse[data-shown="false"] {
+  pointer-events: none;
+}
+
+.chrome-collapse > .app-header,
+.chrome-collapse > .avatar-controls {
+  transition: transform 220ms ease;
+}
+
+.chrome-collapse[data-chrome="top"][data-shown="false"] > .app-header {
+  transform: translateY(-100%);
+}
+
+.chrome-collapse[data-chrome="bottom"][data-shown="false"] > .avatar-controls {
+  transform: translateY(100%);
+}
+
 .app-header {
   display: flex;
   align-items: center;

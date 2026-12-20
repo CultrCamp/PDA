@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { devices, expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { assertInputInsideScene, assertSubtitlePlacement } from "./helpers";
+import { assertInputInsideScene, assertSubtitlePlacement, revealChrome, tapEdge } from "./helpers";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SYNTHETIC_DIR = path.resolve(__dirname, "../../../packages/live2d-adapter/fixtures/synthetic");
@@ -188,6 +188,7 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
   await expect(page.locator(".avatar-attribution")).toContainText("fregmented · CC-BY-NC-ND-4.0");
   await assertCanvasDrawsVisiblePixels(page);
 
+  await revealChrome(page, "bottom");
   await page.getByRole("button", { name: "기쁨" }).click();
   await expect(page.getByRole("button", { name: "기쁨" })).toHaveAttribute("aria-pressed", "true");
 
@@ -206,6 +207,7 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
   }
 
   // Hide conversation without resizing the character canvas.
+  await revealChrome(page, "top");
   const before = await page.locator(".avatar-canvas").boundingBox();
   await page.getByRole("button", { name: "대화 숨기기" }).click();
   await expect(page.getByRole("textbox", { name: "메시지" })).toBeHidden();
@@ -225,6 +227,7 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
     await expect(mobilePane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
     await assertInputInsideScene(mobile);
     await assertCanvasDrawsVisiblePixels(mobile);
+    await tapEdge(mobile, "bottom");
     await mobile.getByRole("button", { name: "기쁨" }).click();
     await expect(mobile.getByRole("button", { name: "기쁨" })).toHaveAttribute("aria-pressed", "true");
     if (EVIDENCE_DIR) {

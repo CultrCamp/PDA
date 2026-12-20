@@ -4,8 +4,10 @@ import type { AvatarMotionState } from "@pda/live2d-adapter";
 import { AvatarStage } from "./AvatarStage";
 import { chatRequest, ChatRequestError, readMessages } from "./chat";
 import type { ChatEvent, Conversation, Message } from "./chat";
+import { useAutoHideChrome } from "./useAutoHideChrome";
 
 export function App() {
+  const topChrome = useAutoHideChrome("top");
   const [conversation, setConversation] = useState<Conversation>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [partials, setPartials] = useState<Record<string, string>>({});
@@ -196,25 +198,32 @@ export function App() {
 
   return (
     <main className="companion">
-      <header className="app-header">
-        <span className="brand-mark" aria-hidden="true">M</span>
-        <div className="app-title">
-          <span>AI Companion</span>
-          <h1>{conversation?.persona_name ?? "Main"}</h1>
-        </div>
-        <button
-          type="button"
-          className="chat-toggle"
-          aria-expanded={!chatHidden}
-          aria-controls="caption-above caption-below"
-          onClick={() => setChatHidden((previous) => !previous)}
-        >
-          {chatHidden ? "대화 보기" : "대화 숨기기"}
-        </button>
-        <span className="connection" data-connected={connection === "연결됨"} role="status">
-          {connection}
-        </span>
-      </header>
+      <div
+        className="chrome-collapse"
+        data-chrome="top"
+        data-shown={topChrome.shown}
+        ref={topChrome.wrapperRef}
+      >
+        <header className="app-header" ref={topChrome.contentRef}>
+          <span className="brand-mark" aria-hidden="true">M</span>
+          <div className="app-title">
+            <span>AI Companion</span>
+            <h1>{conversation?.persona_name ?? "Main"}</h1>
+          </div>
+          <button
+            type="button"
+            className="chat-toggle"
+            aria-expanded={!chatHidden}
+            aria-controls="caption-above caption-below"
+            onClick={() => setChatHidden((previous) => !previous)}
+          >
+            {chatHidden ? "대화 보기" : "대화 숨기기"}
+          </button>
+          <span className="connection" data-connected={connection === "연결됨"} role="status">
+            {connection}
+          </span>
+        </header>
+      </div>
 
       <div className="companion-workspace">
         <AvatarStage

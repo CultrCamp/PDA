@@ -10,6 +10,7 @@ import type {
   Live2DAvatarController,
 } from "@pda/live2d-adapter";
 import { EXPRESSION_OPTIONS, USER_AVATAR_MODELS } from "./avatarModels";
+import { useAutoHideChrome } from "./useAutoHideChrome";
 
 const ERROR_COPY: Record<AvatarErrorCode, string> = {
   WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
@@ -35,6 +36,7 @@ export interface AvatarStageProps {
 }
 
 export function AvatarStage({ motionState, personaName, captionAbove, captionBelow, captionsHidden = false }: AvatarStageProps) {
+  const controlsChrome = useAutoHideChrome("bottom");
   const [selectedId, setSelectedId] = useState<string>(USER_AVATAR_MODELS[0].id);
   const [reducedMotion, setReducedMotion] = useState<boolean>(readInitialReducedMotion);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -204,50 +206,57 @@ export function AvatarStage({ motionState, personaName, captionAbove, captionBel
         </div>
       </div>
 
-      <div className="avatar-controls">
-        <div className="avatar-control-row">
-          <div className="avatar-model-switcher" role="group" aria-label="허용된 아바타 모델">
-            {USER_AVATAR_MODELS.map((model) => (
+      <div
+        className="chrome-collapse"
+        data-chrome="bottom"
+        data-shown={controlsChrome.shown}
+        ref={controlsChrome.wrapperRef}
+      >
+        <div className="avatar-controls" ref={controlsChrome.contentRef}>
+          <div className="avatar-control-row">
+            <div className="avatar-model-switcher" role="group" aria-label="허용된 아바타 모델">
+              {USER_AVATAR_MODELS.map((model) => (
+                <button
+                  key={model.id}
+                  type="button"
+                  className="chip"
+                  aria-pressed={selectedModel.id === model.id}
+                  onClick={() => setSelectedId(model.id)}
+                >
+                  {model.name}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="chip"
+              aria-pressed={reducedMotion}
+              onClick={() => setReducedMotion((previous) => !previous)}
+            >
+              {reducedMotion ? "모션 감소 켜짐" : "모션 감소"}
+            </button>
+          </div>
+
+          <div className="avatar-expressions" role="group" aria-label="기본 표정">
+            {EXPRESSION_OPTIONS.map((option) => (
               <button
-                key={model.id}
+                key={option.id}
                 type="button"
-                className="chip"
-                aria-pressed={selectedModel.id === model.id}
-                onClick={() => setSelectedId(model.id)}
+                className="chip chip-sm"
+                aria-pressed={avatarState.expression === option.id}
+                disabled={avatarState.status !== "ready"}
+                onClick={() => selectExpression(option.id)}
               >
-                {model.name}
+                {option.label}
               </button>
             ))}
           </div>
 
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={reducedMotion}
-            onClick={() => setReducedMotion((previous) => !previous)}
-          >
-            {reducedMotion ? "모션 감소 켜짐" : "모션 감소"}
-          </button>
+          <p className="avatar-attribution">
+            {selectedModel.name} · {selectedModel.attribution} · {selectedModel.license}
+          </p>
         </div>
-
-        <div className="avatar-expressions" role="group" aria-label="기본 표정">
-          {EXPRESSION_OPTIONS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              className="chip chip-sm"
-              aria-pressed={avatarState.expression === option.id}
-              disabled={avatarState.status !== "ready"}
-              onClick={() => selectExpression(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-
-        <p className="avatar-attribution">
-          {selectedModel.name} · {selectedModel.attribution} · {selectedModel.license}
-        </p>
       </div>
     </section>
   );
