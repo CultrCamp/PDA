@@ -10,6 +10,7 @@
     "dev": "vite --strictPort",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
+    "test:e2e": "playwright test",
     "preview": "vite preview --strictPort"
   },
   "dependencies": {
@@ -17,6 +18,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

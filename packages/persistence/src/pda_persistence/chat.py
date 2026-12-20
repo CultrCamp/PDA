@@ -1,0 +1,95 @@
+from datetime import datetime
+from typing import Literal, Protocol
+from uuid import UUID
+
+from pydantic import BaseModel
+
+type TurnState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+type ChatRole = Literal["user", "assistant"]
+type EventType = Literal[
+    "chat.queued",
+    "chat.started",
+    "chat.delta",
+    "chat.completed",
+    "chat.failed",
+    "chat.cancelled",
+]
+
+
+class Conversation(BaseModel):
+    id: UUID
+    persona_id: UUID
+    persona_name: str
+    created_at: datetime
+    version: int
+    mock_preview: bool = False
+
+
+class Message(BaseModel):
+    id: UUID
+    turn_id: UUID
+    sequence: int
+    role: ChatRole
+    text: str
+    state: TurnState
+    error_code: str | None
+    created_at: datetime
+    version: int
+
+
+class Turn(BaseModel):
+    id: UUID
+    conversation_id: UUID
+    state: TurnState
+    trace_id: UUID
+    version: int
+
+
+class EventPayload(BaseModel):
+    text: str | None = None
+    code: str | None = None
+
+
+class ChatEvent(BaseModel):
+    event_id: UUID
+    schema_version: Literal[1]
+    type: EventType
+    occurred_at: datetime
+    trace_id: UUID
+    stream_id: UUID
+    seq: int
+    payload: EventPayload
+
+
+class ChatMissing(Exception):
+    """The owner or requested resource does not exist."""
+
+
+class ChatConflict(Exception):
+    """A mutation conflicts with a previous admission."""
+
+
+class ChatCapacity(Exception):
+    """The conversation queue is full."""
+
+
+class ChatUnavailable(Exception):
+    """Required storage is unavailable."""
+
+
+class ChatRepository(Protocol):
+    async def active(self, owner_id: UUID) -> Conversation: ...
+
+    async def messages(
+        self, owner_id: UUID, after: int, limit: int
+    ) -> list[Message]: ...
+
+    async def submit(
+        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+    ) -> Turn: ...
+
+    async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn: ...
+
+    async def events(
+        self, owner_id: UUID, after: int, limit: int
+    ) -> list[ChatEvent]: ...

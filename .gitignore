@@ -1,6 +1,7 @@
 /.uv-cache/
 /.uv-python/
 /.npm-cache/
+/deploy/.smoke-secrets/
 .venv/
 __pycache__/
 *.py[cod]
@@ -9,6 +10,8 @@ __pycache__/
 *.egg-info/
 node_modules/
 dist/
+playwright-report/
+test-results/
 *.tsbuildinfo
 
 .env

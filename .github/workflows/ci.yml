@@ -10,6 +10,22 @@ jobs:
     name: Linux ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17-bookworm
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 20
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379/tcp
     strategy:
       fail-fast: false
       matrix:
@@ -35,9 +51,12 @@ jobs:
         with:
           version: "0.14.0"
       - run: uv sync --locked
-      - run: uv run --locked ruff check apps/api packages tests
-      - run: uv run --locked ruff format --check apps/api packages tests
-      - name: Run Python tests including Gateway process recovery
+      - run: uv run --locked ruff check apps/api apps/worker packages tests deploy
+      - run: uv run --locked ruff format --check apps/api apps/worker packages tests deploy
+      - name: Run API, persistence, and worker recovery tests
+        env:
+          PDA_TEST_POSTGRES: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          PDA_TEST_REDIS: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
         run: uv run --locked pytest -v
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.arch == 'AMD64'
@@ -50,3 +69,17 @@ jobs:
       - run: npm run build
         if: matrix.arch == 'AMD64'
         working-directory: apps/web
+      - name: Build and boot isolated mock Compose
+        if: matrix.arch == 'AMD64'
+        run: |
+          uv run --locked python deploy/prepare_chat_smoke.py
+          docker compose -f deploy/chat-smoke.compose.yml up --build --wait
+      - name: Test desktop and mobile chat in Chromium
+        if: matrix.arch == 'AMD64'
+        working-directory: apps/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+      - name: Stop isolated mock Compose
+        if: ${{ always() && matrix.arch == 'AMD64' }}
+        run: docker compose -f deploy/chat-smoke.compose.yml down --volumes

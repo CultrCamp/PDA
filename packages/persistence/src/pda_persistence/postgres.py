@@ -1,0 +1,398 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from uuid import UUID, uuid4
+
+import asyncpg
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
+
+from pda_persistence.chat import (
+    ChatCapacity,
+    ChatConflict,
+    ChatEvent,
+    ChatMissing,
+    ChatRole,
+    ChatUnavailable,
+    Conversation,
+    EventPayload,
+    EventType,
+    Message,
+    Turn,
+)
+from pda_persistence.settings import ChatCipher
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    turn: Turn
+    request_id: UUID
+    worker_id: UUID
+    input_sequence: int
+    core_version: int
+    tone: str
+
+
+class PostgresChat:
+    def __init__(self, pool: asyncpg.Pool, cipher: ChatCipher) -> None:
+        self._pool = pool
+        self._cipher = cipher
+
+    @asynccontextmanager
+    async def _connection(self) -> AsyncIterator[asyncpg.Connection]:
+        try:
+            async with self._pool.acquire(timeout=3) as connection:
+                yield connection
+        except (
+            asyncpg.PostgresError,
+            OSError,
+            TimeoutError,
+            InvalidTag,
+            InvalidUnwrap,
+            KeyError,
+        ):
+            raise ChatUnavailable from None
+
+    async def _active(
+        self, connection: asyncpg.Connection, owner_id: UUID
+    ) -> Conversation:
+        row = await connection.fetchrow(
+            """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at, c.version
+               FROM conversation c JOIN persona p ON p.id = c.persona_id
+               WHERE c.owner_id = $1 AND c.active""",
+            owner_id,
+        )
+        if row is None:
+            raise ChatMissing
+        return Conversation.model_validate(dict(row))
+
+    async def active(self, owner_id: UUID) -> Conversation:
+        async with self._connection() as connection:
+            return await self._active(connection, owner_id)
+
+    def _read_text(self, row: asyncpg.Record, record_id: UUID) -> str:
+        return self._cipher.decrypt(
+            row["content_cipher"], row["key_version"], record_id.bytes
+        )
+
+    async def messages(self, owner_id: UUID, after: int, limit: int) -> list[Message]:
+        async with self._connection() as connection:
+            active = await self._active(connection, owner_id)
+            rows = await connection.fetch(
+                """SELECT m.*, j.state, j.error_code FROM message m
+                   JOIN chat_job j ON j.id = m.turn_id
+                   WHERE m.conversation_id = $1 AND m.sequence > $2
+                   ORDER BY m.sequence LIMIT $3""",
+                active.id,
+                after,
+                limit,
+            )
+            return [
+                Message.model_validate(
+                    {
+                        **dict(row),
+                        "text": self._read_text(row, row["id"]),
+                    }
+                )
+                for row in rows
+            ]
+
+    async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
+        async with self._connection() as connection:
+            active = await self._active(connection, owner_id)
+            rows = await connection.fetch(
+                """SELECT * FROM chat_outbox WHERE conversation_id = $1 AND seq > $2
+                   ORDER BY seq LIMIT $3""",
+                active.id,
+                after,
+                limit,
+            )
+            return [
+                ChatEvent.model_validate(
+                    {
+                        **dict(row),
+                        "payload": EventPayload(
+                            text=self._read_text(row, row["event_id"])
+                            if row["content_cipher"]
+                            else None,
+                            code=row["error_code"],
+                        ),
+                    }
+                )
+                for row in rows
+            ]
+
+    async def _event(
+        self,
+        connection: asyncpg.Connection,
+        turn: Turn,
+        event_type: EventType,
+        *,
+        delta: str | None = None,
+        code: str | None = None,
+    ) -> None:
+        event_id = uuid4()
+        content, key_version = (
+            self._cipher.encrypt(delta, event_id.bytes)
+            if delta is not None
+            else (None, None)
+        )
+        await connection.execute(
+            """WITH next AS (
+                   UPDATE conversation SET event_sequence = event_sequence + 1
+                   WHERE id = $1 RETURNING event_sequence
+               )
+               INSERT INTO chat_outbox
+                   (conversation_id, seq, event_id, stream_id, trace_id, type,
+                    content_cipher, key_version, error_code)
+               SELECT $1, event_sequence, $2, $3, $4, $5, $6, $7, $8 FROM next""",
+            turn.conversation_id,
+            event_id,
+            turn.id,
+            turn.trace_id,
+            event_type,
+            content,
+            key_version,
+            code,
+        )
+
+    async def _message(
+        self,
+        connection: asyncpg.Connection,
+        turn: Turn,
+        sequence: int,
+        role: ChatRole,
+        text: str,
+    ) -> None:
+        message_id = uuid4()
+        content, key_version = self._cipher.encrypt(text, message_id.bytes)
+        await connection.execute(
+            """INSERT INTO message
+                   (id, conversation_id, turn_id, sequence, role, content_cipher, key_version)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+            message_id,
+            turn.conversation_id,
+            turn.id,
+            sequence,
+            role,
+            content,
+            key_version,
+        )
+
+    async def _next_message(
+        self, connection: asyncpg.Connection, conversation_id: UUID
+    ) -> int:
+        return await connection.fetchval(
+            """UPDATE conversation
+               SET message_sequence = message_sequence + 1, version = version + 1
+               WHERE id = $1 RETURNING message_sequence""",
+            conversation_id,
+        )
+
+    async def submit(
+        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+    ) -> Turn:
+        async with self._connection() as connection, connection.transaction():
+            active = await self._active(connection, owner_id)
+            await connection.fetchval(
+                "SELECT id FROM conversation WHERE id = $1 FOR UPDATE", active.id
+            )
+            prior = await connection.fetchrow(
+                """SELECT j.*, m.id AS message_id, m.content_cipher, m.key_version
+                   FROM chat_job j JOIN message m ON m.turn_id = j.id AND m.role = 'user'
+                   WHERE j.conversation_id = $1 AND j.idempotency_key = $2""",
+                active.id,
+                key,
+            )
+            if prior is not None:
+                if self._read_text(prior, prior["message_id"]) != text:
+                    raise ChatConflict
+                return Turn.model_validate(dict(prior))
+
+            pending = await connection.fetchval(
+                """SELECT count(*) FROM chat_job WHERE conversation_id = $1
+                   AND state IN ('queued', 'running')""",
+                active.id,
+            )
+            if pending >= 16:
+                raise ChatCapacity
+
+            sequence = await self._next_message(connection, active.id)
+            row = await connection.fetchrow(
+                """INSERT INTO chat_job
+                       (id, conversation_id, input_sequence, idempotency_key, trace_id, state)
+                   VALUES ($1, $2, $3, $4, $5, 'queued') RETURNING *""",
+                uuid4(),
+                active.id,
+                sequence,
+                key,
+                trace_id,
+            )
+            turn = Turn.model_validate(dict(row))
+            await self._message(connection, turn, sequence, "user", text)
+            await self._event(connection, turn, "chat.queued")
+            return turn
+
+    async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn:
+        async with self._connection() as connection, connection.transaction():
+            active = await self._active(connection, owner_id)
+            row = await connection.fetchrow(
+                "SELECT * FROM chat_job WHERE id = $1 AND conversation_id = $2 FOR UPDATE",
+                turn_id,
+                active.id,
+            )
+            if row is None:
+                raise ChatMissing
+            turn = Turn.model_validate(dict(row))
+            if turn.state == "queued":
+                return await self._finish(connection, turn, "chat.cancelled")
+            if turn.state == "running" and not row["cancel_requested"]:
+                row = await connection.fetchrow(
+                    """UPDATE chat_job SET cancel_requested = true, version = version + 1
+                       WHERE id = $1 RETURNING *""",
+                    turn_id,
+                )
+                return Turn.model_validate(dict(row))
+            return turn
+
+    @asynccontextmanager
+    async def worker_lock(self) -> AsyncIterator[bool]:
+        async with self._connection() as connection:
+            # The pool resets session locks on release and PostgreSQL releases them on death.
+            yield await connection.fetchval("SELECT pg_try_advisory_lock(8162291)")
+
+    async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
+        async with self._connection() as connection, connection.transaction():
+            active = await self._active(connection, owner_id)
+            running = await connection.fetchrow(
+                """SELECT *, lease_until < clock_timestamp() AS expired FROM chat_job
+                   WHERE conversation_id = $1 AND state = 'running' FOR UPDATE""",
+                active.id,
+            )
+            if running is not None:
+                if not running["expired"]:
+                    return None
+                await self._finish(
+                    connection,
+                    Turn.model_validate(dict(running)),
+                    "chat.failed",
+                    code="worker_interrupted",
+                )
+            row = await connection.fetchrow(
+                """SELECT j.*, p.core_version, t.tone FROM chat_job j
+                   JOIN conversation c ON c.id = j.conversation_id
+                   JOIN persona p ON p.id = c.persona_id
+                   JOIN persona_traits t ON t.persona_id = p.id
+                   WHERE j.conversation_id = $1 AND j.state = 'queued'
+                   ORDER BY j.input_sequence LIMIT 1 FOR UPDATE OF j""",
+                active.id,
+            )
+            if row is None:
+                return None
+            updated = await connection.fetchrow(
+                """UPDATE chat_job SET state = 'running', checkpoint = 'provider_started',
+                       lease_owner = $2, lease_until = clock_timestamp() + interval '8 seconds',
+                       version = version + 1 WHERE id = $1 RETURNING *""",
+                row["id"],
+                worker_id,
+            )
+            request_id = uuid4()
+            await connection.execute(
+                "INSERT INTO chat_attempt (id, job_id, worker_id) VALUES ($1,$2,$3)",
+                request_id,
+                row["id"],
+                worker_id,
+            )
+            turn = Turn.model_validate(dict(updated))
+            await self._event(connection, turn, "chat.started")
+            return Claim(
+                turn,
+                request_id,
+                worker_id,
+                row["input_sequence"],
+                row["core_version"],
+                row["tone"],
+            )
+
+    async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                """SELECT m.* FROM message m JOIN chat_job j ON m.turn_id = j.id
+                   WHERE m.conversation_id = $1 AND
+                         (m.turn_id = $2 OR (j.input_sequence < $3 AND j.state = 'succeeded'))
+                   ORDER BY j.input_sequence DESC, m.sequence DESC LIMIT 20""",
+                claim.turn.conversation_id,
+                claim.turn.id,
+                claim.input_sequence,
+            )
+            return [
+                (row["role"], self._read_text(row, row["id"])) for row in reversed(rows)
+            ]
+
+    async def _lease(self, connection: asyncpg.Connection, claim: Claim) -> bool:
+        row = await connection.fetchrow(
+            """SELECT cancel_requested FROM chat_job WHERE id = $1 AND lease_owner = $2
+               AND state = 'running' AND lease_until > clock_timestamp() FOR UPDATE""",
+            claim.turn.id,
+            claim.worker_id,
+        )
+        if row is None:
+            raise ChatUnavailable
+        return row["cancel_requested"]
+
+    async def delta(self, claim: Claim, text: str) -> bool:
+        async with self._connection() as connection, connection.transaction():
+            if await self._lease(connection, claim):
+                return False
+            await self._event(connection, claim.turn, "chat.delta", delta=text)
+            return True
+
+    async def finish(
+        self,
+        claim: Claim,
+        event_type: EventType,
+        *,
+        reply: str | None = None,
+        code: str | None = None,
+    ) -> None:
+        async with self._connection() as connection, connection.transaction():
+            cancelled = await self._lease(connection, claim)
+            if cancelled and event_type == "chat.completed":
+                event_type, reply = "chat.cancelled", None
+            if reply is not None:
+                sequence = await self._next_message(
+                    connection, claim.turn.conversation_id
+                )
+                await self._message(
+                    connection, claim.turn, sequence, "assistant", reply
+                )
+            await self._finish(connection, claim.turn, event_type, code=code)
+
+    async def _finish(
+        self,
+        connection: asyncpg.Connection,
+        turn: Turn,
+        event_type: EventType,
+        *,
+        code: str | None = None,
+    ) -> Turn:
+        state = {
+            "chat.completed": "succeeded",
+            "chat.failed": "failed",
+            "chat.cancelled": "cancelled",
+        }[event_type]
+        row = await connection.fetchrow(
+            """UPDATE chat_job SET state = $2, checkpoint = 'terminal', lease_owner = NULL,
+                       lease_until = NULL, version = version + 1, error_code = $3
+               WHERE id = $1 RETURNING *""",
+            turn.id,
+            state,
+            code,
+        )
+        await connection.execute(
+            "UPDATE chat_attempt SET ended_at = now(), error_code = $2 WHERE job_id = $1",
+            turn.id,
+            code,
+        )
+        await self._event(connection, turn, event_type, code=code)
+        return Turn.model_validate(dict(row))

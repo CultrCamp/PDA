@@ -1,0 +1,14 @@
+import { readFileSync } from "node:fs";
+import { defineConfig } from "@playwright/test";
+
+export default defineConfig({
+  testDir: "e2e",
+  use: {
+    baseURL: "http://localhost:8080",
+    browserName: "chromium",
+    httpCredentials: {
+      username: "fixture",
+      password: readFileSync("../../deploy/.smoke-secrets/owner-password", "utf8").trim(),
+    },
+  },
+});
