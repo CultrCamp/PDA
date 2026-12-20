@@ -314,3 +314,12 @@ button:disabled { opacity: 0.55; cursor: default; }
     scroll-behavior: auto !important;
   }
 }
+.auth-page { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; }
+.auth-card { width: min(100%, 36rem); padding: 2rem; border: 1px solid #bbb; border-radius: 1rem; background: #fff; color: #252331; }
+.auth-card form, .auth-card { display: flex; flex-direction: column; gap: .8rem; }
+.auth-card input { min-height: 2.75rem; font: inherit; padding: .5rem; }
+.auth-card button { min-height: 2.75rem; padding: .5rem 1rem; }
+.auth-card li { margin-block: .5rem; overflow-wrap: anywhere; }
+.auth-card li button { margin-inline-start: .75rem; }
+.auth-warning { margin: 0; padding: .75rem; background: #fff0bf; color: #452900; }
+.auth-navigation { padding: .5rem; text-align: right; }

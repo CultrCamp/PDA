@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
@@ -7,12 +8,22 @@ from runpy import run_path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Header, Query, Request, Response
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
     ChatConflict,
@@ -127,7 +138,7 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
 
 def create_app(
     *,
-    authorize: Authorize = _deny,
+    authorize: Authorize | None = None,
     origin: str | None = None,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
 ) -> FastAPI:
@@ -192,12 +203,20 @@ def create_app(
         )
 
     async def owner(request: Request) -> UUID:
-        owner_id = await authorize(request)
+        owner_id = await authenticate(request)
         if request.method != "GET" and (
             origin is None or request.headers.get("origin") != origin
         ):
             raise HTTPException(403)
         return owner_id
+
+    async def authenticate(request: Request, *, revalidate: bool = False) -> UUID:
+        if authorize is not None:
+            return await authorize(request)
+        auth = getattr(app.state, "auth", None)
+        if auth is None:
+            return await _deny(request)
+        return await auth.authorize(request, revalidate=revalidate)
 
     def repository(request: Request) -> ChatRepository:
         store = getattr(request.app.state, "chat", None)
@@ -365,8 +384,8 @@ def create_app(
             # Reconnect periodically to revalidate the authenticated session.
             for _ in range(120):
                 try:
-                    authenticated_owner = await authorize(request)
-                except HTTPException:
+                    authenticated_owner = await authenticate(request, revalidate=True)
+                except HTTPException, AuthUnavailable:
                     return
                 if authenticated_owner != owner_id:
                     return
@@ -388,10 +407,44 @@ def create_app(
             headers={"X-Accel-Buffering": "no"},
         )
 
+    @app.websocket("/api/v1/events/ws")
+    async def websocket_events(socket: WebSocket) -> None:
+        auth = getattr(app.state, "auth", None)
+        if auth is None:
+            await socket.close(code=1008)
+            return
+        try:
+            owner_id = await auth.authorize(socket)
+            await socket.accept()
+            cursor = 0
+            while True:
+                if await auth.authorize(socket, revalidate=True) != owner_id:
+                    await socket.close(code=1008)
+                    return
+                store = getattr(app.state, "chat", None)
+                if store is None:
+                    raise ChatUnavailable
+                batch = await store.events(owner_id, cursor, 100)
+                for event in batch:
+                    cursor = event.seq
+                    await socket.send_json(event.model_dump(mode="json"))
+                if not batch:
+                    await socket.send_json({"type": "keepalive"})
+                await asyncio.sleep(0.25)
+        except HTTPException, AuthUnavailable, ChatUnavailable:
+            await socket.close(code=1008)
+        except WebSocketDisconnect:
+            return
+
     return app
 
 
 def _app_for_process() -> FastAPI:
+    config = os.environ.get("PDA_AUTH_CONFIG")
+    if config:
+        from pda_api.auth_process import configured_app
+
+        return configured_app(Path(config))
     # This opt-in is for the repository's local Uvicorn reloader. Test code
     # and the marker are absent from the installed application and its image.
     if "pda_api.main:app" in sys.argv and "--reload" in sys.argv:

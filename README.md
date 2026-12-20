@@ -89,6 +89,8 @@ docker compose -f deploy/chat-smoke.compose.yml down --volumes
 
 ## Health 및 계측 엔드포인트
 
+최초 소유자 등록·Passkey·세션·복구 실행과 검수는 [#3 인계 문서](docs/issue-3-handoff.md)를 참고하세요. 인증은 기본 거부이며 명시적인 서버 설정과 인증 저장소가 필요합니다.
+
 - `GET /health/live`: 프로세스 생존 상태 (`200`)
 - `GET /health/ready`: PostgreSQL 연결 및 최신 워커 heartbeat(`ready`, 15초 미만) 기준 준비 상태 (`200` / `503`). Redis는 wakeup 가속 경로이므로 Redis 장애만으로 준비 실패 처리하지 않습니다.
 - `GET /api/v1/ops/diagnostics`: 인증된 소유자 전용 진단 JSON (모드, DB, Redis wakeup 도달성, 워커 상태, 상태별 작업 수)

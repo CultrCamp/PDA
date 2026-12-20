@@ -1,0 +1,120 @@
+"""Loopback-only synthetic HTTPS fixture for Passkey browser acceptance."""
+
+import asyncio
+import datetime
+import ipaddress
+import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from chat_fixture import MODEL, SmokeProvider
+from local_chat_preview import PreviewChat
+from pda_agent_runtime.llm_gateway import LLMGateway
+from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.main_agent import MainAgent
+from pda_api.auth import AuthSettings, install_auth
+from pda_api.main import create_app
+from pda_persistence.auth import MemoryAuthStore
+
+ROOT = Path(__file__).resolve().parents[1]
+TOKEN = "synthetic-browser-setup-token-not-a-real-secret-123456"
+
+
+def preview():
+    auth_store = MemoryAuthStore()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        with TemporaryDirectory(prefix="pda-auth-chat-preview-") as directory:
+            owner_id = auth_store.state.owner_id or auth_store.state.pending_owner_id
+            gateway = LLMGateway(
+                SmokeProvider(),
+                slot_store=LLMSlotStore.initialize(
+                    Path(directory) / "slot", subscription_id=owner_id
+                ),
+                timeout_seconds=4,
+            )
+            app.state.chat = PreviewChat(MainAgent(gateway, MODEL), owner_id=owner_id)
+            task = asyncio.create_task(app.state.chat.run())
+            try:
+                yield
+            finally:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    app = create_app(origin="https://localhost:9443", lifespan=lifespan)
+    service = install_auth(
+        app,
+        AuthSettings(origin="https://localhost:9443", attempt_limit=200),
+        auth_store,
+    )
+    asyncio.run(service.bootstrap(TOKEN, 4102444800))
+    app.mount("/assets", StaticFiles(directory=ROOT / "apps/web/dist/assets"))
+    app.mount("/models", StaticFiles(directory=ROOT / "apps/web/public/models"))
+
+    @app.get("/{path:path}")
+    async def shell(path: str):
+        if path.startswith("api/"):
+            from starlette.exceptions import HTTPException
+
+            raise HTTPException(404)
+        return FileResponse(ROOT / "apps/web/dist/index.html")
+
+    return app
+
+
+if __name__ == "__main__":
+    directory = ROOT / "deploy/.smoke-secrets/auth-preview"
+    directory.mkdir(parents=True, exist_ok=True)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName("localhost"),
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                ]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    key_path, cert_path = directory / "key.pem", directory / "cert.pem"
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    os.chmod(key_path, 0o600)
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    uvicorn.run(
+        preview(),
+        host="127.0.0.1",
+        port=9443,
+        ssl_keyfile=str(key_path),
+        ssl_certfile=str(cert_path),
+        access_log=False,
+    )

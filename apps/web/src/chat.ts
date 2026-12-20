@@ -1,3 +1,5 @@
+import { csrfToken } from "./AuthGate";
+
 export type TurnState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type Conversation = {
@@ -37,7 +39,9 @@ export class ChatRequestError extends Error {
 export async function chatRequest<T>(path: string, options?: RequestInit): Promise<T> {
   const deadline = AbortSignal.timeout(7000);
   const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-  const response = await fetch(`/api/v1${path}`, { cache: "no-store", ...options, signal });
+  const headers = new Headers(options?.headers);
+  headers.set("X-CSRF-Token", csrfToken());
+  const response = await fetch(`/api/v1${path}`, { cache: "no-store", ...options, headers, signal });
   if (!response.ok) {
     const error = await response.json().catch(() => ({})) as { message?: string };
     throw new ChatRequestError(

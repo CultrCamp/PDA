@@ -38,8 +38,8 @@ SESSION_SECONDS = 3600
 
 
 class PreviewChat:
-    def __init__(self, agent: MainAgent) -> None:
-        self.owner_id = uuid4()
+    def __init__(self, agent: MainAgent, *, owner_id: UUID | None = None) -> None:
+        self.owner_id = owner_id or uuid4()
         self._conversation = Conversation(
             id=uuid4(),
             persona_id=uuid4(),

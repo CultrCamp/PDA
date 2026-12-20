@@ -11,6 +11,7 @@ const SYNTHETIC_PNG = readFileSync(path.join(SYNTHETIC_DIR, "parts/face_base.png
 const EVIDENCE_DIR = process.env.PDA_CAPTURE_EVIDENCE_DIR;
 
 async function stubStandaloneChatApi(page: Page) {
+  await page.route("**/api/v1/auth/status", (route) => route.fulfill({ status: 404, json: {} }));
   await page.route("**/api/v1/conversations/active", (route) =>
     route.fulfill({
       status: 200,

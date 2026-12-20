@@ -1,0 +1,49 @@
+import { test, expect } from "@playwright/test";
+
+test("owner registers, logs in, recovers and revokes with a browser Passkey", async ({ page, context }) => {
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const original = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal",
+    hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await page.goto("/setup");
+  await expect(page.getByRole("heading", { name: "최초 소유자 등록" })).toBeVisible();
+  await page.getByLabel("Setup Token", { exact: true }).fill("synthetic-browser-setup-token-not-a-real-secret-123456");
+  await page.getByRole("button", { name: "소유자 Passkey 등록" }).click();
+  await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();
+  await page.getByRole("button", { name: "복구 코드 새로 발행" }).click();
+  await expect(page.locator("code")).toHaveCount(8);
+  const code = await page.locator("code").first().innerText();
+  await page.screenshot({ path: "test-results/auth-security.png", fullPage: true });
+  await page.getByRole("button", { name: "코드 숨기기" }).click();
+  await page.getByRole("button", { name: "로그아웃", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Passkey로 로그인", exact: true }).click();
+  await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("연결됨");
+  await page.getByLabel("메시지", { exact: true }).fill("인증 후 채팅 검수");
+  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toBeVisible();
+  await page.screenshot({ path: "test-results/auth-chat-avatar.png", fullPage: true });
+  await page.getByRole("button", { name: "보안 설정", exact: true }).click();
+  await page.getByRole("button", { name: "로그아웃", exact: true }).click();
+  await page.getByRole("button", { name: "복구 코드 사용" }).click();
+  await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: original.authenticatorId });
+  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal",
+    hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await page.getByLabel("복구 코드", { exact: true }).fill(code);
+  await page.getByRole("button", { name: "접근 복구 후 Passkey 등록" }).click();
+  await expect(page.getByRole("button", { name: "기기 철회" })).toHaveCount(2);
+  await page.getByRole("button", { name: "모든 세션 폐기" }).click();
+  await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
+  await page.screenshot({ path: "test-results/auth-login.png", fullPage: true });
+});
+
+test("disabled warning persists on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/v1/auth/status", (route) => route.fulfill({ json: {
+    mode: "disabled", authenticated: false, setup_pending: false, warning: "앱 인증이 꺼져 있습니다. 외부 보호 계층이 필요합니다.",
+  } }));
+  await page.goto("/app");
+  await expect(page.getByRole("alert").filter({ hasText: "앱 인증이 꺼져 있습니다" })).toBeVisible();
+  await page.screenshot({ path: "test-results/auth-disabled-mobile.png", fullPage: true });
+});
