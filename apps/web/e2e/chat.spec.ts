@@ -15,10 +15,12 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
     await expect(page.getByRole("status")).toHaveText("연결됨");
     await Promise.all([send(page, "PC 메시지"), send(mobile, "모바일 메시지")]);
 
+    await expect(page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(1);
+    const latest = await page.getByRole("region", { name: "내 발화" }).innerText();
+    expect(["PC 메시지", "모바일 메시지"]).toContain(latest);
     for (const client of [page, mobile]) {
-      await expect(client.getByText("PC 메시지", { exact: true })).toBeVisible();
-      await expect(client.getByText("모바일 메시지", { exact: true })).toBeVisible();
-      await expect(client.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(2);
+      await expect(client.getByRole("region", { name: "내 발화" })).toHaveText(latest);
+      await expect(client.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(1);
     }
 
     await send(mobile, "/fail");
@@ -32,7 +34,7 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
 
     await mobile.reload();
     await expect(mobile.getByText("응답이 중지되었습니다.")).toBeVisible();
-    await expect(mobile.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(2);
+    await expect(mobile.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(0);
   } finally {
     await phone.close();
   }

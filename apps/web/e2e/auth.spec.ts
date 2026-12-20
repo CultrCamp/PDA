@@ -23,7 +23,31 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await page.getByLabel("메시지", { exact: true }).fill("인증 후 채팅 검수");
   await page.getByRole("button", { name: "보내기", exact: true }).click();
   await expect(page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toBeVisible();
+  await assertSubtitlePlacement(page);
   await page.screenshot({ path: "test-results/auth-chat-avatar.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel("메시지", { exact: true }).fill("모바일 오버레이에서도 대화하기");
+  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(page.getByText("인증 후 채팅 검수", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "내 발화" })).toHaveText("모바일 오버레이에서도 대화하기");
+  await expect(page.getByRole("region", { name: "에이전트 응답" })).toHaveText("모의 응답입니다. 메시지를 받았어요.");
+  await expect(page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(1);
+  await assertSubtitlePlacement(page);
+  await page.screenshot({ path: "test-results/overlay-chat-mobile.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.getByLabel("메시지", { exact: true }).focus();
+  const input = await page.getByLabel("메시지", { exact: true }).boundingBox();
+  expect(input).not.toBeNull();
+  expect((input?.y ?? 0) + (input?.height ?? 0)).toBeLessThanOrEqual(520);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByLabel("메시지", { exact: true }).fill("/slow");
+  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(page.getByRole("region", { name: "내 발화" })).toHaveText("/slow");
+  await expect(page.getByRole("button", { name: "응답 중지", exact: true })).toBeVisible();
+  const cancellation = page.waitForResponse((response) => response.url().endsWith("/cancellation") && response.request().method() === "PUT");
+  await page.getByRole("button", { name: "응답 중지", exact: true }).click();
+  expect((await cancellation).status()).toBe(200);
+  await expect(page.getByText("응답이 중지되었습니다.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await page.getByRole("button", { name: "로그아웃", exact: true }).click();
   await page.getByRole("button", { name: "복구 코드 사용" }).click();
@@ -37,6 +61,15 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   await page.screenshot({ path: "test-results/auth-login.png", fullPage: true });
 });
+
+async function assertSubtitlePlacement(page: import("@playwright/test").Page) {
+  const response = await page.getByRole("region", { name: "에이전트 응답" }).boundingBox();
+  const avatar = await page.locator(".avatar-canvas").boundingBox();
+  const user = await page.getByRole("region", { name: "내 발화" }).boundingBox();
+  if (!response || !avatar || !user) throw new Error("Both subtitles and the character must be visible");
+  expect(response.y + response.height).toBeLessThanOrEqual(avatar.y + 1);
+  expect(user.y).toBeGreaterThanOrEqual(avatar.y + avatar.height - 1);
+}
 
 test("disabled warning persists on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

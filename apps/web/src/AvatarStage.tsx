@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createLive2DAvatarController } from "@pda/live2d-adapter";
 import type {
   AvatarControllerState,
@@ -29,9 +29,12 @@ function readInitialReducedMotion(): boolean {
 export interface AvatarStageProps {
   readonly motionState: AvatarMotionState;
   readonly personaName: string;
+  readonly above?: ReactNode;
+  readonly below?: ReactNode;
+  readonly captionsHidden?: boolean;
 }
 
-export function AvatarStage({ motionState, personaName }: AvatarStageProps) {
+export function AvatarStage({ motionState, personaName, above, below, captionsHidden = false }: AvatarStageProps) {
   const [selectedId, setSelectedId] = useState<string>(USER_AVATAR_MODELS[0].id);
   const [reducedMotion, setReducedMotion] = useState<boolean>(readInitialReducedMotion);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -91,7 +94,7 @@ export function AvatarStage({ motionState, personaName }: AvatarStageProps) {
     if (!stage || !canvas) return;
 
     const syncCanvasSize = () => {
-      const rect = stage.getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.max(1, Math.round(rect.width * dpr));
       const height = Math.max(1, Math.round(rect.height * dpr));
@@ -104,7 +107,7 @@ export function AvatarStage({ motionState, personaName }: AvatarStageProps) {
     syncCanvasSize();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(syncCanvasSize);
-    observer.observe(stage);
+    observer.observe(canvas);
     return () => observer.disconnect();
   }, []);
 
@@ -159,38 +162,46 @@ export function AvatarStage({ motionState, personaName }: AvatarStageProps) {
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
       >
-        <canvas
-          ref={canvasRef}
-          className="avatar-canvas"
-          role="img"
-          aria-label={`${personaName} 아바타 (${selectedModel.name})`}
-        />
+        <div id="dialogue-above" className="stage-caption-above" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
+          {above}
+        </div>
+        <div className="avatar-render-area">
+          <canvas
+            ref={canvasRef}
+            className="avatar-canvas"
+            role="img"
+            aria-label={`${personaName} 아바타 (${selectedModel.name})`}
+          />
 
-        {avatarState.status === "loading" && (
-          <div className="avatar-overlay" aria-live="polite">
-            <p>아바타 불러오는 중…</p>
-          </div>
-        )}
+          {avatarState.status === "loading" && (
+            <div className="avatar-overlay" aria-live="polite">
+              <p>아바타 불러오는 중…</p>
+            </div>
+          )}
 
-        {avatarState.status === "error" && (
-          <div className="avatar-overlay avatar-error" role="alert">
-            {selectedModel.avatarUrl && (
-              <img
-                className="avatar-fallback-portrait"
-                src={selectedModel.avatarUrl}
-                alt={`${selectedModel.name} 대체 초상화`}
-              />
-            )}
-            <p className="avatar-error-title">아바타 초기화에 실패했습니다</p>
-            <p className="avatar-error-detail">{errorText}</p>
-            {avatarState.errorCode && (
-              <code className="avatar-error-code">{avatarState.errorCode}</code>
-            )}
-            <button type="button" onClick={() => setReloadNonce((n) => n + 1)}>
-              아바타 다시 불러오기
-            </button>
-          </div>
-        )}
+          {avatarState.status === "error" && (
+            <div className="avatar-overlay avatar-error" role="alert">
+              {selectedModel.avatarUrl && (
+                <img
+                  className="avatar-fallback-portrait"
+                  src={selectedModel.avatarUrl}
+                  alt={`${selectedModel.name} 대체 초상화`}
+                />
+              )}
+              <p className="avatar-error-title">아바타 초기화에 실패했습니다</p>
+              <p className="avatar-error-detail">{errorText}</p>
+              {avatarState.errorCode && (
+                <code className="avatar-error-code">{avatarState.errorCode}</code>
+              )}
+              <button type="button" onClick={() => setReloadNonce((n) => n + 1)}>
+                아바타 다시 불러오기
+              </button>
+            </div>
+          )}
+        </div>
+        <div id="dialogue-below" className="stage-caption-below" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
+          {below}
+        </div>
       </div>
 
       <div className="avatar-controls">

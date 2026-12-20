@@ -92,11 +92,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (legacy) return children;
   const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
   const security = page === "/settings/security";
-  if (loggedIn && !security && !unavailable) return <>
+  if (loggedIn && !security && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
     <nav className="auth-navigation"><button onClick={() => { navigate("/settings/security"); void run(inspect); }}>보안 설정</button></nav>
     {children}
-  </>;
+  </div>;
   return <main className="auth-page">
     <section className="auth-card" aria-label="소유자 인증">
       <h1>{security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>

@@ -64,6 +64,18 @@ async function assertCanvasDrawsVisiblePixels(page: Page): Promise<Buffer> {
   return renderedPng;
 }
 
+async function assertInputInsideScene(page: Page) {
+  const stage = await page.locator(".avatar-stage").boundingBox();
+  const input = await page.getByRole("textbox", { name: "메시지" }).boundingBox();
+  expect(stage).not.toBeNull();
+  expect(input).not.toBeNull();
+  if (!stage || !input) throw new Error("Character and input must be visible");
+  expect(input.x).toBeGreaterThanOrEqual(stage.x);
+  expect(input.y).toBeGreaterThanOrEqual(stage.y);
+  expect(input.x + input.width).toBeLessThanOrEqual(stage.x + stage.width + 1);
+  expect(input.y + input.height).toBeLessThanOrEqual(stage.y + stage.height + 1);
+}
+
 const IS_STANDALONE = process.env.PDA_AVATAR_STANDALONE === "1";
 
 async function routeSyntheticFixture(page: Page) {
@@ -78,6 +90,41 @@ async function routeSyntheticFixture(page: Page) {
 test.beforeEach(async ({ page }) => {
   if (IS_STANDALONE) {
     await stubStandaloneChatApi(page);
+  }
+});
+
+test("only the latest utterance and response appear above and below the character", async ({ page }) => {
+  await stubStandaloneChatApi(page);
+  const latestUser = "최근 사용자 발화 ".repeat(80);
+  const latestReply = "긴 응답도 캐릭터를 가리지 않고 위에서 읽을 수 있습니다. ".repeat(100);
+  const items = [
+    ["user", "이전 사용자 발화", "old"], ["assistant", "이전 응답", "old"],
+    ["user", latestUser, "latest"], ["assistant", latestReply, "latest"],
+  ].map(([role, text, turn_id], index) => ({
+    id: String(index), turn_id, role, text, state: "succeeded", error_code: null,
+    sequence: index + 1, created_at: "2026-12-20T00:00:00Z",
+  }));
+  await page.route("**/api/v1/messages**", (route) => route.fulfill({ json: { items, next_cursor: null } }));
+  await page.goto("/");
+  await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20000 });
+  await expect(page.getByText("이전 사용자 발화", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("이전 응답", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "내 발화" }).locator("p")).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "에이전트 응답" }).locator("p")).toHaveCount(1);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const response = await page.getByRole("region", { name: "에이전트 응답" }).boundingBox();
+    const avatar = await page.locator(".avatar-canvas").boundingBox();
+    const user = await page.getByRole("region", { name: "내 발화" }).boundingBox();
+    if (!response || !avatar || !user) throw new Error("Subtitles and avatar must be visible");
+    expect(response.y + response.height).toBeLessThanOrEqual(avatar.y + 1);
+    expect(user.y).toBeGreaterThanOrEqual(avatar.y + avatar.height - 1);
+    const content = page.getByLabel("응답 내용", { exact: true });
+    await content.focus();
+    await content.press("End");
+    await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await assertInputInsideScene(page);
   }
 });
 
@@ -153,6 +200,7 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
   const pane = page.locator(".avatar-pane");
   await expect(pane).toHaveAttribute("data-avatar-model", "hanaka-haru");
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
+  await assertInputInsideScene(page);
   await expect(page.locator(".avatar-attribution")).toContainText("fregmented · CC-BY-NC-ND-4.0");
   await assertCanvasDrawsVisiblePixels(page);
 
@@ -173,11 +221,13 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
     writeFileSync(path.join(EVIDENCE_DIR, "desktop-iruka.png"), await page.screenshot());
   }
 
-  // Verify panel collapse on desktop (IA §3)
-  await page.getByRole("button", { name: "대화 패널 접기" }).click();
-  await expect(page.locator(".companion")).toHaveAttribute("data-panel-collapsed", "true");
-  await page.getByRole("button", { name: "대화 패널 열기" }).click();
-  await expect(page.locator(".companion")).toHaveAttribute("data-panel-collapsed", "false");
+  // Hide conversation without resizing the character canvas.
+  const before = await page.locator(".avatar-canvas").boundingBox();
+  await page.getByRole("button", { name: "대화 숨기기" }).click();
+  await expect(page.getByRole("textbox", { name: "메시지" })).toBeHidden();
+  expect(await page.locator(".avatar-canvas").boundingBox()).toEqual(before);
+  await page.getByRole("button", { name: "대화 보기" }).click();
+  await expect(page.getByRole("textbox", { name: "메시지" })).toBeVisible();
 
   // Verify mobile viewport (Pixel 7)
   const phone = await browser.newContext({ ...devices["Pixel 7"], baseURL, httpCredentials });
@@ -189,6 +239,7 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
     await mobile.goto("/");
     const mobilePane = mobile.locator(".avatar-pane");
     await expect(mobilePane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
+    await assertInputInsideScene(mobile);
     await assertCanvasDrawsVisiblePixels(mobile);
     await mobile.getByRole("button", { name: "기쁨" }).click();
     await expect(mobile.getByRole("button", { name: "기쁨" })).toHaveAttribute("aria-pressed", "true");
