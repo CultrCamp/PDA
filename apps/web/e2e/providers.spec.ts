@@ -50,13 +50,14 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await expect(page.locator("body")).not.toContainText(secretValue);
 
   // Discover models once on the server and assign LLM + Embedding models on the same source.
-  await page.getByRole("button", { name: "연결·모델 검사" }).click();
-  const llmSelect = page.getByLabel("LLM (텍스트 대화) 모델");
+  const card = page.locator(".provider-card");
+  await card.getByRole("button", { name: "연결·모델 검사" }).click();
+  const llmSelect = card.getByLabel("LLM (텍스트 대화) 모델");
   await expect(llmSelect).toBeVisible();
   await llmSelect.selectOption("compat-gpt-mini");
   await expect(llmSelect).toHaveValue("compat-gpt-mini");
 
-  const embedSelect = page.getByLabel("Embedding (검색 벡터) 모델 (Phase 2+ 파이프라인 연결 예정)");
+  const embedSelect = card.getByLabel("Embedding (검색 벡터) 모델 (Phase 2+ 파이프라인 연결 예정)");
   await embedSelect.selectOption("compat-llama-70b");
   await expect(embedSelect).toHaveValue("compat-llama-70b");
 

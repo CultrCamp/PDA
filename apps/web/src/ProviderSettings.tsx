@@ -38,6 +38,9 @@ export function ProviderSettings() {
     "tts",
     "embedding",
   ]);
+  const [capabilityModels, setCapabilityModels] = useState<Partial<Record<AICapability, string>>>(
+    {},
+  );
   const [timeoutSeconds, setTimeoutSeconds] = useState("60");
   const [isDefault, setIsDefault] = useState(true);
   const [allowFallback, setAllowFallback] = useState(false);
@@ -86,6 +89,11 @@ export function ProviderSettings() {
     setNotice("");
     const parsedThreshold = limitMode === "unlimited" ? null : Number(limitThreshold);
     const keyToSend = apiKey.trim() || null;
+    const cleanedModels: Partial<Record<AICapability, string>> = {};
+    for (const cap of capabilities) {
+      const val = (capabilityModels[cap] ?? "").trim();
+      if (val) cleanedModels[cap] = val;
+    }
     try {
       await providerApiFetch<ProviderItem>("", {
         method: "POST",
@@ -94,6 +102,7 @@ export function ProviderSettings() {
           adapter_type: "openai_compatible",
           endpoint: endpoint.trim(),
           capabilities,
+          capability_models: cleanedModels,
           api_key: keyToSend,
           max_concurrent_requests: 1,
           timeout_seconds: Number(timeoutSeconds) || 60,
@@ -112,6 +121,7 @@ export function ProviderSettings() {
       setApiKey("");
       setProviderKey("");
       setEndpoint("");
+      setCapabilityModels({});
       setNotice("OpenAI-compatible 소스를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
       await refresh();
     } catch (failure) {
@@ -323,6 +333,25 @@ export function ProviderSettings() {
                   />
                   {CAPABILITY_LABELS[cap]}
                 </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="provider-cap-fieldset">
+            <legend>기능별 모델 ID (비워두고 등록 후 연결·모델 검사에서 선택 가능)</legend>
+            <div className="provider-form-grid">
+              {capabilities.map((cap) => (
+                <div key={cap} className="provider-form-row">
+                  <label htmlFor={`create-model-${cap}`}>{CAPABILITY_LABELS[cap]} 모델</label>
+                  <input
+                    id={`create-model-${cap}`}
+                    value={capabilityModels[cap] ?? ""}
+                    onChange={(event) =>
+                      setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
+                    }
+                    placeholder="등록 후 연결 검사로 조회 또는 직접 입력"
+                    maxLength={128}
+                  />
+                </div>
               ))}
             </div>
           </fieldset>

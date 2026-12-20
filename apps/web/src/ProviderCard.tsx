@@ -74,6 +74,10 @@ export function ProviderCard({
     item.usage_policy.threshold !== null ? String(item.usage_policy.threshold) : "",
   );
   const [releaseReason, setReleaseReason] = useState("");
+  const [manualModels, setManualModels] = useState<Partial<Record<AICapability, string>>>(
+    item.capability_models,
+  );
+  const [customMode, setCustomMode] = useState<Partial<Record<AICapability, boolean>>>({});
 
   function openEdit() {
     setEndpoint(item.endpoint);
@@ -165,28 +169,72 @@ export function ProviderCard({
         {item.capabilities.map((cap) => {
           const selected = item.capability_models[cap] ?? "";
           const ready = implementedCapabilities.includes(cap);
+          const discovered = item.capability.text_models;
+          const useManual =
+            discovered.length === 0 ||
+            customMode[cap] === true ||
+            (selected !== "" && !discovered.includes(selected));
+          const draftVal = manualModels[cap] ?? selected;
+
           return (
             <div key={cap} className="provider-form-row">
               <label htmlFor={`model-${item.id}-${cap}`}>
                 {CAPABILITY_LABELS[cap]} 모델
                 {!ready ? " (Phase 2+ 파이프라인 연결 예정)" : ""}
               </label>
-              {item.capability.text_models.length > 0 ? (
+              {!useManual ? (
                 <select
                   id={`model-${item.id}-${cap}`}
                   value={selected}
                   disabled={busy}
-                  onChange={(event) => void onSelectModel(item, cap, event.target.value)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === "__custom__") {
+                      setCustomMode((prev) => ({ ...prev, [cap]: true }));
+                      setManualModels((prev) => ({ ...prev, [cap]: selected }));
+                      return;
+                    }
+                    void onSelectModel(item, cap, value);
+                  }}
                 >
                   <option value="">-- 활성 모델 선택 --</option>
-                  {item.capability.text_models.map((model) => (
+                  {discovered.map((model) => (
                     <option key={model} value={model}>{model}</option>
                   ))}
+                  <option value="__custom__">-- 직접 입력 --</option>
                 </select>
               ) : (
-                <span className="provider-meta">
-                  {selected || "연결·모델 검사 후 활성 모델을 선택하세요."}
-                </span>
+                <div className="slot-release-form">
+                  <input
+                    id={`model-${item.id}-${cap}`}
+                    value={draftVal}
+                    disabled={busy}
+                    onChange={(event) =>
+                      setManualModels((prev) => ({ ...prev, [cap]: event.target.value }))
+                    }
+                    placeholder="모델 ID 입력 또는 연결·모델 검사 실행"
+                    maxLength={128}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setCustomMode((prev) => ({ ...prev, [cap]: false }));
+                      void onSelectModel(item, cap, draftVal);
+                    }}
+                  >
+                    모델 저장
+                  </button>
+                  {discovered.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setCustomMode((prev) => ({ ...prev, [cap]: false }))}
+                    >
+                      목록에서 선택
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           );
