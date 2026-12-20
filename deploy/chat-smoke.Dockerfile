@@ -13,7 +13,7 @@ COPY pyproject.toml uv.lock ./
 COPY apps/api/ apps/api/
 COPY apps/worker/ apps/worker/
 COPY packages/ packages/
-RUN uv sync --locked --no-dev --no-editable --no-python-download \
+RUN uv sync --locked --no-dev --no-editable --no-python-downloads \
     && mkdir /state && chown 10001:10001 /state
 COPY migrations/ /app/migrations/
 COPY tests/chat_fixture.py /app/chat_fixture.py
