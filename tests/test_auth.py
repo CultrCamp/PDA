@@ -163,6 +163,112 @@ def test_setup_consumes_token_and_creates_secure_session_without_public_signup()
     assert store.state.owner_id is not None
 
 
+def test_logout_only_revokes_the_calling_session_even_with_another_session_id():
+    app, store, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with (
+        TestClient(app, base_url=ORIGIN) as first,
+        TestClient(app, base_url=ORIGIN) as second,
+    ):
+        assert setup(first, token, device).status_code == 200
+        options = post(second, "login-options").json()
+        assert (
+            post(
+                second, "complete", {"credential": device.respond(options)}
+            ).status_code
+            == 200
+        )
+        other = next(
+            item["id"]
+            for item in post(first, "sessions").json()["items"]
+            if not item["current"]
+        )
+        for session in store.state.sessions.values():
+            session.verified = time.time() - 301
+        assert post(first, "logout", {"id": other}).status_code == 200
+        assert not first.get("/api/v1/auth/status").json()["authenticated"]
+        assert second.get("/api/v1/auth/status").json()["authenticated"]
+
+
+def test_recovery_can_register_a_replacement_at_the_normal_device_limit():
+    app, _, token = fixture(attempt_limit=100)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        for _ in range(15):
+            options = post(client, "register-options").json()
+            assert (
+                post(
+                    client,
+                    "complete",
+                    {"credential": Authenticator().respond(options, register=True)},
+                ).status_code
+                == 200
+            )
+        code = post(client, "recovery-codes").json()["codes"][0]
+        assert post(client, "recover", {"code": code}).status_code == 200
+        options = post(client, "register-options")
+        assert options.status_code == 200
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": Authenticator().respond(options.json(), register=True)},
+            ).status_code
+            == 200
+        )
+        assert len(post(client, "credentials").json()["items"]) == 17
+
+
+def test_auth_audit_identifies_actor_target_and_failure_without_secrets():
+    app, store, token = fixture(attempt_limit=100)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        session = post(client, "sessions").json()["items"][0]
+        secret = client.cookies.get("__Host-pda-session")
+        csrf = client.cookies.get("__Host-pda-csrf")
+        assert (
+            client.post(
+                "/api/v1/auth/recovery-codes", json={}, headers={"Origin": ORIGIN}
+            ).status_code
+            == 403
+        )
+        denied = store.audit[-1].model_dump(mode="json")
+        assert denied["actor_id"] == str(store.state.owner_id)
+        assert denied["session_id"] == session["id"]
+        assert denied["status_code"] == 403
+        assert denied["error_code"] == "csrf_rejected"
+        assert post(client, "revoke-session", {"id": session["id"]}).status_code == 200
+        revoked = store.audit[-1].model_dump(mode="json")
+        assert revoked["target_id"] == f"session:{session['id']}"
+        assert revoked["status_code"] == 200
+        assert revoked["error_code"] is None
+        serialized = json.dumps(
+            [event.model_dump(mode="json") for event in store.audit]
+        )
+        assert token not in serialized
+        assert "__Host-pda-session" not in serialized
+        assert secret and secret not in serialized
+        assert csrf and csrf not in serialized
+
+
+@pytest.mark.parametrize(
+    "body,code", [([], "invalid_request"), ({"code": "x" * 33000}, "request_too_large")]
+)
+def test_invalid_auth_bodies_are_audited_without_the_body(body, code):
+    app, store, _ = fixture()
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = client.post(
+            "/api/v1/auth/recover", json=body, headers={"Origin": ORIGIN}
+        )
+        assert response.status_code == 422
+        assert store.audit
+        event = store.audit[-1].model_dump(mode="json")
+        assert event["event"] == "recover"
+        assert event["error_code"] == code
+        assert event["status_code"] == 422
+        assert "x" * 100 not in json.dumps(event)
+
+
 def test_login_reauth_rotation_recovery_and_revocation():
     app, store, token = fixture(attempt_limit=100)
     device = Authenticator()

@@ -20,7 +20,7 @@
 - `packages/agent-runtime`: Main 에이전트, 중앙 LLM Gateway, durable slot
 - `packages/persistence`: PostgreSQL 저장소, AES-GCM envelope 암호화, Redis wakeup, 순방향 마이그레이션
 - `packages/providers`: LLM Provider 프로토콜 및 Mock 어댑터
-- `migrations/`: 순방향 SQL 마이그레이션 (`0001_chat.sql`, `0002_worker_heartbeat.sql`)
+- `migrations/`: 순방향 SQL 마이그레이션 (대화/heartbeat, 인증 v3, 감사 정보 v4)
 - `deploy/`: 격리된 Mock Compose 스택 및 임시 비밀 생성기
 - `tests/`: 단위, 계약, 프로세스 복구, 네이티브 PG/Redis 통합 테스트
 

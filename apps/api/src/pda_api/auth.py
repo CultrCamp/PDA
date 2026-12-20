@@ -1,6 +1,7 @@
 """Passkey authentication for a single owner (FR-12/26/27)."""
 
 import hashlib
+import json
 import logging
 import secrets
 import time
@@ -43,6 +44,12 @@ logger = logging.getLogger(__name__)
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+class AuthFailure(HTTPException):
+    def __init__(self, status_code: int, code: str) -> None:
+        super().__init__(status_code)
+        self.code = code
 
 
 class AuthSettings(BaseModel):
@@ -94,14 +101,14 @@ class AuthService:
             request.url.scheme != scheme
             or request.headers.get("host") != expected.netloc
         ):
-            raise HTTPException(403)
+            raise AuthFailure(403, "transport_or_host_rejected")
         origin = request.headers.get("origin")
         if (origin is not None and origin != self.settings.origin) or (
             mutation and origin is None
         ):
-            raise HTTPException(403)
+            raise AuthFailure(403, "origin_rejected")
         if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
-            raise HTTPException(403)
+            raise AuthFailure(403, "cross_site_rejected")
 
     def transaction(self):
         if self.store is None:
@@ -112,14 +119,103 @@ class AuthService:
         self, state: AuthState, request: Request | WebSocket, now: float
     ) -> Session:
         session = state.sessions.get(digest(request.cookies.get(COOKIE, "")))
-        if (
-            session is None
-            or session.revoked
-            or session.expires <= now
-            or now - session.seen >= self.settings.idle_seconds
-        ):
-            raise HTTPException(401)
+        if session is None:
+            raise AuthFailure(401, "session_missing")
+        if session.revoked:
+            raise AuthFailure(401, "session_revoked")
+        if session.expires <= now:
+            raise AuthFailure(401, "session_expired")
+        if now - session.seen >= self.settings.idle_seconds:
+            raise AuthFailure(401, "session_idle_expired")
         return session
+
+    def audit_context(
+        self, state: AuthState, request: Request | WebSocket, now: float
+    ) -> tuple[UUID | None, UUID | None]:
+        presented = state.sessions.get(digest(request.cookies.get(COOKIE, "")))
+        try:
+            self.session(state, request, now)
+            actor_id = state.owner_id
+        except HTTPException:
+            actor_id = None
+        return actor_id, presented.id if presented else None
+
+    def audit_record(
+        self,
+        state: AuthState,
+        request: Request | WebSocket,
+        action: str,
+        now: float,
+        failure: HTTPException | None = None,
+        *,
+        body: dict | None = None,
+        context: tuple[UUID | None, UUID | None] | None = None,
+    ) -> Audit:
+        actor_id, session_id = (
+            context if context is not None else self.audit_context(state, request, now)
+        )
+        if failure is None and action in ("complete", "recover"):
+            actor_id = state.owner_id
+        target = f"owner:{state.owner_id}" if state.owner_id else None
+        if action in ("logout", "rotate", "reauth-options") and session_id:
+            target = f"session:{session_id}"
+        if action == "revoke-session":
+            try:
+                target = f"session:{UUID(str((body or {}).get('id', '')))}"
+            except ValueError:
+                target = None
+        if action == "revoke-credential":
+            identifier = (body or {}).get("id")
+            target = (
+                f"credential:{digest(identifier)}"
+                if isinstance(identifier, str) and identifier in state.credentials
+                else None
+            )
+        error_code = (
+            None
+            if failure is None
+            else getattr(
+                failure,
+                "code",
+                {
+                    401: "authentication_rejected",
+                    403: "authorization_rejected",
+                    404: "not_found",
+                    409: "conflict",
+                    422: "invalid_request",
+                    429: "rate_limited",
+                }.get(failure.status_code, "request_rejected"),
+            )
+        )
+        return Audit(
+            event=action
+            if action in ACTIONS
+            or action in ("session_access", "disabled_access", "request_boundary")
+            else "unknown",
+            outcome="denied" if failure else "ok",
+            trace_id=getattr(request.state, "trace_id", uuid4()),
+            at=now,
+            actor_id=actor_id,
+            session_id=session_id,
+            target_id=target,
+            status_code=failure.status_code if failure else 200,
+            error_code=error_code,
+        )
+
+    async def record_rejection(
+        self, request: Request | WebSocket, action: str, failure: HTTPException
+    ) -> None:
+        try:
+            async with self.transaction() as tx:
+                tx.audit.append(
+                    self.audit_record(tx.state, request, action, time.time(), failure)
+                )
+        except AuthUnavailable:
+            # The request is already denied. Preserve that denial if durable
+            # auditing is down, and emit only bounded, nonsecret metadata.
+            logger.warning(
+                "auth_rejection_audit_unavailable status=%s", failure.status_code
+            )
 
     async def authorize(
         self, request: Request | WebSocket, *, revalidate: bool = False
@@ -128,11 +224,16 @@ class AuthService:
             "GET",
             "HEAD",
         )
-        self.boundary(request, mutation=mutation)
+        try:
+            self.boundary(request, mutation=mutation)
+        except HTTPException as exc:
+            await self.record_rejection(request, "request_boundary", exc)
+            raise
         failure = None
         owner_id = None
         async with self.transaction() as tx:
             now = time.time()
+            context = self.audit_context(tx.state, request, now)
             try:
                 if tx.state.owner_id is None:
                     raise HTTPException(401)
@@ -152,13 +253,15 @@ class AuthService:
                 failure = exc
             if not revalidate or failure:
                 tx.audit.append(
-                    Audit(
-                        event="disabled_access"
+                    self.audit_record(
+                        tx.state,
+                        request,
+                        "disabled_access"
                         if self.settings.mode == "disabled"
                         else "session_access",
-                        outcome="denied" if failure else "ok",
-                        trace_id=getattr(request.state, "trace_id", uuid4()),
-                        at=now,
+                        now,
+                        failure,
+                        context=context,
                     )
                 )
         if failure:
@@ -171,7 +274,7 @@ class AuthService:
         if not secrets.compare_digest(
             session.csrf_hash, digest(request.headers.get("x-csrf-token", ""))
         ):
-            raise HTTPException(403)
+            raise AuthFailure(403, "csrf_rejected")
 
     def rate(self, state: AuthState, bucket: str, now: float) -> None:
         entries = [
@@ -180,7 +283,7 @@ class AuthService:
             if at > now - self.settings.attempt_window
         ]
         if len(entries) >= self.settings.attempt_limit:
-            raise HTTPException(429)
+            raise AuthFailure(429, "rate_limited")
         state.attempts[bucket] = [*entries, now]
 
     def issue_session(
@@ -272,7 +375,11 @@ def install_auth(
 
     @app.get("/api/v1/auth/status")
     async def status(request: Request):
-        service.boundary(request)
+        try:
+            service.boundary(request)
+        except HTTPException as exc:
+            await service.record_rejection(request, "request_boundary", exc)
+            raise
         async with service.transaction() as tx:
             authenticated = False
             recovery_pending = False
@@ -296,34 +403,47 @@ def install_auth(
     async def command(action: str, request: Request, response: Response):
         # Kept within one transaction so failed attempts and consumed challenges
         # also commit. Errors are raised only after the durable audit is saved.
-        service.boundary(request, mutation=True)
         try:
-            body = await request.json()
+            service.boundary(request, mutation=True)
+        except HTTPException as exc:
+            await service.record_rejection(request, "request_boundary", exc)
+            raise
+        try:
+            content = bytearray()
+            async for chunk in request.stream():
+                if len(content) + len(chunk) > 32768:
+                    failure = AuthFailure(422, "request_too_large")
+                    await service.record_rejection(request, action, failure)
+                    raise failure
+                content.extend(chunk)
+            body = json.loads(content)
         except ValueError:
-            raise HTTPException(422) from None
-        if not isinstance(body, dict) or len(str(body)) > 32768:
-            raise HTTPException(422)
+            failure = AuthFailure(422, "invalid_json")
+            await service.record_rejection(request, action, failure)
+            raise failure from None
+        if not isinstance(body, dict):
+            failure = AuthFailure(422, "invalid_request")
+            await service.record_rejection(request, action, failure)
+            raise failure
         result = {}
         failure = None
         async with service.transaction() as tx:
             now = time.time()
-            service.prune(tx.state, now)
+            context = service.audit_context(tx.state, request, now)
             try:
                 service.rate(tx.state, "auth", now)
                 result = dispatch(service, tx, action, body, request, response, now)
             except HTTPException as exc:
                 failure = exc
             except (ValueError, KeyError, TypeError) as exc:
-                failure = HTTPException(401)
+                failure = AuthFailure(401, "invalid_credential")
                 del exc
             tx.audit.append(
-                Audit(
-                    event=action if action in ACTIONS else "unknown",
-                    outcome="denied" if failure else "ok",
-                    trace_id=getattr(request.state, "trace_id", uuid4()),
-                    at=now,
+                service.audit_record(
+                    tx.state, request, action, now, failure, body=body, context=context
                 )
             )
+            service.prune(tx.state, now)
         if failure:
             raise failure
         return result
@@ -370,6 +490,7 @@ def dispatch(
     if action.endswith("-options"):
         purpose = action.removesuffix("-options")
         binding = ""
+        recovery_registration = False
         if purpose == "setup":
             if state.owner_id is not None:
                 raise HTTPException(404)
@@ -383,6 +504,7 @@ def dispatch(
             session = service.session(state, request, now)
             service.csrf(session, request)
             binding = session.secret_hash
+            recovery_registration = purpose == "register" and session.recovery
             if (
                 purpose == "register"
                 and not session.recovery
@@ -390,11 +512,11 @@ def dispatch(
             ):
                 raise HTTPException(401)
         elif state.owner_id is None:
-            raise HTTPException(401)
+            raise AuthFailure(401, "owner_not_registered")
         if len(state.challenges) >= 32:
             raise HTTPException(429)
         if purpose in ("setup", "register"):
-            if len(active_credentials) >= 16:
+            if len(active_credentials) >= 16 and not recovery_registration:
                 raise HTTPException(409)
             options, internal = service.server.register_begin(
                 PublicKeyCredentialUserEntity(
@@ -430,7 +552,7 @@ def dispatch(
     if action == "complete":
         challenge = state.challenges.pop(digest(request.cookies.get(FLOW, "")), None)
         if challenge is None or challenge.expires <= now:
-            raise HTTPException(401)
+            raise AuthFailure(401, "challenge_invalid")
         purpose = challenge.purpose
         session = None
         if purpose in ("register", "reauth"):
@@ -589,7 +711,7 @@ def dispatch(
             if (
                 action == "revoke-all"
                 or (action == "logout" and item.id == session.id)
-                or str(item.id) == body.get("id")
+                or (action == "revoke-session" and str(item.id) == body.get("id"))
             ):
                 item.revoked = True
         if session.revoked:

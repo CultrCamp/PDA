@@ -17,13 +17,13 @@ Phase 1 · FR-12/26/27 · ADR-002/006/010 · NFR-05/08.
 
 `0003_auth.sql`은 기존 owner singleton과 별도로 `auth_state`, `auth_audit`를 추가한다. 논리 계정·기기·세션·challenge·복구 레코드는 단일 사용자 인증 aggregate 내부의 typed/schema-versioned JSONB로 저장한다. 매 읽기에서 Pydantic으로 검증하고 PostgreSQL 행 잠금으로 모든 API 워커의 변경을 직렬화한다. 최초 owner INSERT와 토큰 소비는 같은 트랜잭션이다. 감사는 별도 INSERT만 수행하며 인증 비밀을 포함하지 않는다. 운영 DB role에는 감사 UPDATE/DELETE/TRUNCATE를 부여하지 않아야 한다(PUBLIC revoke만으로 테이블 소유자 권한까지 제한되지는 않는다).
 
-기존 마이그레이션 실행기를 사용한다. `open_chat` 스키마 검사는 `[1,2,3]`으로 갱신했다. 기존 이슈 #2의 합성 owner는 개발 fixture이며, 기존 owner를 새 계정으로 자동 인수하지 않는다. 실제 기존 owner와 일치하지 않으면 DB singleton 제약으로 fail closed한다.
+기존 마이그레이션 실행기를 사용한다. 리뷰 수정 `0004_auth_audit_context.sql`은 감사의 actor/session/target/status/error 메타데이터를 추가한다. 과거 레코드에는 근거 없는 주체 정보를 채우지 않는다. `open_chat` 스키마 검사는 `[1,2,3,4]`다. 기존 이슈 #2의 합성 owner는 개발 fixture이며, 기존 owner를 새 계정으로 자동 인수하지 않는다. 실제 기존 owner와 일치하지 않으면 DB singleton 제약으로 fail closed한다.
 
-자동 down migration은 없다. 문제 시 ingress를 닫고 서버를 중지한 후 승인된 백업을 복원하거나 순방향 수정한다. 이전 바이너리는 v3 스키마를 거부한다. 인증 테이블만 삭제해 setup을 다시 여는 rollback은 제공하지 않는다.
+자동 down migration은 없다. 문제 시 ingress를 닫고 서버를 중지한 후 승인된 백업을 복원하거나 순방향 수정한다. 이전 바이너리는 최신 v4 스키마를 거부한다. 인증 테이블만 삭제해 setup을 다시 여는 rollback은 제공하지 않는다.
 
 ## 실행
 
-1. 승인된 환경에서 기존 migration 명령으로 v3까지 올린다.
+1. 승인된 환경에서 기존 migration 명령으로 v4까지 올린다.
 2. `deploy/auth.example.json`을 저장소 밖 설정 파일로 복사하고 HTTPS canonical origin과 PostgreSQL secret 파일 참조를 지정한다. 운영자의 보호된 디렉터리/ACL을 사용한다. Windows의 `0600` 모드는 POSIX ACL 보장을 대체하지 않는다.
 3. `uv run --locked python -m pda_api.auth_process --config <config.json> --token-output <새로운-보호된-파일>`로 초기화한다. 파일은 덮어쓰지 않는다. 실패 시 이 명령이 만든 파일만 제거한다. 운영자가 안전한 별도 경로로 토큰을 전달하고 사용 후 파일을 폐기한다.
 4. `PDA_AUTH_CONFIG=<config.json>`을 서버 환경에 지정하고 Uvicorn을 HTTPS로 시작한다. 직접 TLS 또는 신뢰된 전용 proxy만 허용한다. 전달 헤더를 임의 클라이언트에서 신뢰하지 않도록 `--no-proxy-headers` 또는 검증된 proxy allowlist를 사용한다. 설정 누락은 인증을 해제하지 않는다.
@@ -66,7 +66,7 @@ npm run test:e2e:auth
 
 | 검증 | 결과 |
 | --- | --- |
-| Python 전체 suite (격리 PostgreSQL/Redis 포함) | 61 passed |
+| Python 전체 suite (격리 PostgreSQL/Redis, v3→v4 포함) | 68 passed |
 | Ruff lint / format, ty | 통과 |
 | 웹 lint / typecheck / build | 통과 (기존 500 kB 번들 경고 유지) |
 | Live2D adapter lint / typecheck / unit | 13 passed |
@@ -78,6 +78,7 @@ npm run test:e2e:auth
 신규 의존성은 `fido2==2.3.0` 하나이며 lockfile로 고정했다. 설치된 배포판의 COPYING(BSD-2-Clause core; 일부 client 파일은 Apache/MPL)와 `py3-none-any` wheel을 확인했다. 서버 경로는 기존 cryptography를 사용하며 OS/USB 프로그램을 설치하지 않는다. ARM64 실기 실행은 별도 pending이다. 검증 API는 [Yubico 공식 문서](https://developers.yubico.com/python-fido2/API_Documentation/autoapi/fido2/server/index.html), 라이선스는 [공식 소스](https://github.com/Yubico/python-fido2/blob/2.3.0/COPYING)를 확인했다.
 
 - 사용자가 통합 검수 서버를 확인하고 “확인했다. 커밋하고 코드 리뷰 진행해.”라고 승인했다. UI 검수는 승인되었으며 커밋 후 code-review를 진행한다. 실제 Windows Hello/모바일 장치별 검증 범위는 별도 확인되지 않아 pending으로 유지한다.
+- 커밋 `3b541a8` 이후 Standards/Spec 병렬 리뷰와 수정·재검토를 완료했다. 세션 철회 범위, 복구 한도, 감사 메타데이터, 잘못된 요청의 감사 누락을 수정했으며 [상세 리뷰 기록](issue-3-review.md)에 근거와 검증을 남겼다.
 - ARM64 실행, 실제 TLS/proxy/Cloudflare Access, OIDC, 비상 인증 스냅샷, 운영 DB role/디스크 암호화는 검증하지 않았다. 해당 단계의 exit 기준 충족을 주장하지 않는다.
 - 실제 도구 DENY/일회용 승인 연동은 해당 도구 wrapper 구현 시 검증해야 한다. 이 이슈의 disabled 모드는 그 정책을 우회하는 도구 경로를 제공하지 않는다.
 - PostgreSQL 인증 aggregate는 단일 소유자를 위한 직렬 저장이다. 다중 사용자 확장이나 고가용성 설계를 주장하지 않는다.

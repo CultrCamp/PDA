@@ -73,6 +73,11 @@ class Audit(Record):
     outcome: Literal["ok", "denied"]
     trace_id: UUID
     at: float
+    actor_id: UUID | None = None
+    session_id: UUID | None = None
+    target_id: str | None = None
+    status_code: int = 200
+    error_code: str | None = None
 
 
 class AuthUnavailable(RuntimeError):
@@ -138,12 +143,18 @@ class PostgresAuthStore:
                 )
                 for event in tx.audit:
                     await connection.execute(
-                        "INSERT INTO auth_audit(event,outcome,trace_id,occurred_at) "
-                        "VALUES($1,$2,$3,to_timestamp($4))",
+                        "INSERT INTO auth_audit(event,outcome,trace_id,occurred_at,"
+                        "actor_id,session_id,target_id,status_code,error_code) "
+                        "VALUES($1,$2,$3,to_timestamp($4),$5,$6,$7,$8,$9)",
                         event.event,
                         event.outcome,
                         event.trace_id,
                         event.at,
+                        event.actor_id,
+                        event.session_id,
+                        event.target_id,
+                        event.status_code,
+                        event.error_code,
                     )
         except (
             asyncpg.PostgresError,

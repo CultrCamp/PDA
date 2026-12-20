@@ -28,7 +28,13 @@ async def exercise(dsn, directory):
     try:
         await admin.execute(f"CREATE DATABASE {database}")
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == [1, 2, 3]
+        legacy = directory / "v3"
+        legacy.mkdir()
+        for name in ("0001_chat.sql", "0002_worker_heartbeat.sql", "0003_auth.sql"):
+            (legacy / name).write_bytes((Path("migrations") / name).read_bytes())
+        assert await apply_migrations(url, legacy) == [1, 2, 3]
+        assert await apply_migrations(url, Path("migrations")) == [4]
+        assert await apply_migrations(url, Path("migrations")) == []
         async with asyncpg.create_pool(
             url, min_size=2, max_size=4, command_timeout=3
         ) as pool:

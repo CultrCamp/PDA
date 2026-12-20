@@ -29,6 +29,8 @@ from pda_persistence.auth import MemoryAuthStore
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "synthetic-browser-setup-token-not-a-real-secret-123456"
+PORT = int(os.environ.get("PDA_AUTH_PREVIEW_PORT", "9443"))
+ORIGIN = f"https://localhost:{PORT}"
 
 
 def preview():
@@ -54,10 +56,10 @@ def preview():
                 with suppress(asyncio.CancelledError):
                     await task
 
-    app = create_app(origin="https://localhost:9443", lifespan=lifespan)
+    app = create_app(origin=ORIGIN, lifespan=lifespan)
     service = install_auth(
         app,
-        AuthSettings(origin="https://localhost:9443", attempt_limit=200),
+        AuthSettings(origin=ORIGIN, attempt_limit=200),
         auth_store,
     )
     asyncio.run(service.bootstrap(TOKEN, 4102444800))
@@ -113,7 +115,7 @@ if __name__ == "__main__":
     uvicorn.run(
         preview(),
         host="127.0.0.1",
-        port=9443,
+        port=PORT,
         ssl_keyfile=str(key_path),
         ssl_certfile=str(cert_path),
         access_log=False,
