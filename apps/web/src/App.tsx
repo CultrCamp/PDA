@@ -1,38 +1,152 @@
-import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent, MouseEvent } from "react";
 import type { AvatarMotionState } from "@pda/live2d-adapter";
 import { AvatarStage } from "./AvatarStage";
-import { chatRequest, ChatRequestError, readMessages } from "./chat";
-import type { ChatEvent, Conversation, Message } from "./chat";
+import {
+  chatRequest,
+  ChatRequestError,
+  readDiagnostics,
+  readEventsSince,
+  readMessages,
+} from "./chat";
+import type { Conversation, Message } from "./chat";
+import { HistoryView } from "./HistoryView";
+import type { AsyncUiState } from "./HistoryView";
+import { navigateTo, notifyAuthDenied, parseAppRoute, usePathname } from "./navigation";
+import {
+  detectInstallSupport,
+  readCurrentInstallEnvironment,
+  registerAppServiceWorker,
+} from "./pwa";
+import type { BeforeInstallPromptEvent } from "./pwa";
+import { PwaStatusPanel } from "./PwaStatusPanel";
+import {
+  connectRealtimeStream,
+  mergeMessages,
+  RealtimeEventTracker,
+} from "./realtime";
+import type { RealtimeTransport, TransportPreference } from "./realtime";
 import { useAutoHideChrome } from "./useAutoHideChrome";
 
+type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
+
 export function App() {
+  const pathname = usePathname();
+  const route = parseAppRoute(pathname);
   const topChrome = useAutoHideChrome("top");
+
   const [conversation, setConversation] = useState<Conversation>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [partials, setPartials] = useState<Record<string, string>>({});
   const [connection, setConnection] = useState("연결 중");
+  const [activeTransport, setActiveTransport] = useState<RealtimeTransport | null>(null);
+  const [transportPreference, setTransportPreference] = useState<TransportPreference>("auto");
+  const [lastEventSeq, setLastEventSeq] = useState(0);
   const [notice, setNotice] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
+  const [authDenied, setAuthDenied] = useState(false);
   const [mockLoginAvailable, setMockLoginAvailable] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [chatHidden, setChatHidden] = useState(false);
+  const [online, setOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
+  const [backendMode, setBackendMode] = useState<"normal" | "degraded" | "unknown">("unknown");
+
+  // PWA state
+  const [pwaPanelOpen, setPwaPanelOpen] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [installFeedback, setInstallFeedback] = useState("");
+  const [swRegistered, setSwRegistered] = useState(false);
+  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+  const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
+
+  const trackerRef = useRef(new RealtimeEventTracker());
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
   const pending = useRef<{ text: string; key: string } | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
   const retryDelay = useRef(1000);
 
+  // Register Service Worker & listen to PWA install prompt and network online/offline events.
+  useEffect(() => {
+    const onOnline = () => {
+      setOnline(true);
+      setNotice("");
+      setAttempt((previous) => previous + 1);
+    };
+    const onOffline = () => {
+      setOnline(false);
+      setActiveTransport(null);
+      setConnection("오프라인");
+    };
+    const onBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+      setInstallFeedback("PWA가 이 기기에 설치되었습니다.");
+    };
+
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.addEventListener("appinstalled", onAppInstalled);
+
+    let active = true;
+    void registerAppServiceWorker(() => {
+      if (active) setSwUpdateAvailable(true);
+    }).then((registration) => {
+      if (!active || !registration) return;
+      swRegistrationRef.current = registration;
+      setSwRegistered(true);
+    });
+
+    return () => {
+      active = false;
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
+
+  // Active conversation realtime stream (WS primary + optional text SSE) with cursor replay & REST catch-up.
   useEffect(() => {
     const controller = new AbortController();
-    let source: EventSource | undefined;
+    let streamHandle: { close: () => void } | undefined;
     let refreshTimer: ReturnType<typeof setTimeout>;
     let reconnectTimer: ReturnType<typeof setTimeout>;
     let generation = 0;
+
+    const handleUnauthorized = (message: string, mockLogin: boolean) => {
+      streamHandle?.close();
+      trackerRef.current.reset();
+      setLastEventSeq(0);
+      setConversation(undefined);
+      setMessages([]);
+      setPartials({});
+      setActiveTransport(null);
+      setLoadError(true);
+      setAuthDenied(true);
+      setMockLoginAvailable(mockLogin);
+      setConnection("인증 필요");
+      setNotice(message);
+      if (!mockLogin) notifyAuthDenied();
+    };
+
     const scheduleReconnect = () => {
+      if (!navigator.onLine) {
+        setConnection("오프라인");
+        return;
+      }
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         setNotice("");
@@ -40,19 +154,72 @@ export function App() {
       }, retryDelay.current);
       retryDelay.current = Math.min(retryDelay.current * 2, 8000);
     };
-    const refresh = () => {
+
+    const catchUpMessages = (fullSync: boolean) => {
       clearTimeout(refreshTimer);
       const current = ++generation;
       refreshTimer = setTimeout(() => {
-        void readMessages(controller.signal).then(
-          (items) => {
-            if (!controller.signal.aborted && current === generation) setMessages(items);
+        const hasPendingState = messagesRef.current.some(
+          (item) => item.state === "queued" || item.state === "running",
+        );
+        const lastMessageSeq =
+          fullSync || hasPendingState || messagesRef.current.length === 0
+            ? 0
+            : messagesRef.current[messagesRef.current.length - 1].sequence;
+        void readMessages(controller.signal, lastMessageSeq).then(
+          (incoming) => {
+            if (controller.signal.aborted || current !== generation) return;
+            setMessages((previous) =>
+              lastMessageSeq === 0 ? incoming : mergeMessages(previous, incoming),
+            );
           },
-          () => {
-            if (!controller.signal.aborted) setNotice("대화 이력을 불러올 수 없습니다.");
+          (error: unknown) => {
+            if (controller.signal.aborted) return;
+            if (error instanceof ChatRequestError && error.status === 401) {
+              handleUnauthorized(error.message, error.mockLoginAvailable);
+              return;
+            }
+            setNotice("대화 이력을 불러올 수 없습니다.");
           },
         );
-      }, 100);
+      }, 80);
+    };
+
+    const catchUpEvents = async () => {
+      try {
+        const missed = await readEventsSince(trackerRef.current.lastSeq, controller.signal);
+        if (controller.signal.aborted || missed.length === 0) return;
+        let sawLifecycle = false;
+        for (const event of missed) {
+          const result = trackerRef.current.apply(event);
+          if (!result.applied) continue;
+          if (result.terminal) {
+            sawLifecycle = true;
+            setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
+          } else if (event.type !== "chat.delta") {
+            sawLifecycle = true;
+          }
+        }
+        setLastEventSeq(trackerRef.current.lastSeq);
+        setPartials(trackerRef.current.partials);
+        if (sawLifecycle) catchUpMessages(false);
+      } catch (error: unknown) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ChatRequestError && error.status === 401) {
+          handleUnauthorized(error.message, error.mockLoginAvailable);
+        }
+      }
+    };
+
+    const refreshDiagnostics = () => {
+      void readDiagnostics(controller.signal)
+        .then((diag) => {
+          if (controller.signal.aborted || !diag) return;
+          setBackendMode(diag.mode);
+        })
+        .catch(() => {
+          // Diagnostics endpoint is optional in isolated fixtures.
+        });
     };
 
     void chatRequest<Conversation>("/conversations/active", { signal: controller.signal })
@@ -60,73 +227,109 @@ export function App() {
         if (controller.signal.aborted) return;
         setConversation(active);
         setLoadError(false);
-        refresh();
-        source = new EventSource("/api/v1/events/stream");
-        source.onopen = () => {
-          retryDelay.current = 1000;
-          setConnection("연결됨");
-          refresh();
-        };
-        source.onerror = () => {
-          setConnection("다시 연결 중");
-          if (source?.readyState === EventSource.CLOSED) {
-            setConversation(undefined);
-            setPartials({});
-            scheduleReconnect();
-          }
-        };
-        source.onmessage = ({ data }) => {
-          const event = JSON.parse(data) as ChatEvent;
-          const id = event.stream_id;
-          if (event.type === "chat.delta") {
-            setPartials((previous) => ({ ...previous, [id]: (previous[id] ?? "") + (event.payload.text ?? "") }));
-            return;
-          }
-          if (event.type === "chat.completed" || event.type === "chat.cancelled" || event.type === "chat.failed") {
-            setPartials((previous) => {
-              const next = { ...previous };
-              delete next[id];
-              return next;
-            });
-            setCancelling((previous) => previous.filter((turn) => turn !== id));
-          }
-          refresh();
-        };
+        setAuthDenied(false);
+        refreshDiagnostics();
+        catchUpMessages(false);
+        void catchUpEvents();
+
+        streamHandle = connectRealtimeStream({
+          preference: transportPreference,
+          getAfterSeq: () => trackerRef.current.lastSeq,
+          onOpen: (transport) => {
+            if (controller.signal.aborted) return;
+            retryDelay.current = 1000;
+            setActiveTransport(transport);
+            setConnection("연결됨");
+            catchUpMessages(false);
+            void catchUpEvents();
+          },
+          onEvent: (event) => {
+            if (controller.signal.aborted) return;
+            const result = trackerRef.current.apply(event);
+            if (!result.applied) return;
+            setLastEventSeq(trackerRef.current.lastSeq);
+            setPartials(trackerRef.current.partials);
+            if (result.terminal) {
+              setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
+            }
+            if (event.type !== "chat.delta") {
+              catchUpMessages(false);
+            }
+          },
+          onError: ({ policyClosed }) => {
+            if (controller.signal.aborted) return;
+            setActiveTransport(null);
+            if (!navigator.onLine) {
+              setConnection("오프라인");
+              return;
+            }
+            setConnection("다시 연결 중");
+            if (policyClosed) {
+              // Verify whether the session was revoked before attempting reconnect.
+              void chatRequest<Conversation>("/conversations/active", {
+                signal: controller.signal,
+              }).then(
+                () => {
+                  if (!controller.signal.aborted) scheduleReconnect();
+                },
+                (error: unknown) => {
+                  if (controller.signal.aborted) return;
+                  if (error instanceof ChatRequestError && error.status === 401) {
+                    handleUnauthorized(error.message, error.mockLoginAvailable);
+                    return;
+                  }
+                  setConversation(undefined);
+                  scheduleReconnect();
+                },
+              );
+            }
+          },
+        });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        const authRequired = error instanceof ChatRequestError && error.status === 401;
-        setConversation(undefined);
-        if (authRequired) {
-          setMessages([]);
-          setPartials({});
+        const isAuthRequired = error instanceof ChatRequestError && error.status === 401;
+        if (isAuthRequired) {
+          handleUnauthorized(error.message, error.mockLoginAvailable);
+          return;
         }
+        setConversation(undefined);
+        setActiveTransport(null);
         setLoadError(true);
         setMockLoginAvailable(error instanceof ChatRequestError && error.mockLoginAvailable);
-        setConnection(authRequired ? "인증 필요" : "연결 끊김");
-        setNotice(error instanceof ChatRequestError ? error.message : "대화 서비스에 연결할 수 없습니다.");
-        if (!authRequired && attempt > 0) scheduleReconnect();
+        setConnection(!navigator.onLine ? "오프라인" : "연결 끊김");
+        setNotice(
+          !navigator.onLine
+            ? "오프라인 상태입니다. 연결이 복구되면 자동으로 스트림과 이력을 동기화합니다."
+            : error instanceof ChatRequestError
+              ? error.message
+              : "대화 서비스에 연결할 수 없습니다.",
+        );
+        if (attempt > 0 && navigator.onLine) scheduleReconnect();
       });
 
     return () => {
       controller.abort();
-      source?.close();
+      streamHandle?.close();
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
     };
-  }, [attempt]);
+  }, [attempt, transportPreference]);
 
   useEffect(() => {
-    if (!chatHidden && scrollNearEnd.current) end.current?.scrollIntoView({ block: "end" });
+    if (!chatHidden && scrollNearEnd.current) {
+      end.current?.scrollIntoView({ block: "end" });
+    }
   }, [messages, partials, chatHidden]);
 
-  function reconnect() {
+  const reconnect = useCallback(() => {
     retryDelay.current = 1000;
     setNotice("");
     setLoadError(false);
+    setAuthDenied(false);
     setConnection("연결 중");
     setAttempt((previous) => previous + 1);
-  }
+  }, []);
 
   async function mockLogin() {
     setSigningIn(true);
@@ -146,9 +349,8 @@ export function App() {
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending || !conversation) return;
-    const submission = pending.current?.text === text
-      ? pending.current
-      : { text, key: crypto.randomUUID() };
+    const submission =
+      pending.current?.text === text ? pending.current : { text, key: crypto.randomUUID() };
     pending.current = submission;
     setSending(true);
     setNotice("");
@@ -162,7 +364,11 @@ export function App() {
       setDraft("");
       scrollNearEnd.current = true;
     } catch (error) {
-      setNotice(error instanceof ChatRequestError ? error.message : "전송 결과를 확인할 수 없습니다. 다시 보내 주세요.");
+      setNotice(
+        error instanceof ChatRequestError
+          ? error.message
+          : "전송 결과를 확인할 수 없습니다. 다시 보내 주세요.",
+      );
     } finally {
       setSending(false);
     }
@@ -171,12 +377,53 @@ export function App() {
   async function cancel(turn: string) {
     setCancelling((previous) => [...previous, turn]);
     try {
-      const result = await chatRequest<{ state: string }>(`/turns/${turn}/cancellation`, { method: "PUT" });
-      if (result.state !== "running") setCancelling((previous) => previous.filter((id) => id !== turn));
+      const result = await chatRequest<{ state: string }>(`/turns/${turn}/cancellation`, {
+        method: "PUT",
+      });
+      if (result.state !== "running") {
+        setCancelling((previous) => previous.filter((id) => id !== turn));
+      }
     } catch (error) {
       setNotice(error instanceof ChatRequestError ? error.message : "응답을 중지할 수 없습니다.");
       setCancelling((previous) => previous.filter((id) => id !== turn));
     }
+  }
+
+  async function handleInstallPwa() {
+    if (!installPrompt) return;
+    setInstalling(true);
+    setInstallFeedback("");
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      setInstallFeedback(
+        choice.outcome === "accepted"
+          ? "앱 설치를 진행하고 있습니다."
+          : "앱 설치가 취소되었습니다. 언제든 다시 설치할 수 있습니다.",
+      );
+      if (choice.outcome === "accepted") setInstallPrompt(null);
+    } catch {
+      setInstallFeedback("설치 프롬프트를 열 수 없습니다.");
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  function handleApplySwUpdate() {
+    const waiting = swRegistrationRef.current?.waiting;
+    if (waiting) {
+      waiting.postMessage({ type: "SKIP_WAITING" });
+    }
+    setSwUpdateAvailable(false);
+    window.location.reload();
+  }
+
+  function handleNavClick(path: string) {
+    return (event: MouseEvent<HTMLAnchorElement>) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigateTo(path);
+    };
   }
 
   const replies = new Map(
@@ -196,113 +443,305 @@ export function App() {
           ? "error"
           : "idle";
 
-  return (
-    <main className="companion">
-      <div
-        className="chrome-collapse"
-        data-chrome="top"
-        data-shown={topChrome.shown}
-        ref={topChrome.wrapperRef}
-      >
-        <header className="app-header" ref={topChrome.contentRef}>
-          <span className="brand-mark" aria-hidden="true">M</span>
-          <div className="app-title">
-            <span>AI Companion</span>
-            <h1>{conversation?.persona_name ?? "Main"}</h1>
-          </div>
-          <button
-            type="button"
-            className="chat-toggle"
-            aria-expanded={!chatHidden}
-            aria-controls="caption-above caption-below"
-            onClick={() => setChatHidden((previous) => !previous)}
-          >
-            {chatHidden ? "대화 보기" : "대화 숨기기"}
-          </button>
-          <span className="connection" data-connected={connection === "연결됨"} role="status">
-            {connection}
-          </span>
-        </header>
-      </div>
+  const connected = connection === "연결됨";
+  const replyStateTag: ReplyStateTag = !connected && !conversation
+    ? "disconnected"
+    : partial
+      ? "partial"
+      : latestTurn?.state === "cancelled"
+        ? "cancelled"
+        : latestTurn?.state === "failed"
+          ? "failed"
+          : reply
+            ? "final"
+            : "idle";
 
-      <div className="companion-workspace">
-        <AvatarStage
-          motionState={avatarMotion}
-          personaName={conversation?.persona_name ?? "Main"}
-          captionsHidden={chatHidden}
-          captionAbove={
-            <section className="agent-caption" aria-label="에이전트 응답">
-              {inProgress && latestTurn && (
-                <div className="progress">
-                  <span>{latestTurn.state === "queued" ? "응답 대기 중" : "응답 작성 중"}</span>
-                  <button onClick={() => void cancel(latestTurn.turn_id)} disabled={cancelling.includes(latestTurn.turn_id)}>
-                    {cancelling.includes(latestTurn.turn_id) ? "중지 요청 중" : "응답 중지"}
-                  </button>
+  const companionAsyncState: AsyncUiState = authDenied
+    ? "denied"
+    : !online && messages.length > 0
+      ? "stale"
+      : loadError
+        ? "error"
+        : !conversation
+          ? "loading"
+          : backendMode === "degraded"
+            ? "degraded"
+            : !connected && messages.length > 0
+              ? "stale"
+              : turns.length === 0
+                ? "empty"
+                : "ready";
+
+  const installInfo = detectInstallSupport(
+    readCurrentInstallEnvironment(installPrompt !== null),
+  );
+
+  const navLinks = (
+    <nav className="app-nav" aria-label="주 메뉴">
+      <a
+        href="/app/history"
+        className="nav-item nav-order-history"
+        aria-current={route.kind === "history" || route.kind === "conversation" ? "page" : undefined}
+        onClick={handleNavClick("/app/history")}
+      >
+        이력
+      </a>
+      <a
+        href="/app"
+        className="nav-item nav-order-chat"
+        aria-current={route.kind === "companion" ? "page" : undefined}
+        onClick={handleNavClick("/app")}
+      >
+        대화
+      </a>
+      <button
+        type="button"
+        className="nav-item nav-order-pwa"
+        aria-haspopup="dialog"
+        aria-expanded={pwaPanelOpen}
+        onClick={() => setPwaPanelOpen(true)}
+      >
+        앱·연결
+      </button>
+    </nav>
+  );
+
+  return (
+    <div className="pda-layout" data-route={route.kind}>
+      <a href="#main-content" className="skip-link">
+        본문으로 건너뛰기
+      </a>
+
+      {navLinks}
+
+      <main
+        id="main-content"
+        className={`companion${route.kind !== "companion" ? " companion-history" : ""}`}
+        data-async-state={companionAsyncState}
+        data-reply-state={replyStateTag}
+      >
+        {route.kind === "history" || route.kind === "conversation" ? (
+          <HistoryView
+            conversationId={route.kind === "conversation" ? route.conversationId : undefined}
+            online={online}
+            backendMode={backendMode}
+            onReturnToActive={() => navigateTo("/app")}
+          />
+        ) : (
+          <>
+            <div
+              className="chrome-collapse"
+              data-chrome="top"
+              data-shown={topChrome.shown}
+              ref={topChrome.wrapperRef}
+            >
+              <header className="app-header" ref={topChrome.contentRef}>
+                <span className="brand-mark" aria-hidden="true">M</span>
+                <div className="app-title">
+                  <span>AI Companion</span>
+                  <h1>{conversation?.persona_name ?? "Main"}</h1>
                 </div>
-              )}
-              <div className="caption-content" tabIndex={0} aria-label="응답 내용"
-                onScroll={({ currentTarget }) => {
-                  scrollNearEnd.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 120;
-                }}
-              >
-                {!latestTurn && (
-                  <div className="empty-state">
-                    <h2>{loadError ? "대화를 열 수 없어요" : conversation ? "어떤 이야기를 나눌까요?" : "대화를 불러오는 중"}</h2>
-                    {loadError && (mockLoginAvailable ? (
-                      <button onClick={() => void mockLogin()} disabled={signingIn}>
-                        {signingIn ? "로그인 중" : "Mock 로그인"}
-                      </button>
-                    ) : <button onClick={reconnect}>다시 연결</button>)}
-                  </div>
-                )}
-                {reply && <p className="caption-text">{reply.text}</p>}
-                {partial && <p className="caption-text partial">{partial}</p>}
-                {latestTurn?.state === "failed" && <p className="caption-text reply-error">응답을 작성하지 못했습니다. 다시 메시지를 보내 주세요.</p>}
-                {latestTurn?.state === "cancelled" && <p className="caption-text reply-state">응답이 중지되었습니다.</p>}
-                <div ref={end} />
-              </div>
-            </section>
-          }
-          captionBelow={
-            <div className="dialogue-bottom">
-              {latestTurn && (
-                <section className="user-caption" aria-label="내 발화" tabIndex={0}>
-                  <p>{latestTurn.text}</p>
-                </section>
-              )}
-              <footer className="composer">
-                {conversation?.mock_preview && (
-                  <p className="preview-note">로컬 Mock 검수 · 서버가 다시 로드되면 대화가 삭제됩니다.</p>
-                )}
-                {notice && <p className="notice" role="alert">{notice}</p>}
-                <form onSubmit={(event) => void send(event)}>
-                  <label htmlFor="draft">메시지</label>
-                  <div className="compose-row">
-                    <textarea
-                      id="draft" rows={1} maxLength={4000} placeholder="Main에게 메시지 보내기 (Ctrl+Enter 전송)"
-                      value={draft} onChange={(event) => setDraft(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (
-                          event.key === "Enter"
-                          && (event.ctrlKey || event.metaKey)
-                          && !event.nativeEvent.isComposing
-                        ) {
-                          event.preventDefault();
-                          event.currentTarget.form?.requestSubmit();
-                        }
-                      }}
-                      disabled={!conversation || sending}
-                    />
-                    <button type="submit" disabled={!conversation || sending || !draft.trim()}>
-                      {sending ? "보내는 중" : "보내기"}
-                    </button>
-                  </div>
-                </form>
-              </footer>
+                <span className="reply-state-pill" data-reply-state={replyStateTag}>
+                  {replyStateTag === "partial"
+                    ? "부분 응답"
+                    : replyStateTag === "final"
+                      ? "최종 응답"
+                      : replyStateTag === "cancelled"
+                        ? "취소됨"
+                        : replyStateTag === "failed"
+                          ? "오류"
+                          : replyStateTag === "disconnected"
+                            ? "미연결"
+                            : "대기"}
+                </span>
+                <button
+                  type="button"
+                  className="chat-toggle"
+                  aria-expanded={!chatHidden}
+                  aria-controls="caption-above caption-below"
+                  onClick={() => setChatHidden((previous) => !previous)}
+                >
+                  {chatHidden ? "대화 보기" : "대화 숨기기"}
+                </button>
+                <span className="connection" data-connected={connected} role="status">
+                  {connection}
+                </span>
+              </header>
             </div>
-          }
-        />
-      </div>
-    </main>
+
+            {backendMode === "degraded" && (
+              <p className="state-banner state-banner-degraded" role="alert">
+                제한 모드(Degraded): 워커 상태가 지연 중입니다. 기존 이력 조회는 가능합니다.
+              </p>
+            )}
+            {companionAsyncState === "stale" && (
+              <div className="state-banner state-banner-stale" role="alert">
+                <span>
+                  {online
+                    ? "실시간 연결이 끊겨 최신 상태가 아닐 수 있습니다."
+                    : "오프라인 · 정적 앱 화면과 마지막 동기화 상태를 표시 중입니다."}
+                </span>
+                <button type="button" className="chip chip-sm" onClick={reconnect}>
+                  다시 연결
+                </button>
+              </div>
+            )}
+
+            <div className="companion-workspace">
+              <AvatarStage
+                motionState={avatarMotion}
+                personaName={conversation?.persona_name ?? "Main"}
+                captionsHidden={chatHidden}
+                captionAbove={
+                  <section className="agent-caption" aria-label="에이전트 응답">
+                    {inProgress && latestTurn && (
+                      <div className="progress">
+                        <span>{latestTurn.state === "queued" ? "응답 대기 중" : "응답 작성 중"}</span>
+                        <button
+                          type="button"
+                          onClick={() => void cancel(latestTurn.turn_id)}
+                          disabled={cancelling.includes(latestTurn.turn_id)}
+                        >
+                          {cancelling.includes(latestTurn.turn_id) ? "중지 요청 중" : "응답 중지"}
+                        </button>
+                      </div>
+                    )}
+                    <div
+                      className="caption-content"
+                      tabIndex={0}
+                      aria-label="응답 내용"
+                      onScroll={({ currentTarget }) => {
+                        scrollNearEnd.current =
+                          currentTarget.scrollHeight -
+                            currentTarget.scrollTop -
+                            currentTarget.clientHeight <
+                          120;
+                      }}
+                    >
+                      {!latestTurn && (
+                        <div className="empty-state">
+                          <h2>
+                            {authDenied
+                              ? "세션 인증이 필요합니다"
+                              : loadError
+                                ? "대화를 열 수 없어요"
+                                : conversation
+                                  ? "어떤 이야기를 나눌까요?"
+                                  : "대화를 불러오는 중"}
+                          </h2>
+                          {loadError &&
+                            (mockLoginAvailable ? (
+                              <button
+                                type="button"
+                                onClick={() => void mockLogin()}
+                                disabled={signingIn}
+                              >
+                                {signingIn ? "로그인 중" : "Mock 로그인"}
+                              </button>
+                            ) : (
+                              <button type="button" onClick={reconnect}>
+                                다시 연결
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                      {reply && <p className="caption-text">{reply.text}</p>}
+                      {partial && (
+                        <p className="caption-text partial" data-partial="true">
+                          {partial}
+                        </p>
+                      )}
+                      {latestTurn?.state === "failed" && (
+                        <p className="caption-text reply-error">
+                          응답을 작성하지 못했습니다. 다시 메시지를 보내 주세요.
+                        </p>
+                      )}
+                      {latestTurn?.state === "cancelled" && (
+                        <p className="caption-text reply-state">응답이 중지되었습니다.</p>
+                      )}
+                      <div ref={end} />
+                    </div>
+                  </section>
+                }
+                captionBelow={
+                  <div className="dialogue-bottom">
+                    {latestTurn && (
+                      <section className="user-caption" aria-label="내 발화" tabIndex={0}>
+                        <p>{latestTurn.text}</p>
+                      </section>
+                    )}
+                    <footer className="composer">
+                      {conversation?.mock_preview && (
+                        <p className="preview-note">
+                          로컬 Mock 검수 · 서버가 다시 로드되면 대화가 삭제됩니다.
+                        </p>
+                      )}
+                      {notice && (
+                        <p className="notice" role="alert">
+                          {notice}
+                        </p>
+                      )}
+                      <form onSubmit={(event) => void send(event)}>
+                        <label htmlFor="draft">메시지</label>
+                        <div className="compose-row">
+                          <textarea
+                            id="draft"
+                            rows={1}
+                            maxLength={4000}
+                            placeholder="Main에게 메시지 보내기 (Ctrl+Enter 전송)"
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (
+                                event.key === "Enter" &&
+                                (event.ctrlKey || event.metaKey) &&
+                                !event.nativeEvent.isComposing
+                              ) {
+                                event.preventDefault();
+                                event.currentTarget.form?.requestSubmit();
+                              }
+                            }}
+                            disabled={!conversation || sending}
+                          />
+                          <button
+                            type="submit"
+                            disabled={!conversation || sending || !draft.trim()}
+                          >
+                            {sending ? "보내는 중" : "보내기"}
+                          </button>
+                        </div>
+                      </form>
+                    </footer>
+                  </div>
+                }
+              />
+            </div>
+          </>
+        )}
+      </main>
+
+      <PwaStatusPanel
+        open={pwaPanelOpen}
+        onClose={() => setPwaPanelOpen(false)}
+        installInfo={installInfo}
+        onInstall={handleInstallPwa}
+        installing={installing}
+        installFeedback={installFeedback}
+        swRegistered={swRegistered}
+        swUpdateAvailable={swUpdateAvailable}
+        onApplySwUpdate={handleApplySwUpdate}
+        online={online}
+        connectionLabel={connection}
+        activeTransport={activeTransport}
+        transportPreference={transportPreference}
+        onTransportChange={(next) => {
+          setTransportPreference(next);
+          setAttempt((previous) => previous + 1);
+        }}
+        lastEventSeq={lastEventSeq}
+        backendMode={backendMode}
+        onResync={reconnect}
+      />
+    </div>
   );
 }

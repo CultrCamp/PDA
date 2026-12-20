@@ -25,10 +25,15 @@ class Conversation(BaseModel):
     created_at: datetime
     version: int
     mock_preview: bool = False
+    active: bool = True
+    last_activity: datetime | None = None
+    message_count: int = 0
+    preview: str | None = None
 
 
 class Message(BaseModel):
     id: UUID
+    conversation_id: UUID | None = None
     turn_id: UUID
     sequence: int
     role: ChatRole
@@ -129,8 +134,25 @@ class ChatUnavailable(Exception):
 class ChatRepository(Protocol):
     async def active(self, owner_id: UUID) -> Conversation: ...
 
+    async def conversations(
+        self, owner_id: UUID, limit: int
+    ) -> list[Conversation]: ...
+
+    async def conversation(
+        self, owner_id: UUID, conversation_id: UUID
+    ) -> Conversation: ...
+
     async def messages(
-        self, owner_id: UUID, after: int, limit: int
+        self,
+        owner_id: UUID,
+        after: int,
+        limit: int,
+        *,
+        conversation_id: UUID | None = None,
+        all_conversations: bool = False,
+        query: str | None = None,
+        from_at: datetime | None = None,
+        to_at: datetime | None = None,
     ) -> list[Message]: ...
 
     async def submit(

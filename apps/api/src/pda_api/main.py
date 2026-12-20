@@ -2,7 +2,8 @@ import asyncio
 import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, suppress
+from datetime import datetime
 from pathlib import Path
 from runpy import run_path
 from typing import Annotated, Any, Literal, TypedDict
@@ -91,6 +92,10 @@ class TurnInput(BaseModel):
     ]
 
 
+class ConversationPage(BaseModel):
+    items: list[Conversation]
+
+
 class MessagePage(BaseModel):
     items: list[Message]
     next_cursor: int | None
@@ -158,7 +163,17 @@ def create_app(
     async def request_context(request: Request, call_next: Any) -> Response:
         request.state.trace_id = uuid4()
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
+        path = request.url.path
+        if path.startswith(("/api/", "/health/")) or path == "/sw.js":
+            response.headers["Cache-Control"] = "no-store"
+        elif path.startswith("/assets/") and response.status_code == 200:
+            response.headers.setdefault(
+                "Cache-Control", "public, max-age=31536000, immutable"
+            )
+        elif path.startswith("/icons/") and response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "no-cache")
+        elif "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Trace-Id"] = str(request.state.trace_id)
         return response
 
@@ -176,6 +191,7 @@ def create_app(
             401: ("auth_required", "인증된 소유자 세션이 필요합니다."),
             403: ("origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."),
             404: ("not_found", "요청한 항목을 찾을 수 없습니다."),
+            422: ("invalid_request", "입력값을 확인해 주세요."),
         }.get(exc.status_code, ("request_error", "요청을 처리할 수 없습니다."))
         response = error(request, exc.status_code, code, message)
         if exc.headers:
@@ -312,9 +328,61 @@ def create_app(
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
+    def validate_history_window(
+        from_at: datetime | None, to_at: datetime | None
+    ) -> None:
+        if from_at is not None and to_at is not None and from_at > to_at:
+            raise HTTPException(422)
+
+    @app.get("/api/v1/conversations")
+    async def conversations(
+        request: Request,
+        owner_id: Owner,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ) -> ConversationPage:
+        items = await repository(request).conversations(owner_id, limit)
+        return ConversationPage(items=items)
+
     @app.get("/api/v1/conversations/active")
     async def active(request: Request, owner_id: Owner) -> Conversation:
         return await repository(request).active(owner_id)
+
+    @app.get("/api/v1/conversations/{conversation_id}")
+    async def conversation_detail(
+        request: Request,
+        conversation_id: UUID,
+        owner_id: Owner,
+    ) -> Conversation:
+        return await repository(request).conversation(owner_id, conversation_id)
+
+    @app.get("/api/v1/conversations/{conversation_id}/messages")
+    async def conversation_messages(
+        request: Request,
+        conversation_id: UUID,
+        owner_id: Owner,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        q: Annotated[
+            str | None, Query(max_length=200)
+        ] = None,
+        from_at: Annotated[datetime | None, Query(alias="from")] = None,
+        to_at: Annotated[datetime | None, Query(alias="to")] = None,
+    ) -> MessagePage:
+        validate_history_window(from_at, to_at)
+        query_text = q.strip() if q and q.strip() else None
+        items = await repository(request).messages(
+            owner_id,
+            after,
+            limit + 1,
+            conversation_id=conversation_id,
+            query=query_text,
+            from_at=from_at,
+            to_at=to_at,
+        )
+        return MessagePage(
+            items=items[:limit],
+            next_cursor=items[limit - 1].sequence if len(items) > limit else None,
+        )
 
     @app.get("/api/v1/messages")
     async def messages(
@@ -322,11 +390,34 @@ def create_app(
         owner_id: Owner,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        conversation_id: UUID | None = None,
+        scope: Literal["active", "all"] = "active",
+        q: Annotated[str | None, Query(max_length=200)] = None,
+        from_at: Annotated[datetime | None, Query(alias="from")] = None,
+        to_at: Annotated[datetime | None, Query(alias="to")] = None,
     ) -> MessagePage:
-        items = await repository(request).messages(owner_id, after, limit + 1)
+        validate_history_window(from_at, to_at)
+        query_text = q.strip() if q and q.strip() else None
+        all_conversations = scope == "all" and conversation_id is None
+        items = await repository(request).messages(
+            owner_id,
+            after,
+            limit + 1,
+            conversation_id=conversation_id,
+            all_conversations=all_conversations,
+            query=query_text,
+            from_at=from_at,
+            to_at=to_at,
+        )
         return MessagePage(
             items=items[:limit],
-            next_cursor=items[limit - 1].sequence if len(items) > limit else None,
+            next_cursor=(
+                None
+                if all_conversations
+                else items[limit - 1].sequence
+                if len(items) > limit
+                else None
+            ),
         )
 
     @app.post("/api/v1/turns", status_code=202)
@@ -408,7 +499,10 @@ def create_app(
         )
 
     @app.websocket("/api/v1/events/ws")
-    async def websocket_events(socket: WebSocket) -> None:
+    async def websocket_events(
+        socket: WebSocket,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    ) -> None:
         auth = getattr(app.state, "auth", None)
         if auth is None:
             await socket.close(code=1008)
@@ -416,7 +510,7 @@ def create_app(
         try:
             owner_id = await auth.authorize(socket)
             await socket.accept()
-            cursor = 0
+            cursor = after
             while True:
                 if await auth.authorize(socket, revalidate=True) != owner_id:
                     await socket.close(code=1008)
@@ -431,8 +525,9 @@ def create_app(
                 if not batch:
                     await socket.send_json({"type": "keepalive"})
                 await asyncio.sleep(0.25)
-        except HTTPException, AuthUnavailable, ChatUnavailable:
-            await socket.close(code=1008)
+        except HTTPException, AuthUnavailable, ChatUnavailable, ChatMissing:
+            with suppress(WebSocketDisconnect, RuntimeError):
+                await socket.close(code=1008)
         except WebSocketDisconnect:
             return
 

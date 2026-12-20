@@ -47,7 +47,12 @@ class PreviewChat:
             created_at=datetime.now(UTC),
             version=1,
             mock_preview=True,
+            active=True,
+            last_activity=datetime.now(UTC),
+            message_count=0,
+            preview=None,
         )
+        self._archived: dict[UUID, tuple[Conversation, list[Message]]] = {}
         self._agent = agent
         self._turns: dict[UUID, Turn] = {}
         self._inputs: dict[UUID, str] = {}
@@ -57,17 +62,152 @@ class PreviewChat:
         self._outbox: list[ChatEvent] = []
         self._queue: asyncio.Queue[UUID] = asyncio.Queue(maxsize=16)
 
+    def seed_archived_conversation(
+        self,
+        *,
+        created_at: datetime,
+        pairs: list[tuple[str, str]],
+        conversation_id: UUID | None = None,
+    ) -> Conversation:
+        conv_id = conversation_id or uuid4()
+        messages: list[Message] = []
+        seq = 0
+        for idx, (user_text, assistant_text) in enumerate(pairs):
+            turn_id = uuid4()
+            turn_time = created_at
+            seq += 1
+            messages.append(
+                Message(
+                    id=uuid4(),
+                    conversation_id=conv_id,
+                    turn_id=turn_id,
+                    sequence=seq,
+                    role="user",
+                    text=user_text,
+                    state="succeeded",
+                    error_code=None,
+                    created_at=turn_time,
+                    version=1,
+                )
+            )
+            seq += 1
+            messages.append(
+                Message(
+                    id=uuid4(),
+                    conversation_id=conv_id,
+                    turn_id=turn_id,
+                    sequence=seq,
+                    role="assistant",
+                    text=assistant_text,
+                    state="succeeded",
+                    error_code=None,
+                    created_at=turn_time,
+                    version=1,
+                )
+            )
+            del idx
+        conv = Conversation(
+            id=conv_id,
+            persona_id=self._conversation.persona_id,
+            persona_name=self._conversation.persona_name,
+            created_at=created_at,
+            version=1,
+            mock_preview=True,
+            active=False,
+            last_activity=messages[-1].created_at if messages else created_at,
+            message_count=len(messages),
+            preview=pairs[-1][0][:120] if pairs else None,
+        )
+        self._archived[conv.id] = (conv, messages)
+        return conv
+
+    def _active_snapshot(self) -> Conversation:
+        last_user = next(
+            (m.text[:120] for m in reversed(self._messages) if m.role == "user"), None
+        )
+        return self._conversation.model_copy(
+            update={
+                "last_activity": (
+                    self._messages[-1].created_at
+                    if self._messages
+                    else self._conversation.created_at
+                ),
+                "message_count": len(self._messages),
+                "preview": last_user,
+            }
+        )
+
     async def active(self, owner_id: UUID) -> Conversation:
         if owner_id != self.owner_id:
             raise ChatMissing
-        return self._conversation
+        return self._active_snapshot()
 
-    async def messages(self, owner_id: UUID, after: int, limit: int) -> list[Message]:
+    async def conversations(
+        self, owner_id: UUID, limit: int
+    ) -> list[Conversation]:
+        if owner_id != self.owner_id:
+            raise ChatMissing
+        items = [self._active_snapshot(), *(c for c, _ in self._archived.values())]
+        items.sort(
+            key=lambda c: (c.active, c.last_activity or c.created_at), reverse=True
+        )
+        return items[:limit]
+
+    async def conversation(
+        self, owner_id: UUID, conversation_id: UUID
+    ) -> Conversation:
+        if owner_id != self.owner_id:
+            raise ChatMissing
+        if conversation_id == self._conversation.id:
+            return self._active_snapshot()
+        entry = self._archived.get(conversation_id)
+        if entry is None:
+            raise ChatMissing
+        return entry[0]
+
+    async def messages(
+        self,
+        owner_id: UUID,
+        after: int,
+        limit: int,
+        *,
+        conversation_id: UUID | None = None,
+        all_conversations: bool = False,
+        query: str | None = None,
+        from_at: datetime | None = None,
+        to_at: datetime | None = None,
+    ) -> list[Message]:
         await self.active(owner_id)
-        return [
-            message.model_copy(update={"state": self._turns[message.turn_id].state})
-            for message in self._messages[after : after + limit]
+        active_items = [
+            message.model_copy(
+                update={
+                    "conversation_id": self._conversation.id,
+                    "state": self._turns[message.turn_id].state,
+                }
+            )
+            for message in self._messages
         ]
+        if all_conversations:
+            items = list(active_items)
+            for _conv, archived_msgs in self._archived.values():
+                items.extend(archived_msgs)
+            items.sort(key=lambda m: (m.created_at, m.sequence), reverse=True)
+        elif conversation_id is not None and conversation_id != self._conversation.id:
+            entry = self._archived.get(conversation_id)
+            if entry is None:
+                raise ChatMissing
+            items = [m for m in entry[1] if m.sequence > after]
+        else:
+            items = [m for m in active_items if m.sequence > after]
+
+        if query:
+            needle = query.lower()
+            items = [m for m in items if needle in m.text.lower()]
+        if from_at is not None:
+            items = [m for m in items if m.created_at >= from_at]
+        if to_at is not None:
+            items = [m for m in items if m.created_at <= to_at]
+        return items[:limit]
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
         await self.active(owner_id)
@@ -114,6 +254,7 @@ class PreviewChat:
         self._messages.append(
             Message(
                 id=uuid4(),
+                conversation_id=self._conversation.id,
                 turn_id=turn.id,
                 sequence=len(self._messages) + 1,
                 role=role,

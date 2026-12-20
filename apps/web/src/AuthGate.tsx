@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { AUTH_DENIED_EVENT, navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
 
 type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
@@ -58,7 +59,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [devices, setDevices] = useState<Item[]>([]);
   const [page, setPage] = useState(location.pathname);
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
     try {
       const response = await fetch("/api/v1/auth/status", { cache: "no-store" });
       // Existing isolated chat fixtures do not install the authentication module.
@@ -68,10 +69,29 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setUnavailable(false);
     } catch (failure) {
       setUnavailable(true);
-      setError(failure instanceof Error ? failure.message : "인증 상태를 확인할 수 없습니다.");
+      const isNetworkFailure = !navigator.onLine || failure instanceof TypeError;
+      setError(
+        isNetworkFailure
+          ? "오프라인 상태이거나 인증 서비스에 연결할 수 없습니다. 정적 앱 화면만 표시되며 연결 복구 후 다시 시도해 주세요."
+          : failure instanceof Error
+            ? failure.message
+            : "인증 상태를 확인할 수 없습니다.",
+      );
     }
-  }
-  useEffect(() => { void refresh(); }, []);
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const syncPath = () => setPage(location.pathname);
+    const handleDenied = () => { void refresh(); };
+    window.addEventListener("popstate", syncPath);
+    window.addEventListener("pda:navigate", syncPath);
+    window.addEventListener(AUTH_DENIED_EVENT, handleDenied);
+    return () => {
+      window.removeEventListener("popstate", syncPath);
+      window.removeEventListener("pda:navigate", syncPath);
+      window.removeEventListener(AUTH_DENIED_EVENT, handleDenied);
+    };
+  }, [refresh]);
   useEffect(() => {
     if (status && !status.authenticated) { setCodes([]); setSessions([]); setDevices([]); }
   }, [status?.authenticated]);
@@ -82,7 +102,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     catch (failure) { setError(failure instanceof Error ? failure.message : "요청을 처리할 수 없습니다."); }
     finally { await refresh(); setBusy(false); }
   }
-  function navigate(path: string) { history.replaceState(null, "", path); setPage(path); setCodes([]); }
+  function navigate(path: string) { navigateTo(path, { replace: true }); setPage(path); setCodes([]); }
   async function inspect() {
     const [sessionList, deviceList] = await Promise.all([
       command<{ items: Item[] }>("sessions"), command<{ items: Item[] }>("credentials"),
@@ -97,8 +117,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const inSettings = security || providers;
   if (loggedIn && !inSettings && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
-    <button type="button" className="settings-overlay" onClick={() => { navigate("/settings/security"); void run(inspect); }}>설정</button>
     {children}
+    <button type="button" className="settings-overlay" onClick={() => { navigate("/settings/security"); void run(inspect); }}>설정</button>
   </div>;
   return <main className="auth-page">
     <section className={`auth-card${providers ? " auth-card-wide" : ""}`} aria-label={providers && loggedIn ? "Provider 설정" : "소유자 인증"}>

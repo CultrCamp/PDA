@@ -128,7 +128,7 @@ def preview():
                 ),
                 timeout_seconds=4,
             )
-            app.state.chat = _ProviderAwarePreviewChat(
+            chat_store = _ProviderAwarePreviewChat(
                 MainAgent(gateway, MODEL),
                 owner_id=owner_id,
                 provider_store=provider_store,
@@ -136,6 +136,19 @@ def preview():
                 allowed_local_hosts=allowed_hosts,
                 live_http=live_http,
             )
+            if os.environ.get("PDA_PREVIEW_SEED_HISTORY", "1") == "1":
+                chat_store.seed_archived_conversation(
+                    created_at=datetime.datetime(
+                        2026, 12, 18, 9, 30, tzinfo=datetime.UTC
+                    ),
+                    pairs=[
+                        (
+                            "지난주 서버 백업 상태 알려줘",
+                            "지난주 백업은 정상 완료되었고 체크섬도 일치했습니다.",
+                        )
+                    ],
+                )
+            app.state.chat = chat_store
             task = asyncio.create_task(app.state.chat.run())
             try:
                 yield
@@ -158,15 +171,55 @@ def preview():
     )
     asyncio.run(service.bootstrap(TOKEN, 4102444800))
     app.mount("/assets", StaticFiles(directory=ROOT / "apps/web/dist/assets"))
+    icons_dir = (
+        ROOT / "apps/web/dist/icons"
+        if (ROOT / "apps/web/dist/icons").is_dir()
+        else ROOT / "apps/web/public/icons"
+    )
+    if icons_dir.is_dir():
+        app.mount("/icons", StaticFiles(directory=icons_dir))
     app.mount("/models", StaticFiles(directory=ROOT / "apps/web/public/models"))
 
-    @app.get("/{path:path}")
-    async def shell(path: str):
-        if path.startswith("api/"):
+    @app.get("/manifest.webmanifest")
+    async def webmanifest():
+        candidate = ROOT / "apps/web/dist/manifest.webmanifest"
+        if not candidate.is_file():
+            candidate = ROOT / "apps/web/public/manifest.webmanifest"
+        if not candidate.is_file():
             from starlette.exceptions import HTTPException
 
             raise HTTPException(404)
-        return FileResponse(ROOT / "apps/web/dist/index.html")
+        return FileResponse(
+            candidate,
+            media_type="application/manifest+json; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/sw.js")
+    async def service_worker():
+        candidate = ROOT / "apps/web/dist/sw.js"
+        if not candidate.is_file():
+            candidate = ROOT / "apps/web/public/sw.js"
+        if not candidate.is_file():
+            from starlette.exceptions import HTTPException
+
+            raise HTTPException(404)
+        return FileResponse(
+            candidate,
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store", "Service-Worker-Allowed": "/"},
+        )
+
+    @app.get("/{path:path}")
+    async def shell(path: str):
+        if path.startswith(("api/", "health/")):
+            from starlette.exceptions import HTTPException
+
+            raise HTTPException(404)
+        return FileResponse(
+            ROOT / "apps/web/dist/index.html",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     return app
 

@@ -1,6 +1,7 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -56,22 +57,88 @@ class PostgresChat:
         ):
             raise ChatUnavailable from None
 
+    async def _conversation_from_row(
+        self, connection: asyncpg.Connection, row: asyncpg.Record
+    ) -> Conversation:
+        data = dict(row)
+        preview: str | None = None
+        preview_row = await connection.fetchrow(
+            """SELECT id, content_cipher, key_version FROM message
+               WHERE conversation_id = $1 AND role = 'user'
+               ORDER BY sequence DESC LIMIT 1""",
+            row["id"],
+        )
+        if preview_row is not None:
+            preview = self._read_text(preview_row, preview_row["id"])[:120]
+        data["preview"] = preview
+        return Conversation.model_validate(data)
+
     async def _active(
         self, connection: asyncpg.Connection, owner_id: UUID
     ) -> Conversation:
         row = await connection.fetchrow(
-            """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at, c.version
-               FROM conversation c JOIN persona p ON p.id = c.persona_id
-               WHERE c.owner_id = $1 AND c.active""",
+            """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
+                      c.version, c.active,
+                      COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
+                      COUNT(m.id)::int AS message_count
+               FROM conversation c
+               JOIN persona p ON p.id = c.persona_id
+               LEFT JOIN message m ON m.conversation_id = c.id
+               WHERE c.owner_id = $1 AND c.active
+               GROUP BY c.id, p.name""",
             owner_id,
         )
         if row is None:
             raise ChatMissing
-        return Conversation.model_validate(dict(row))
+        return await self._conversation_from_row(connection, row)
 
     async def active(self, owner_id: UUID) -> Conversation:
         async with self._connection() as connection:
             return await self._active(connection, owner_id)
+
+    async def conversations(
+        self, owner_id: UUID, limit: int
+    ) -> list[Conversation]:
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
+                          c.version, c.active,
+                          COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
+                          COUNT(m.id)::int AS message_count
+                   FROM conversation c
+                   JOIN persona p ON p.id = c.persona_id
+                   LEFT JOIN message m ON m.conversation_id = c.id
+                   WHERE c.owner_id = $1
+                   GROUP BY c.id, p.name
+                   ORDER BY c.active DESC, last_activity DESC, c.created_at DESC
+                   LIMIT $2""",
+                owner_id,
+                limit,
+            )
+            return [
+                await self._conversation_from_row(connection, row) for row in rows
+            ]
+
+    async def conversation(
+        self, owner_id: UUID, conversation_id: UUID
+    ) -> Conversation:
+        async with self._connection() as connection:
+            row = await connection.fetchrow(
+                """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
+                          c.version, c.active,
+                          COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
+                          COUNT(m.id)::int AS message_count
+                   FROM conversation c
+                   JOIN persona p ON p.id = c.persona_id
+                   LEFT JOIN message m ON m.conversation_id = c.id
+                   WHERE c.owner_id = $1 AND c.id = $2
+                   GROUP BY c.id, p.name""",
+                owner_id,
+                conversation_id,
+            )
+            if row is None:
+                raise ChatMissing
+            return await self._conversation_from_row(connection, row)
 
     async def ensure_owner_conversation(self, owner_id: UUID) -> Conversation:
         """Ensure the single registered owner has the default Main persona and active conversation."""
@@ -151,27 +218,80 @@ class PostgresChat:
             row["content_cipher"], row["key_version"], record_id.bytes
         )
 
-    async def messages(self, owner_id: UUID, after: int, limit: int) -> list[Message]:
+    async def messages(
+        self,
+        owner_id: UUID,
+        after: int,
+        limit: int,
+        *,
+        conversation_id: UUID | None = None,
+        all_conversations: bool = False,
+        query: str | None = None,
+        from_at: datetime | None = None,
+        to_at: datetime | None = None,
+    ) -> list[Message]:
         async with self._connection() as connection:
-            active = await self._active(connection, owner_id)
-            rows = await connection.fetch(
-                """SELECT m.*, j.state, j.error_code FROM message m
-                   JOIN chat_job j ON j.id = m.turn_id
-                   WHERE m.conversation_id = $1 AND m.sequence > $2
-                   ORDER BY m.sequence LIMIT $3""",
-                active.id,
-                after,
-                limit,
+            clauses: list[str] = []
+            params: list[object] = []
+
+            if all_conversations:
+                params.append(owner_id)
+                clauses.append(f"c.owner_id = ${len(params)}")
+            else:
+                if conversation_id is not None:
+                    owned = await connection.fetchval(
+                        "SELECT id FROM conversation WHERE id = $1 AND owner_id = $2",
+                        conversation_id,
+                        owner_id,
+                    )
+                    if owned is None:
+                        raise ChatMissing
+                    target_id = conversation_id
+                else:
+                    target_id = (await self._active(connection, owner_id)).id
+                params.append(target_id)
+                clauses.append(f"m.conversation_id = ${len(params)}")
+                params.append(after)
+                clauses.append(f"m.sequence > ${len(params)}")
+
+            if from_at is not None:
+                params.append(from_at)
+                clauses.append(f"m.created_at >= ${len(params)}")
+            if to_at is not None:
+                params.append(to_at)
+                clauses.append(f"m.created_at <= ${len(params)}")
+
+            where_sql = " AND ".join(clauses)
+            order_sql = (
+                "m.created_at DESC, m.sequence DESC"
+                if all_conversations
+                else "m.sequence ASC"
             )
-            return [
-                Message.model_validate(
-                    {
-                        **dict(row),
-                        "text": self._read_text(row, row["id"]),
-                    }
+            # When keyword search runs over encrypted message text, scan bounded owner rows in memory.
+            sql_limit = 1000 if query else limit
+            params.append(sql_limit)
+            rows = await connection.fetch(
+                f"""SELECT m.*, j.state, j.error_code
+                    FROM message m
+                    JOIN chat_job j ON j.id = m.turn_id
+                    JOIN conversation c ON c.id = m.conversation_id
+                    WHERE {where_sql}
+                    ORDER BY {order_sql}
+                    LIMIT ${len(params)}""",
+                *params,
+            )
+            needle = query.lower() if query else None
+            results: list[Message] = []
+            for row in rows:
+                text = self._read_text(row, row["id"])
+                if needle is not None and needle not in text.lower():
+                    continue
+                results.append(
+                    Message.model_validate({**dict(row), "text": text})
                 )
-                for row in rows
-            ]
+                if len(results) >= limit:
+                    break
+            return results
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
         async with self._connection() as connection:

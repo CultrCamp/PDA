@@ -8,13 +8,15 @@
   },
   "scripts": {
     "dev": "vite --strictPort",
-    "lint": "oxlint src e2e vite.config.ts playwright.config.ts playwright.avatar.config.ts playwright.auth.config.ts playwright.providers.config.ts",
+    "lint": "oxlint src tests e2e vite.config.ts sw-plugin.ts playwright.config.ts playwright.avatar.config.ts playwright.auth.config.ts playwright.providers.config.ts playwright.pwa.config.ts",
+    "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "test:e2e": "playwright test",
     "test:e2e:avatar": "playwright test -c playwright.avatar.config.ts",
     "test:e2e:auth": "playwright test -c playwright.auth.config.ts",
     "test:e2e:providers": "playwright test -c playwright.providers.config.ts",
+    "test:e2e:pwa": "playwright test -c playwright.pwa.config.ts",
     "preview": "vite preview --strictPort"
   },
   "dependencies": {
