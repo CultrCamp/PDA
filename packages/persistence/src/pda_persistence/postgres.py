@@ -37,6 +37,15 @@ class Claim:
     tone: str
 
 
+_CONVERSATION_SELECT = """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
+       c.version, c.active,
+       COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
+       COUNT(m.id)::int AS message_count
+FROM conversation c
+JOIN persona p ON p.id = c.persona_id
+LEFT JOIN message m ON m.conversation_id = c.id"""
+
+
 class PostgresChat:
     def __init__(self, pool: asyncpg.Pool, cipher: ChatCipher) -> None:
         self._pool = pool
@@ -77,13 +86,7 @@ class PostgresChat:
         self, connection: asyncpg.Connection, owner_id: UUID
     ) -> Conversation:
         row = await connection.fetchrow(
-            """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
-                      c.version, c.active,
-                      COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
-                      COUNT(m.id)::int AS message_count
-               FROM conversation c
-               JOIN persona p ON p.id = c.persona_id
-               LEFT JOIN message m ON m.conversation_id = c.id
+            f"""{_CONVERSATION_SELECT}
                WHERE c.owner_id = $1 AND c.active
                GROUP BY c.id, p.name""",
             owner_id,
@@ -97,22 +100,17 @@ class PostgresChat:
             return await self._active(connection, owner_id)
 
     async def conversations(
-        self, owner_id: UUID, limit: int
+        self, owner_id: UUID, limit: int, *, after: int = 0
     ) -> list[Conversation]:
         async with self._connection() as connection:
             rows = await connection.fetch(
-                """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
-                          c.version, c.active,
-                          COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
-                          COUNT(m.id)::int AS message_count
-                   FROM conversation c
-                   JOIN persona p ON p.id = c.persona_id
-                   LEFT JOIN message m ON m.conversation_id = c.id
+                f"""{_CONVERSATION_SELECT}
                    WHERE c.owner_id = $1
                    GROUP BY c.id, p.name
                    ORDER BY c.active DESC, last_activity DESC, c.created_at DESC
-                   LIMIT $2""",
+                   OFFSET $2 LIMIT $3""",
                 owner_id,
+                after,
                 limit,
             )
             return [
@@ -124,13 +122,7 @@ class PostgresChat:
     ) -> Conversation:
         async with self._connection() as connection:
             row = await connection.fetchrow(
-                """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
-                          c.version, c.active,
-                          COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
-                          COUNT(m.id)::int AS message_count
-                   FROM conversation c
-                   JOIN persona p ON p.id = c.persona_id
-                   LEFT JOIN message m ON m.conversation_id = c.id
+                f"""{_CONVERSATION_SELECT}
                    WHERE c.owner_id = $1 AND c.id = $2
                    GROUP BY c.id, p.name""",
                 owner_id,
@@ -268,6 +260,10 @@ class PostgresChat:
                 else "m.sequence ASC"
             )
             # When keyword search runs over encrypted message text, scan bounded owner rows in memory.
+            offset_sql = ""
+            if all_conversations and not query and after > 0:
+                params.append(after)
+                offset_sql = f" OFFSET ${len(params)}"
             sql_limit = 1000 if query else limit
             params.append(sql_limit)
             rows = await connection.fetch(
@@ -277,14 +273,19 @@ class PostgresChat:
                     JOIN conversation c ON c.id = m.conversation_id
                     WHERE {where_sql}
                     ORDER BY {order_sql}
+                    {offset_sql}
                     LIMIT ${len(params)}""",
                 *params,
             )
             needle = query.lower() if query else None
             results: list[Message] = []
+            skipped = 0
             for row in rows:
                 text = self._read_text(row, row["id"])
                 if needle is not None and needle not in text.lower():
+                    continue
+                if all_conversations and query and skipped < after:
+                    skipped += 1
                     continue
                 results.append(
                     Message.model_validate({**dict(row), "text": text})

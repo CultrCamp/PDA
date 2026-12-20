@@ -8,6 +8,7 @@ import {
   searchHistoryMessages,
 } from "./chat";
 import type { Conversation, Message, TurnState } from "./chat";
+import { localDateToUtcBoundary } from "./dateRange";
 import { navigateTo, notifyAuthDenied } from "./navigation";
 
 export type AsyncUiState = "loading" | "ready" | "empty" | "error" | "denied" | "stale" | "degraded";
@@ -28,12 +29,6 @@ function formatLocalTime(iso: string | null | undefined): string {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
-}
-
-function dateToUtcBoundary(dateInput: string, edge: "start" | "end"): string | undefined {
-  if (!dateInput) return undefined;
-  const suffix = edge === "start" ? "T00:00:00.000Z" : "T23:59:59.999Z";
-  return `${dateInput}${suffix}`;
 }
 
 export interface HistoryViewProps {
@@ -69,8 +64,8 @@ export function HistoryView({
       setErrorMessage("");
       setStatus((prev) => (messages.length > 0 && !online ? "stale" : prev === "ready" ? "loading" : "loading"));
       try {
-        const fromIso = dateToUtcBoundary(appliedFilters.from, "start");
-        const toIso = dateToUtcBoundary(appliedFilters.to, "end");
+        const fromIso = localDateToUtcBoundary(appliedFilters.from, "start");
+        const toIso = localDateToUtcBoundary(appliedFilters.to, "end");
 
         if (conversationId) {
           const [conv, convMessages] = await Promise.all([

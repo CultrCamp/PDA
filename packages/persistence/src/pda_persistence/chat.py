@@ -135,7 +135,7 @@ class ChatRepository(Protocol):
     async def active(self, owner_id: UUID) -> Conversation: ...
 
     async def conversations(
-        self, owner_id: UUID, limit: int
+        self, owner_id: UUID, limit: int, *, after: int = 0
     ) -> list[Conversation]: ...
 
     async def conversation(

@@ -256,7 +256,7 @@ export function App() {
               catchUpMessages(false);
             }
           },
-          onError: ({ policyClosed }) => {
+          onError: ({ transport, policyClosed }) => {
             if (controller.signal.aborted) return;
             setActiveTransport(null);
             if (!navigator.onLine) {
@@ -282,6 +282,9 @@ export function App() {
                   scheduleReconnect();
                 },
               );
+            } else if (transport === "ws") {
+              // Unlike EventSource, WebSocket does not auto-reconnect after transient drops (e.g. 1006).
+              scheduleReconnect();
             }
           },
         });
@@ -444,7 +447,7 @@ export function App() {
           : "idle";
 
   const connected = connection === "연결됨";
-  const replyStateTag: ReplyStateTag = !connected && !conversation
+  const replyStateTag: ReplyStateTag = !connected && connection !== "연결 중"
     ? "disconnected"
     : partial
       ? "partial"
@@ -480,7 +483,7 @@ export function App() {
     <nav className="app-nav" aria-label="주 메뉴">
       <a
         href="/app/history"
-        className="nav-item nav-order-history"
+        className="nav-item nav-history"
         aria-current={route.kind === "history" || route.kind === "conversation" ? "page" : undefined}
         onClick={handleNavClick("/app/history")}
       >
@@ -488,7 +491,7 @@ export function App() {
       </a>
       <a
         href="/app"
-        className="nav-item nav-order-chat"
+        className="nav-item nav-chat"
         aria-current={route.kind === "companion" ? "page" : undefined}
         onClick={handleNavClick("/app")}
       >
@@ -496,7 +499,7 @@ export function App() {
       </a>
       <button
         type="button"
-        className="nav-item nav-order-pwa"
+        className="nav-item nav-pwa"
         aria-haspopup="dialog"
         aria-expanded={pwaPanelOpen}
         onClick={() => setPwaPanelOpen(true)}

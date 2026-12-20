@@ -17,8 +17,6 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 
 from chat_fixture import MODEL, SmokeProvider
 from local_chat_preview import PreviewChat
@@ -28,6 +26,7 @@ from pda_agent_runtime.main_agent import MainAgent
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.providers import ProviderAPISettings, install_providers
+from pda_api.server import install_pwa_static_routes
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.providers import InMemoryProviderStore
 from pda_persistence.settings import ChatCipher
@@ -170,56 +169,12 @@ def preview():
         transport=None if live_http else _synthetic_provider_transport(),
     )
     asyncio.run(service.bootstrap(TOKEN, 4102444800))
-    app.mount("/assets", StaticFiles(directory=ROOT / "apps/web/dist/assets"))
-    icons_dir = (
-        ROOT / "apps/web/dist/icons"
-        if (ROOT / "apps/web/dist/icons").is_dir()
-        else ROOT / "apps/web/public/icons"
+    install_pwa_static_routes(
+        app,
+        dist_path=ROOT / "apps/web/dist",
+        models_path=ROOT / "apps/web/public/models",
+        public_fallback_dir=ROOT / "apps/web/public",
     )
-    if icons_dir.is_dir():
-        app.mount("/icons", StaticFiles(directory=icons_dir))
-    app.mount("/models", StaticFiles(directory=ROOT / "apps/web/public/models"))
-
-    @app.get("/manifest.webmanifest")
-    async def webmanifest():
-        candidate = ROOT / "apps/web/dist/manifest.webmanifest"
-        if not candidate.is_file():
-            candidate = ROOT / "apps/web/public/manifest.webmanifest"
-        if not candidate.is_file():
-            from starlette.exceptions import HTTPException
-
-            raise HTTPException(404)
-        return FileResponse(
-            candidate,
-            media_type="application/manifest+json; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
-        )
-
-    @app.get("/sw.js")
-    async def service_worker():
-        candidate = ROOT / "apps/web/dist/sw.js"
-        if not candidate.is_file():
-            candidate = ROOT / "apps/web/public/sw.js"
-        if not candidate.is_file():
-            from starlette.exceptions import HTTPException
-
-            raise HTTPException(404)
-        return FileResponse(
-            candidate,
-            media_type="application/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-store", "Service-Worker-Allowed": "/"},
-        )
-
-    @app.get("/{path:path}")
-    async def shell(path: str):
-        if path.startswith(("api/", "health/")):
-            from starlette.exceptions import HTTPException
-
-            raise HTTPException(404)
-        return FileResponse(
-            ROOT / "apps/web/dist/index.html",
-            headers={"Cache-Control": "no-cache"},
-        )
 
     return app
 

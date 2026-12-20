@@ -88,15 +88,20 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   // Stale cache from the previous version must be evicted on SW activation.
   expect(cachedUrls.names).not.toContain("pda-shell-stale-legacy-v0");
 
-  // 2. Open PWA & Connection panel: verify WS active transport & unsupported install guidance.
-  await page.getByRole("button", { name: "앱·연결" }).click();
+  // 2. Open PWA & Connection panel: verify WS active transport, unsupported install guidance, focus trap & focus restore.
+  const pwaButton = page.getByRole("button", { name: "앱·연결" });
+  await pwaButton.click();
   const dialog = page.getByRole("dialog", { name: "앱 설치 및 연결 상태" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("설치 미지원 안내");
   await expect(dialog).toContainText("WebSocket (/api/v1/events/ws)");
+  await expect(page.getByRole("button", { name: "앱 상태 패널 닫기" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: "지금 재동기화" })).toBeFocused();
   await page.screenshot({ path: "test-results/pwa-status-panel.png", fullPage: true });
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+  await expect(pwaButton).toBeFocused();
 
   // 3. Send message over WS, verify final reply, then drop network & recover without duplication.
   await page.getByLabel("메시지", { exact: true }).fill("PWA 재연결 테스트 메시지");
@@ -106,10 +111,11 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   ).toBeVisible();
   await expect(page.locator("main.companion")).toHaveAttribute("data-reply-state", "final");
 
-  // Offline toggle: verify stale state banner & offline static shell reload.
+  // Offline toggle: verify stale & disconnected state banner & offline static shell reload.
   await context.setOffline(true);
   await expect(page.getByRole("status")).toHaveText("오프라인");
   await expect(page.locator("main.companion")).toHaveAttribute("data-async-state", "stale");
+  await expect(page.locator("main.companion")).toHaveAttribute("data-reply-state", "disconnected");
 
   // Reconnect online: cursor replay & REST catch-up must keep reply intact without duplication.
   await context.setOffline(false);

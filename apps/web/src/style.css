@@ -63,9 +63,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   border-right: 1px solid var(--line);
 }
 
-.app-nav .nav-order-chat { order: 1; }
-.app-nav .nav-order-history { order: 2; }
-.app-nav .nav-order-pwa { order: 3; margin-top: auto; }
+.app-nav .nav-pwa { margin-top: auto; }
 
 .nav-item {
   display: inline-flex;
@@ -479,9 +477,8 @@ button:disabled { opacity: 0.55; cursor: default; }
     padding: 0.35rem 0.65rem max(0.75rem, env(safe-area-inset-bottom));
     gap: 0.5rem;
   }
-  .app-nav .nav-order-history { order: 1; flex: 1; }
-  .app-nav .nav-order-chat { order: 2; flex: 1; }
-  .app-nav .nav-order-pwa { order: 3; flex: 1; margin-top: 0; }
+  .app-nav .nav-item { flex: 1; }
+  .app-nav .nav-pwa { margin-top: 0; }
   .nav-item { min-height: 2.3rem; padding: 0.3rem 0.5rem; }
   .companion { grid-row: 1; }
   .caption-above { padding-inline: 0.75rem; padding-inline-end: 3.75rem; }

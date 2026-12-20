@@ -212,14 +212,16 @@ class _InMemoryHistoryChat:
             raise ChatMissing
         return self.active_conv
 
-    async def conversations(self, owner_id: UUID, limit: int) -> list[Conversation]:
+    async def conversations(
+        self, owner_id: UUID, limit: int, *, after: int = 0
+    ) -> list[Conversation]:
         owned = [
             conv for owner, conv in self._conversations.values() if owner == owner_id
         ]
         owned.sort(
             key=lambda c: (c.active, c.last_activity or c.created_at), reverse=True
         )
-        return owned[:limit]
+        return owned[after : after + limit]
 
     async def conversation(
         self, owner_id: UUID, conversation_id: UUID
@@ -267,6 +269,8 @@ class _InMemoryHistoryChat:
             items = [msg for msg in items if msg.created_at >= from_at]
         if to_at is not None:
             items = [msg for msg in items if msg.created_at <= to_at]
+        if all_conversations:
+            return items[after : after + limit]
         return items[:limit]
 
     async def submit(
@@ -371,14 +375,38 @@ def test_history_list_reopen_search_date_filter_and_owner_isolation() -> None:
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
 
-        # List persistent conversations (owner-scoped only; other_conv must not appear).
-        conv_list = client.get("/api/v1/conversations")
-        assert conv_list.status_code == 200
-        assert conv_list.headers["Cache-Control"] == "no-store"
-        ids = [item["id"] for item in conv_list.json()["items"]]
+        # List persistent conversations with cursor paging (owner-scoped only; other_conv must not appear).
+        conv_page_1 = client.get("/api/v1/conversations", params={"limit": 1})
+        assert conv_page_1.status_code == 200
+        assert conv_page_1.headers["Cache-Control"] == "no-store"
+        assert conv_page_1.json()["next_cursor"] == 1
+        conv_page_2 = client.get(
+            "/api/v1/conversations",
+            params={"limit": 1, "after": conv_page_1.json()["next_cursor"]},
+        )
+        assert conv_page_2.status_code == 200
+        assert conv_page_2.json()["next_cursor"] is None
+        ids = [
+            item["id"]
+            for item in [*conv_page_1.json()["items"], *conv_page_2.json()["items"]]
+        ]
         assert str(chat.active_conv.id) in ids
         assert str(chat.archived_conv.id) in ids
         assert str(chat.other_conv.id) not in ids
+
+        # Cursor paging on global history messages (scope=all).
+        hist_p1 = client.get(
+            "/api/v1/messages", params={"scope": "all", "limit": 2}
+        )
+        assert hist_p1.status_code == 200
+        assert hist_p1.json()["next_cursor"] == 2
+        hist_p2 = client.get(
+            "/api/v1/messages",
+            params={"scope": "all", "limit": 2, "after": hist_p1.json()["next_cursor"]},
+        )
+        assert hist_p2.status_code == 200
+        assert hist_p2.json()["next_cursor"] is None
+        assert len(hist_p1.json()["items"]) + len(hist_p2.json()["items"]) == 4
 
         # Reopen archived persistent conversation and read its messages.
         reopen = client.get(f"/api/v1/conversations/{chat.archived_conv.id}")

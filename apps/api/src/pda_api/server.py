@@ -122,6 +122,64 @@ def _write_setup_token(output: Path, token: str) -> None:
             os.close(fd)
 
 
+def install_pwa_static_routes(
+    app: FastAPI,
+    *,
+    dist_path: Path,
+    models_path: Path,
+    public_fallback_dir: Path | None = None,
+) -> None:
+    """Mount static shell assets, PWA manifest/icons, and no-store Service Worker."""
+    if (dist_path / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=dist_path / "assets"))
+    icons_dir = dist_path / "icons"
+    if not icons_dir.is_dir() and public_fallback_dir is not None:
+        icons_dir = public_fallback_dir / "icons"
+    if icons_dir.is_dir():
+        app.mount("/icons", StaticFiles(directory=icons_dir))
+    if models_path.is_dir():
+        app.mount("/models", StaticFiles(directory=models_path))
+
+    def resolve_static(filename: str) -> Path:
+        candidate = dist_path / filename
+        if not candidate.is_file() and public_fallback_dir is not None:
+            candidate = public_fallback_dir / filename
+        if not candidate.is_file():
+            from starlette.exceptions import HTTPException
+
+            raise HTTPException(404)
+        return candidate
+
+    @app.get("/manifest.webmanifest")
+    async def webmanifest():
+        return FileResponse(
+            resolve_static("manifest.webmanifest"),
+            media_type="application/manifest+json; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/sw.js")
+    async def service_worker():
+        return FileResponse(
+            resolve_static("sw.js"),
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store", "Service-Worker-Allowed": "/"},
+        )
+
+    if (dist_path / "index.html").is_file():
+
+        @app.get("/{path:path}")
+        async def shell(path: str):
+            if path.startswith(("api/", "health/")):
+                from starlette.exceptions import HTTPException
+
+                raise HTTPException(404)
+            return FileResponse(
+                dist_path / "index.html",
+                headers={"Cache-Control": "no-cache"},
+            )
+
+
 def create_env_app(
     config: ServerEnvConfig,
     *,
@@ -261,60 +319,12 @@ def create_env_app(
         transport=None,
     )
 
-    if (dist_path / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=dist_path / "assets"))
-    icons_dir = (
-        dist_path / "icons"
-        if (dist_path / "icons").is_dir()
-        else ROOT / "apps/web/public/icons"
+    install_pwa_static_routes(
+        app,
+        dist_path=dist_path,
+        models_path=models_path,
+        public_fallback_dir=ROOT / "apps/web/public",
     )
-    if icons_dir.is_dir():
-        app.mount("/icons", StaticFiles(directory=icons_dir))
-    if models_path.is_dir():
-        app.mount("/models", StaticFiles(directory=models_path))
-
-    @app.get("/manifest.webmanifest")
-    async def webmanifest():
-        candidate = dist_path / "manifest.webmanifest"
-        if not candidate.is_file():
-            candidate = ROOT / "apps/web/public/manifest.webmanifest"
-        if not candidate.is_file():
-            from starlette.exceptions import HTTPException
-
-            raise HTTPException(404)
-        return FileResponse(
-            candidate,
-            media_type="application/manifest+json; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
-        )
-
-    @app.get("/sw.js")
-    async def service_worker():
-        candidate = dist_path / "sw.js"
-        if not candidate.is_file():
-            candidate = ROOT / "apps/web/public/sw.js"
-        if not candidate.is_file():
-            from starlette.exceptions import HTTPException
-
-            raise HTTPException(404)
-        return FileResponse(
-            candidate,
-            media_type="application/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-store", "Service-Worker-Allowed": "/"},
-        )
-
-    if (dist_path / "index.html").is_file():
-
-        @app.get("/{path:path}")
-        async def shell(path: str):
-            if path.startswith(("api/", "health/")):
-                from starlette.exceptions import HTTPException
-
-                raise HTTPException(404)
-            return FileResponse(
-                dist_path / "index.html",
-                headers={"Cache-Control": "no-cache"},
-            )
 
     return app
 

@@ -131,12 +131,6 @@ export function readCurrentInstallEnvironment(hasPromptEvent: boolean): InstallE
   };
 }
 
-export interface ServiceWorkerHandle {
-  readonly registered: boolean;
-  readonly updateAvailable: boolean;
-  applyUpdate: () => void;
-}
-
 export async function registerAppServiceWorker(
   onUpdateAvailable?: () => void,
 ): Promise<ServiceWorkerRegistration | null> {

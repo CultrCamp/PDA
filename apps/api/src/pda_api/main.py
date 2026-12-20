@@ -94,6 +94,7 @@ class TurnInput(BaseModel):
 
 class ConversationPage(BaseModel):
     items: list[Conversation]
+    next_cursor: int | None = None
 
 
 class MessagePage(BaseModel):
@@ -328,20 +329,56 @@ def create_app(
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
-    def validate_history_window(
-        from_at: datetime | None, to_at: datetime | None
-    ) -> None:
+    async def query_message_page(
+        request: Request,
+        owner_id: UUID,
+        *,
+        after: int,
+        limit: int,
+        conversation_id: UUID | None,
+        all_conversations: bool,
+        q: str | None,
+        from_at: datetime | None,
+        to_at: datetime | None,
+    ) -> MessagePage:
         if from_at is not None and to_at is not None and from_at > to_at:
             raise HTTPException(422)
+        query_text = q.strip() if q and q.strip() else None
+        items = await repository(request).messages(
+            owner_id,
+            after,
+            limit + 1,
+            conversation_id=conversation_id,
+            all_conversations=all_conversations,
+            query=query_text,
+            from_at=from_at,
+            to_at=to_at,
+        )
+        has_more = len(items) > limit
+        page_items = items[:limit]
+        next_cursor = (
+            after + limit
+            if all_conversations and has_more
+            else page_items[-1].sequence
+            if has_more
+            else None
+        )
+        return MessagePage(items=page_items, next_cursor=next_cursor)
 
     @app.get("/api/v1/conversations")
     async def conversations(
         request: Request,
         owner_id: Owner,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
     ) -> ConversationPage:
-        items = await repository(request).conversations(owner_id, limit)
-        return ConversationPage(items=items)
+        items = await repository(request).conversations(
+            owner_id, limit + 1, after=after
+        )
+        return ConversationPage(
+            items=items[:limit],
+            next_cursor=after + limit if len(items) > limit else None,
+        )
 
     @app.get("/api/v1/conversations/active")
     async def active(request: Request, owner_id: Owner) -> Conversation:
@@ -362,26 +399,20 @@ def create_app(
         owner_id: Owner,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
-        q: Annotated[
-            str | None, Query(max_length=200)
-        ] = None,
+        q: Annotated[str | None, Query(max_length=200)] = None,
         from_at: Annotated[datetime | None, Query(alias="from")] = None,
         to_at: Annotated[datetime | None, Query(alias="to")] = None,
     ) -> MessagePage:
-        validate_history_window(from_at, to_at)
-        query_text = q.strip() if q and q.strip() else None
-        items = await repository(request).messages(
+        return await query_message_page(
+            request,
             owner_id,
-            after,
-            limit + 1,
+            after=after,
+            limit=limit,
             conversation_id=conversation_id,
-            query=query_text,
+            all_conversations=False,
+            q=q,
             from_at=from_at,
             to_at=to_at,
-        )
-        return MessagePage(
-            items=items[:limit],
-            next_cursor=items[limit - 1].sequence if len(items) > limit else None,
         )
 
     @app.get("/api/v1/messages")
@@ -396,28 +427,16 @@ def create_app(
         from_at: Annotated[datetime | None, Query(alias="from")] = None,
         to_at: Annotated[datetime | None, Query(alias="to")] = None,
     ) -> MessagePage:
-        validate_history_window(from_at, to_at)
-        query_text = q.strip() if q and q.strip() else None
-        all_conversations = scope == "all" and conversation_id is None
-        items = await repository(request).messages(
+        return await query_message_page(
+            request,
             owner_id,
-            after,
-            limit + 1,
+            after=after,
+            limit=limit,
             conversation_id=conversation_id,
-            all_conversations=all_conversations,
-            query=query_text,
+            all_conversations=scope == "all" and conversation_id is None,
+            q=q,
             from_at=from_at,
             to_at=to_at,
-        )
-        return MessagePage(
-            items=items[:limit],
-            next_cursor=(
-                None
-                if all_conversations
-                else items[limit - 1].sequence
-                if len(items) > limit
-                else None
-            ),
         )
 
     @app.post("/api/v1/turns", status_code=202)

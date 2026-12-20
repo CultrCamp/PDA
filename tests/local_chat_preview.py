@@ -143,7 +143,7 @@ class PreviewChat:
         return self._active_snapshot()
 
     async def conversations(
-        self, owner_id: UUID, limit: int
+        self, owner_id: UUID, limit: int, *, after: int = 0
     ) -> list[Conversation]:
         if owner_id != self.owner_id:
             raise ChatMissing
@@ -151,7 +151,7 @@ class PreviewChat:
         items.sort(
             key=lambda c: (c.active, c.last_activity or c.created_at), reverse=True
         )
-        return items[:limit]
+        return items[after : after + limit]
 
     async def conversation(
         self, owner_id: UUID, conversation_id: UUID
@@ -207,6 +207,8 @@ class PreviewChat:
             items = [m for m in items if m.created_at >= from_at]
         if to_at is not None:
             items = [m for m in items if m.created_at <= to_at]
+        if all_conversations:
+            return items[after : after + limit]
         return items[:limit]
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
