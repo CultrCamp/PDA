@@ -328,7 +328,9 @@ source = { editable = "apps/api" }
 dependencies = [
     { name = "fastapi" },
     { name = "fido2" },
+    { name = "pda-agent-runtime" },
     { name = "pda-persistence" },
+    { name = "pda-providers" },
     { name = "pda-security" },
     { name = "uvicorn" },
 ]
@@ -337,7 +339,9 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.168.3,<1" },
     { name = "fido2", specifier = ">=2.3,<3" },
+    { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-persistence", editable = "packages/persistence" },
+    { name = "pda-providers", editable = "packages/providers" },
     { name = "pda-security", editable = "packages/security" },
     { name = "uvicorn", specifier = ">=0.58,<1" },
 ]
@@ -367,6 +371,12 @@ requires-dist = [
 name = "pda-providers"
 version = "0.1.0"
 source = { editable = "packages/providers" }
+dependencies = [
+    { name = "httpx2" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "httpx2", specifier = ">=2,<3" }]
 
 [[package]]
 name = "pda-security"

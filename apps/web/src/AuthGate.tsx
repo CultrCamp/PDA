@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { ProviderSettings } from "./ProviderSettings";
 
 type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
 type Item = { id: string; label?: string; current?: boolean };
@@ -92,17 +93,42 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (legacy) return children;
   const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
   const security = page === "/settings/security";
-  if (loggedIn && !security && !unavailable) return <div className="app-shell">
+  const providers = page === "/settings/providers";
+  const inSettings = security || providers;
+  if (loggedIn && !inSettings && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
     <button type="button" className="settings-overlay" onClick={() => { navigate("/settings/security"); void run(inspect); }}>설정</button>
     {children}
   </div>;
   return <main className="auth-page">
-    <section className="auth-card" aria-label="소유자 인증">
-      <h1>{security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
+    <section className={`auth-card${providers ? " auth-card-wide" : ""}`} aria-label={providers && loggedIn ? "Provider 설정" : "소유자 인증"}>
+      <h1>{providers && loggedIn ? "Provider 설정" : security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
+      {inSettings && loggedIn && !unavailable && (
+        <nav className="settings-tabs" aria-label="설정 메뉴">
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={security}
+            onClick={() => { navigate("/settings/security"); void run(inspect); }}
+          >
+            보안 설정
+          </button>
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={providers}
+            onClick={() => navigate("/settings/providers")}
+          >
+            Provider 설정
+          </button>
+        </nav>
+      )}
       {status?.warning && <p role="alert">{status.warning}</p>}
       {error && <p role="alert">{error}</p>}
-      {unavailable ? <button onClick={() => void run(refresh)} disabled={busy}>다시 연결</button> : !status ? <p role="status">인증 상태 확인 중</p> : security && loggedIn ? <>
+      {unavailable ? <button onClick={() => void run(refresh)} disabled={busy}>다시 연결</button> : !status ? <p role="status">인증 상태 확인 중</p> : providers && loggedIn ? <>
+        <ProviderSettings />
+        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+      </> : security && loggedIn ? <>
         <p>인증수단 변경과 세션 철회 전 Passkey로 재인증해 주세요.</p>
         <button disabled={busy} onClick={() => void run(() => passkey("reauth-options"))}>Passkey 재인증</button>
         <button disabled={busy} onClick={() => void run(async () => { await passkey("register-options"); await inspect(); })}>기기 Passkey 추가</button>

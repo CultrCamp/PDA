@@ -13,7 +13,10 @@ from fastapi import FastAPI
 from pydantic import ConfigDict, PositiveFloat, PositiveInt
 
 from pda_api.auth import AuthService, AuthSettings, install_auth
+from pda_api.providers import ProviderAPISettings, install_providers
 from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.providers import PostgresProviderStore
+from pda_persistence.settings import ChatCipher
 from pda_persistence.tools import PostgresToolStore
 from pda_security.tools import ApprovalSigner
 
@@ -24,6 +27,10 @@ class ProcessSettings(AuthSettings):
     tool_approval_key_ref: Path | None = None
     tool_call_ttl: PositiveInt = 300
     tool_timeout_seconds: PositiveFloat = 10
+    provider_keys_ref: Path | None = None
+    provider_active_key_version: PositiveInt = 1
+    provider_slot_root: Path | None = None
+    provider_allowed_local_hosts: tuple[str, ...] = ()
 
 
 def configured_app(path: Path) -> FastAPI:
@@ -48,15 +55,28 @@ def configured_app(path: Path) -> FastAPI:
                 app.state.tools.signer = ApprovalSigner(
                     settings.tool_approval_key_ref.read_bytes()
                 )
+            if settings.provider_keys_ref is not None:
+                cipher = ChatCipher.read(
+                    settings.provider_keys_ref, settings.provider_active_key_version
+                )
+                app.state.providers_store = PostgresProviderStore(pool, cipher)
             try:
                 yield
             finally:
                 app.state.auth.store = None
                 app.state.tools.repository = None
                 app.state.tools.signer = None
+                app.state.providers_store = None
 
     app = create_app(origin=settings.origin, lifespan=lifespan)
     install_auth(app, settings)
+    install_providers(
+        app,
+        settings=ProviderAPISettings(
+            allowed_local_hosts=settings.provider_allowed_local_hosts,
+            slot_root=settings.provider_slot_root,
+        ),
+    )
     return app
 
 

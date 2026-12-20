@@ -29,6 +29,17 @@ class LLMRequest:
 @dataclass(frozen=True, slots=True)
 class LLMCapabilities:
     text_models: frozenset[str]
+    supports_streaming: bool = True
+    supports_remote_cancel: bool = False
+    supports_usage_reporting: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LLMUsage:
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    measured: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +51,8 @@ class LLMTextDelta:
 @dataclass(frozen=True, slots=True)
 class LLMCompleted:
     request_id: UUID
+    usage: LLMUsage | None = None
+    remote_id: str | None = None
 
 
 type LLMEvent = LLMTextDelta | LLMCompleted
@@ -56,6 +69,14 @@ class LLMProviderError(Exception):
 
 class UnsupportedLLMModel(LLMProviderError):
     """The requested model was rejected before execution."""
+
+
+class LLMAuthenticationError(LLMProviderError):
+    """The provider rejected authentication credentials before execution."""
+
+
+class LLMEndpointBlocked(LLMProviderError):
+    """The configured endpoint violated network or SSRF policy."""
 
 
 class LLMRequestActive(LLMProviderError):

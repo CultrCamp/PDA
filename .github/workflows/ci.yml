@@ -89,6 +89,7 @@ jobs:
           npx playwright install --with-deps chromium
           npm run test:e2e
           npm run test:e2e:auth
+          npm run test:e2e:providers
       - name: Stop isolated mock Compose
         if: ${{ always() && matrix.arch == 'AMD64' }}
         run: docker compose -f deploy/chat-smoke.compose.yml down --volumes

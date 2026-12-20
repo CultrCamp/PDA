@@ -1,12 +1,13 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from importlib.resources import files
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import UUID
 
-from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_providers.llm import (
+    CancelResult,
     LLMCompleted,
+    LLMEvent,
     LLMMessage,
     LLMProviderError,
     LLMRequest,
@@ -15,8 +16,19 @@ from pda_providers.llm import (
 )
 
 
+class LLMGatewayLike(Protocol):
+    @property
+    def active_request_id(self) -> UUID | None: ...
+
+    def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]: ...
+
+    async def cancel_active(self, request_id: UUID) -> CancelResult: ...
+
+    async def confirm_termination(self, request_id: UUID) -> CancelResult: ...
+
+
 class MainAgent:
-    def __init__(self, gateway: LLMGateway, model: str) -> None:
+    def __init__(self, gateway: LLMGatewayLike, model: str) -> None:
         self.gateway = gateway
         self._model = model
         self._core = (

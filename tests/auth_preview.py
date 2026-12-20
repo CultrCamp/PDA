@@ -4,11 +4,13 @@ import asyncio
 import datetime
 import ipaddress
 import os
+import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import httpx2
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -25,7 +27,10 @@ from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
+from pda_api.providers import ProviderAPISettings, install_providers
 from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.providers import InMemoryProviderStore
+from pda_persistence.settings import ChatCipher
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "synthetic-browser-setup-token-not-a-real-secret-123456"
@@ -33,13 +38,42 @@ PORT = int(os.environ.get("PDA_AUTH_PREVIEW_PORT", "9443"))
 ORIGIN = f"https://localhost:{PORT}"
 
 
+def _synthetic_provider_transport() -> httpx2.MockTransport:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url) == "https://compat.example.test/v1/models":
+            return httpx2.Response(
+                200,
+                json={
+                    "object": "list",
+                    "data": [
+                        {"id": "compat-gpt-mini", "object": "model"},
+                        {"id": "compat-llama-70b", "object": "model"},
+                    ],
+                },
+            )
+        if str(request.url) == "https://bad-auth.example.test/v1/models":
+            return httpx2.Response(401, json={"error": {"message": "unauthorized"}})
+        return httpx2.Response(503, json={"error": {"message": "unavailable"}})
+
+    return httpx2.MockTransport(handler)
+
+
 def preview():
     auth_store = MemoryAuthStore()
+    provider_store = InMemoryProviderStore(
+        ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         with TemporaryDirectory(prefix="pda-auth-chat-preview-") as directory:
             owner_id = auth_store.state.owner_id or auth_store.state.pending_owner_id
+            slot_root = Path(directory) / "provider-slots"
+            slot_root.mkdir()
+            app.state.providers_settings = ProviderAPISettings(
+                allowed_local_hosts=("127.0.0.1:11434",),
+                slot_root=slot_root,
+            )
             gateway = LLMGateway(
                 SmokeProvider(),
                 slot_store=LLMSlotStore.initialize(
@@ -61,6 +95,12 @@ def preview():
         app,
         AuthSettings(origin=ORIGIN, attempt_limit=200),
         auth_store,
+    )
+    install_providers(
+        app,
+        store=provider_store,
+        settings=ProviderAPISettings(allowed_local_hosts=("127.0.0.1:11434",)),
+        transport=_synthetic_provider_transport(),
     )
     asyncio.run(service.bootstrap(TOKEN, 4102444800))
     app.mount("/assets", StaticFiles(directory=ROOT / "apps/web/dist/assets"))
