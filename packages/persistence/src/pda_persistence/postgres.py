@@ -73,6 +73,40 @@ class PostgresChat:
         async with self._connection() as connection:
             return await self._active(connection, owner_id)
 
+    async def ensure_owner_conversation(self, owner_id: UUID) -> Conversation:
+        """Ensure the single registered owner has the default Main persona and active conversation."""
+        async with self._connection() as connection, connection.transaction():
+            await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
+            existing = await connection.fetchrow(
+                """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at, c.version
+                       FROM conversation c JOIN persona p ON p.id = c.persona_id
+                       WHERE c.owner_id = $1 AND c.active""",
+                owner_id,
+            )
+            if existing is not None:
+                return Conversation.model_validate(dict(existing))
+            persona_id = await connection.fetchval(
+                "SELECT id FROM persona WHERE owner_id = $1", owner_id
+            )
+            if persona_id is None:
+                persona_id = uuid4()
+                await connection.execute(
+                    "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1, $2, 'Main', 1)",
+                    persona_id,
+                    owner_id,
+                )
+                await connection.execute(
+                    "INSERT INTO persona_traits (persona_id, tone) VALUES ($1, 'concise and kind')",
+                    persona_id,
+                )
+            await connection.execute(
+                "INSERT INTO conversation (id, owner_id, persona_id) VALUES ($1, $2, $3)",
+                uuid4(),
+                owner_id,
+                persona_id,
+            )
+            return await self._active(connection, owner_id)
+
     async def _record_heartbeat(
         self, connection: asyncpg.Connection, worker_id: UUID, status: WorkerStatus
     ) -> None:

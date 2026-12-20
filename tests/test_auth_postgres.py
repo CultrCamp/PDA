@@ -33,7 +33,7 @@ async def exercise(dsn, directory):
         for name in ("0001_chat.sql", "0002_worker_heartbeat.sql", "0003_auth.sql"):
             (legacy / name).write_bytes((Path("migrations") / name).read_bytes())
         assert await apply_migrations(url, legacy) == [1, 2, 3]
-        assert await apply_migrations(url, Path("migrations")) == [4, 5, 6]
+        assert await apply_migrations(url, Path("migrations")) == [4, 5, 6, 7]
         assert await apply_migrations(url, Path("migrations")) == []
         async with asyncpg.create_pool(
             url, min_size=2, max_size=4, command_timeout=3

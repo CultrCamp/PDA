@@ -1,6 +1,7 @@
 import asyncio
 import json
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -12,7 +13,8 @@ from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.provider_router import UsageRecord
 from pda_api.main import create_app
-from pda_api.providers import ProviderAPISettings, install_providers
+from pda_api.provider_service import ProviderAPISettings
+from pda_api.providers import install_providers
 from pda_persistence.providers import InMemoryProviderStore
 from pda_persistence.settings import ChatCipher
 from pda_providers.llm import LLMMessage, LLMRequest, LLMTimeout
@@ -57,9 +59,7 @@ def _make_app(
     return app, store, slot_root
 
 
-def test_provider_crud_write_only_secret_and_duplicate_key_guard(
-    tmp_path: Path,
-) -> None:
+def test_unified_provider_crud_write_only_secret_and_guards(tmp_path: Path) -> None:
     async def run() -> None:
         owner_id = uuid4()
         app, store, _ = _make_app(tmp_path, owner_id=owner_id)
@@ -69,21 +69,31 @@ def test_provider_crud_write_only_secret_and_duplicate_key_guard(
             transport=httpx2.ASGITransport(app=app),
             base_url=ORIGIN,
         ) as client:
-            # Unauthenticated access is denied.
             unauth = await client.get("/api/v1/providers")
             assert unauth.status_code == 401
 
             headers = {"x-test-auth": "owner", "origin": ORIGIN}
+
+            # Non-AI capabilities like search/weather/notification are rejected (MCP/env only).
+            bad_non_ai = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "bad-search",
+                    "endpoint": "https://search.example.test/v1",
+                    "capabilities": ["search"],
+                },
+            )
+            assert bad_non_ai.status_code == 422
 
             # Parallel concurrency > 1 is rejected.
             bad_parallel = await client.post(
                 "/api/v1/providers",
                 headers=headers,
                 json={
-                    "kind": "llm",
                     "provider_key": "parallel-bad",
-                    "adapter_type": "openai_compatible",
                     "endpoint": "https://llm.example.test/v1",
+                    "capabilities": ["llm"],
                     "api_key": secret_value,
                     "max_concurrent_requests": 2,
                 },
@@ -95,24 +105,22 @@ def test_provider_crud_write_only_secret_and_duplicate_key_guard(
                 "/api/v1/providers",
                 headers=headers,
                 json={
-                    "kind": "llm",
                     "provider_key": "ssrf-bad",
-                    "adapter_type": "openai_compatible",
                     "endpoint": "http://169.254.169.254/latest/meta-data",
+                    "capabilities": ["llm"],
                     "api_key": secret_value,
                 },
             )
             assert ssrf.status_code == 422
 
-            # Create primary OpenAI-compatible LLM provider with write-only secret.
+            # Register one unified OpenAI-compatible source serving LLM + STT + TTS + Embedding.
             created = await client.post(
                 "/api/v1/providers",
                 headers=headers,
                 json={
-                    "kind": "llm",
-                    "provider_key": "my-openai-source",
-                    "adapter_type": "openai_compatible",
+                    "provider_key": "homelab-ai",
                     "endpoint": "https://llm.example.test/v1/",
+                    "capabilities": ["llm", "stt", "tts", "embedding"],
                     "api_key": secret_value,
                     "is_default": True,
                     "usage_policy": {
@@ -127,24 +135,23 @@ def test_provider_crud_write_only_secret_and_duplicate_key_guard(
             body = created.json()
             assert secret_value not in created.text
             assert body["has_secret"] is True
-            assert body["secret_ref"] == "secret://llm/my-openai-source"
+            assert body["secret_ref"] == "secret://provider/homelab-ai"
             assert body["endpoint"] == "https://llm.example.test/v1"
-            assert body["model_or_voice"] is None
+            assert body["capabilities"] == ["llm", "stt", "tts", "embedding"]
+            assert body["capability_models"] == {}
             assert body["max_concurrent_requests"] == 1
             provider_id = UUID(body["id"])
 
-            # Decrypted server-side only.
             assert await store.read_secret(owner_id, provider_id) == secret_value
 
-            # Attempting to register a second LLM provider with the SAME endpoint+key is blocked.
+            # Second LLM source with identical endpoint+key is rejected to prevent concurrency bypass.
             dup_key = await client.post(
                 "/api/v1/providers",
                 headers=headers,
                 json={
-                    "kind": "llm",
                     "provider_key": "second-bypass-attempt",
-                    "adapter_type": "openai_compatible",
                     "endpoint": "https://llm.example.test/v1",
+                    "capabilities": ["llm"],
                     "api_key": secret_value,
                     "fallback_order": 1,
                 },
@@ -153,54 +160,36 @@ def test_provider_crud_write_only_secret_and_duplicate_key_guard(
             assert dup_key.json()["code"] == "duplicate_key_scope"
             assert secret_value not in dup_key.text
 
-            # Independent provider kind (e.g. stt) can be managed separately with write-only secret.
-            stt = await client.post(
-                "/api/v1/providers",
-                headers=headers,
-                json={
-                    "kind": "stt",
-                    "provider_key": "openai-stt",
-                    "adapter_type": "unimplemented",
-                    "endpoint": "https://api.openai.com/v1",
-                    "api_key": "sk-stt-secret",
-                },
-            )
-            assert stt.status_code == 201
-            assert "sk-stt-secret" not in stt.text
-            assert stt.json()["has_secret"] is True
-
             # Production API rejects mock adapter_type.
             bad_mock = await client.post(
                 "/api/v1/providers",
                 headers=headers,
                 json={
-                    "kind": "llm",
                     "provider_key": "mock-not-allowed",
                     "adapter_type": "mock",
                     "endpoint": "https://llm.example.test/v1",
+                    "capabilities": ["llm"],
                 },
             )
             assert bad_mock.status_code == 422
 
-            # Listing never leaks secrets.
             listed = await client.get("/api/v1/providers", headers=headers)
             assert listed.status_code == 200
             assert secret_value not in listed.text
-            assert "sk-stt-secret" not in listed.text
-            assert len(listed.json()["items"]) == 2
+            assert len(listed.json()["items"]) == 1
             assert listed.json()["items"][0]["capability"]["schema_version"] == 1
+            assert listed.json()["implemented_capabilities"] == ["llm"]
             assert listed.json()["personal_single_slot_enforced"] is True
 
-            # Append-only audit events recorded with zero secrets.
             audits = await store.list_audit(owner_id)
-            assert len(audits) == 2
-            assert {a.action for a in audits} == {"provider.created"}
-            assert all(secret_value not in a.model_dump_json() for a in audits)
+            assert len(audits) == 1
+            assert audits[0].action == "provider.created"
+            assert secret_value not in audits[0].model_dump_json()
 
     asyncio.run(run())
 
 
-def test_explicit_server_side_connectivity_test_and_unsupported_kind(
+def test_explicit_server_side_connectivity_test_and_multi_model_binding(
     tmp_path: Path,
 ) -> None:
     seen_auth: list[str] = []
@@ -212,7 +201,11 @@ def test_explicit_server_side_connectivity_test_and_unsupported_kind(
                 200,
                 json={
                     "object": "list",
-                    "data": [{"id": "qwen-2.5"}, {"id": "llama-3.3"}],
+                    "data": [
+                        {"id": "qwen-2.5"},
+                        {"id": "whisper-1"},
+                        {"id": "bge-m3"},
+                    ],
                 },
             )
         return httpx2.Response(401, json={"error": {"message": "bad sk-fail-999"}})
@@ -233,10 +226,9 @@ def test_explicit_server_side_connectivity_test_and_unsupported_kind(
                     "/api/v1/providers",
                     headers=headers,
                     json={
-                        "kind": "llm",
-                        "provider_key": "compat-ok",
-                        "adapter_type": "openai_compatible",
+                        "provider_key": "compat-unified",
                         "endpoint": "https://llm.example.test/v1",
+                        "capabilities": ["llm", "stt", "embedding"],
                         "api_key": "sk-good-123",
                     },
                 )
@@ -248,20 +240,31 @@ def test_explicit_server_side_connectivity_test_and_unsupported_kind(
             assert test_ok.status_code == 200
             result = test_ok.json()
             assert result["status"] == "ok"
-            assert set(result["models"]) == {"qwen-2.5", "llama-3.3"}
+            assert set(result["models"]) == {"qwen-2.5", "whisper-1", "bge-m3"}
+            assert result["implemented_capabilities"] == ["llm"]
             assert result["supports_streaming"] is True
             assert result["supports_remote_cancel"] is False
             assert seen_auth == ["Bearer sk-good-123"]
             assert "sk-good-123" not in test_ok.text
 
-            # Select discovered model via PATCH without overwriting secret.
+            # Bind per-capability models on the single source without overwriting secret.
             patched = await client.patch(
                 f"/api/v1/providers/{ok_provider['id']}",
                 headers=headers,
-                json={"model_or_voice": "qwen-2.5"},
+                json={
+                    "capability_models": {
+                        "llm": "qwen-2.5",
+                        "stt": "whisper-1",
+                        "embedding": "bge-m3",
+                    }
+                },
             )
             assert patched.status_code == 200
-            assert patched.json()["model_or_voice"] == "qwen-2.5"
+            assert patched.json()["capability_models"] == {
+                "llm": "qwen-2.5",
+                "stt": "whisper-1",
+                "embedding": "bge-m3",
+            }
             assert patched.json()["has_secret"] is True
 
             # Auth-failing endpoint returns structured error_code without leaking secret.
@@ -270,10 +273,9 @@ def test_explicit_server_side_connectivity_test_and_unsupported_kind(
                     "/api/v1/providers",
                     headers=headers,
                     json={
-                        "kind": "llm",
                         "provider_key": "compat-bad-auth",
-                        "adapter_type": "openai_compatible",
                         "endpoint": "https://bad.example.test/v1",
+                        "capabilities": ["llm"],
                         "api_key": "sk-fail-999",
                     },
                 )
@@ -286,32 +288,10 @@ def test_explicit_server_side_connectivity_test_and_unsupported_kind(
             assert test_bad.json()["error_code"] == "auth_failed"
             assert "sk-fail-999" not in test_bad.text
 
-            # Unsupported provider kind never fakes success.
-            tts_provider = (
-                await client.post(
-                    "/api/v1/providers",
-                    headers=headers,
-                    json={
-                        "kind": "tts",
-                        "provider_key": "tts-pending",
-                        "adapter_type": "unimplemented",
-                        "endpoint": "https://api.openai.com/v1",
-                    },
-                )
-            ).json()
-            test_tts = await client.post(
-                f"/api/v1/providers/{tts_provider['id']}/test", headers=headers
-            )
-            assert test_tts.status_code == 200
-            assert test_tts.json()["status"] == "unsupported"
-            assert test_tts.json()["error_code"] == "adapter_not_implemented"
-
     asyncio.run(run())
 
 
 def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -> None:
-    from datetime import UTC, datetime
-
     async def run() -> None:
         owner_id = uuid4()
         app, store, slot_root = _make_app(tmp_path, owner_id=owner_id)
@@ -326,17 +306,15 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
                     "/api/v1/providers",
                     headers=headers,
                     json={
-                        "kind": "llm",
                         "provider_key": "slot-check",
-                        "adapter_type": "openai_compatible",
                         "endpoint": "https://llm.example.test/v1",
+                        "capabilities": ["llm"],
                         "api_key": "sk-slot-key",
                     },
                 )
             ).json()
             pid = UUID(created["id"])
 
-            # Simulate a gateway timeout leaving the durable slot in unknown state.
             slot_store = LLMSlotStore.initialize(
                 slot_root / str(pid), subscription_id=pid
             )
@@ -350,7 +328,6 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
                 async for _ in gateway.stream(req):
                     pass
 
-            # Inspect slot via API.
             slot_resp = await client.get(
                 f"/api/v1/providers/{pid}/slot", headers=headers
             )
@@ -360,7 +337,6 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
             assert slot_data["request_id"] == str(req.request_id)
             assert slot_data["owner_epoch"] == 1
 
-            # Wrong epoch rejected.
             bad_release = await client.post(
                 f"/api/v1/providers/{pid}/slot/release",
                 headers=headers,
@@ -372,7 +348,6 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
             )
             assert bad_release.status_code == 409
 
-            # Valid operator release succeeds and advances epoch.
             good_release = await client.post(
                 f"/api/v1/providers/{pid}/slot/release",
                 headers=headers,
@@ -393,7 +368,6 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
             assert release_audit.metadata["previous_epoch"] == 1
             assert release_audit.metadata["new_epoch"] == 2
 
-            # Record usage and verify /api/v1/providers/usage returns summary without secrets.
             await store.record_usage(
                 owner_id,
                 UsageRecord(

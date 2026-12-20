@@ -1,19 +1,26 @@
 import { csrfToken } from "./AuthGate";
 
-export type ProviderKind =
-  | "llm"
-  | "stt"
-  | "tts"
-  | "embedding"
-  | "vision"
-  | "search"
-  | "weather"
-  | "notification";
-
-export type AdapterType = "openai_compatible" | "unimplemented";
+export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
+export type AdapterType = "openai_compatible";
 export type LimitMode = "unlimited" | "soft" | "hard";
 export type UsageMetric = "requests" | "tokens" | "cost";
 export type UsageWindow = "day" | "month";
+
+export const ALL_AI_CAPABILITIES: readonly AICapability[] = [
+  "llm",
+  "stt",
+  "tts",
+  "embedding",
+  "vision",
+];
+
+export const CAPABILITY_LABELS: Record<AICapability, string> = {
+  llm: "LLM (텍스트 대화)",
+  stt: "STT (음성 인식)",
+  tts: "TTS (음성 합성)",
+  embedding: "Embedding (검색 벡터)",
+  vision: "Vision (이미지 분석)",
+};
 
 export type ProviderCapability = {
   schema_version: 1;
@@ -38,11 +45,11 @@ export type UsagePolicy = {
 
 export type ProviderItem = {
   id: string;
-  kind: ProviderKind;
   provider_key: string;
   adapter_type: AdapterType;
   endpoint: string;
-  model_or_voice: string | null;
+  capabilities: AICapability[];
+  capability_models: Partial<Record<AICapability, string>>;
   secret_ref: string | null;
   has_secret: boolean;
   secret_rotated_at: string | null;
@@ -60,6 +67,7 @@ export type ProviderItem = {
 export type ProviderList = {
   items: ProviderItem[];
   personal_single_slot_enforced: true;
+  implemented_capabilities: AICapability[];
   allowed_local_hosts: string[];
 };
 
@@ -103,22 +111,11 @@ export type UsageSummary = {
   next_cursor: string | null;
 };
 
-export const KIND_LABELS: Record<ProviderKind, string> = {
-  llm: "LLM (텍스트 대화)",
-  stt: "STT (음성 인식)",
-  tts: "TTS (음성 합성)",
-  embedding: "Embedding (검색 벡터)",
-  vision: "Vision (이미지 분석)",
-  search: "Search (웹 검색)",
-  weather: "Weather (날씨)",
-  notification: "Notification (알림)",
-};
-
 export const STATUS_LABELS: Record<ProviderCapability["last_test_status"], string> = {
   untested: "미검사",
-  ok: "연결·지원 확인됨",
+  ok: "연결·모델 확인됨",
   error: "연결 오류",
-  unsupported: "미지원 어댑터",
+  unsupported: "미지원",
 };
 
 export const ERROR_LABELS: Record<string, string> = {
@@ -127,7 +124,6 @@ export const ERROR_LABELS: Record<string, string> = {
   timeout: "엔드포인트 응답 시간이 초과되었습니다.",
   endpoint_blocked: "보안 정책상 허용되지 않는 엔드포인트입니다.",
   provider_error: "엔드포인트에 연결할 수 없습니다.",
-  adapter_not_implemented: "아직 구현되지 않은 Provider 종류입니다(Phase 2+ 예정).",
   duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
 };
 

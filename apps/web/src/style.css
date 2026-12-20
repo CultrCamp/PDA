@@ -491,3 +491,14 @@ button:disabled { opacity: 0.55; cursor: default; }
   flex-direction: column;
   gap: 0.6rem;
 }
+.provider-cap-fieldset {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+}
+.provider-cap-fieldset legend {
+  font-size: 0.83rem;
+  color: var(--muted);
+  padding-inline: 0.3rem;
+}

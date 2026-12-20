@@ -1,4 +1,4 @@
-"""Service layer for server-side Provider management, capability tests, slot recovery, and audit."""
+"""Service layer for server-side unified AI Provider sources, capability tests, slot recovery, and audit."""
 
 import time
 from dataclasses import dataclass
@@ -11,11 +11,12 @@ import httpx2
 from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable
 from pda_agent_runtime.provider_router import compute_key_scope_hash
 from pda_persistence.providers import (
+    IMPLEMENTED_CAPABILITIES,
+    AICapability,
     ProviderAdapterType,
     ProviderAuditEvent,
     ProviderCapabilityView,
     ProviderCreateRecord,
-    ProviderKind,
     ProviderRepository,
     ProviderUpdateRecord,
     ProviderView,
@@ -23,6 +24,7 @@ from pda_persistence.providers import (
     TestStatus,
     UsagePolicyConfig,
     UsageSummary,
+    normalize_capabilities,
 )
 from pda_providers.llm import LLMProviderError, classify_llm_error
 from pda_providers.openai_compatible import (
@@ -43,6 +45,7 @@ class ProviderTestResult:
     provider_id: UUID
     status: TestStatus
     models: list[str]
+    implemented_capabilities: list[AICapability]
     supports_streaming: bool
     supports_remote_cancel: bool
     supports_usage_reporting: bool
@@ -88,11 +91,11 @@ class ProviderService:
         self,
         owner_id: UUID,
         *,
-        kind: ProviderKind,
         provider_key: str,
         adapter_type: ProviderAdapterType,
         endpoint: str,
-        model_or_voice: str | None,
+        capabilities: list[AICapability],
+        capability_models: dict[AICapability, str],
         api_key: str | None,
         timeout_seconds: float,
         is_default: bool,
@@ -102,6 +105,7 @@ class ProviderService:
         usage_policy: UsagePolicyConfig,
         trace_id: UUID,
     ) -> ProviderView:
+        caps = normalize_capabilities(capabilities)
         allowed = frozenset(self._settings.allowed_local_hosts)
         normalized_endpoint = validate_provider_endpoint(
             endpoint, allowed_local_hosts=allowed
@@ -109,17 +113,17 @@ class ProviderService:
         secret_clean = api_key.strip() if api_key else None
         key_scope_hash = (
             compute_key_scope_hash(normalized_endpoint, secret_clean)
-            if kind == "llm"
+            if "llm" in caps
             else None
         )
         created = await self._repo.create_provider(
             owner_id,
             ProviderCreateRecord(
-                kind=kind,
                 provider_key=provider_key,
                 adapter_type=adapter_type,
                 endpoint=normalized_endpoint,
-                model_or_voice=model_or_voice or None,
+                capabilities=caps,
+                capability_models=capability_models,
                 api_key=secret_clean,
                 key_scope_hash=key_scope_hash,
                 timeout_seconds=timeout_seconds,
@@ -141,7 +145,7 @@ class ProviderService:
                 outcome="succeeded",
                 trace_id=trace_id,
                 metadata={
-                    "kind": created.kind,
+                    "capabilities": ",".join(created.capabilities),
                     "adapter_type": created.adapter_type,
                     "has_secret": created.has_secret,
                 },
@@ -155,8 +159,8 @@ class ProviderService:
         provider_id: UUID,
         *,
         endpoint: str | None,
-        model_or_voice: str | None,
-        clear_model: bool,
+        capabilities: list[AICapability] | None,
+        capability_models: dict[AICapability, str] | None,
         api_key: str | None,
         clear_secret: bool,
         timeout_seconds: float | None,
@@ -174,27 +178,42 @@ class ProviderService:
             if endpoint is not None
             else existing.endpoint
         )
+        target_caps = (
+            normalize_capabilities(capabilities)
+            if capabilities is not None
+            else existing.capabilities
+        )
         update_scope = False
         new_scope: str | None = None
-        if existing.kind == "llm" and (
-            endpoint is not None or api_key is not None or clear_secret
+        if (
+            endpoint is not None
+            or api_key is not None
+            or clear_secret
+            or capabilities is not None
         ):
             update_scope = True
-            if clear_secret:
-                effective_secret = None
-            elif api_key is not None:
-                effective_secret = api_key.strip() or None
+            if "llm" in target_caps:
+                if clear_secret:
+                    effective_secret = None
+                elif api_key is not None:
+                    effective_secret = api_key.strip() or None
+                else:
+                    effective_secret = await self._repo.read_secret(
+                        owner_id, provider_id
+                    )
+                new_scope = compute_key_scope_hash(
+                    normalized_endpoint, effective_secret
+                )
             else:
-                effective_secret = await self._repo.read_secret(owner_id, provider_id)
-            new_scope = compute_key_scope_hash(normalized_endpoint, effective_secret)
+                new_scope = None
 
         updated = await self._repo.update_provider(
             owner_id,
             provider_id,
             ProviderUpdateRecord(
                 endpoint=normalized_endpoint if endpoint is not None else None,
-                model_or_voice=model_or_voice,
-                clear_model=clear_model,
+                capabilities=target_caps if capabilities is not None else None,
+                capability_models=capability_models,
                 api_key=api_key,
                 clear_secret=clear_secret,
                 key_scope_hash=new_scope,
@@ -219,6 +238,7 @@ class ProviderService:
                 trace_id=trace_id,
                 metadata={
                     "policy_version": updated.policy_version,
+                    "capabilities": ",".join(updated.capabilities),
                     "secret_rotated": bool(api_key and api_key.strip()),
                     "secret_cleared": clear_secret,
                 },
@@ -254,45 +274,6 @@ class ProviderService:
         item = await self._repo.get_provider(owner_id, provider_id)
         started = time.monotonic()
         tested_at = datetime.now(UTC)
-
-        if item.kind != "llm" or item.adapter_type == "unimplemented":
-            latency = int((time.monotonic() - started) * 1000)
-            capability = ProviderCapabilityView(
-                text_models=[],
-                supports_streaming=False,
-                supports_remote_cancel=False,
-                supports_usage_reporting=False,
-                last_tested_at=tested_at,
-                last_test_status="unsupported",
-                last_test_error_code="adapter_not_implemented",
-                last_test_latency_ms=latency,
-            )
-            await self._repo.update_capability(owner_id, provider_id, capability)
-            await self._repo.append_audit(
-                owner_id,
-                ProviderAuditEvent(
-                    event_id=uuid4(),
-                    occurred_at=tested_at,
-                    actor_id=owner_id,
-                    provider_id=provider_id,
-                    action="provider.tested",
-                    outcome="unsupported",
-                    error_code="adapter_not_implemented",
-                    trace_id=trace_id,
-                    metadata={"kind": item.kind, "latency_ms": latency},
-                ),
-            )
-            return ProviderTestResult(
-                provider_id=provider_id,
-                status="unsupported",
-                models=[],
-                supports_streaming=False,
-                supports_remote_cancel=False,
-                supports_usage_reporting=False,
-                latency_ms=latency,
-                error_code="adapter_not_implemented",
-                tested_at=tested_at,
-            )
 
         status: TestStatus = "ok"
         error_code: str | None = None
@@ -349,10 +330,14 @@ class ProviderService:
                 metadata={"models_count": len(models), "latency_ms": latency},
             ),
         )
+        implemented = [
+            cap for cap in item.capabilities if cap in IMPLEMENTED_CAPABILITIES
+        ]
         return ProviderTestResult(
             provider_id=provider_id,
             status=status,
             models=models,
+            implemented_capabilities=implemented,
             supports_streaming=supports_streaming,
             supports_remote_cancel=supports_remote_cancel,
             supports_usage_reporting=supports_usage_reporting,

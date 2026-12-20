@@ -31,11 +31,21 @@ from pda_api.providers import ProviderAPISettings, install_providers
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.providers import InMemoryProviderStore
 from pda_persistence.settings import ChatCipher
+from pda_worker.runtime import build_router_from_provider_store
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "synthetic-browser-setup-token-not-a-real-secret-123456"
 PORT = int(os.environ.get("PDA_AUTH_PREVIEW_PORT", "9443"))
 ORIGIN = f"https://localhost:{PORT}"
+
+
+def _allowed_local_hosts() -> tuple[str, ...]:
+    raw = os.environ.get("PDA_PREVIEW_ALLOWED_LOCAL_HOSTS", "127.0.0.1:11434")
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def _live_provider_http() -> bool:
+    return os.environ.get("PDA_PREVIEW_LIVE_PROVIDER_HTTP", "0") == "1"
 
 
 def _synthetic_provider_transport() -> httpx2.MockTransport:
@@ -58,11 +68,48 @@ def _synthetic_provider_transport() -> httpx2.MockTransport:
     return httpx2.MockTransport(handler)
 
 
+class _ProviderAwarePreviewChat(PreviewChat):
+    def __init__(
+        self,
+        fallback_agent: MainAgent,
+        *,
+        owner_id,
+        provider_store: InMemoryProviderStore,
+        slot_root: Path,
+        allowed_local_hosts: tuple[str, ...],
+        live_http: bool,
+    ) -> None:
+        super().__init__(fallback_agent, owner_id=owner_id)
+        self._fallback_agent = fallback_agent
+        self._provider_store = provider_store
+        self._slot_root = slot_root
+        self._allowed_local_hosts = allowed_local_hosts
+        self._live_http = live_http
+
+    async def _reply(self, turn) -> None:
+        self._agent = self._fallback_agent
+        if self._live_http:
+            try:
+                router = await build_router_from_provider_store(
+                    self._provider_store,
+                    self.owner_id,
+                    slot_root=self._slot_root,
+                    allowed_local_hosts=self._allowed_local_hosts,
+                    initialize_missing_slots=True,
+                )
+                self._agent = MainAgent(router, router.primary.model)
+            except ValueError:
+                self._agent = self._fallback_agent
+        await super()._reply(turn)
+
+
 def preview():
     auth_store = MemoryAuthStore()
     provider_store = InMemoryProviderStore(
         ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     )
+    allowed_hosts = _allowed_local_hosts()
+    live_http = _live_provider_http()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -71,7 +118,7 @@ def preview():
             slot_root = Path(directory) / "provider-slots"
             slot_root.mkdir()
             app.state.providers_settings = ProviderAPISettings(
-                allowed_local_hosts=("127.0.0.1:11434",),
+                allowed_local_hosts=allowed_hosts,
                 slot_root=slot_root,
             )
             gateway = LLMGateway(
@@ -81,7 +128,14 @@ def preview():
                 ),
                 timeout_seconds=4,
             )
-            app.state.chat = PreviewChat(MainAgent(gateway, MODEL), owner_id=owner_id)
+            app.state.chat = _ProviderAwarePreviewChat(
+                MainAgent(gateway, MODEL),
+                owner_id=owner_id,
+                provider_store=provider_store,
+                slot_root=slot_root,
+                allowed_local_hosts=allowed_hosts,
+                live_http=live_http,
+            )
             task = asyncio.create_task(app.state.chat.run())
             try:
                 yield
@@ -99,8 +153,8 @@ def preview():
     install_providers(
         app,
         store=provider_store,
-        settings=ProviderAPISettings(allowed_local_hosts=("127.0.0.1:11434",)),
-        transport=_synthetic_provider_transport(),
+        settings=ProviderAPISettings(allowed_local_hosts=allowed_hosts),
+        transport=None if live_http else _synthetic_provider_transport(),
     )
     asyncio.run(service.bootstrap(TOKEN, 4102444800))
     app.mount("/assets", StaticFiles(directory=ROOT / "apps/web/dist/assets"))

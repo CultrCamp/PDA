@@ -1,7 +1,13 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { ERROR_LABELS, STATUS_LABELS } from "./providersApi";
+import {
+  ALL_AI_CAPABILITIES,
+  CAPABILITY_LABELS,
+  ERROR_LABELS,
+  STATUS_LABELS,
+} from "./providersApi";
 import type {
+  AICapability,
   LimitMode,
   ProviderItem,
   SlotStatus,
@@ -11,14 +17,16 @@ import type {
 
 type ProviderCardProps = {
   item: ProviderItem;
+  implementedCapabilities: AICapability[];
   slot?: SlotStatus;
   busy: boolean;
   onTest: (item: ProviderItem) => Promise<void>;
-  onSelectModel: (item: ProviderItem, model: string) => Promise<void>;
+  onSelectModel: (item: ProviderItem, capability: AICapability, model: string) => Promise<void>;
   onUpdate: (
     item: ProviderItem,
     patch: {
       endpoint: string;
+      capabilities: AICapability[];
       api_key?: string;
       timeout_seconds: number;
       is_default: boolean;
@@ -40,6 +48,7 @@ type ProviderCardProps = {
 
 export function ProviderCard({
   item,
+  implementedCapabilities,
   slot,
   busy,
   onTest,
@@ -51,6 +60,7 @@ export function ProviderCard({
 }: ProviderCardProps) {
   const [editing, setEditing] = useState(false);
   const [endpoint, setEndpoint] = useState(item.endpoint);
+  const [capabilities, setCapabilities] = useState<AICapability[]>(item.capabilities);
   const [newApiKey, setNewApiKey] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(String(item.timeout_seconds));
   const [isDefault, setIsDefault] = useState(item.is_default);
@@ -67,6 +77,7 @@ export function ProviderCard({
 
   function openEdit() {
     setEndpoint(item.endpoint);
+    setCapabilities(item.capabilities);
     setNewApiKey("");
     setTimeoutSeconds(String(item.timeout_seconds));
     setIsDefault(item.is_default);
@@ -82,11 +93,21 @@ export function ProviderCard({
     setEditing(true);
   }
 
+  function toggleCap(cap: AICapability) {
+    setCapabilities((prev) => {
+      if (prev.includes(cap)) {
+        return prev.length > 1 ? prev.filter((c) => c !== cap) : prev;
+      }
+      return [...prev, cap];
+    });
+  }
+
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const keyClean = newApiKey.trim();
     await onUpdate(item, {
       endpoint: endpoint.trim(),
+      capabilities,
       ...(keyClean ? { api_key: keyClean } : {}),
       timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
       is_default: isDefault,
@@ -104,14 +125,17 @@ export function ProviderCard({
     setEditing(false);
   }
 
+  const hasLlm = item.capabilities.includes("llm");
+
   return (
     <li className="provider-card">
       <div className="provider-card-header">
         <strong>{item.provider_key}</strong>
         <div className="provider-badges">
-          <span className="badge">{item.kind}</span>
-          <span className="badge">{item.adapter_type}</span>
-          <span className="badge">동시 1요청</span>
+          {item.capabilities.map((cap) => (
+            <span key={cap} className="badge">{cap.toUpperCase()}</span>
+          ))}
+          {hasLlm && <span className="badge">동시 1요청</span>}
           {item.is_default && <span className="badge badge-primary">기본</span>}
           {!item.enabled && <span className="badge">비활성</span>}
           <span className="badge">{STATUS_LABELS[item.capability.last_test_status]}</span>
@@ -126,8 +150,7 @@ export function ProviderCard({
           : ""}
       </p>
       <p className="provider-meta">
-        선택 모델: {item.model_or_voice ?? "미선택 (연결 검사 후 활성 모델 선택)"} ·
-        스트리밍 어댑터: {item.capability.supports_streaming ? "지원" : "미확인/미지원"} ·
+        스트리밍 어댑터: {item.capability.supports_streaming ? "지원" : "미확인"} ·
         원격 취소 확인: {item.capability.supports_remote_cancel ? "지원" : "미지원"}
       </p>
       {item.capability.last_test_error_code && (
@@ -137,25 +160,39 @@ export function ProviderCard({
             item.capability.last_test_error_code}
         </p>
       )}
-      {item.capability.text_models.length > 0 && (
-        <div className="provider-models">
-          <span>발견된 활성 모델:</span>
-          <div className="provider-model-chips">
-            {item.capability.text_models.map((model) => (
-              <button
-                key={model}
-                type="button"
-                className="chip chip-sm"
-                aria-pressed={item.model_or_voice === model}
-                disabled={busy}
-                onClick={() => void onSelectModel(item, model)}
-              >
-                {model}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+
+      <div className="provider-models">
+        {item.capabilities.map((cap) => {
+          const selected = item.capability_models[cap] ?? "";
+          const ready = implementedCapabilities.includes(cap);
+          return (
+            <div key={cap} className="provider-form-row">
+              <label htmlFor={`model-${item.id}-${cap}`}>
+                {CAPABILITY_LABELS[cap]} 모델
+                {!ready ? " (Phase 2+ 파이프라인 연결 예정)" : ""}
+              </label>
+              {item.capability.text_models.length > 0 ? (
+                <select
+                  id={`model-${item.id}-${cap}`}
+                  value={selected}
+                  disabled={busy}
+                  onChange={(event) => void onSelectModel(item, cap, event.target.value)}
+                >
+                  <option value="">-- 활성 모델 선택 --</option>
+                  {item.capability.text_models.map((model) => (
+                    <option key={model} value={model}>{model}</option>
+                  ))}
+                </select>
+              ) : (
+                <span className="provider-meta">
+                  {selected || "연결·모델 검사 후 활성 모델을 선택하세요."}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
       <div className="provider-actions">
         <button type="button" disabled={busy} onClick={() => void onTest(item)}>
           {busy ? "처리 중" : "연결·모델 검사"}
@@ -167,7 +204,7 @@ export function ProviderCard({
         >
           {editing ? "편집 닫기" : "설정·키 편집"}
         </button>
-        {item.kind === "llm" && (
+        {hasLlm && (
           <button type="button" disabled={busy} onClick={() => void onCheckSlot(item)}>
             슬롯 상태 확인
           </button>
@@ -189,6 +226,21 @@ export function ProviderCard({
               onChange={(event) => setEndpoint(event.target.value)}
             />
           </div>
+          <fieldset className="provider-cap-fieldset">
+            <legend>이 소스에서 사용할 AI 기능</legend>
+            <div className="provider-checkboxes">
+              {ALL_AI_CAPABILITIES.map((cap) => (
+                <label key={cap}>
+                  <input
+                    type="checkbox"
+                    checked={capabilities.includes(cap)}
+                    onChange={() => toggleCap(cap)}
+                  />
+                  {CAPABILITY_LABELS[cap]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
           <div className="provider-form-row">
             <label htmlFor={`edit-key-${item.id}`}>새 API Key (비워두면 기존 키 유지)</label>
             <input

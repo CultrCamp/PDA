@@ -39,7 +39,7 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
         for path in sorted(Path("migrations").glob("*.sql"))[:5]:
             (legacy / path.name).write_bytes(path.read_bytes())
         assert await apply_migrations(url, legacy) == [1, 2, 3, 4, 5]
-        assert await apply_migrations(url, Path("migrations")) == [6]
+        assert await apply_migrations(url, Path("migrations")) == [6, 7]
         assert await apply_migrations(url, Path("migrations")) == []
 
         cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
@@ -53,11 +53,11 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
             created = await store.create_provider(
                 owner_id,
                 ProviderCreateRecord(
-                    kind="llm",
                     provider_key="pg-openai",
                     adapter_type="openai_compatible",
                     endpoint="https://llm.example.test/v1",
-                    model_or_voice=None,
+                    capabilities=["llm", "stt", "tts", "embedding"],
+                    capability_models={"llm": "compat-model-1"},
                     api_key=secret,
                     key_scope_hash=scope,
                     timeout_seconds=60.0,
@@ -69,25 +69,25 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
                 ),
             )
             assert created.has_secret is True
-            assert created.secret_ref == "secret://llm/pg-openai"
+            assert created.secret_ref == "secret://provider/pg-openai"
+            assert created.capabilities == ["llm", "stt", "tts", "embedding"]
+            assert created.capability_models == {"llm": "compat-model-1"}
             assert await store.read_secret(owner_id, created.id) == secret
 
-            # Verify raw DB column does not store plaintext key.
             raw_cipher = await pool.fetchval(
                 "SELECT secret_cipher FROM secret_ref WHERE owner_id = $1", owner_id
             )
             assert secret.encode() not in bytes(raw_cipher)
 
-            # Duplicate key_scope_hash rejected at DB unique index level.
             with pytest.raises(ProviderConflict) as exc_info:
                 await store.create_provider(
                     owner_id,
                     ProviderCreateRecord(
-                        kind="llm",
                         provider_key="pg-openai-dup",
                         adapter_type="openai_compatible",
                         endpoint="https://llm.example.test/v1",
-                        model_or_voice=None,
+                        capabilities=["llm"],
+                        capability_models={},
                         api_key=secret,
                         key_scope_hash=scope,
                         timeout_seconds=60.0,

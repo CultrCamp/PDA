@@ -9,6 +9,7 @@ dependencies = [
     "pda-persistence",
     "pda-providers",
     "pda-security",
+    "pda-worker",
     "fido2>=2.3,<3",
 ]
 
@@ -17,6 +18,7 @@ pda-agent-runtime = { workspace = true }
 pda-persistence = { workspace = true }
 pda-providers = { workspace = true }
 pda-security = { workspace = true }
+pda-worker = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.14,<0.15"]

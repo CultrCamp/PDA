@@ -332,6 +332,7 @@ dependencies = [
     { name = "pda-persistence" },
     { name = "pda-providers" },
     { name = "pda-security" },
+    { name = "pda-worker" },
     { name = "uvicorn" },
 ]
 
@@ -343,6 +344,7 @@ requires-dist = [
     { name = "pda-persistence", editable = "packages/persistence" },
     { name = "pda-providers", editable = "packages/providers" },
     { name = "pda-security", editable = "packages/security" },
+    { name = "pda-worker", editable = "apps/worker" },
     { name = "uvicorn", specifier = ">=0.58,<1" },
 ]
 

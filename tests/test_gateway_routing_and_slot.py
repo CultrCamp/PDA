@@ -611,11 +611,11 @@ def test_worker_from_provider_store_persists_usage_and_enforces_hard_quota(
         created = await pstore.create_provider(
             owner_id,
             ProviderCreateRecord(
-                kind="llm",
                 provider_key="db-primary",
                 adapter_type="openai_compatible",
                 endpoint="https://llm.example.test/v1",
-                model_or_voice="compat-db-1",
+                capabilities=["llm", "embedding"],
+                capability_models={"llm": "compat-db-1"},
                 api_key=secret,
                 key_scope_hash=compute_key_scope_hash(
                     "https://llm.example.test/v1", secret

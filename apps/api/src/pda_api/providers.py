@@ -1,4 +1,4 @@
-"""Thin FastAPI routes for server-side Provider management (route -> authorization -> service)."""
+"""Thin FastAPI routes for server-side unified AI Provider sources (route -> auth -> service)."""
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -14,9 +14,10 @@ from starlette.exceptions import HTTPException
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_persistence.providers import (
+    IMPLEMENTED_CAPABILITIES,
+    AICapability,
     ProviderAdapterType,
     ProviderConflict,
-    ProviderKind,
     ProviderNotFound,
     ProviderRepository,
     ProviderUnavailable,
@@ -31,10 +32,13 @@ from pda_providers.llm import LLMEndpointBlocked
 type OwnerAuthorize = Callable[[Request], Awaitable[UUID]]
 
 
+def _default_capabilities() -> list[AICapability]:
+    return ["llm"]
+
+
 class ProviderCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: ProviderKind
     provider_key: Annotated[
         str,
         StringConstraints(
@@ -48,9 +52,13 @@ class ProviderCreateRequest(BaseModel):
     endpoint: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
     ]
-    model_or_voice: (
-        Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)] | None
-    ) = None
+    capabilities: Annotated[list[AICapability], Field(min_length=1, max_length=5)] = (
+        Field(default_factory=_default_capabilities)
+    )
+    capability_models: dict[
+        AICapability,
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)],
+    ] = Field(default_factory=dict)
     api_key: Annotated[str, Field(max_length=1024)] | None = None
     max_concurrent_requests: Literal[1] = 1
     timeout_seconds: PositiveFloat = 60.0
@@ -70,10 +78,16 @@ class ProviderUpdateRequest(BaseModel):
         ]
         | None
     ) = None
-    model_or_voice: (
-        Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)] | None
+    capabilities: (
+        Annotated[list[AICapability], Field(min_length=1, max_length=5)] | None
     ) = None
-    clear_model: bool = False
+    capability_models: (
+        dict[
+            AICapability,
+            Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)],
+        ]
+        | None
+    ) = None
     api_key: Annotated[str, Field(max_length=1024)] | None = None
     clear_secret: bool = False
     max_concurrent_requests: Literal[1] = 1
@@ -90,6 +104,9 @@ class ProviderListResponse(BaseModel):
 
     items: list[ProviderView]
     personal_single_slot_enforced: Literal[True] = True
+    implemented_capabilities: list[AICapability] = Field(
+        default_factory=lambda: list(IMPLEMENTED_CAPABILITIES)
+    )
     allowed_local_hosts: list[str]
 
 
@@ -99,6 +116,7 @@ class ProviderTestResponse(BaseModel):
     provider_id: UUID
     status: TestStatus
     models: list[str]
+    implemented_capabilities: list[AICapability]
     supports_streaming: bool
     supports_remote_cancel: bool
     supports_usage_reporting: bool
@@ -169,7 +187,6 @@ def install_providers(
         auth = getattr(app.state, "auth", None)
         if auth is None:
             raise HTTPException(401)
-        # AuthService.authorize enforces transport, host, origin, session, and CSRF for mutations.
         return await auth.authorize(request)
 
     Owner = Annotated[UUID, Depends(owner)]
@@ -251,11 +268,11 @@ def install_providers(
     ) -> ProviderView:
         return await _service(request).create_provider(
             owner_id,
-            kind=body.kind,
             provider_key=body.provider_key,
             adapter_type=body.adapter_type,
             endpoint=body.endpoint,
-            model_or_voice=body.model_or_voice,
+            capabilities=body.capabilities,
+            capability_models=body.capability_models,
             api_key=body.api_key,
             timeout_seconds=body.timeout_seconds,
             is_default=body.is_default,
@@ -277,8 +294,8 @@ def install_providers(
             owner_id,
             provider_id,
             endpoint=body.endpoint,
-            model_or_voice=body.model_or_voice,
-            clear_model=body.clear_model,
+            capabilities=body.capabilities,
+            capability_models=body.capability_models,
             api_key=body.api_key,
             clear_secret=body.clear_secret,
             timeout_seconds=body.timeout_seconds,
@@ -310,6 +327,7 @@ def install_providers(
             provider_id=result.provider_id,
             status=result.status,
             models=result.models,
+            implemented_capabilities=result.implemented_capabilities,
             supports_streaming=result.supports_streaming,
             supports_remote_cancel=result.supports_remote_cancel,
             supports_usage_reporting=result.supports_usage_reporting,

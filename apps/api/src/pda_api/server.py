@@ -1,0 +1,344 @@
+"""Real PostgreSQL + Redis + OpenAI-compatible server runner driven by .env."""
+
+import asyncio
+import datetime
+import ipaddress
+import logging
+import os
+import secrets
+import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import asyncpg
+import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+
+from pda_api.auth import AuthSettings, install_auth
+from pda_api.main import create_app
+from pda_api.provider_service import ProviderAPISettings
+from pda_api.providers import install_providers
+from pda_api.tools import install_tools
+from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.chat import ChatUnavailable, Conversation
+from pda_persistence.env_config import (
+    ServerEnvConfig,
+    build_redis_client,
+    ensure_hmac_key,
+    ensure_key_ring,
+)
+from pda_persistence.migrations import apply_migrations
+from pda_persistence.postgres import PostgresChat
+from pda_persistence.providers import PostgresProviderStore
+from pda_persistence.resources import Wakeup
+from pda_persistence.tools import PostgresToolStore
+from pda_security.tools import ApprovalSigner
+from pda_worker.runtime import DynamicProviderChatWorker
+
+logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parents[4]
+
+
+class _AutoProvisionPostgresChat(PostgresChat):
+    """Ensure the single owner has a default Main persona and active conversation on first access."""
+
+    async def active(self, owner_id: UUID) -> Conversation:
+        return await self.ensure_owner_conversation(owner_id)
+
+
+class _DynamicWakeup:
+    """Redis wakeup coordinator supporting key prefix and lazy single-owner lookup."""
+
+    def __init__(
+        self, redis: Redis | None, pool: asyncpg.Pool, *, key_prefix: str
+    ) -> None:
+        self._redis = redis
+        self._pool = pool
+        self._key_prefix = key_prefix
+        self._owner_id: UUID | None = None
+
+    async def _resolve_owner(self) -> UUID | None:
+        if self._owner_id is not None:
+            return self._owner_id
+        try:
+            owner_id = await self._pool.fetchval("SELECT id FROM owner LIMIT 1")
+        except asyncpg.PostgresError, OSError:
+            return None
+        if owner_id is not None:
+            self._owner_id = owner_id
+        return owner_id
+
+    async def reachable(self) -> bool:
+        if self._redis is None:
+            return False
+        try:
+            return bool(await self._redis.ping())
+        except RedisError, OSError:
+            return False
+
+    async def signal(self) -> None:
+        if self._redis is None:
+            return
+        owner_id = await self._resolve_owner()
+        if owner_id is None:
+            return
+        await Wakeup(self._redis, owner_id, key_prefix=self._key_prefix).signal()
+
+    async def wait(self) -> None:
+        if self._redis is None:
+            await asyncio.sleep(1)
+            return
+        owner_id = await self._resolve_owner()
+        if owner_id is None:
+            await asyncio.sleep(1)
+            return
+        await Wakeup(self._redis, owner_id, key_prefix=self._key_prefix).wait()
+
+
+def _write_setup_token(output: Path, token: str) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists():
+        output.unlink()
+    fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(token)
+            handle.flush()
+            os.fsync(handle.fileno())
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def create_env_app(
+    config: ServerEnvConfig,
+    *,
+    migrations_dir: Path | None = None,
+    web_dist_dir: Path | None = None,
+    web_models_dir: Path | None = None,
+    setup_token_output: Path | None = None,
+) -> FastAPI:
+    migrations_path = migrations_dir or (ROOT / "migrations")
+    dist_path = web_dist_dir or (ROOT / "apps/web/dist")
+    models_path = web_models_dir or (ROOT / "apps/web/public/models")
+    token_path = setup_token_output or (ROOT / "deploy/.smoke-secrets/setup-token.txt")
+
+    auth_settings = AuthSettings(
+        origin=config.origin,
+        mode=config.auth_mode,
+        idle_seconds=config.auth_idle_seconds,
+        absolute_seconds=config.auth_absolute_seconds,
+        challenge_seconds=config.auth_challenge_seconds,
+        reauth_seconds=config.auth_reauth_seconds,
+        recovery_seconds=config.auth_recovery_seconds,
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        applied = await apply_migrations(config.postgres_dsn, migrations_path)
+        logger.info("database_migrations_ready applied=%s", applied)
+
+        chat_cipher = ensure_key_ring(config.chat_keys_ref, config.active_key_version)
+        provider_cipher = ensure_key_ring(
+            config.provider_keys_ref, config.provider_active_key_version
+        )
+        approval_key = ensure_hmac_key(config.tool_approval_key_ref)
+        config.provider_slot_root.mkdir(parents=True, exist_ok=True)
+
+        redis_client = build_redis_client(config)
+        async with asyncpg.create_pool(
+            dsn=config.postgres_dsn,
+            min_size=1,
+            max_size=8,
+            timeout=5,
+            command_timeout=5,
+            server_settings={"timezone": "UTC"},
+        ) as pool:
+            try:
+                auth_store = PostgresAuthStore(pool)
+                chat_store = _AutoProvisionPostgresChat(pool, chat_cipher)
+                provider_store = PostgresProviderStore(pool, provider_cipher)
+                tool_store = PostgresToolStore(pool)
+                wakeup = _DynamicWakeup(
+                    redis_client, pool, key_prefix=config.redis_key_prefix
+                )
+
+                app.state.auth.store = auth_store
+                app.state.chat = chat_store
+                app.state.diagnostics = chat_store
+                app.state.wakeup = wakeup
+                app.state.providers_store = provider_store
+                app.state.tools.repository = tool_store
+                app.state.tools.signer = ApprovalSigner(approval_key)
+                app.state.tools.ttl = config.tool_call_ttl
+                app.state.tools.timeout = config.tool_timeout_seconds
+
+                # Issue a one-time setup token only if no owner has been registered yet.
+                owner_exists = await pool.fetchval("SELECT id FROM owner LIMIT 1")
+                if owner_exists is None:
+                    token = secrets.token_urlsafe(32)
+                    await app.state.auth.bootstrap(token, time.time() + 1800)
+                    _write_setup_token(token_path, token)
+                    logger.warning(
+                        "owner_setup_pending token_written_to=%s", token_path
+                    )
+                else:
+                    await chat_store.ensure_owner_conversation(owner_exists)
+                    logger.info("owner_already_registered")
+
+                redis_ok = await wakeup.reachable()
+                logger.info(
+                    "dependencies_connected postgres=ok redis=%s allowed_local_hosts=%s",
+                    "ok" if redis_ok else "unavailable",
+                    list(config.provider_allowed_local_hosts),
+                )
+
+                worker = DynamicProviderChatWorker(
+                    chat_store,
+                    provider_store,
+                    slot_root=config.provider_slot_root,
+                    allowed_local_hosts=config.provider_allowed_local_hosts,
+                    connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                    include_stream_usage=config.llm_include_stream_usage,
+                )
+
+                async def worker_loop() -> None:
+                    while True:
+                        try:
+                            owner_id = await pool.fetchval(
+                                "SELECT id FROM owner LIMIT 1"
+                            )
+                            if owner_id is not None and await worker.tick_owner(
+                                owner_id
+                            ):
+                                continue
+                        except ChatUnavailable:
+                            logger.warning("chat_worker_storage_unavailable")
+                        except Exception:
+                            logger.exception("chat_worker_tick_error")
+                        await wakeup.wait()
+
+                worker_task = asyncio.create_task(worker_loop())
+                try:
+                    yield
+                finally:
+                    worker_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await worker_task
+                    app.state.auth.store = None
+                    app.state.chat = None
+                    app.state.diagnostics = None
+                    app.state.wakeup = None
+                    app.state.providers_store = None
+                    app.state.tools.repository = None
+                    app.state.tools.signer = None
+            finally:
+                if redis_client is not None:
+                    await redis_client.aclose()
+
+    app = create_app(origin=config.origin, lifespan=lifespan)
+    auth_service = install_auth(app, auth_settings, store=None)
+    install_tools(app, auth_service, store=None)
+    install_providers(
+        app,
+        store=None,
+        settings=ProviderAPISettings(
+            allowed_local_hosts=config.provider_allowed_local_hosts,
+            slot_root=config.provider_slot_root,
+        ),
+        transport=None,
+    )
+
+    if (dist_path / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=dist_path / "assets"))
+    if models_path.is_dir():
+        app.mount("/models", StaticFiles(directory=models_path))
+    if (dist_path / "index.html").is_file():
+
+        @app.get("/{path:path}")
+        async def shell(path: str):
+            if path.startswith(("api/", "health/")):
+                from starlette.exceptions import HTTPException
+
+                raise HTTPException(404)
+            return FileResponse(dist_path / "index.html")
+
+    return app
+
+
+def _ensure_localhost_cert(cert_dir: Path) -> tuple[Path, Path]:
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    key_path, cert_path = cert_dir / "key.pem", cert_dir / "cert.pem"
+    if key_path.is_file() and cert_path.is_file():
+        return key_path, cert_path
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName("localhost"),
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                ]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    os.chmod(key_path, 0o600)
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return key_path, cert_path
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    config = ServerEnvConfig.load(ROOT / ".env")
+    parsed = urlsplit(config.origin)
+    port = parsed.port or 443
+    host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
+    key_path, cert_path = _ensure_localhost_cert(
+        ROOT / "deploy/.smoke-secrets/local-tls"
+    )
+    app = create_env_app(config)
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        ssl_keyfile=str(key_path),
+        ssl_certfile=str(cert_path),
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

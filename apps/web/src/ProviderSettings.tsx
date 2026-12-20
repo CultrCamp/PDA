@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { ProviderCard } from "./ProviderCard";
-import { ERROR_LABELS, KIND_LABELS, providerApiFetch } from "./providersApi";
+import {
+  ALL_AI_CAPABILITIES,
+  CAPABILITY_LABELS,
+  ERROR_LABELS,
+  providerApiFetch,
+} from "./providersApi";
 import type {
-  AdapterType,
+  AICapability,
   LimitMode,
   ProviderCapability,
   ProviderItem,
-  ProviderKind,
   ProviderList,
   SlotStatus,
   UsageMetric,
@@ -25,11 +29,15 @@ export function ProviderSettings() {
   const [notice, setNotice] = useState("");
 
   // Form state (API key is strictly write-only and cleared immediately on submit).
-  const [kind, setKind] = useState<ProviderKind>("llm");
-  const [adapterType, setAdapterType] = useState<AdapterType>("openai_compatible");
   const [providerKey, setProviderKey] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [capabilities, setCapabilities] = useState<AICapability[]>([
+    "llm",
+    "stt",
+    "tts",
+    "embedding",
+  ]);
   const [timeoutSeconds, setTimeoutSeconds] = useState("60");
   const [isDefault, setIsDefault] = useState(true);
   const [allowFallback, setAllowFallback] = useState(false);
@@ -62,9 +70,13 @@ export function ProviderSettings() {
     void refresh();
   }, [refresh]);
 
-  function handleKindChange(nextKind: ProviderKind) {
-    setKind(nextKind);
-    setAdapterType(nextKind === "llm" ? "openai_compatible" : "unimplemented");
+  function toggleCapability(cap: AICapability) {
+    setCapabilities((prev) => {
+      if (prev.includes(cap)) {
+        return prev.length > 1 ? prev.filter((item) => item !== cap) : prev;
+      }
+      return [...prev, cap];
+    });
   }
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
@@ -78,10 +90,10 @@ export function ProviderSettings() {
       await providerApiFetch<ProviderItem>("", {
         method: "POST",
         body: JSON.stringify({
-          kind,
           provider_key: providerKey.trim(),
-          adapter_type: adapterType,
+          adapter_type: "openai_compatible",
           endpoint: endpoint.trim(),
+          capabilities,
           api_key: keyToSend,
           max_concurrent_requests: 1,
           timeout_seconds: Number(timeoutSeconds) || 60,
@@ -100,7 +112,7 @@ export function ProviderSettings() {
       setApiKey("");
       setProviderKey("");
       setEndpoint("");
-      setNotice("Provider를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
+      setNotice("OpenAI-compatible 소스를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
       await refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Provider 등록에 실패했습니다.");
@@ -124,10 +136,6 @@ export function ProviderSettings() {
         setNotice(
           `${provider.provider_key}: 연결 확인 완료 (${result.models.length}개 활성 모델, ${result.latency_ms}ms)`,
         );
-      } else if (result.status === "unsupported") {
-        setNotice(
-          `${provider.provider_key}: ${ERROR_LABELS[result.error_code ?? ""] ?? "지원되지 않는 어댑터입니다."}`,
-        );
       } else {
         setError(
           `${provider.provider_key}: ${ERROR_LABELS[result.error_code ?? ""] ?? result.error_code ?? "연결 검사 실패"}`,
@@ -141,16 +149,30 @@ export function ProviderSettings() {
     }
   }
 
-  async function handleSelectModel(provider: ProviderItem, model: string) {
+  async function handleSelectModel(
+    provider: ProviderItem,
+    capability: AICapability,
+    model: string,
+  ) {
     setBusyId(provider.id);
     setError("");
     setNotice("");
+    const nextModels = { ...provider.capability_models };
+    if (model.trim()) {
+      nextModels[capability] = model.trim();
+    } else {
+      delete nextModels[capability];
+    }
     try {
       await providerApiFetch<ProviderItem>(`/${provider.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ model_or_voice: model }),
+        body: JSON.stringify({ capability_models: nextModels }),
       });
-      setNotice(`${provider.provider_key} 활성 모델을 ${model}로 저장했습니다.`);
+      setNotice(
+        model.trim()
+          ? `${provider.provider_key}의 ${capability.toUpperCase()} 모델을 ${model}로 저장했습니다.`
+          : `${provider.provider_key}의 ${capability.toUpperCase()} 모델 선택을 해제했습니다.`,
+      );
       await refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "모델 저장에 실패했습니다.");
@@ -226,7 +248,7 @@ export function ProviderSettings() {
     setNotice("");
     try {
       await providerApiFetch<void>(`/${provider.id}`, { method: "DELETE" });
-      setNotice(`${provider.provider_key} Provider를 삭제했습니다.`);
+      setNotice(`${provider.provider_key} 소스를 삭제했습니다.`);
       await refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Provider 삭제에 실패했습니다.");
@@ -238,8 +260,9 @@ export function ProviderSettings() {
   return (
     <div className="provider-settings">
       <p className="provider-policy-banner" role="note">
-        모든 LLM 요청은 서버 Gateway에서 단일 활성 슬롯(동시 요청 1)으로 직렬 처리됩니다.
-        API 키는 write-only로 서버에만 암호화 저장되며 브라우저로 반환되지 않습니다.
+        하나의 OpenAI-compatible 소스를 등록해 LLM·STT·TTS·Embedding·Vision 기능을 함께 연결할 수
+        있습니다. 모든 AI 요청은 서버 Gateway(동시 1요청 슬롯)에서 처리되며, API 키는 write-only로
+        서버에만 암호화 저장됩니다.
       </p>
       {list && list.allowed_local_hosts.length > 0 && (
         <p className="provider-meta">
@@ -249,42 +272,16 @@ export function ProviderSettings() {
       {error && <p className="notice" role="alert">{error}</p>}
       {notice && <p className="provider-notice" role="status">{notice}</p>}
 
-      <section aria-label="새 Provider 등록" className="provider-section">
-        <h2>새 Provider 등록</h2>
+      <section aria-label="새 AI 소스 등록" className="provider-section">
+        <h2>새 OpenAI-compatible 소스 등록</h2>
         <form onSubmit={(event) => void handleCreate(event)} className="provider-form">
-          <div className="provider-form-row">
-            <label htmlFor="provider-kind">종류</label>
-            <select
-              id="provider-kind"
-              value={kind}
-              onChange={(event) => handleKindChange(event.target.value as ProviderKind)}
-            >
-              {(Object.keys(KIND_LABELS) as ProviderKind[]).map((item) => (
-                <option key={item} value={item}>{KIND_LABELS[item]}</option>
-              ))}
-            </select>
-          </div>
-          <div className="provider-form-row">
-            <label htmlFor="provider-adapter">어댑터</label>
-            <select
-              id="provider-adapter"
-              value={adapterType}
-              onChange={(event) => setAdapterType(event.target.value as AdapterType)}
-            >
-              {kind === "llm" ? (
-                <option value="openai_compatible">OpenAI-compatible HTTP</option>
-              ) : (
-                <option value="unimplemented">미구현 (향후 단계 연결 예정)</option>
-              )}
-            </select>
-          </div>
           <div className="provider-form-row">
             <label htmlFor="provider-key">식별자 (Provider Key)</label>
             <input
               id="provider-key"
               value={providerKey}
               onChange={(event) => setProviderKey(event.target.value)}
-              placeholder="personal-openai"
+              placeholder="homelab-ai"
               pattern="^[a-zA-Z0-9._-]+$"
               required
               maxLength={64}
@@ -314,6 +311,21 @@ export function ProviderSettings() {
               maxLength={1024}
             />
           </div>
+          <fieldset className="provider-cap-fieldset">
+            <legend>이 소스에서 사용할 AI 기능</legend>
+            <div className="provider-checkboxes">
+              {ALL_AI_CAPABILITIES.map((cap) => (
+                <label key={cap}>
+                  <input
+                    type="checkbox"
+                    checked={capabilities.includes(cap)}
+                    onChange={() => toggleCapability(cap)}
+                  />
+                  {CAPABILITY_LABELS[cap]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
           <div className="provider-form-grid">
             <div className="provider-form-row">
               <label htmlFor="provider-timeout">타임아웃 (초)</label>
@@ -396,7 +408,7 @@ export function ProviderSettings() {
                 checked={isDefault}
                 onChange={(event) => setIsDefault(event.target.checked)}
               />
-              기본 Provider로 지정
+              기본 LLM 소스로 지정
             </label>
             <label>
               <input
@@ -413,13 +425,13 @@ export function ProviderSettings() {
         </form>
       </section>
 
-      <section aria-label="등록된 Provider 목록" className="provider-section">
-        <h2>등록된 Provider</h2>
+      <section aria-label="등록된 AI 소스 목록" className="provider-section">
+        <h2>등록된 AI 소스</h2>
         {loading ? (
           <p role="status">Provider 목록을 불러오는 중</p>
         ) : !list || list.items.length === 0 ? (
           <p className="provider-meta">
-            등록된 Provider가 없습니다. OpenAI-compatible source를 먼저 추가해 주세요.
+            등록된 소스가 없습니다. OpenAI-compatible 소스를 추가해 주세요.
           </p>
         ) : (
           <ul className="provider-list">
@@ -427,6 +439,7 @@ export function ProviderSettings() {
               <ProviderCard
                 key={item.id}
                 item={item}
+                implementedCapabilities={list.implemented_capabilities}
                 slot={slots[item.id]}
                 busy={busyId !== null}
                 onTest={handleTest}

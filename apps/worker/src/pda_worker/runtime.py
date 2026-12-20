@@ -159,16 +159,18 @@ async def build_router_from_provider_store(
     allowed_local_hosts: tuple[str, ...] = (),
     transport: httpx2.AsyncBaseTransport | None = None,
     initialize_missing_slots: bool = False,
+    connect_timeout_seconds: float = 10.0,
+    include_stream_usage: bool = True,
 ) -> PolicyLLMRouter:
     """Build a policy-checked router directly from persisted server-side provider records."""
     items = await provider_store.list_providers(owner_id)
     llm_items = [
         item
         for item in items
-        if item.kind == "llm"
+        if "llm" in item.capabilities
         and item.enabled
         and item.adapter_type == "openai_compatible"
-        and item.model_or_voice
+        and item.capability_models.get("llm")
     ]
     if not llm_items:
         raise ValueError(
@@ -189,7 +191,9 @@ async def build_router_from_provider_store(
             OpenAICompatibleConfig(
                 base_url=item.endpoint,
                 timeout_seconds=item.timeout_seconds,
+                connect_timeout_seconds=connect_timeout_seconds,
                 allowed_local_hosts=allowed_hosts,
+                include_stream_usage=include_stream_usage,
             ),
             api_key_supplier=lambda s=secret: s,
             transport=transport,
@@ -201,7 +205,7 @@ async def build_router_from_provider_store(
             ProviderRoute(
                 provider_id=item.id,
                 provider_key=item.provider_key,
-                model=item.model_or_voice or "",
+                model=item.capability_models["llm"],
                 key_scope_hash=compute_key_scope_hash(item.endpoint, secret),
                 gateway=gateway,
                 policy=_to_runtime_policy(item.usage_policy),
@@ -247,3 +251,65 @@ async def build_worker_from_provider_store(
         initialize_missing_slots=initialize_missing_slots,
     )
     return ChatWorker(chat_store, MainAgent(router, router.primary.model), owner_id)
+
+
+class DynamicProviderChatWorker:
+    """PostgreSQL-backed worker that resolves the owner's configured LLM provider per tick."""
+
+    def __init__(
+        self,
+        chat_store: PostgresChat,
+        provider_store: ProviderRepository,
+        *,
+        slot_root: Path,
+        allowed_local_hosts: tuple[str, ...] = (),
+        connect_timeout_seconds: float = 10.0,
+        include_stream_usage: bool = True,
+        transport: httpx2.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._chat_store = chat_store
+        self._provider_store = provider_store
+        self._slot_root = slot_root
+        self._allowed_local_hosts = allowed_local_hosts
+        self._connect_timeout_seconds = connect_timeout_seconds
+        self._include_stream_usage = include_stream_usage
+        self._transport = transport
+
+    async def tick_owner(self, owner_id: UUID) -> bool:
+        import logging
+        from uuid import uuid4
+
+        try:
+            router = await build_router_from_provider_store(
+                self._provider_store,
+                owner_id,
+                slot_root=self._slot_root,
+                allowed_local_hosts=self._allowed_local_hosts,
+                transport=self._transport,
+                initialize_missing_slots=True,
+                connect_timeout_seconds=self._connect_timeout_seconds,
+                include_stream_usage=self._include_stream_usage,
+            )
+        except ValueError:
+            # No LLM provider/model configured yet: keep heartbeat ready and fail any pending turn explicitly.
+            worker_id = uuid4()
+            async with self._chat_store.worker_lock() as acquired:
+                if not acquired:
+                    return False
+                await self._chat_store.record_worker_heartbeat(worker_id, "ready")
+                claim = await self._chat_store.claim(owner_id, worker_id)
+                if claim is None:
+                    return False
+                await self._chat_store.finish(
+                    claim, "chat.failed", code="provider_unconfigured"
+                )
+                logging.getLogger(__name__).warning(
+                    "chat_failed code=provider_unconfigured trace_id=%s job_id=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                )
+                return True
+        worker = ChatWorker(
+            self._chat_store, MainAgent(router, router.primary.model), owner_id
+        )
+        return await worker.tick()

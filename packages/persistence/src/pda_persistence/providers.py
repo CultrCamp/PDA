@@ -1,4 +1,4 @@
-"""Provider registry, write-only encrypted secret refs, audit log, and usage ledger (FR-06/09/14/23)."""
+"""Unified AI Provider source registry, multi-capability bindings, write-only secrets, audit, and usage ledger."""
 
 from __future__ import annotations
 
@@ -13,25 +13,25 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validato
 
 from pda_persistence.settings import ChatCipher
 
-type ProviderKind = Literal[
-    "llm",
-    "stt",
-    "tts",
-    "embedding",
-    "vision",
-    "search",
-    "weather",
-    "notification",
-]
-type ProviderAdapterType = Literal["openai_compatible", "unimplemented"]
+type AICapability = Literal["llm", "stt", "tts", "embedding", "vision"]
+type ProviderAdapterType = Literal["openai_compatible"]
 type LimitMode = Literal["unlimited", "soft", "hard"]
 type UsageMetric = Literal["requests", "tokens", "cost"]
 type UsageWindow = Literal["day", "month"]
 type TestStatus = Literal["untested", "ok", "error", "unsupported"]
 
+ALL_AI_CAPABILITIES: tuple[AICapability, ...] = (
+    "llm",
+    "stt",
+    "tts",
+    "embedding",
+    "vision",
+)
+IMPLEMENTED_CAPABILITIES: tuple[AICapability, ...] = ("llm",)
+
 
 class ProviderNotFound(LookupError):
-    """The requested provider does not exist for this owner."""
+    """The requested provider source does not exist for this owner."""
 
 
 class ProviderConflict(RuntimeError):
@@ -44,6 +44,34 @@ class ProviderConflict(RuntimeError):
 
 class ProviderUnavailable(RuntimeError):
     """The provider persistence layer is temporarily unavailable."""
+
+
+def normalize_capabilities(
+    capabilities: list[AICapability] | tuple[AICapability, ...],
+) -> list[AICapability]:
+    ordered: list[AICapability] = []
+    for cap in ALL_AI_CAPABILITIES:
+        if cap in capabilities:
+            ordered.append(cap)
+    if not ordered:
+        raise ValueError("At least one AI capability is required")
+    return ordered
+
+
+def primary_capability(capabilities: list[AICapability]) -> AICapability:
+    return "llm" if "llm" in capabilities else capabilities[0]
+
+
+def normalize_capability_models(
+    models: dict[AICapability, str],
+    allowed: list[AICapability],
+) -> dict[AICapability, str]:
+    allowed_set = set(allowed)
+    cleaned: dict[AICapability, str] = {}
+    for cap, model in models.items():
+        if cap in allowed_set and model.strip():
+            cleaned[cap] = model.strip()
+    return cleaned
 
 
 class ProviderCapabilityView(BaseModel):
@@ -82,16 +110,16 @@ class UsagePolicyConfig(BaseModel):
 
 
 class ProviderView(BaseModel):
-    """Public provider DTO; never includes plaintext secrets."""
+    """Public AI provider source DTO; never includes plaintext secrets."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: UUID
-    kind: ProviderKind
     provider_key: str
     adapter_type: ProviderAdapterType
     endpoint: str
-    model_or_voice: str | None
+    capabilities: list[AICapability]
+    capability_models: dict[AICapability, str]
     secret_ref: str | None
     has_secret: bool
     secret_rotated_at: datetime | None
@@ -178,11 +206,11 @@ class ProviderAuditEvent(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class ProviderCreateRecord:
-    kind: ProviderKind
     provider_key: str
     adapter_type: ProviderAdapterType
     endpoint: str
-    model_or_voice: str | None
+    capabilities: list[AICapability]
+    capability_models: dict[AICapability, str]
     api_key: str | None
     key_scope_hash: str | None
     timeout_seconds: float
@@ -196,8 +224,8 @@ class ProviderCreateRecord:
 @dataclass(frozen=True, slots=True)
 class ProviderUpdateRecord:
     endpoint: str | None = None
-    model_or_voice: str | None = None
-    clear_model: bool = False
+    capabilities: list[AICapability] | None = None
+    capability_models: dict[AICapability, str] | None = None
     api_key: str | None = None
     clear_secret: bool = False
     key_scope_hash: str | None = None
@@ -350,6 +378,23 @@ def _summarize_usage(
     )
 
 
+def _pack_capability_models(models: dict[AICapability, str]) -> str:
+    return json.dumps({"schema_version": 1, "models": models})
+
+
+def _unpack_capability_models(raw: Any) -> dict[AICapability, str]:
+    parsed = json.loads(raw) if isinstance(raw, str) else (raw or {})
+    inner = parsed.get("models") if isinstance(parsed, dict) else {}
+    if not isinstance(inner, dict):
+        return {}
+    result: dict[AICapability, str] = {}
+    for cap in ALL_AI_CAPABILITIES:
+        val = inner.get(cap)
+        if isinstance(val, str) and val.strip():
+            result[cap] = val.strip()
+    return result
+
+
 @dataclass
 class _StoredSecret:
     id: UUID
@@ -367,7 +412,7 @@ class _StoredProvider:
 
 
 class InMemoryProviderStore:
-    """In-memory provider store with real AEAD secret encryption for tests and previews."""
+    """In-memory AI provider source store with real AEAD secret encryption."""
 
     def __init__(self, cipher: ChatCipher) -> None:
         self._cipher = cipher
@@ -382,7 +427,6 @@ class InMemoryProviderStore:
         items = [item.view for item in self._bucket(owner_id).values()]
         items.sort(
             key=lambda item: (
-                item.kind,
                 not item.is_default,
                 item.fallback_order,
                 item.provider_key,
@@ -399,18 +443,19 @@ class InMemoryProviderStore:
     async def create_provider(
         self, owner_id: UUID, record: ProviderCreateRecord
     ) -> ProviderView:
+        caps = normalize_capabilities(record.capabilities)
+        cap_models = normalize_capability_models(record.capability_models, caps)
+        has_llm = "llm" in caps
+
         bucket = self._bucket(owner_id)
         for existing in bucket.values():
-            if (
-                existing.view.kind == record.kind
-                and existing.view.provider_key == record.provider_key
-            ):
+            if existing.view.provider_key == record.provider_key:
                 raise ProviderConflict(
                     "duplicate_provider_key", "Provider key already exists"
                 )
             if (
-                record.kind == "llm"
-                and existing.view.kind == "llm"
+                has_llm
+                and "llm" in existing.view.capabilities
                 and record.key_scope_hash is not None
                 and existing.key_scope_hash == record.key_scope_hash
             ):
@@ -420,9 +465,9 @@ class InMemoryProviderStore:
                 )
 
         now = datetime.now(UTC)
-        if record.is_default:
+        if record.is_default and has_llm:
             for existing in bucket.values():
-                if existing.view.kind == record.kind and existing.view.is_default:
+                if "llm" in existing.view.capabilities and existing.view.is_default:
                     existing.view = existing.view.model_copy(
                         update={"is_default": False, "updated_at": now}
                     )
@@ -430,7 +475,7 @@ class InMemoryProviderStore:
         provider_id = uuid4()
         stored_secret: _StoredSecret | None = None
         if record.api_key is not None and record.api_key.strip():
-            logical_ref = f"secret://{record.kind}/{record.provider_key}"
+            logical_ref = f"secret://provider/{record.provider_key}"
             cipher_bytes, key_version = self._cipher.encrypt(
                 record.api_key.strip(), _secret_binding(owner_id, logical_ref)
             )
@@ -444,11 +489,11 @@ class InMemoryProviderStore:
 
         view = ProviderView(
             id=provider_id,
-            kind=record.kind,
             provider_key=record.provider_key,
             adapter_type=record.adapter_type,
             endpoint=record.endpoint,
-            model_or_voice=record.model_or_voice,
+            capabilities=caps,
+            capability_models=cap_models,
             secret_ref=stored_secret.logical_ref if stored_secret else None,
             has_secret=stored_secret is not None,
             secret_rotated_at=stored_secret.rotated_at if stored_secret else None,
@@ -479,16 +524,22 @@ class InMemoryProviderStore:
         if stored is None:
             raise ProviderNotFound("Provider not found")
 
+        new_caps = (
+            normalize_capabilities(record.capabilities)
+            if record.capabilities is not None
+            else stored.view.capabilities
+        )
+        has_llm = "llm" in new_caps
         new_scope = (
             record.key_scope_hash
             if record.update_key_scope_hash
             else stored.key_scope_hash
         )
-        if stored.view.kind == "llm" and new_scope is not None:
+        if has_llm and new_scope is not None:
             for other_id, other in bucket.items():
                 if (
                     other_id != provider_id
-                    and other.view.kind == "llm"
+                    and "llm" in other.view.capabilities
                     and other.key_scope_hash == new_scope
                 ):
                     raise ProviderConflict(
@@ -497,11 +548,16 @@ class InMemoryProviderStore:
                     )
 
         now = datetime.now(UTC)
-        if record.is_default is True:
+        new_default = (
+            record.is_default
+            if record.is_default is not None
+            else stored.view.is_default
+        )
+        if new_default and has_llm:
             for other_id, other in bucket.items():
                 if (
                     other_id != provider_id
-                    and other.view.kind == stored.view.kind
+                    and "llm" in other.view.capabilities
                     and other.view.is_default
                 ):
                     other.view = other.view.model_copy(
@@ -515,7 +571,7 @@ class InMemoryProviderStore:
             logical_ref = (
                 secret.logical_ref
                 if secret is not None
-                else f"secret://{stored.view.kind}/{stored.view.provider_key}"
+                else f"secret://provider/{stored.view.provider_key}"
             )
             cipher_bytes, key_version = self._cipher.encrypt(
                 record.api_key.strip(), _secret_binding(owner_id, logical_ref)
@@ -528,11 +584,12 @@ class InMemoryProviderStore:
                 rotated_at=now,
             )
 
-        model_val = stored.view.model_or_voice
-        if record.clear_model:
-            model_val = None
-        elif record.model_or_voice is not None:
-            model_val = record.model_or_voice
+        merged_models = (
+            record.capability_models
+            if record.capability_models is not None
+            else stored.view.capability_models
+        )
+        new_models = normalize_capability_models(merged_models, new_caps)
 
         updated_view = stored.view.model_copy(
             update={
@@ -541,7 +598,8 @@ class InMemoryProviderStore:
                     if record.endpoint is not None
                     else stored.view.endpoint
                 ),
-                "model_or_voice": model_val,
+                "capabilities": new_caps,
+                "capability_models": new_models,
                 "secret_ref": secret.logical_ref if secret is not None else None,
                 "has_secret": secret is not None,
                 "secret_rotated_at": secret.rotated_at if secret is not None else None,
@@ -550,11 +608,7 @@ class InMemoryProviderStore:
                     if record.timeout_seconds is not None
                     else stored.view.timeout_seconds
                 ),
-                "is_default": (
-                    record.is_default
-                    if record.is_default is not None
-                    else stored.view.is_default
-                ),
+                "is_default": new_default,
                 "enabled": (
                     record.enabled
                     if record.enabled is not None
@@ -683,7 +737,7 @@ class InMemoryProviderStore:
 
 
 class PostgresProviderStore:
-    """PostgreSQL implementation for provider registry, secret_ref, audit, and usage_ledger."""
+    """PostgreSQL implementation for unified AI provider sources, secrets, audit, and usage."""
 
     def __init__(self, pool: asyncpg.Pool, cipher: ChatCipher) -> None:
         self._pool = pool
@@ -704,13 +758,17 @@ class PostgresProviderStore:
             currency=row["up_currency"],
             version=row["up_version"],
         )
+        caps = normalize_capabilities(list(row["capabilities"]))
+        cap_models = normalize_capability_models(
+            _unpack_capability_models(row["capability_models"]), caps
+        )
         return ProviderView(
             id=row["id"],
-            kind=row["kind"],
             provider_key=row["provider_key"],
             adapter_type=row["adapter_type"],
             endpoint=row["endpoint"],
-            model_or_voice=row["model_or_voice"],
+            capabilities=caps,
+            capability_models=cap_models,
             secret_ref=row["logical_ref"],
             has_secret=row["secret_ref_id"] is not None,
             secret_rotated_at=row["rotated_at"],
@@ -728,10 +786,11 @@ class PostgresProviderStore:
         )
 
     _SELECT_BASE = """
-        SELECT p.id, p.kind, p.provider_key, p.adapter_type, p.endpoint,
-               p.model_or_voice, p.secret_ref_id, p.timeout_seconds, p.is_default,
-               p.enabled, p.allow_fallback, p.fallback_order, p.capability,
-               p.policy_version, p.created_at, p.updated_at,
+        SELECT p.id, p.provider_key, p.adapter_type, p.endpoint,
+               p.capabilities, p.capability_models, p.secret_ref_id,
+               p.timeout_seconds, p.is_default, p.enabled, p.allow_fallback,
+               p.fallback_order, p.capability, p.policy_version,
+               p.created_at, p.updated_at,
                s.logical_ref, s.rotated_at,
                u.mode AS up_mode, u.metric AS up_metric, u.window_unit AS up_window_unit,
                u.threshold AS up_threshold,
@@ -748,7 +807,7 @@ class PostgresProviderStore:
             async with self._pool.acquire() as conn:
                 rows = await conn.fetch(
                     self._SELECT_BASE
-                    + " WHERE p.owner_id = $1 ORDER BY p.kind, p.is_default DESC, p.fallback_order, p.provider_key",
+                    + " WHERE p.owner_id = $1 ORDER BY p.is_default DESC, p.fallback_order, p.provider_key",
                     owner_id,
                 )
         except (asyncpg.PostgresError, OSError) as exc:
@@ -772,20 +831,22 @@ class PostgresProviderStore:
     async def create_provider(
         self, owner_id: UUID, record: ProviderCreateRecord
     ) -> ProviderView:
+        caps = normalize_capabilities(record.capabilities)
+        cap_models = normalize_capability_models(record.capability_models, caps)
+        kind = primary_capability(caps)
         provider_id = uuid4()
         secret_id: UUID | None = None
         now = datetime.now(UTC)
         try:
             async with self._pool.acquire() as conn, conn.transaction():
-                if record.is_default:
+                if record.is_default and "llm" in caps:
                     await conn.execute(
-                        "UPDATE provider SET is_default = false, updated_at = $1 WHERE owner_id = $2 AND kind = $3 AND is_default",
+                        "UPDATE provider SET is_default = false, updated_at = $1 WHERE owner_id = $2 AND 'llm' = ANY(capabilities) AND is_default",
                         now,
                         owner_id,
-                        record.kind,
                     )
                 if record.api_key is not None and record.api_key.strip():
-                    logical_ref = f"secret://{record.kind}/{record.provider_key}"
+                    logical_ref = f"secret://provider/{record.provider_key}"
                     cipher_bytes, key_version = self._cipher.encrypt(
                         record.api_key.strip(), _secret_binding(owner_id, logical_ref)
                     )
@@ -806,25 +867,29 @@ class PostgresProviderStore:
                     """
                     INSERT INTO provider (
                         id, owner_id, kind, provider_key, adapter_type, endpoint,
-                        model_or_voice, secret_ref_id, key_scope_hash,
+                        model_or_voice, capabilities, capability_models,
+                        secret_ref_id, key_scope_hash,
                         max_concurrent_requests, capability, timeout_seconds,
                         is_default, enabled, allow_fallback, fallback_order,
                         policy_version, created_at, updated_at
                     ) VALUES (
                         $1, $2, $3, $4, $5, $6,
-                        $7, $8, $9,
-                        1, $10::jsonb, $11,
-                        $12, $13, $14, $15,
-                        1, $16, $16
+                        $7, $8::text[], $9::jsonb,
+                        $10, $11,
+                        1, $12::jsonb, $13,
+                        $14, $15, $16, $17,
+                        1, $18, $18
                     )
                     """,
                     provider_id,
                     owner_id,
-                    record.kind,
+                    kind,
                     record.provider_key,
                     record.adapter_type,
                     record.endpoint,
-                    record.model_or_voice,
+                    cap_models.get("llm"),
+                    caps,
+                    _pack_capability_models(cap_models),
                     secret_id,
                     record.key_scope_hash,
                     ProviderCapabilityView().model_dump_json(),
@@ -874,9 +939,9 @@ class PostgresProviderStore:
             async with self._pool.acquire() as conn, conn.transaction():
                 current = await conn.fetchrow(
                     """
-                    SELECT id, kind, provider_key, endpoint, model_or_voice, secret_ref_id,
-                           key_scope_hash, timeout_seconds, is_default, enabled,
-                           allow_fallback, fallback_order, policy_version
+                    SELECT id, provider_key, endpoint, capabilities, capability_models,
+                           secret_ref_id, key_scope_hash, timeout_seconds, is_default,
+                           enabled, allow_fallback, fallback_order, policy_version
                       FROM provider
                      WHERE owner_id = $1 AND id = $2
                      FOR UPDATE
@@ -887,12 +952,22 @@ class PostgresProviderStore:
                 if current is None:
                     raise ProviderNotFound("Provider not found")
 
-                if record.is_default is True:
+                new_caps = (
+                    normalize_capabilities(record.capabilities)
+                    if record.capabilities is not None
+                    else normalize_capabilities(list(current["capabilities"]))
+                )
+                kind = primary_capability(new_caps)
+                new_default = (
+                    record.is_default
+                    if record.is_default is not None
+                    else bool(current["is_default"])
+                )
+                if new_default and "llm" in new_caps:
                     await conn.execute(
-                        "UPDATE provider SET is_default = false, updated_at = $1 WHERE owner_id = $2 AND kind = $3 AND id <> $4 AND is_default",
+                        "UPDATE provider SET is_default = false, updated_at = $1 WHERE owner_id = $2 AND 'llm' = ANY(capabilities) AND id <> $3 AND is_default",
                         now,
                         owner_id,
-                        current["kind"],
                         provider_id,
                     )
 
@@ -907,9 +982,7 @@ class PostgresProviderStore:
                     )
                     secret_ref_id = None
                 elif record.api_key is not None and record.api_key.strip():
-                    logical_ref = (
-                        f"secret://{current['kind']}/{current['provider_key']}"
-                    )
+                    logical_ref = f"secret://provider/{current['provider_key']}"
                     cipher_bytes, key_version = self._cipher.encrypt(
                         record.api_key.strip(), _secret_binding(owner_id, logical_ref)
                     )
@@ -940,11 +1013,15 @@ class PostgresProviderStore:
                             now,
                         )
 
-                model_val = current["model_or_voice"]
-                if record.clear_model:
-                    model_val = None
-                elif record.model_or_voice is not None:
-                    model_val = record.model_or_voice
+                existing_models = _unpack_capability_models(
+                    current["capability_models"]
+                )
+                merged_models = (
+                    record.capability_models
+                    if record.capability_models is not None
+                    else existing_models
+                )
+                new_models = normalize_capability_models(merged_models, new_caps)
 
                 new_scope = (
                     record.key_scope_hash
@@ -954,31 +1031,35 @@ class PostgresProviderStore:
                 await conn.execute(
                     """
                     UPDATE provider
-                       SET endpoint = $1,
-                           model_or_voice = $2,
-                           secret_ref_id = $3,
-                           key_scope_hash = $4,
-                           timeout_seconds = $5,
-                           is_default = $6,
-                           enabled = $7,
-                           allow_fallback = $8,
-                           fallback_order = $9,
+                       SET kind = $1,
+                           endpoint = $2,
+                           model_or_voice = $3,
+                           capabilities = $4::text[],
+                           capability_models = $5::jsonb,
+                           secret_ref_id = $6,
+                           key_scope_hash = $7,
+                           timeout_seconds = $8,
+                           is_default = $9,
+                           enabled = $10,
+                           allow_fallback = $11,
+                           fallback_order = $12,
                            policy_version = policy_version + 1,
-                           updated_at = $10
-                     WHERE owner_id = $11 AND id = $12
+                           updated_at = $13
+                     WHERE owner_id = $14 AND id = $15
                     """,
+                    kind,
                     record.endpoint
                     if record.endpoint is not None
                     else current["endpoint"],
-                    model_val,
+                    new_models.get("llm"),
+                    new_caps,
+                    _pack_capability_models(new_models),
                     secret_ref_id,
                     new_scope,
                     record.timeout_seconds
                     if record.timeout_seconds is not None
                     else current["timeout_seconds"],
-                    record.is_default
-                    if record.is_default is not None
-                    else current["is_default"],
+                    new_default,
                     record.enabled
                     if record.enabled is not None
                     else current["enabled"],
