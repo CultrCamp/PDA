@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from uuid import UUID
 
 import asyncpg
 from redis.asyncio import Redis
@@ -14,19 +15,27 @@ from pda_persistence.settings import ChatCipher, ChatSettings
 class Wakeup:
     """Redis signals can be lost. The worker always polls PostgreSQL."""
 
-    def __init__(self, redis: Redis) -> None:
+    def __init__(self, redis: Redis, owner_id: UUID) -> None:
         self._redis = redis
+        self._key = f"pda:chat:{owner_id}:wakeup"
+
+    async def reachable(self) -> bool:
+        try:
+            return bool(await self._redis.ping())
+        except (RedisError, OSError):
+            return False
 
     async def signal(self) -> None:
         try:
-            await self._redis.lpush("pda:chat:wakeup", "1")
-            await self._redis.ltrim("pda:chat:wakeup", 0, 15)
+            async with self._redis.pipeline(transaction=True) as pipe:
+                pipe.lpush(self._key, "1").ltrim(self._key, 0, 15).expire(self._key, 15)
+                await pipe.execute()
         except RedisError, OSError:
             logging.getLogger(__name__).warning("chat_wakeup_unavailable")
 
     async def wait(self) -> None:
         try:
-            await self._redis.blpop("pda:chat:wakeup", timeout=1)
+            await self._redis.blpop(self._key, timeout=1)
         except RedisError, OSError:
             await asyncio.sleep(1)
 
@@ -55,6 +64,6 @@ async def open_chat(
         versions = await pool.fetch(
             "SELECT version FROM schema_version ORDER BY version"
         )
-        if [row["version"] for row in versions] != [settings.schema_version]:
+        if [row["version"] for row in versions] != [1, 2]:
             raise RuntimeError("Unsupported primary chat schema")
-        yield PostgresChat(pool, cipher), Wakeup(redis)
+        yield PostgresChat(pool, cipher), Wakeup(redis, settings.owner_id)

@@ -27,7 +27,7 @@ services:
     secrets: [postgres]
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ../migrations/0001_chat.sql:/docker-entrypoint-initdb.d/0001_chat.sql:ro
+      - ../migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: [CMD, pg_isready, "-h", "127.0.0.1", "-U", smoke, "-d", smoke]
       interval: 1s

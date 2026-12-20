@@ -19,6 +19,9 @@ from pda_persistence.chat import (
     EventType,
     Message,
     Turn,
+    TurnState,
+    WorkerHealth,
+    WorkerStatus,
 )
 from pda_persistence.settings import ChatCipher
 
@@ -69,6 +72,38 @@ class PostgresChat:
     async def active(self, owner_id: UUID) -> Conversation:
         async with self._connection() as connection:
             return await self._active(connection, owner_id)
+
+    async def record_worker_heartbeat(self, worker_id: UUID, status: WorkerStatus) -> None:
+        async with self._connection() as connection:
+            await connection.execute(
+                """INSERT INTO worker_heartbeat (role, instance_id, observed_at, status)
+                   VALUES ('agent', $1, clock_timestamp(), $2)
+                   ON CONFLICT (role) DO UPDATE SET instance_id = EXCLUDED.instance_id,
+                       observed_at = EXCLUDED.observed_at, status = EXCLUDED.status""",
+                worker_id,
+                status,
+            )
+
+    async def worker_health(self) -> WorkerHealth:
+        async with self._connection() as connection:
+            row = await connection.fetchrow(
+                """SELECT status, EXTRACT(EPOCH FROM clock_timestamp() - observed_at)::float8
+                                  AS heartbeat_age_seconds
+                   FROM worker_heartbeat WHERE role = 'agent'"""
+            )
+        if row is None:
+            return WorkerHealth(status=None, heartbeat_age_seconds=None)
+        return WorkerHealth.model_validate(dict(row))
+
+    async def job_counts(self, owner_id: UUID) -> dict[TurnState, int]:
+        async with self._connection() as connection:
+            active = await self._active(connection, owner_id)
+            rows = await connection.fetch(
+                """SELECT state, count(*) AS jobs FROM chat_job
+                   WHERE conversation_id = $1 GROUP BY state""",
+                active.id,
+            )
+            return {row["state"]: row["jobs"] for row in rows}
 
     def _read_text(self, row: asyncpg.Record, record_id: UUID) -> str:
         return self._cipher.decrypt(

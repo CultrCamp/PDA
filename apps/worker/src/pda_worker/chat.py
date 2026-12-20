@@ -29,8 +29,10 @@ class ChatWorker:
             if previous is not None:
                 await self._main.gateway.confirm_termination(previous)
                 if self._main.gateway.active_request_id is not None:
+                    await self._store.record_worker_heartbeat(self._worker_id, "blocked")
                     return False
             claim = await self._store.claim(self._owner_id, self._worker_id)
+            await self._store.record_worker_heartbeat(self._worker_id, "ready")
             if claim is None:
                 return False
             await self._process(claim)
