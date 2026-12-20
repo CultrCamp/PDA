@@ -9,6 +9,7 @@ members = [
     "pda-api",
     "pda-persistence",
     "pda-providers",
+    "pda-security",
     "pda-worker",
 ]
 
@@ -328,6 +329,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "fido2" },
     { name = "pda-persistence" },
+    { name = "pda-security" },
     { name = "uvicorn" },
 ]
 
@@ -336,6 +338,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.3,<1" },
     { name = "fido2", specifier = ">=2.3,<3" },
     { name = "pda-persistence", editable = "packages/persistence" },
+    { name = "pda-security", editable = "packages/security" },
     { name = "uvicorn", specifier = ">=0.58,<1" },
 ]
 
@@ -346,6 +349,7 @@ source = { editable = "packages/persistence" }
 dependencies = [
     { name = "asyncpg" },
     { name = "cryptography" },
+    { name = "pda-security" },
     { name = "pydantic" },
     { name = "redis" },
 ]
@@ -354,6 +358,7 @@ dependencies = [
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.32,<1" },
     { name = "cryptography", specifier = ">=49,<50" },
+    { name = "pda-security", editable = "packages/security" },
     { name = "pydantic", specifier = ">=2.13,<3" },
     { name = "redis", specifier = ">=8.2,<9" },
 ]
@@ -362,6 +367,17 @@ requires-dist = [
 name = "pda-providers"
 version = "0.1.0"
 source = { editable = "packages/providers" }
+
+[[package]]
+name = "pda-security"
+version = "0.1.0"
+source = { editable = "packages/security" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
 
 [[package]]
 name = "pda-worker"

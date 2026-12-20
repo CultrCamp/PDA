@@ -10,15 +10,20 @@ from pathlib import Path
 
 import asyncpg
 from fastapi import FastAPI
-from pydantic import ConfigDict
+from pydantic import ConfigDict, PositiveFloat, PositiveInt
 
 from pda_api.auth import AuthService, AuthSettings, install_auth
 from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.tools import PostgresToolStore
+from pda_security.tools import ApprovalSigner
 
 
 class ProcessSettings(AuthSettings):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
     postgres_ref: Path
+    tool_approval_key_ref: Path | None = None
+    tool_call_ttl: PositiveInt = 300
+    tool_timeout_seconds: PositiveFloat = 10
 
 
 def configured_app(path: Path) -> FastAPI:
@@ -36,8 +41,19 @@ def configured_app(path: Path) -> FastAPI:
             command_timeout=3,
         ) as pool:
             app.state.auth.store = PostgresAuthStore(pool)
-            yield
-            app.state.auth.store = None
+            app.state.tools.repository = PostgresToolStore(pool)
+            app.state.tools.ttl = settings.tool_call_ttl
+            app.state.tools.timeout = settings.tool_timeout_seconds
+            if settings.tool_approval_key_ref is not None:
+                app.state.tools.signer = ApprovalSigner(
+                    settings.tool_approval_key_ref.read_bytes()
+                )
+            try:
+                yield
+            finally:
+                app.state.auth.store = None
+                app.state.tools.repository = None
+                app.state.tools.signer = None
 
     app = create_app(origin=settings.origin, lifespan=lifespan)
     install_auth(app, settings)

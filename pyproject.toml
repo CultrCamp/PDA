@@ -22,14 +22,14 @@ pda-providers = { workspace = true }
 pda-worker = { workspace = true }
 
 [tool.uv.workspace]
-members = ["apps/api", "apps/worker", "packages/agent-runtime", "packages/persistence", "packages/providers"]
+members = ["apps/api", "apps/worker", "packages/agent-runtime", "packages/persistence", "packages/providers", "packages/security"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src"]
+pythonpath = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src", "packages/security/src"]
 
 [tool.ruff]
-src = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src", "tests"]
+src = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src", "packages/security/src", "tests"]
 
 [tool.ty.environment]
-root = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src", "tests"]
+root = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src", "packages/security/src", "tests"]

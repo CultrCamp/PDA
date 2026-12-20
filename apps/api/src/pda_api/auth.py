@@ -448,6 +448,9 @@ def install_auth(
             raise failure
         return result
 
+    from pda_api.tools import install_tools
+
+    install_tools(app, service)
     return service
 
 
