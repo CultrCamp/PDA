@@ -1,0 +1,93 @@
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Literal, Protocol
+from uuid import UUID
+
+
+@dataclass(frozen=True, slots=True)
+class LLMMessage:
+    role: Literal["system", "user", "assistant"]
+    text: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class LLMRequest:
+    """Use a new request ID for each provider execution attempt."""
+
+    request_id: UUID
+    model: str
+    messages: tuple[LLMMessage, ...] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.model.strip():
+            raise ValueError("An LLM model ID is required")
+        if not self.messages:
+            raise ValueError("At least one LLM message is required")
+
+
+@dataclass(frozen=True, slots=True)
+class LLMCapabilities:
+    text_models: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class LLMTextDelta:
+    request_id: UUID
+    text: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class LLMCompleted:
+    request_id: UUID
+
+
+type LLMEvent = LLMTextDelta | LLMCompleted
+
+
+class CancelResult(StrEnum):
+    CONFIRMED = "confirmed"
+    UNCONFIRMED = "unconfirmed"
+
+
+class LLMProviderError(Exception):
+    """The stream ended without completing successfully."""
+
+
+class UnsupportedLLMModel(LLMProviderError):
+    """The requested model was rejected before execution."""
+
+
+class LLMRequestActive(LLMProviderError):
+    """There is already an active stream for this request ID."""
+
+
+class LLMRequestCancelled(LLMProviderError):
+    """The provider confirmed cancellation."""
+
+
+class LLMRateLimited(LLMProviderError):
+    """The provider rejected the request before execution due to a rate limit."""
+
+
+class LLMTimeout(LLMProviderError):
+    """A timeout occurred. The remote request may still be executing."""
+
+
+class LLMProvider(Protocol):
+    async def capabilities(self) -> LLMCapabilities: ...
+
+    def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        """Yield deltas followed by one completion on success.
+
+        A failure after any number of deltas leaves the response incomplete.
+        Completion confirms that remote execution ended. Closing the generator
+        only closes the local stream. Callers that stop early must close it.
+        Adapters must honor local I/O cancellation even if the upstream
+        execution cannot be stopped.
+        """
+        ...
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        """Confirm only when execution is stopped and can produce no more events."""
+        ...
