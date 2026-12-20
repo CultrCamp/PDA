@@ -30,7 +30,9 @@
 
 `0005_tool_policy.sql`은 owner FK와 owner/idempotency unique 제약이 있는 `tool_call`, 별도 append-only 사용 `tool_audit`를 추가한다. 호출 상태와 승인 소비 시각은 같은 행 잠금 트랜잭션에서 실행 소유권 `running`과 함께 커밋한다. 그 뒤 adapter를 한 번만 dispatch한다. 같은 승인을 병렬로 제출해도 두 번째 실행은 거부된다.
 
-예외·timeout·취소 후 원격 효과 성공 여부가 불명확하면 `unknown`으로 기록한다. 프로세스가 claim 후 죽거나 완료 기록을 저장할 수 없으면 `running`으로 남을 수 있다. 두 상태 모두 자동 재실행을 금지한다. 조회/수동 reconciliation은 후속 운영 단계이며 여기서 성공 또는 exactly-once 외부 효과를 보장한다고 주장하지 않는다. 기본 timeout 10초는 adapter await 경계이며, 실제 adapter 자체도 연결/응답 제한과 취소 의미를 검증해야 한다.
+인증 재검증을 기다린 뒤 현재 정책·정의·scope·binding·TTL·서명을 검사하고 claim한다. 커밋 뒤에도 principal을 다시 확인하고 모든 동기 검사를 반복한 직후 dispatch한다. 그 사이 권한·기한이 바뀌면 `blocked`로 보존하고 adapter를 호출하지 않는다. consumed approval/claim은 유지하므로 재실행도 금지한다.
+
+예외·timeout·취소 후 원격 효과 성공 여부가 불명확하면 `unknown`으로 기록한다. 프로세스가 claim 후 죽거나 완료 기록을 저장할 수 없으면 `running`으로 남을 수 있다. `running`·`unknown`·`blocked` 모두 자동 재실행을 금지한다. 조회/수동 reconciliation은 후속 운영 단계이며 여기서 성공 또는 exactly-once 외부 효과를 보장한다고 주장하지 않는다. 기본 timeout 10초는 adapter await 경계이며, 실제 adapter 자체도 연결/응답 제한과 취소 의미를 검증해야 한다.
 
 ## 설정·마이그레이션·rollback
 
@@ -42,8 +44,23 @@
 
 - `uv run --locked pytest tests/test_tool_policy.py -q`: 34 passed. enforce/disabled 상위 DENY, 인수/서명/다른 call 변조, expiry, session/policy/registry/key 변경, scope/input 자기 선언, rate limit, DB 장애, 일회성·idempotency, timeout/불명확 결과를 검증한다.
 - `PDA_TEST_POSTGRES=<격리 DSN> uv run --locked pytest tests/test_tool_policy_postgres.py -q`: 2 passed. enforce/disabled 각각 두 API 인스턴스·서로 다른 DB pool에서 같은 승인 소비가 1회만 성공한다. v4→v5, 재시작 이후 완료/unknown 보존과 중복 dispatch 차단을 검증한다.
-- `PDA_TEST_POSTGRES`, `PDA_TEST_REDIS`를 이번 작업의 loopback WSLC 서비스에만 지정한 전체 suite: **104 passed**. Ruff lint/format, ty 통과.
+- `tests/test_tool_policy_races.py`: **5 passed**. 인증 재검증 대기 중 만료/정의 변경, claim 커밋 중 만료/정의/key 변경을 재현해 dispatch 0회 및 terminal blocked를 검증한다.
+- `PDA_TEST_POSTGRES`, `PDA_TEST_REDIS`를 이번 작업의 loopback WSLC 서비스에만 지정한 전체 suite: **109 passed**. Ruff lint/format, ty 통과.
 - 기존 9443 수동 검수 서버를 유지한 채 9445에서 인증·아바타·Mock 채팅 E2E: **2 passed**. UI 코드 변경은 없다.
 - 신규 외부 의존성·유료 서비스·OS 설치는 없다. workspace `pda-security`는 기존 Pydantic과 Python 표준 라이브러리만 사용한다. 실제 외부 AI/MCP/메일/운영 서버는 호출하지 않았다.
 
 실제 provider/장치/ARM64/Cloudflare 검수와 운영 role hardening은 기존 인계의 pending 범위를 유지한다. #3의 마지막 인수 기준은 backend policy/승인 연동에 대한 위 Mock+실제 PostgreSQL 증거로 검수한다.
+
+## Standards
+
+커밋 `a932acd` 이후 별도 리뷰어가 SECURITY §3·SRS FR-16 기준으로 **P1 1건**을 보고했다. 최초 `service.py:262–269`가 인증 재검증 await 전에 TTL/정의/서명을 확인해, 대기 중 만료되거나 정책이 바뀌어도 오래된 handler를 호출할 수 있었다. 테스트에서 TTL 1초의 시각을 100→102로 진행시키자 만료 후 실행되는 것을 재현했다. 위의 검사 순서 변경과 claim 직후 재검증/blocked 상태로 수정했다.
+
+## Spec
+
+다른 리뷰어도 SECURITY §3의 “거부 및 만료 후 실행 금지”와 FR-16에 대해 같은 시간차 문제를 **P2 1건**으로 독립 재현했다. 별도 요구사항 누락이나 범위 초과는 보고되지 않았다. backend registry·PostgreSQL 연결·일회성 소비·불명확 결과 재실행 금지의 구현을 확인했다.
+
+## 재검토 결과
+
+API 회귀 테스트의 인증 대기 중 만료/정의 변경 2개는 수정 전 성공 응답과 adapter 호출로 실패했고, 수정 후 거부와 호출 0회로 통과했다. DB adapter 경계에서 claim 커밋 뒤 만료/정의/key 변경 3개도 거부 및 `blocked` 보존을 검증했다. 두 리뷰어가 수정 내용을 다시 검토하고 정책/시간차 테스트 **39 passed**를 각각 확인했다. 최종 전체 네이티브 suite **109 passed**, E2E **2 passed**이며 실제 외부 서비스는 사용하지 않았다.
+
+Standards 1건(최고 P1), Spec 1건(최고 P2): 같은 원인의 지적을 모두 수정·재검증했으며 미해결 리뷰 지적은 0건이다. UI 변경 없이 #3 수용 기준 5개를 충족했다. 기존 actual-device/ARM64/ingress pending은 각 별도 단계의 검수 항목으로 유지한다.

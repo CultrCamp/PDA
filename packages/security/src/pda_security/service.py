@@ -180,13 +180,13 @@ class ToolService:
         token = None
         async with self.store.transaction(call_id, principal.owner_id) as tx:
             try:
+                if await reader(revalidate=True) != principal:
+                    raise ToolError("principal_changed")
                 self.check(tx.call, principal, tool_id, arguments)
                 if tx.call.status != "waiting_approval" or tx.call.approval is not None:
                     raise ToolError("approval_not_pending", 409)
                 if self.signer is None:
                     raise ToolError("approval_signing_unavailable", 503)
-                if await reader(revalidate=True) != principal:
-                    raise ToolError("principal_changed")
                 now = time.time()
                 tx.call = tx.call.model_copy(
                     update={
@@ -231,6 +231,24 @@ class ToolService:
             authenticated=principal.authenticated,
         )
 
+    def check_approval(
+        self, call: ToolCall, token: str | None, *, consumed: bool = False
+    ) -> None:
+        if call.decision != "confirm":
+            return
+        approval = call.approval
+        if approval is None or token is None:
+            raise ToolError("approval_required", 409)
+        if self.signer is None:
+            raise ToolError("approval_signing_unavailable", 503)
+        if (
+            approval.expires_at <= time.time()
+            or (approval.consumed_at is not None) != consumed
+        ):
+            raise ToolError("approval_expired_or_consumed", 409)
+        if not self.signer.verify(call, token):
+            raise ToolError("approval_signature_invalid")
+
     async def execute(
         self,
         reader: PrincipalReader,
@@ -243,24 +261,12 @@ class ToolService:
         failure = None
         async with self.store.transaction(call_id, principal.owner_id) as tx:
             try:
+                if await reader(revalidate=True) != principal:
+                    raise ToolError("principal_changed")
                 tool, validated = self.check(tx.call, principal, tool_id, arguments)
                 if tx.call.status not in ("ready", "waiting_approval"):
                     raise ToolError("tool_call_already_claimed", 409)
-                if tx.call.decision == "confirm":
-                    approval = tx.call.approval
-                    if approval is None or token is None:
-                        raise ToolError("approval_required", 409)
-                    if self.signer is None:
-                        raise ToolError("approval_signing_unavailable", 503)
-                    if (
-                        approval.expires_at <= time.time()
-                        or approval.consumed_at is not None
-                    ):
-                        raise ToolError("approval_expired_or_consumed", 409)
-                    if not self.signer.verify(tx.call, token):
-                        raise ToolError("approval_signature_invalid")
-                if await reader(revalidate=True) != principal:
-                    raise ToolError("principal_changed")
+                self.check_approval(tx.call, token)
                 changes = {"status": "running"}
                 if tx.call.approval is not None:
                     changes["approval"] = tx.call.approval.model_copy(
@@ -295,6 +301,16 @@ class ToolService:
         # leaves running/unknown and never authorizes a second dispatch.
         call = tx.call
         try:
+            current = await reader(revalidate=True)
+            tool, validated = self.check(call, current, tool_id, arguments)
+            self.check_approval(call, token, consumed=True)
+        except asyncio.CancelledError:
+            await self.finish(call, "blocked")
+            raise
+        except Exception:
+            await self.finish(call, "blocked")
+            raise
+        try:
             async with asyncio.timeout(self.timeout) as deadline:
                 result = await tool.invoke(validated, call.trace)
             if deadline.expired():
@@ -311,7 +327,7 @@ class ToolService:
         return ExecutionReceipt(call_id=call.id, status="succeeded", result=result)
 
     async def finish(
-        self, call: ToolCall, status: Literal["succeeded", "unknown"]
+        self, call: ToolCall, status: Literal["succeeded", "unknown", "blocked"]
     ) -> None:
         async with self.store.transaction(call.id, call.principal.owner_id) as tx:
             if tx.call.status != "running":
@@ -322,7 +338,7 @@ class ToolService:
                     call.principal,
                     call.trace,
                     call.tool_id,
-                    status,
+                    "denied" if status == "blocked" else status,
                     "execution_" + status,
                     call=call,
                 )

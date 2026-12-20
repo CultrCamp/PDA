@@ -66,7 +66,7 @@ npm run test:e2e:auth
 
 | 검증 | 결과 |
 | --- | --- |
-| Python 전체 suite (격리 PostgreSQL/Redis, v3→v5·v4→v5 포함) | 104 passed |
+| Python 전체 suite (격리 PostgreSQL/Redis, v3→v5·v4→v5 포함) | 109 passed |
 | Ruff lint / format, ty | 통과 |
 | 웹 lint / typecheck / build | 통과 (기존 500 kB 번들 경고 유지) |
 | Live2D adapter lint / typecheck / unit | 13 passed |
@@ -79,6 +79,7 @@ npm run test:e2e:auth
 
 - 사용자가 통합 검수 서버를 확인하고 “확인했다. 커밋하고 코드 리뷰 진행해.”라고 승인했다. UI 검수는 승인되었으며 커밋 후 code-review를 진행한다. 실제 Windows Hello/모바일 장치별 검증 범위는 별도 확인되지 않아 pending으로 유지한다.
 - 커밋 `3b541a8` 이후 Standards/Spec 병렬 리뷰와 수정·재검토를 완료했다. 세션 철회 범위, 복구 한도, 감사 메타데이터, 잘못된 요청의 감사 누락을 수정했으며 [상세 리뷰 기록](issue-3-review.md)에 근거와 검증을 남겼다.
+- 후속 `a932acd`의 정책 연동도 Standards/Spec 병렬 리뷰를 마쳤다. 인증 대기/claim 커밋 중 만료·정책 변경의 시간차 문제를 수정하고 두 리뷰어가 재검증했다. [정책 연동 기록](issue-3-policy.md)에 최신 구현과 검증 결과를 남겼다.
 - ARM64 실행, 실제 TLS/proxy/Cloudflare Access, OIDC, 비상 인증 스냅샷, 운영 DB role/디스크 암호화는 검증하지 않았다. 해당 단계의 exit 기준 충족을 주장하지 않는다.
 - 도구 DENY/일회용 승인 wrapper는 enforce·disabled 모두 API 및 PostgreSQL 동시성 테스트를 통과했다. 실제 MCP/인프라/메일/문서 connector는 등록하지 않았으며 실제 외부 서비스의 효과·read-state 불변 검증은 각 adapter 구현 단계에서 수행한다.
 - PostgreSQL 인증 aggregate는 단일 소유자를 위한 직렬 저장이다. 다중 사용자 확장이나 고가용성 설계를 주장하지 않는다.

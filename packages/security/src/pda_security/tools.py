@@ -219,7 +219,9 @@ class ToolCall(Model):
     idempotency_key: UUID
     request_hash: str
     decision: Literal["allow", "confirm"]
-    status: Literal["ready", "waiting_approval", "running", "succeeded", "unknown"]
+    status: Literal[
+        "ready", "waiting_approval", "running", "succeeded", "unknown", "blocked"
+    ]
     created_at: float
     expires_at: float
     approval: Approval | None = None
