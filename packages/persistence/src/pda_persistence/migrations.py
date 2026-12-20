@@ -1,5 +1,6 @@
 import re
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,9 +89,14 @@ async def apply_migrations(dsn: str, directory: Path) -> list[int]:
             if final != [item.version for item in available]:
                 raise MigrationError("Schema version check failed after migration")
             return [item.version for item in pending]
+        except BaseException:
+            with suppress(asyncpg.PostgresError):
+                await connection.execute("ROLLBACK")
+            raise
         finally:
-            await connection.execute(
-                "SELECT pg_advisory_unlock($1)", _MIGRATION_LOCK_KEY
-            )
+            with suppress(asyncpg.PostgresError):
+                await connection.execute(
+                    "SELECT pg_advisory_unlock($1)", _MIGRATION_LOCK_KEY
+                )
     finally:
         await connection.close()

@@ -73,18 +73,23 @@ class PostgresChat:
         async with self._connection() as connection:
             return await self._active(connection, owner_id)
 
+    async def _record_heartbeat(
+        self, connection: asyncpg.Connection, worker_id: UUID, status: WorkerStatus
+    ) -> None:
+        await connection.execute(
+            """INSERT INTO worker_heartbeat (role, instance_id, observed_at, status)
+               VALUES ('agent', $1, clock_timestamp(), $2)
+               ON CONFLICT (role) DO UPDATE SET instance_id = EXCLUDED.instance_id,
+                   observed_at = EXCLUDED.observed_at, status = EXCLUDED.status""",
+            worker_id,
+            status,
+        )
+
     async def record_worker_heartbeat(
         self, worker_id: UUID, status: WorkerStatus
     ) -> None:
         async with self._connection() as connection:
-            await connection.execute(
-                """INSERT INTO worker_heartbeat (role, instance_id, observed_at, status)
-                   VALUES ('agent', $1, clock_timestamp(), $2)
-                   ON CONFLICT (role) DO UPDATE SET instance_id = EXCLUDED.instance_id,
-                       observed_at = EXCLUDED.observed_at, status = EXCLUDED.status""",
-                worker_id,
-                status,
-            )
+            await self._record_heartbeat(connection, worker_id, status)
 
     async def worker_health(self) -> WorkerHealth:
         async with self._connection() as connection:
@@ -389,6 +394,7 @@ class PostgresChat:
         async with self._connection() as connection, connection.transaction():
             if await self._lease(connection, claim):
                 return False
+            await self._record_heartbeat(connection, claim.worker_id, "ready")
             await self._event(connection, claim.turn, "chat.delta", delta=text)
             return True
 

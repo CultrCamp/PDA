@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 type TurnState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 type ChatRole = Literal["user", "assistant"]
 type WorkerStatus = Literal["ready", "blocked"]
+type WorkerReadiness = Literal["ready", "blocked", "stale", "missing"]
 type EventType = Literal[
     "chat.queued",
     "chat.started",
@@ -51,9 +52,19 @@ class WorkerHealth(BaseModel):
     heartbeat_age_seconds: float | None
 
     @property
-    def ready(self) -> bool:
+    def readiness_state(self) -> WorkerReadiness:
+        if self.status is None:
+            return "missing"
         age = self.heartbeat_age_seconds
-        return self.status == "ready" and age is not None and 0 <= age < 15
+        if age is None or not (0 <= age < 15):
+            return "stale"
+        if self.status == "blocked":
+            return "blocked"
+        return "ready"
+
+    @property
+    def ready(self) -> bool:
+        return self.readiness_state == "ready"
 
 
 class LifecyclePayload(BaseModel):

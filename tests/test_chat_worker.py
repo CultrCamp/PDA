@@ -88,18 +88,34 @@ class _UnconfirmedCancelProvider:
         return CancelResult.UNCONFIRMED
 
 
-def test_worker_records_ready_heartbeat_before_claiming(tmp_path: Path) -> None:
-    owner_id = uuid4()
+def _make_worker(
+    tmp_path: Path,
+    store: _FakeStore,
+    *,
+    owner_id: UUID,
+    provider: object | None = None,
+    hold_slot: bool = False,
+) -> ChatWorker:
     slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner_id)
+    if hold_slot:
+        with slot_store.locked() as slot:
+            assert slot is not None
+            assert slot.claim(uuid4())
+    llm = provider or MockLLMProvider(model="mock-text", deltas=("ok",))
     gateway = LLMGateway(
-        MockLLMProvider(model="mock-text", deltas=("ok",)),
+        cast(MockLLMProvider, llm),
         slot_store=slot_store,
         timeout_seconds=2,
     )
-    store = _FakeStore()
-    worker = ChatWorker(
+    return ChatWorker(
         cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner_id
     )
+
+
+def test_worker_records_ready_heartbeat_before_claiming(tmp_path: Path) -> None:
+    owner_id = uuid4()
+    store = _FakeStore()
+    worker = _make_worker(tmp_path, store, owner_id=owner_id)
 
     assert asyncio.run(worker.tick()) is False
     assert store.calls == [("heartbeat", "ready"), ("claim", owner_id)]
@@ -107,16 +123,8 @@ def test_worker_records_ready_heartbeat_before_claiming(tmp_path: Path) -> None:
 
 def test_worker_does_not_claim_when_ready_heartbeat_fails(tmp_path: Path) -> None:
     owner_id = uuid4()
-    slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner_id)
-    gateway = LLMGateway(
-        MockLLMProvider(model="mock-text", deltas=("ok",)),
-        slot_store=slot_store,
-        timeout_seconds=2,
-    )
     store = _FakeStore(fail_heartbeat=True)
-    worker = ChatWorker(
-        cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner_id
-    )
+    worker = _make_worker(tmp_path, store, owner_id=owner_id)
 
     with pytest.raises(ChatUnavailable):
         asyncio.run(worker.tick())
@@ -128,18 +136,13 @@ def test_worker_records_blocked_heartbeat_without_claiming_when_slot_held(
     tmp_path: Path,
 ) -> None:
     owner_id = uuid4()
-    slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner_id)
-    with slot_store.locked() as slot:
-        assert slot is not None
-        assert slot.claim(uuid4())
-    gateway = LLMGateway(
-        _UnconfirmedCancelProvider(),
-        slot_store=slot_store,
-        timeout_seconds=2,
-    )
     store = _FakeStore()
-    worker = ChatWorker(
-        cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner_id
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=_UnconfirmedCancelProvider(),
+        hold_slot=True,
     )
 
     assert asyncio.run(worker.tick()) is False
@@ -150,12 +153,6 @@ def test_worker_failure_log_redacts_user_message_text(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     owner_id = uuid4()
-    slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner_id)
-    gateway = LLMGateway(
-        MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
-        slot_store=slot_store,
-        timeout_seconds=2,
-    )
     turn = Turn(
         id=uuid4(),
         conversation_id=uuid4(),
@@ -173,8 +170,11 @@ def test_worker_failure_log_redacts_user_message_text(
     )
     secret_text = "합성 비밀 사용자 입력 sk-secret-12345"
     store = _FakeStore(claim_result=claim, history=[("user", secret_text)])
-    worker = ChatWorker(
-        cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner_id
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
     )
 
     with caplog.at_level(logging.WARNING):

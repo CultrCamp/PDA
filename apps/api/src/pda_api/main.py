@@ -24,12 +24,12 @@ from pda_persistence.chat import (
     Conversation,
     Message,
     Turn,
-    WorkerHealth,
+    WorkerReadiness,
     WorkerStatus,
 )
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
-type WorkerReadiness = Literal["ready", "blocked", "stale", "missing", "unknown"]
+type ReadinessWorker = WorkerReadiness | Literal["unknown"]
 type ReadinessMode = Literal["normal", "degraded", "unavailable"]
 type DependencyStatus = Literal["ok", "unavailable"]
 type WakeupStatus = Literal["ok", "unavailable", "unconfigured"]
@@ -43,7 +43,7 @@ class Readiness(BaseModel):
     status: Literal["ok", "not_ready"]
     mode: ReadinessMode
     database: DependencyStatus
-    worker: WorkerReadiness
+    worker: ReadinessWorker
 
 
 class WorkerDiagnostics(BaseModel):
@@ -92,17 +92,6 @@ class EventPage(BaseModel):
 
 async def _deny(_request: Request) -> UUID:
     raise HTTPException(401)
-
-
-def _worker_readiness(health: WorkerHealth) -> WorkerReadiness:
-    if health.status is None:
-        return "missing"
-    age = health.heartbeat_age_seconds
-    if age is None or not (0 <= age < 15):
-        return "stale"
-    if health.status == "blocked":
-        return "blocked"
-    return "ready"
 
 
 def _format_metrics(snapshot: OpsDiagnostics) -> str:
@@ -258,17 +247,8 @@ def create_app(
         responses={200: {"model": Readiness}, 503: {"model": Readiness}},
     )
     async def readiness(request: Request) -> Response:
-        store = getattr(request.app.state, "diagnostics", None)
-        if store is None:
-            body = Readiness(
-                status="not_ready",
-                mode="unavailable",
-                database="unavailable",
-                worker="unknown",
-            )
-            return JSONResponse(body.model_dump(mode="json"), status_code=503)
         try:
-            health = await store.worker_health()
+            health = await diagnostics_store(request).worker_health()
         except ChatUnavailable:
             body = Readiness(
                 status="not_ready",
@@ -277,7 +257,7 @@ def create_app(
                 worker="unknown",
             )
             return JSONResponse(body.model_dump(mode="json"), status_code=503)
-        worker_state = _worker_readiness(health)
+        worker_state = health.readiness_state
         if health.ready:
             body = Readiness(status="ok", mode="normal", database="ok", worker="ready")
             return JSONResponse(body.model_dump(mode="json"), status_code=200)

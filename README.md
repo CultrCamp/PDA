@@ -70,7 +70,7 @@ uv run --locked python -c "import asyncio, os; from pathlib import Path; from pd
 ```bash
 uv run --locked python deploy/prepare_chat_smoke.py
 docker compose -f deploy/chat-smoke.compose.yml up --build --wait
-cd apps/web && npx playwright install --with-deps chromium && npm run test:e2e
+(cd apps/web && npx playwright install --with-deps chromium && npm run test:e2e)
 docker compose -f deploy/chat-smoke.compose.yml down --volumes
 ```
 

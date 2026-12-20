@@ -186,11 +186,38 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
                     process.kill()
                 await process.wait()
 
+            # Expire the killed worker's heartbeat so recovery proves readiness restoration.
+            check_conn = await asyncpg.connect(database_dsn)
+            try:
+                killed_worker_id = await check_conn.fetchval(
+                    "SELECT instance_id FROM worker_heartbeat WHERE role = 'agent'"
+                )
+                await check_conn.execute(
+                    """UPDATE worker_heartbeat
+                       SET observed_at = clock_timestamp() - interval '20 seconds'
+                       WHERE role = 'agent'"""
+                )
+            finally:
+                await check_conn.close()
+
+            stale_ready = await anonymous.get("/health/ready")
+            assert stale_ready.status_code == 503
+            assert stale_ready.json()["worker"] == "stale"
+
             later = (await send(mobile, "after worker restart")).json()["id"]
             replacement = worker(store, settings)
             async with asyncio.timeout(12):
                 while not await replacement.tick():
                     await asyncio.sleep(0.1)
+
+            check_conn = await asyncpg.connect(database_dsn)
+            try:
+                recovered_worker_id = await check_conn.fetchval(
+                    "SELECT instance_id FROM worker_heartbeat WHERE role = 'agent'"
+                )
+            finally:
+                await check_conn.close()
+            assert recovered_worker_id != killed_worker_id
 
             recovered_ready = await anonymous.get("/health/ready")
             assert recovered_ready.status_code == 200
