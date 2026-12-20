@@ -49,7 +49,7 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await page.getByRole("button", { name: "응답 중지", exact: true }).click();
   expect((await cancellation).status()).toBe(200);
   await expect(page.getByText("응답이 중지되었습니다.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "보안 설정", exact: true }).click();
+  await page.getByRole("button", { name: "설정", exact: true }).click();
   await page.getByRole("button", { name: "로그아웃", exact: true }).click();
   await page.getByRole("button", { name: "복구 코드 사용" }).click();
   await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: original.authenticatorId });

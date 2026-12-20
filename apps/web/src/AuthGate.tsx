@@ -94,7 +94,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const security = page === "/settings/security";
   if (loggedIn && !security && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
-    <nav className="auth-navigation"><button onClick={() => { navigate("/settings/security"); void run(inspect); }}>보안 설정</button></nav>
+    <button type="button" className="settings-overlay" onClick={() => { navigate("/settings/security"); void run(inspect); }}>설정</button>
     {children}
   </div>;
   return <main className="auth-page">
