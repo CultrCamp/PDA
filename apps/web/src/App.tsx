@@ -206,7 +206,7 @@ export function App() {
           type="button"
           className="chat-toggle"
           aria-expanded={!chatHidden}
-          aria-controls="dialogue-above dialogue-below"
+          aria-controls="caption-above caption-below"
           onClick={() => setChatHidden((previous) => !previous)}
         >
           {chatHidden ? "대화 보기" : "대화 숨기기"}
@@ -221,7 +221,7 @@ export function App() {
           motionState={avatarMotion}
           personaName={conversation?.persona_name ?? "Main"}
           captionsHidden={chatHidden}
-          above={
+          captionAbove={
             <section className="agent-caption" aria-label="에이전트 응답">
               {inProgress && latestTurn && (
                 <div className="progress">
@@ -254,7 +254,7 @@ export function App() {
               </div>
             </section>
           }
-          below={
+          captionBelow={
             <div className="dialogue-bottom">
               {latestTurn && (
                 <section className="user-caption" aria-label="내 발화" tabIndex={0}>

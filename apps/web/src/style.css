@@ -202,7 +202,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   color: var(--muted);
 }
 
-.stage-caption-above {
+.caption-above {
   flex: 0 1 auto;
   min-height: 0;
   max-height: 30%;
@@ -211,15 +211,15 @@ button:disabled { opacity: 0.55; cursor: default; }
   padding: 0.85rem 1rem 0.35rem;
 }
 
-.stage-caption-below {
+.caption-below {
   flex: none;
   width: min(100%, 54rem);
   margin-inline: auto;
   padding: 0.35rem 1rem max(0.85rem, env(safe-area-inset-bottom));
 }
 
-.stage-caption-above[data-hidden="true"],
-.stage-caption-below[data-hidden="true"] { visibility: hidden; }
+.caption-above[data-hidden="true"],
+.caption-below[data-hidden="true"] { visibility: hidden; }
 
 .agent-caption {
   min-height: 0;
@@ -319,8 +319,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 
 @media (max-width: 56rem) {
   .companion { border-inline: 0; }
-  .stage-caption-above { padding-inline: 0.75rem; }
-  .stage-caption-below { padding-inline: 0.75rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
+  .caption-above { padding-inline: 0.75rem; }
+  .caption-below { padding-inline: 0.75rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
   .avatar-controls { padding: 0.45rem 0.75rem; gap: 0.35rem; }
   .avatar-expressions { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 0.1rem; }
   .avatar-expressions .chip-sm { flex: none; }

@@ -29,12 +29,12 @@ function readInitialReducedMotion(): boolean {
 export interface AvatarStageProps {
   readonly motionState: AvatarMotionState;
   readonly personaName: string;
-  readonly above?: ReactNode;
-  readonly below?: ReactNode;
+  readonly captionAbove?: ReactNode;
+  readonly captionBelow?: ReactNode;
   readonly captionsHidden?: boolean;
 }
 
-export function AvatarStage({ motionState, personaName, above, below, captionsHidden = false }: AvatarStageProps) {
+export function AvatarStage({ motionState, personaName, captionAbove, captionBelow, captionsHidden = false }: AvatarStageProps) {
   const [selectedId, setSelectedId] = useState<string>(USER_AVATAR_MODELS[0].id);
   const [reducedMotion, setReducedMotion] = useState<boolean>(readInitialReducedMotion);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -162,8 +162,8 @@ export function AvatarStage({ motionState, personaName, above, below, captionsHi
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
       >
-        <div id="dialogue-above" className="stage-caption-above" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
-          {above}
+        <div id="caption-above" className="caption-above" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
+          {captionAbove}
         </div>
         <div className="avatar-render-area">
           <canvas
@@ -199,8 +199,8 @@ export function AvatarStage({ motionState, personaName, above, below, captionsHi
             </div>
           )}
         </div>
-        <div id="dialogue-below" className="stage-caption-below" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
-          {below}
+        <div id="caption-below" className="caption-below" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
+          {captionBelow}
         </div>
       </div>
 

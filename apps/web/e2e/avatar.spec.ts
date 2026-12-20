@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { devices, expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { assertInputInsideScene, assertSubtitlePlacement } from "./helpers";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SYNTHETIC_DIR = path.resolve(__dirname, "../../../packages/live2d-adapter/fixtures/synthetic");
@@ -64,18 +65,6 @@ async function assertCanvasDrawsVisiblePixels(page: Page): Promise<Buffer> {
   return renderedPng;
 }
 
-async function assertInputInsideScene(page: Page) {
-  const stage = await page.locator(".avatar-stage").boundingBox();
-  const input = await page.getByRole("textbox", { name: "메시지" }).boundingBox();
-  expect(stage).not.toBeNull();
-  expect(input).not.toBeNull();
-  if (!stage || !input) throw new Error("Character and input must be visible");
-  expect(input.x).toBeGreaterThanOrEqual(stage.x);
-  expect(input.y).toBeGreaterThanOrEqual(stage.y);
-  expect(input.x + input.width).toBeLessThanOrEqual(stage.x + stage.width + 1);
-  expect(input.y + input.height).toBeLessThanOrEqual(stage.y + stage.height + 1);
-}
-
 const IS_STANDALONE = process.env.PDA_AVATAR_STANDALONE === "1";
 
 async function routeSyntheticFixture(page: Page) {
@@ -114,12 +103,7 @@ test("only the latest utterance and response appear above and below the characte
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    const response = await page.getByRole("region", { name: "에이전트 응답" }).boundingBox();
-    const avatar = await page.locator(".avatar-canvas").boundingBox();
-    const user = await page.getByRole("region", { name: "내 발화" }).boundingBox();
-    if (!response || !avatar || !user) throw new Error("Subtitles and avatar must be visible");
-    expect(response.y + response.height).toBeLessThanOrEqual(avatar.y + 1);
-    expect(user.y).toBeGreaterThanOrEqual(avatar.y + avatar.height - 1);
+    await assertSubtitlePlacement(page);
     const content = page.getByLabel("응답 내용", { exact: true });
     await content.focus();
     await content.press("End");

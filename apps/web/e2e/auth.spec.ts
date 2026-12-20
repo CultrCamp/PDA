@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { assertSubtitlePlacement } from "./helpers";
 
 test("owner registers, logs in, recovers and revokes with a browser Passkey", async ({ page, context }) => {
   const cdp = await context.newCDPSession(page);
@@ -61,15 +62,6 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   await page.screenshot({ path: "test-results/auth-login.png", fullPage: true });
 });
-
-async function assertSubtitlePlacement(page: import("@playwright/test").Page) {
-  const response = await page.getByRole("region", { name: "에이전트 응답" }).boundingBox();
-  const avatar = await page.locator(".avatar-canvas").boundingBox();
-  const user = await page.getByRole("region", { name: "내 발화" }).boundingBox();
-  if (!response || !avatar || !user) throw new Error("Both subtitles and the character must be visible");
-  expect(response.y + response.height).toBeLessThanOrEqual(avatar.y + 1);
-  expect(user.y).toBeGreaterThanOrEqual(avatar.y + avatar.height - 1);
-}
 
 test("disabled warning persists on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
