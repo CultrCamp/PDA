@@ -89,5 +89,8 @@ class LLMProvider(Protocol):
         ...
 
     async def cancel(self, request_id: UUID) -> CancelResult:
-        """Confirm only when execution is stopped and can produce no more events."""
+        """Confirm only when this attempt has ended and cannot execute later.
+
+        A missing request or closed local connection does not prove this.
+        """
         ...

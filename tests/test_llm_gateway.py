@@ -1,11 +1,13 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 
 from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
+from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
@@ -68,14 +70,21 @@ def make_request(model: str = "test-model") -> LLMRequest:
     return LLMRequest(uuid4(), model, (LLMMessage("user", "synthetic prompt"),))
 
 
+@pytest.fixture
+def slot_store(tmp_path: Path) -> LLMSlotStore:
+    return LLMSlotStore.initialize(tmp_path / "gateway", subscription_id=uuid4())
+
+
 async def collect(gateway: LLMGateway, request: LLMRequest) -> list[LLMEvent]:
     return [event async for event in gateway.stream(request)]
 
 
-def test_concurrent_request_cannot_reach_provider_until_completion() -> None:
+def test_concurrent_request_cannot_reach_provider_until_completion(
+    slot_store: LLMSlotStore,
+) -> None:
     async def run() -> None:
         provider = BlockingMockProvider()
-        gateway = LLMGateway(provider, timeout_seconds=2)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
         first, second = make_request(), make_request()
         async with asyncio.TaskGroup() as tasks:
             active = tasks.create_task(collect(gateway, first))
@@ -95,10 +104,12 @@ def test_concurrent_request_cannot_reach_provider_until_completion() -> None:
     asyncio.run(asyncio.wait_for(run(), timeout=4))
 
 
-def test_gateway_deadline_holds_slot_until_provider_confirms_termination() -> None:
+def test_gateway_deadline_holds_slot_until_provider_confirms_termination(
+    slot_store: LLMSlotStore,
+) -> None:
     async def run() -> None:
         provider = BlockingMockProvider()
-        gateway = LLMGateway(provider, timeout_seconds=0.1)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=0.1)
         first, second = make_request(), make_request()
 
         async with aclosing(gateway.stream(first)) as stream:
@@ -134,12 +145,14 @@ def test_gateway_deadline_holds_slot_until_provider_confirms_termination() -> No
     asyncio.run(asyncio.wait_for(run(), timeout=4))
 
 
-def test_provider_timeout_after_partial_output_does_not_release_slot() -> None:
+def test_provider_timeout_after_partial_output_does_not_release_slot(
+    slot_store: LLMSlotStore,
+) -> None:
     async def run() -> None:
         provider = MockLLMProvider(
             model="test-model", deltas=("partial",), failure=LLMTimeout
         )
-        gateway = LLMGateway(provider, timeout_seconds=2)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
         request = make_request()
 
         async with aclosing(gateway.stream(request)) as stream:
@@ -158,12 +171,14 @@ def test_provider_timeout_after_partial_output_does_not_release_slot() -> None:
     asyncio.run(run())
 
 
-def test_no_new_request_or_second_cancel_while_confirmation_is_in_flight() -> None:
+def test_no_new_request_or_second_cancel_while_confirmation_is_in_flight(
+    slot_store: LLMSlotStore,
+) -> None:
     async def run() -> None:
         provider = BlockingMockProvider()
         provider.cancel_confirmed = True
         provider.cancel_reply.clear()
-        gateway = LLMGateway(provider, timeout_seconds=2)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
         first, second = make_request(), make_request()
 
         async with aclosing(gateway.stream(first)) as stream:
@@ -190,11 +205,11 @@ def test_no_new_request_or_second_cancel_while_confirmation_is_in_flight() -> No
     asyncio.run(asyncio.wait_for(run(), timeout=4))
 
 
-def test_confirmation_timeout_preserves_slot() -> None:
+def test_confirmation_timeout_preserves_slot(slot_store: LLMSlotStore) -> None:
     async def run() -> None:
         provider = BlockingMockProvider()
         provider.cancel_reply.clear()
-        gateway = LLMGateway(provider, timeout_seconds=0.1)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=0.1)
         first, second = make_request(), make_request()
         async with aclosing(gateway.stream(first)) as stream:
             await anext(stream)
@@ -218,10 +233,12 @@ def test_confirmation_timeout_preserves_slot() -> None:
     asyncio.run(asyncio.wait_for(run(), timeout=4))
 
 
-def test_cancelling_local_consumer_leaves_remote_slot_held() -> None:
+def test_cancelling_local_consumer_leaves_remote_slot_held(
+    slot_store: LLMSlotStore,
+) -> None:
     async def run() -> None:
         provider = BlockingMockProvider()
-        gateway = LLMGateway(provider, timeout_seconds=2)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
         first = make_request()
         async with asyncio.TaskGroup() as tasks:
             consumer = tasks.create_task(collect(gateway, first))
@@ -242,7 +259,9 @@ def test_cancelling_local_consumer_leaves_remote_slot_held() -> None:
 @pytest.mark.parametrize(
     "send_wrong_completion", [False, True], ids=["eof", "wrong-id"]
 )
-def test_missing_request_completion_keeps_slot(send_wrong_completion: bool) -> None:
+def test_missing_request_completion_keeps_slot(
+    send_wrong_completion: bool, slot_store: LLMSlotStore
+) -> None:
     class IncompleteMockProvider(MockLLMProvider):
         async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
             yield LLMTextDelta(request.request_id, "partial")
@@ -251,7 +270,7 @@ def test_missing_request_completion_keeps_slot(send_wrong_completion: bool) -> N
 
     async def run() -> None:
         provider = IncompleteMockProvider(model="test-model", deltas=())
-        gateway = LLMGateway(provider, timeout_seconds=2)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
         first = make_request()
         async with aclosing(gateway.stream(first)) as stream:
             assert await anext(stream) == LLMTextDelta(first.request_id, "partial")
@@ -273,11 +292,14 @@ def test_missing_request_completion_keeps_slot(send_wrong_completion: bool) -> N
     ],
 )
 def test_rejection_before_execution_releases_slot(
-    model: str, failure: type[LLMRateLimited] | None, error: type[LLMProviderError]
+    model: str,
+    failure: type[LLMRateLimited] | None,
+    error: type[LLMProviderError],
+    slot_store: LLMSlotStore,
 ) -> None:
     async def run() -> None:
         provider = MockLLMProvider(model="test-model", deltas=(), failure=failure)
-        gateway = LLMGateway(provider, timeout_seconds=2)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
         with pytest.raises(error):
             await collect(gateway, make_request(model))
         assert gateway.active_request_id is None

@@ -7,23 +7,46 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: AMD64
+            runner: ubuntu-24.04
+            machine: x86_64
+          - arch: ARM64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify native Linux architecture
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          uname -sm
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.14.0"
       - run: uv sync --locked
       - run: uv run --locked ruff check apps/api packages tests
       - run: uv run --locked ruff format --check apps/api packages tests
-      - run: uv run --locked pytest
+      - name: Run Python tests including Gateway process recovery
+        run: uv run --locked pytest -v
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.arch == 'AMD64'
         with:
           node-version: "26"
           package-manager-cache: false
       - run: npm ci
+        if: matrix.arch == 'AMD64'
         working-directory: apps/web
       - run: npm run build
+        if: matrix.arch == 'AMD64'
         working-directory: apps/web
