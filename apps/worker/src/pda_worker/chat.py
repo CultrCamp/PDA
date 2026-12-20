@@ -1,5 +1,4 @@
 import logging
-from contextlib import aclosing
 from uuid import UUID, uuid4
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
@@ -7,13 +6,7 @@ from pda_agent_runtime.main_agent import MainAgent
 from pda_persistence.chat import ChatUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
-from pda_providers.llm import (
-    LLMCompleted,
-    LLMProvider,
-    LLMProviderError,
-    LLMRequestCancelled,
-    LLMTextDelta,
-)
+from pda_providers.llm import LLMProviderError
 
 
 class ChatWorker:
@@ -21,12 +14,10 @@ class ChatWorker:
         self,
         store: PostgresChat,
         main: MainAgent,
-        provider: LLMProvider,
         owner_id: UUID,
     ) -> None:
         self._store = store
         self._main = main
-        self._provider = provider
         self._owner_id = owner_id
         self._worker_id = uuid4()
 
@@ -55,35 +46,18 @@ class ChatWorker:
             await wakeup.wait()
 
     async def _process(self, claim: Claim) -> None:
-        parts: list[str] = []
-        received_length = 0
+        async def publish_delta(text: str) -> bool:
+            return await self._store.delta(claim, text)
+
         try:
             history = await self._store.context(claim)
-            async with aclosing(
-                self._main.stream(
-                    claim.request_id, claim.core_version, claim.tone, history
-                )
-            ) as stream:
-                async for event in stream:
-                    if isinstance(event, LLMTextDelta):
-                        received_length += len(event.text)
-                        if received_length > 16000:
-                            raise LLMProviderError(
-                                "Reply exceeds the text profile limit"
-                            )
-                        if await self._store.delta(claim, event.text):
-                            parts.append(event.text)
-                        else:
-                            await self._provider.cancel(claim.request_id)
-                    elif isinstance(event, LLMCompleted):
-                        reply = "".join(parts)
-                        if not reply.strip():
-                            raise LLMProviderError("Reply did not contain text")
-                        await self._store.finish(claim, "chat.completed", reply=reply)
-                        return
-            raise LLMProviderError("Reply ended before completion")
-        except LLMRequestCancelled:
-            await self._store.finish(claim, "chat.cancelled")
+            reply = await self._main.reply(
+                claim.request_id, claim.core_version, claim.tone, history, publish_delta
+            )
+            if reply is None:
+                await self._store.finish(claim, "chat.cancelled")
+            else:
+                await self._store.finish(claim, "chat.completed", reply=reply)
         except (LLMProviderError, LLMGatewayBusy, ValueError) as exc:
             code = (
                 "provider_busy" if isinstance(exc, LLMGatewayBusy) else "reply_failed"

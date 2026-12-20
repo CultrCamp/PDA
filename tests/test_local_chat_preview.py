@@ -3,9 +3,12 @@ from runpy import run_path
 from time import monotonic, sleep
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from pda_api.main import create_app
+from pda_persistence.chat import CHAT_EVENT
 
 ORIGIN = "http://localhost:5173"
 
@@ -50,6 +53,13 @@ def test_local_preview_requires_login_then_streams_mock_chat() -> None:
         events = client.get("/api/v1/events").json()["items"]
         assert "chat.delta" in {event["type"] for event in events}
         assert events[-1]["type"] == "chat.completed"
+        delta = next(event for event in events if event["type"] == "chat.delta")
+        with pytest.raises(ValidationError):
+            CHAT_EVENT.validate_python({**delta, "payload": {}})
+        with pytest.raises(ValidationError):
+            CHAT_EVENT.validate_python(
+                {**events[-1], "payload": {"code": "reply_failed"}}
+            )
 
     with TestClient(app, base_url=ORIGIN, client=("192.0.2.10", 51002)) as client:
         assert (

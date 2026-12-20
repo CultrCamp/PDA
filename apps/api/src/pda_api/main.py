@@ -215,7 +215,11 @@ def create_app(
             batch = initial
             # Reconnect periodically to revalidate the authenticated session.
             for _ in range(120):
-                if await authorize(request) != owner_id:
+                try:
+                    authenticated_owner = await authorize(request)
+                except HTTPException:
+                    return
+                if authenticated_owner != owner_id:
                     return
                 for event in batch:
                     cursor = event.seq
@@ -224,7 +228,10 @@ def create_app(
                     yield ": keepalive\n\n"
                 if len(batch) < 100:
                     await asyncio.sleep(0.25)
-                batch = await store.events(owner_id, cursor, 100)
+                try:
+                    batch = await store.events(owner_id, cursor, 100)
+                except ChatUnavailable:
+                    return
 
         return StreamingResponse(
             frames(),

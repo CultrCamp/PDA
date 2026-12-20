@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 type TurnState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 type ChatRole = Literal["user", "assistant"]
@@ -45,20 +45,47 @@ class Turn(BaseModel):
     version: int
 
 
-class EventPayload(BaseModel):
-    text: str | None = None
-    code: str | None = None
+class LifecyclePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
-class ChatEvent(BaseModel):
+class DeltaPayload(LifecyclePayload):
+    text: str
+
+
+class FailurePayload(LifecyclePayload):
+    code: str
+
+
+class ChatEventFields(BaseModel):
     event_id: UUID
     schema_version: Literal[1]
-    type: EventType
     occurred_at: datetime
     trace_id: UUID
     stream_id: UUID
     seq: int
-    payload: EventPayload
+
+
+class ChatLifecycle(ChatEventFields):
+    type: Literal["chat.queued", "chat.started", "chat.completed", "chat.cancelled"]
+    payload: LifecyclePayload
+
+
+class ChatDelta(ChatEventFields):
+    type: Literal["chat.delta"]
+    payload: DeltaPayload
+
+
+class ChatFailure(ChatEventFields):
+    type: Literal["chat.failed"]
+    payload: FailurePayload
+
+
+type ChatEvent = Annotated[
+    ChatLifecycle | ChatDelta | ChatFailure, Field(discriminator="type")
+]
+
+CHAT_EVENT = TypeAdapter(ChatEvent)
 
 
 class ChatMissing(Exception):

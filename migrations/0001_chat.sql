@@ -108,7 +108,9 @@ CREATE TABLE chat_outbox (
     error_code text,
     UNIQUE (conversation_id, seq),
     FOREIGN KEY (stream_id, conversation_id) REFERENCES chat_job(id, conversation_id),
-    CHECK ((content_cipher IS NULL) = (key_version IS NULL))
+    CHECK ((content_cipher IS NULL) = (key_version IS NULL)),
+    CHECK ((type = 'chat.delta') = (content_cipher IS NOT NULL)),
+    CHECK ((type = 'chat.failed') = (error_code IS NOT NULL))
 );
 
 INSERT INTO schema_version (version) VALUES (1);

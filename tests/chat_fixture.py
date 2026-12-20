@@ -115,7 +115,7 @@ def worker(store: PostgresChat, settings: ChatSettings) -> ChatWorker:
         slot_store=LLMSlotStore(directory, subscription_id=settings.owner_id),
         timeout_seconds=4,
     )
-    return ChatWorker(store, MainAgent(gateway, MODEL), provider, settings.owner_id)
+    return ChatWorker(store, MainAgent(gateway, MODEL), settings.owner_id)
 
 
 def fixture_app(

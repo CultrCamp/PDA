@@ -38,6 +38,7 @@ class LLMGateway:
         self._provider = provider
         self._slot_store = slot_store
         self._timeout_seconds = timeout_seconds
+        self._stream_request_id: UUID | None = None
 
     @property
     def active_request_id(self) -> UUID | None:
@@ -53,6 +54,7 @@ class LLMGateway:
             deadline = loop.time() + self._timeout_seconds
             ended = False
             received_delta = False
+            self._stream_request_id = request.request_id
             try:
                 async with aclosing(self._provider.stream(request)) as upstream:
                     while True:
@@ -86,10 +88,24 @@ class LLMGateway:
                         received_delta = True
                         yield event
             finally:
+                self._stream_request_id = None
                 if ended:
                     slot.release(request.request_id)
 
         yield event
+
+    async def cancel_active(self, request_id: UUID) -> CancelResult:
+        """Cancel an owned stream while leaving slot release to its lifecycle."""
+        if self._stream_request_id != request_id:
+            return CancelResult.UNCONFIRMED
+        return await self._cancel(request_id, timeout=min(1.0, self._timeout_seconds))
+
+    async def _cancel(self, request_id: UUID, *, timeout: float) -> CancelResult:
+        try:
+            async with asyncio.timeout(timeout):
+                return await self._provider.cancel(request_id)
+        except TimeoutError, LLMTimeout:
+            return CancelResult.UNCONFIRMED
 
     async def confirm_termination(self, request_id: UUID) -> CancelResult:
         """Retry provider cancellation for the request whose outcome is unknown."""
@@ -97,12 +113,7 @@ class LLMGateway:
             if slot is None or slot.request_id() != request_id:
                 return CancelResult.UNCONFIRMED
 
-            try:
-                async with asyncio.timeout(self._timeout_seconds):
-                    result = await self._provider.cancel(request_id)
-            except TimeoutError, LLMTimeout:
-                return CancelResult.UNCONFIRMED
-
+            result = await self._cancel(request_id, timeout=self._timeout_seconds)
             if result is CancelResult.CONFIRMED:
                 slot.release(request_id)
             return result

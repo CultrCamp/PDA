@@ -21,12 +21,22 @@ export function App() {
   const pending = useRef<{ text: string; key: string } | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
+  const retryDelay = useRef(1000);
 
   useEffect(() => {
     const controller = new AbortController();
     let source: EventSource | undefined;
     let refreshTimer: ReturnType<typeof setTimeout>;
+    let reconnectTimer: ReturnType<typeof setTimeout>;
     let generation = 0;
+    const scheduleReconnect = () => {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        setNotice("");
+        setAttempt((previous) => previous + 1);
+      }, retryDelay.current);
+      retryDelay.current = Math.min(retryDelay.current * 2, 8000);
+    };
     const refresh = () => {
       clearTimeout(refreshTimer);
       const current = ++generation;
@@ -46,14 +56,21 @@ export function App() {
       .then((active) => {
         if (controller.signal.aborted) return;
         setConversation(active);
+        setLoadError(false);
         refresh();
         source = new EventSource("/api/v1/events/stream");
         source.onopen = () => {
+          retryDelay.current = 1000;
           setConnection("연결됨");
           refresh();
         };
         source.onerror = () => {
           setConnection("다시 연결 중");
+          if (source?.readyState === EventSource.CLOSED) {
+            setConversation(undefined);
+            setPartials({});
+            scheduleReconnect();
+          }
         };
         source.onmessage = ({ data }) => {
           const event = JSON.parse(data) as ChatEvent;
@@ -75,16 +92,24 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        const authRequired = error instanceof ChatRequestError && error.status === 401;
+        setConversation(undefined);
+        if (authRequired) {
+          setMessages([]);
+          setPartials({});
+        }
         setLoadError(true);
         setMockLoginAvailable(error instanceof ChatRequestError && error.mockLoginAvailable);
-        setConnection(error instanceof ChatRequestError && error.status === 401 ? "인증 필요" : "연결 끊김");
+        setConnection(authRequired ? "인증 필요" : "연결 끊김");
         setNotice(error instanceof ChatRequestError ? error.message : "대화 서비스에 연결할 수 없습니다.");
+        if (!authRequired && attempt > 0) scheduleReconnect();
       });
 
     return () => {
       controller.abort();
       source?.close();
       clearTimeout(refreshTimer);
+      clearTimeout(reconnectTimer);
     };
   }, [attempt]);
 
@@ -93,6 +118,7 @@ export function App() {
   }, [messages, partials]);
 
   function reconnect() {
+    retryDelay.current = 1000;
     setNotice("");
     setLoadError(false);
     setConnection("연결 중");

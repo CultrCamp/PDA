@@ -1,10 +1,18 @@
-from collections.abc import AsyncGenerator
+from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from importlib.resources import files
 from typing import Literal
 from uuid import UUID
 
 from pda_agent_runtime.llm_gateway import LLMGateway
-from pda_providers.llm import LLMEvent, LLMMessage, LLMRequest
+from pda_providers.llm import (
+    LLMCompleted,
+    LLMMessage,
+    LLMProviderError,
+    LLMRequest,
+    LLMRequestCancelled,
+    LLMTextDelta,
+)
 
 
 class MainAgent:
@@ -17,23 +25,51 @@ class MainAgent:
             .read_text(encoding="utf-8")
         )
 
-    def stream(
+    async def reply(
         self,
         request_id: UUID,
         core_version: int,
         tone: str,
         history: list[tuple[Literal["user", "assistant"], str]],
-    ) -> AsyncGenerator[LLMEvent]:
+        publish_delta: Callable[[str], Awaitable[bool]],
+    ) -> str | None:
         if core_version != 1:
             raise ValueError("Unsupported Main core version")
-        return self.gateway.stream(
-            LLMRequest(
-                request_id,
-                self._model,
-                (
-                    LLMMessage("system", self._core),
-                    LLMMessage("system", f"Owner-configured speaking style: {tone}"),
-                    *(LLMMessage(role, text) for role, text in history),
-                ),
-            )
+        request = LLMRequest(
+            request_id,
+            self._model,
+            (
+                LLMMessage("system", self._core),
+                LLMMessage("system", f"Owner-configured speaking style: {tone}"),
+                *(LLMMessage(role, text) for role, text in history),
+            ),
         )
+        parts: list[str] = []
+        received_length = 0
+        cancelled = False
+        try:
+            async with aclosing(self.gateway.stream(request)) as stream:
+                async for event in stream:
+                    if isinstance(event, LLMTextDelta):
+                        if cancelled:
+                            continue
+                        received_length += len(event.text)
+                        if received_length > 16000:
+                            raise LLMProviderError(
+                                "Reply exceeds the text profile limit"
+                            )
+                        if await publish_delta(event.text):
+                            parts.append(event.text)
+                        else:
+                            cancelled = True
+                            await self.gateway.cancel_active(request_id)
+                    elif isinstance(event, LLMCompleted):
+                        if cancelled:
+                            return None
+                        reply = "".join(parts)
+                        if not reply.strip():
+                            raise LLMProviderError("Reply did not contain text")
+                        return reply
+        except LLMRequestCancelled:
+            return None
+        raise LLMProviderError("Reply ended before completion")

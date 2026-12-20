@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import aclosing, asynccontextmanager, suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
@@ -18,24 +18,19 @@ from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_persistence.chat import (
+    CHAT_EVENT,
     ChatCapacity,
     ChatConflict,
     ChatEvent,
     ChatMissing,
     ChatRole,
     Conversation,
-    EventPayload,
     EventType,
     Message,
     Turn,
     TurnState,
 )
-from pda_providers.llm import (
-    LLMProvider,
-    LLMProviderError,
-    LLMRequestCancelled,
-    LLMTextDelta,
-)
+from pda_providers.llm import LLMProviderError
 
 ORIGIN = "http://localhost:5173"
 COOKIE = "pda_mock_session"
@@ -43,7 +38,7 @@ SESSION_SECONDS = 3600
 
 
 class PreviewChat:
-    def __init__(self, agent: MainAgent, provider: LLMProvider) -> None:
+    def __init__(self, agent: MainAgent) -> None:
         self.owner_id = uuid4()
         self._conversation = Conversation(
             id=uuid4(),
@@ -54,7 +49,6 @@ class PreviewChat:
             mock_preview=True,
         )
         self._agent = agent
-        self._provider = provider
         self._turns: dict[UUID, Turn] = {}
         self._inputs: dict[UUID, str] = {}
         self._admitted: dict[UUID, UUID] = {}
@@ -132,25 +126,38 @@ class PreviewChat:
         )
 
     def _add_event(
-        self, turn: Turn, kind: EventType, *, text: str | None = None
+        self,
+        turn: Turn,
+        kind: EventType,
+        *,
+        text: str | None = None,
+        code: str | None = None,
     ) -> None:
         self._outbox.append(
-            ChatEvent(
-                event_id=uuid4(),
-                schema_version=1,
-                type=kind,
-                occurred_at=datetime.now(UTC),
-                trace_id=turn.trace_id,
-                stream_id=turn.id,
-                seq=len(self._outbox) + 1,
-                payload=EventPayload(text=text),
+            CHAT_EVENT.validate_python(
+                {
+                    "event_id": uuid4(),
+                    "schema_version": 1,
+                    "type": kind,
+                    "occurred_at": datetime.now(UTC),
+                    "trace_id": turn.trace_id,
+                    "stream_id": turn.id,
+                    "seq": len(self._outbox) + 1,
+                    "payload": {"text": text}
+                    if kind == "chat.delta"
+                    else {"code": code}
+                    if kind == "chat.failed"
+                    else {},
+                }
             )
         )
 
     def _change(self, turn: Turn, state: TurnState, kind: EventType) -> Turn:
         updated = turn.model_copy(update={"state": state, "version": turn.version + 1})
         self._turns[turn.id] = updated
-        self._add_event(updated, kind)
+        self._add_event(
+            updated, kind, code="reply_failed" if kind == "chat.failed" else None
+        )
         return updated
 
     async def run(self) -> None:
@@ -162,30 +169,28 @@ class PreviewChat:
     async def _reply(self, turn: Turn) -> None:
         turn = self._change(turn, "running", "chat.started")
         request_id = uuid4()
-        parts: list[str] = []
         history = [
             (message.role, message.text)
             for message in self._messages
             if self._turns[message.turn_id].state == "succeeded"
         ][-19:]
         history.append(("user", self._inputs[turn.id]))
-        try:
-            async with aclosing(
-                self._agent.stream(request_id, 1, "concise and kind", history)
-            ) as stream:
-                async for event in stream:
-                    if turn.id in self._stopping:
-                        await self._provider.cancel(request_id)
-                    elif isinstance(event, LLMTextDelta):
-                        parts.append(event.text)
-                        self._add_event(turn, "chat.delta", text=event.text)
+
+        async def publish_delta(text: str) -> bool:
             if turn.id in self._stopping:
+                return False
+            self._add_event(turn, "chat.delta", text=text)
+            return True
+
+        try:
+            reply = await self._agent.reply(
+                request_id, 1, "concise and kind", history, publish_delta
+            )
+            if reply is None or turn.id in self._stopping:
                 self._change(turn, "cancelled", "chat.cancelled")
             else:
                 turn = self._change(turn, "succeeded", "chat.completed")
-                self._add_message(turn, "assistant", "".join(parts))
-        except LLMRequestCancelled:
-            self._change(turn, "cancelled", "chat.cancelled")
+                self._add_message(turn, "assistant", reply)
         except LLMProviderError:
             self._change(turn, "failed", "chat.failed")
             await self._agent.gateway.confirm_termination(request_id)
@@ -234,7 +239,7 @@ def create_preview_app(api_factory: Callable[..., FastAPI]) -> FastAPI:
                 ),
                 timeout_seconds=4,
             )
-            store = PreviewChat(MainAgent(gateway, fixture["MODEL"]), provider)
+            store = PreviewChat(MainAgent(gateway, fixture["MODEL"]))
             app.state.chat = store
             task = asyncio.create_task(store.run())
             try:

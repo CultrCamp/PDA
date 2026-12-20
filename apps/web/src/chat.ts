@@ -18,9 +18,11 @@ export type Message = {
 
 export type ChatEvent = {
   stream_id: string;
-  type: "chat.queued" | "chat.started" | "chat.delta" | "chat.completed" | "chat.failed" | "chat.cancelled";
-  payload: { text: string | null };
-};
+} & (
+  | { type: "chat.delta"; payload: { text: string } }
+  | { type: "chat.failed"; payload: { code: string } }
+  | { type: "chat.queued" | "chat.started" | "chat.completed" | "chat.cancelled"; payload: Record<string, never> }
+);
 
 export class ChatRequestError extends Error {
   constructor(

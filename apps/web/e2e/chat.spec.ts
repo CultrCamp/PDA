@@ -9,8 +9,10 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
 }) => {
   const phone = await browser.newContext({ ...devices["Pixel 7"], baseURL, httpCredentials });
   try {
+    await page.route("**/api/v1/events/stream", (route) => route.fulfill({ status: 503 }), { times: 1 });
     const mobile = await phone.newPage();
     await Promise.all([page.goto("/"), mobile.goto("/")]);
+    await expect(page.getByRole("status")).toHaveText("연결됨");
     await Promise.all([send(page, "PC 메시지"), send(mobile, "모바일 메시지")]);
 
     for (const client of [page, mobile]) {

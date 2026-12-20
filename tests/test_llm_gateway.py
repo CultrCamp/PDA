@@ -145,6 +145,32 @@ def test_gateway_deadline_holds_slot_until_provider_confirms_termination(
     asyncio.run(asyncio.wait_for(run(), timeout=4))
 
 
+def test_active_cancel_timeout_keeps_slot_owned(slot_store: LLMSlotStore) -> None:
+    async def run() -> None:
+        provider = BlockingMockProvider()
+        provider.cancel_reply.clear()
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=0.1)
+        first, other = make_request(), make_request()
+
+        async with aclosing(gateway.stream(first)) as stream:
+            await anext(stream)
+            assert (
+                await gateway.cancel_active(other.request_id)
+                is CancelResult.UNCONFIRMED
+            )
+            assert (
+                await gateway.cancel_active(first.request_id)
+                is CancelResult.UNCONFIRMED
+            )
+            assert provider.cancel_attempts == [first.request_id]
+            with pytest.raises(LLMGatewayBusy):
+                await collect(gateway, other)
+
+        assert gateway.active_request_id == first.request_id
+
+    asyncio.run(asyncio.wait_for(run(), timeout=2))
+
+
 def test_provider_timeout_after_partial_output_does_not_release_slot(
     slot_store: LLMSlotStore,
 ) -> None:

@@ -8,6 +8,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 
 from pda_persistence.chat import (
+    CHAT_EVENT,
     ChatCapacity,
     ChatConflict,
     ChatEvent,
@@ -15,7 +16,6 @@ from pda_persistence.chat import (
     ChatRole,
     ChatUnavailable,
     Conversation,
-    EventPayload,
     EventType,
     Message,
     Turn,
@@ -108,15 +108,21 @@ class PostgresChat:
                 limit,
             )
             return [
-                ChatEvent.model_validate(
+                CHAT_EVENT.validate_python(
                     {
                         **dict(row),
-                        "payload": EventPayload(
-                            text=self._read_text(row, row["event_id"])
-                            if row["content_cipher"]
-                            else None,
-                            code=row["error_code"],
-                        ),
+                        "payload": {
+                            **(
+                                {"text": self._read_text(row, row["event_id"])}
+                                if row["content_cipher"]
+                                else {}
+                            ),
+                            **(
+                                {"code": row["error_code"]}
+                                if row["error_code"] is not None
+                                else {}
+                            ),
+                        },
                     }
                 )
                 for row in rows
@@ -278,6 +284,8 @@ class PostgresChat:
                     "chat.failed",
                     code="worker_interrupted",
                 )
+                # Release the conversation row before claiming any other job.
+                return None
             row = await connection.fetchrow(
                 """SELECT j.*, p.core_version, t.tone FROM chat_job j
                    JOIN conversation c ON c.id = j.conversation_id
