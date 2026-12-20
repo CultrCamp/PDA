@@ -22,7 +22,7 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 15000 });
   await expect(page.getByRole("status")).toHaveText("연결됨");
   await page.getByLabel("메시지", { exact: true }).fill("인증 후 채팅 검수");
-  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await page.getByLabel("메시지", { exact: true }).press("Control+Enter");
   await expect(page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toBeVisible();
   await assertSubtitlePlacement(page);
   await page.screenshot({ path: "test-results/auth-chat-avatar.png", fullPage: true });

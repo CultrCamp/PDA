@@ -279,8 +279,18 @@ export function App() {
                   <label htmlFor="draft">메시지</label>
                   <div className="compose-row">
                     <textarea
-                      id="draft" rows={1} maxLength={4000} placeholder="Main에게 메시지 보내기"
+                      id="draft" rows={1} maxLength={4000} placeholder="Main에게 메시지 보내기 (Ctrl+Enter 전송)"
                       value={draft} onChange={(event) => setDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (
+                          event.key === "Enter"
+                          && (event.ctrlKey || event.metaKey)
+                          && !event.nativeEvent.isComposing
+                        ) {
+                          event.preventDefault();
+                          event.currentTarget.form?.requestSubmit();
+                        }
+                      }}
                       disabled={!conversation || sending}
                     />
                     <button type="submit" disabled={!conversation || sending || !draft.trim()}>
