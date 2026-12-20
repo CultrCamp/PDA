@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from uuid import UUID, uuid4
@@ -42,7 +42,7 @@ class PostgresChat:
         self._cipher = cipher
 
     @asynccontextmanager
-    async def _connection(self) -> AsyncIterator[asyncpg.Connection]:
+    async def _connection(self) -> AsyncGenerator[asyncpg.Connection]:
         try:
             async with self._pool.acquire(timeout=3) as connection:
                 yield connection
@@ -73,7 +73,9 @@ class PostgresChat:
         async with self._connection() as connection:
             return await self._active(connection, owner_id)
 
-    async def record_worker_heartbeat(self, worker_id: UUID, status: WorkerStatus) -> None:
+    async def record_worker_heartbeat(
+        self, worker_id: UUID, status: WorkerStatus
+    ) -> None:
         async with self._connection() as connection:
             await connection.execute(
                 """INSERT INTO worker_heartbeat (role, instance_id, observed_at, status)
@@ -297,7 +299,7 @@ class PostgresChat:
             return turn
 
     @asynccontextmanager
-    async def worker_lock(self) -> AsyncIterator[bool]:
+    async def worker_lock(self) -> AsyncGenerator[bool]:
         async with self._connection() as connection:
             # The pool resets session locks on release and PostgreSQL releases them on death.
             yield await connection.fetchval("SELECT pg_try_advisory_lock(8162291)")

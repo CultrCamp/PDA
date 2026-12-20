@@ -26,6 +26,10 @@ members = ["apps/api", "apps/worker", "packages/agent-runtime", "packages/persis
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src"]
 
 [tool.ruff]
 src = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src", "tests"]
+
+[tool.ty.environment]
+root = ["apps/api/src", "apps/worker/src", "packages/agent-runtime/src", "packages/persistence/src", "packages/providers/src", "tests"]

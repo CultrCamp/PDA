@@ -1,7 +1,7 @@
 """Loopback-only browser fixture. All conversations disappear on server reload."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from ipaddress import ip_address
@@ -228,7 +228,7 @@ def create_preview_app(api_factory: Callable[..., FastAPI]) -> FastAPI:
         return request.app.state.chat.owner_id
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         sessions.clear()
         with TemporaryDirectory(prefix="pda-browser-preview-") as directory:
             provider = fixture["SmokeProvider"]()

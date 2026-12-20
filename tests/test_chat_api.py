@@ -1,24 +1,78 @@
+from pathlib import Path
+from runpy import run_path
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
 from pda_api.main import app, create_app
+from pda_persistence.chat import ChatUnavailable, TurnState, WorkerHealth
+
+
+class _FakeDiagnostics:
+    def __init__(
+        self,
+        health: WorkerHealth | None,
+        *,
+        counts: dict[TurnState, int] | None = None,
+        unavailable: bool = False,
+    ) -> None:
+        self._health = health
+        self._counts = counts or {}
+        self._unavailable = unavailable
+
+    async def worker_health(self) -> WorkerHealth:
+        if self._unavailable or self._health is None:
+            raise ChatUnavailable
+        return self._health
+
+    async def job_counts(self, owner_id: UUID) -> dict[TurnState, int]:
+        if self._unavailable:
+            raise ChatUnavailable
+        return dict(self._counts)
+
+
+class _FakeWakeup:
+    def __init__(self, reachable: bool) -> None:
+        self._reachable = reachable
+
+    async def reachable(self) -> bool:
+        return self._reachable
+
+    async def signal(self) -> None:
+        return None
 
 
 def test_default_server_protects_chat_and_redacts_invalid_requests() -> None:
     with TestClient(app) as client:
         protected = client.get("/api/v1/conversations/active")
         invalid = client.post("/api/v1/turns", json={"text": "synthetic secret"})
+        diagnostics = client.get("/api/v1/ops/diagnostics")
+        metrics = client.get("/api/v1/ops/metrics")
+        readiness = client.get("/health/ready")
         schema = client.get("/api/v1/openapi.json").json()
 
     assert protected.status_code == 401
     assert invalid.status_code == 401
+    assert diagnostics.status_code == 401
+    assert metrics.status_code == 401
+    assert readiness.status_code == 503
+    assert readiness.json() == {
+        "status": "not_ready",
+        "mode": "unavailable",
+        "database": "unavailable",
+        "worker": "unknown",
+    }
     assert protected.headers["Cache-Control"] == "no-store"
+    assert readiness.headers["Cache-Control"] == "no-store"
     assert set(protected.json()) == {"code", "message", "trace_id"}
     assert "synthetic secret" not in invalid.text
     assert schema["info"]["version"] == "1.0.0"
     assert "/api/v1/turns" in schema["paths"]
+    assert "/health/ready" in schema["paths"]
+    assert "/api/v1/ops/diagnostics" in schema["paths"]
+    assert "/api/v1/ops/metrics" in schema["paths"]
 
 
 def test_mutations_require_same_origin_and_redact_invalid_payload() -> None:
@@ -41,3 +95,166 @@ def test_mutations_require_same_origin_and_redact_invalid_payload() -> None:
     assert invalid.json()["code"] == "invalid_request"
     assert invalid.headers["X-Trace-Id"] == invalid.json()["trace_id"]
     assert "synthetic private text" not in invalid.text
+
+
+def test_preview_app_readiness_stays_unavailable_while_liveness_ok() -> None:
+    fixture = run_path(str(Path(__file__).with_name("local_chat_preview.py")))
+    preview = fixture["create_preview_app"](create_app)
+    with TestClient(preview, base_url="http://localhost:5173") as client:
+        live = client.get("/health/live")
+        ready = client.get("/health/ready")
+
+    assert live.status_code == 200
+    assert ready.status_code == 503
+    assert ready.json() == {
+        "status": "not_ready",
+        "mode": "unavailable",
+        "database": "unavailable",
+        "worker": "unknown",
+    }
+
+
+@pytest.mark.parametrize(
+    ("health", "unavailable", "redis_ok", "expected_status", "expected_body"),
+    [
+        (
+            WorkerHealth(status="ready", heartbeat_age_seconds=1.5),
+            False,
+            True,
+            200,
+            {
+                "status": "ok",
+                "mode": "normal",
+                "database": "ok",
+                "worker": "ready",
+            },
+        ),
+        (
+            WorkerHealth(status="ready", heartbeat_age_seconds=2.0),
+            False,
+            False,
+            200,
+            {
+                "status": "ok",
+                "mode": "normal",
+                "database": "ok",
+                "worker": "ready",
+            },
+        ),
+        (
+            WorkerHealth(status="blocked", heartbeat_age_seconds=1.0),
+            False,
+            True,
+            503,
+            {
+                "status": "not_ready",
+                "mode": "degraded",
+                "database": "ok",
+                "worker": "blocked",
+            },
+        ),
+        (
+            WorkerHealth(status="ready", heartbeat_age_seconds=15.0),
+            False,
+            True,
+            503,
+            {
+                "status": "not_ready",
+                "mode": "degraded",
+                "database": "ok",
+                "worker": "stale",
+            },
+        ),
+        (
+            WorkerHealth(status=None, heartbeat_age_seconds=None),
+            False,
+            True,
+            503,
+            {
+                "status": "not_ready",
+                "mode": "degraded",
+                "database": "ok",
+                "worker": "missing",
+            },
+        ),
+        (
+            None,
+            True,
+            True,
+            503,
+            {
+                "status": "not_ready",
+                "mode": "unavailable",
+                "database": "unavailable",
+                "worker": "unknown",
+            },
+        ),
+    ],
+)
+def test_readiness_reflects_database_and_worker_heartbeat_without_failing_on_redis(
+    health: WorkerHealth | None,
+    unavailable: bool,
+    redis_ok: bool,
+    expected_status: int,
+    expected_body: dict[str, str],
+) -> None:
+    test_app = create_app()
+    test_app.state.diagnostics = _FakeDiagnostics(health, unavailable=unavailable)
+    test_app.state.wakeup = _FakeWakeup(redis_ok)
+
+    with TestClient(test_app) as client:
+        response = client.get("/health/ready")
+
+    assert response.status_code == expected_status
+    assert response.json() == expected_body
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_authenticated_diagnostics_and_low_cardinality_metrics() -> None:
+    owner_id = uuid4()
+
+    async def authorize(_request: Request) -> UUID:
+        return owner_id
+
+    test_app = create_app(authorize=authorize, origin="http://testserver")
+    test_app.state.diagnostics = _FakeDiagnostics(
+        WorkerHealth(status="ready", heartbeat_age_seconds=2.5),
+        counts={"queued": 1, "running": 0, "succeeded": 3, "failed": 1},
+    )
+    test_app.state.wakeup = _FakeWakeup(False)
+
+    with TestClient(test_app) as client:
+        diagnostics = client.get("/api/v1/ops/diagnostics")
+        metrics = client.get("/api/v1/ops/metrics")
+
+    assert diagnostics.status_code == 200
+    assert diagnostics.headers["Cache-Control"] == "no-store"
+    assert diagnostics.json() == {
+        "mode": "normal",
+        "database": "ok",
+        "redis_wakeup": "unavailable",
+        "worker": {
+            "status": "ready",
+            "ready": True,
+            "heartbeat_age_seconds": 2.5,
+        },
+        "jobs": {
+            "queued": 1,
+            "running": 0,
+            "succeeded": 3,
+            "failed": 1,
+            "cancelled": 0,
+        },
+    }
+    assert metrics.status_code == 200
+    assert metrics.headers["Cache-Control"] == "no-store"
+    assert metrics.headers["content-type"].startswith("text/plain")
+    body = metrics.text
+    assert "pda_worker_ready 1" in body
+    assert "pda_worker_heartbeat_age_seconds 2.5" in body
+    assert "pda_redis_wakeup_reachable 0" in body
+    assert 'pda_chat_jobs{state="queued"} 1' in body
+    assert 'pda_chat_jobs{state="succeeded"} 3' in body
+    assert 'pda_chat_jobs{state="failed"} 1' in body
+    assert 'pda_chat_jobs{state="cancelled"} 0' in body
+    assert str(owner_id) not in body

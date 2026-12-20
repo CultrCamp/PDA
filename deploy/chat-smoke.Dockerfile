@@ -15,6 +15,7 @@ COPY apps/worker/ apps/worker/
 COPY packages/ packages/
 RUN uv sync --locked --no-dev --no-editable --no-python-download \
     && mkdir /state && chown 10001:10001 /state
+COPY migrations/ /app/migrations/
 COPY tests/chat_fixture.py /app/chat_fixture.py
 COPY --from=web /build/dist /app/web
 ENV PATH="/app/.venv/bin:${PATH}" PYTHONDONTWRITEBYTECODE=1

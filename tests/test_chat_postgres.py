@@ -11,33 +11,32 @@ import httpx2
 import pytest
 
 from chat_fixture import fixture_app, seed, worker
+from pda_persistence.migrations import apply_migrations
 from pda_persistence.resources import open_chat
 from pda_persistence.settings import ChatSettings
 
 ORIGIN = "http://testserver"
 PASSWORD = "synthetic-owner"
-MIGRATION = Path("migrations/0001_chat.sql")
+MIGRATIONS_DIR = Path("migrations")
 
 
 def test_two_clients_share_one_active_conversation_after_worker_restart(
     tmp_path: Path,
 ) -> None:
     dsn = os.environ.get("PDA_TEST_POSTGRES")
-    if not dsn:
-        pytest.skip("Set PDA_TEST_POSTGRES to the dedicated pgvector test service")
-    asyncio.run(exercise_chat(tmp_path, dsn))
+    redis_url = os.environ.get("PDA_TEST_REDIS")
+    if not dsn or not redis_url:
+        pytest.skip(
+            "Set both PDA_TEST_POSTGRES and PDA_TEST_REDIS to dedicated test services"
+        )
+    asyncio.run(exercise_chat(tmp_path, dsn, redis_url))
 
 
-async def exercise_chat(tmp_path: Path, dsn: str) -> None:
+async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
     database = f"pda_test_{uuid4().hex}"
     admin = await asyncpg.connect(dsn)
     try:
         await admin.execute(f"CREATE DATABASE {database}")
-        connection = await asyncpg.connect(dsn, database=database)
-        try:
-            await connection.execute(MIGRATION.read_text(encoding="utf-8"))
-        finally:
-            await connection.close()
         settings = ChatSettings(
             schema_version=1,
             owner_id=uuid4(),
@@ -48,28 +47,64 @@ async def exercise_chat(tmp_path: Path, dsn: str) -> None:
             gateway_slot_directory=tmp_path / "worker-slot",
         )
         url = httpx2.URL(dsn).copy_with(path=f"/{database}")
-        settings.postgres_ref.write_text(str(url))
-        settings.redis_ref.write_text(
-            os.environ.get("PDA_TEST_REDIS", "redis://127.0.0.1:6379")
-        )
+        database_dsn = str(url)
+        settings.postgres_ref.write_text(database_dsn)
+        settings.redis_ref.write_text(redis_url)
         key = b64encode(token_bytes(32)).decode()
         settings.chat_keys_ref.write_text(f'{{"1":"{key}"}}')
         settings_path = tmp_path / "chat.json"
         settings_path.write_text(settings.model_dump_json())
-        await seed(settings)
+
+        # Verify v1 fails schema guard and forward migration upgrades cleanly to v2.
+        connection = await asyncpg.connect(database_dsn)
+        try:
+            await connection.execute(
+                (MIGRATIONS_DIR / "0001_chat.sql").read_text(encoding="utf-8")
+            )
+            assert (
+                await connection.fetchval(
+                    "SELECT extname FROM pg_extension WHERE extname = 'vector'"
+                )
+                == "vector"
+            )
+        finally:
+            await connection.close()
+
+        with pytest.raises(RuntimeError, match="Unsupported primary chat schema"):
+            async with open_chat(settings):
+                pass
+
+        assert await apply_migrations(database_dsn, MIGRATIONS_DIR) == [2]
+        assert await apply_migrations(database_dsn, MIGRATIONS_DIR) == []
+        await seed(settings, migrations_dir=MIGRATIONS_DIR)
 
         api = fixture_app(settings, PASSWORD, ORIGIN)
         transport = httpx2.ASGITransport(app=api)
         async with (
             api.router.lifespan_context(api),
+            httpx2.AsyncClient(transport=transport, base_url=ORIGIN) as anonymous,
             httpx2.AsyncClient(
                 transport=transport, base_url=ORIGIN, auth=("fixture", PASSWORD)
             ) as pc,
             httpx2.AsyncClient(
                 transport=transport, base_url=ORIGIN, auth=("fixture", PASSWORD)
             ) as mobile,
-            open_chat(settings) as (store, _),
+            open_chat(settings) as (store, wakeup),
         ):
+            assert await wakeup.reachable() is True
+            await wakeup.signal()
+            await asyncio.wait_for(wakeup.wait(), timeout=2)
+
+            before_worker = await anonymous.get("/health/ready")
+            assert before_worker.status_code == 503
+            assert before_worker.json() == {
+                "status": "not_ready",
+                "mode": "degraded",
+                "database": "ok",
+                "worker": "missing",
+            }
+            assert (await anonymous.get("/api/v1/ops/diagnostics")).status_code == 401
+            assert (await anonymous.get("/api/v1/ops/metrics")).status_code == 401
 
             async def send(
                 client: httpx2.AsyncClient, message: str, key: str | None = None
@@ -107,6 +142,14 @@ async def exercise_chat(tmp_path: Path, dsn: str) -> None:
 
             one, two = worker(store, settings), worker(store, settings)
             assert sorted(await asyncio.gather(one.tick(), two.tick())) == [False, True]
+            ready = await anonymous.get("/health/ready")
+            assert ready.status_code == 200
+            assert ready.json() == {
+                "status": "ok",
+                "mode": "normal",
+                "database": "ok",
+                "worker": "ready",
+            }
             assert await two.tick()
             page = (await mobile.get("/api/v1/messages?limit=2")).json()
             assert len(page["items"]) == 2
@@ -148,6 +191,30 @@ async def exercise_chat(tmp_path: Path, dsn: str) -> None:
             async with asyncio.timeout(12):
                 while not await replacement.tick():
                     await asyncio.sleep(0.1)
+
+            recovered_ready = await anonymous.get("/health/ready")
+            assert recovered_ready.status_code == 200
+            assert recovered_ready.json()["worker"] == "ready"
+            diagnostics = await pc.get("/api/v1/ops/diagnostics")
+            assert diagnostics.status_code == 200
+            diag_body = diagnostics.json()
+            assert diag_body["mode"] == "normal"
+            assert diag_body["database"] == "ok"
+            assert diag_body["redis_wakeup"] == "ok"
+            assert diag_body["worker"]["status"] == "ready"
+            assert diag_body["worker"]["ready"] is True
+            assert diag_body["jobs"] == {
+                "queued": 0,
+                "running": 0,
+                "succeeded": 3,
+                "failed": 2,
+                "cancelled": 1,
+            }
+            metrics = await pc.get("/api/v1/ops/metrics")
+            assert metrics.status_code == 200
+            assert "pda_worker_ready 1" in metrics.text
+            assert "pda_redis_wakeup_reachable 1" in metrics.text
+            assert 'pda_chat_jobs{state="succeeded"} 3' in metrics.text
 
             assert (await mobile.get(active)).json()["id"] == conversation
             items = (await pc.get("/api/v1/messages")).json()["items"]

@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -22,13 +22,15 @@ class Wakeup:
     async def reachable(self) -> bool:
         try:
             return bool(await self._redis.ping())
-        except (RedisError, OSError):
+        except RedisError, OSError:
             return False
 
     async def signal(self) -> None:
         try:
             async with self._redis.pipeline(transaction=True) as pipe:
-                pipe.lpush(self._key, "1").ltrim(self._key, 0, 15).expire(self._key, 15)
+                pipe.lpush(self._key, "1")
+                pipe.ltrim(self._key, 0, 15)
+                pipe.expire(self._key, 15)
                 await pipe.execute()
         except RedisError, OSError:
             logging.getLogger(__name__).warning("chat_wakeup_unavailable")
@@ -43,7 +45,7 @@ class Wakeup:
 @asynccontextmanager
 async def open_chat(
     settings: ChatSettings,
-) -> AsyncIterator[tuple[PostgresChat, Wakeup]]:
+) -> AsyncGenerator[tuple[PostgresChat, Wakeup]]:
     cipher = ChatCipher.read(settings.chat_keys_ref, settings.active_key_version)
     redis = Redis.from_url(
         settings.redis_ref.read_text().strip(),

@@ -9,13 +9,14 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException
 
 from pda_persistence.chat import (
     ChatCapacity,
     ChatConflict,
+    ChatDiagnostics,
     ChatEvent,
     ChatMissing,
     ChatRepository,
@@ -23,13 +24,48 @@ from pda_persistence.chat import (
     Conversation,
     Message,
     Turn,
+    WorkerHealth,
+    WorkerStatus,
 )
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
+type WorkerReadiness = Literal["ready", "blocked", "stale", "missing", "unknown"]
+type ReadinessMode = Literal["normal", "degraded", "unavailable"]
+type DependencyStatus = Literal["ok", "unavailable"]
+type WakeupStatus = Literal["ok", "unavailable", "unconfigured"]
 
 
 class Liveness(TypedDict):
     status: Literal["ok"]
+
+
+class Readiness(BaseModel):
+    status: Literal["ok", "not_ready"]
+    mode: ReadinessMode
+    database: DependencyStatus
+    worker: WorkerReadiness
+
+
+class WorkerDiagnostics(BaseModel):
+    status: WorkerStatus | None
+    ready: bool
+    heartbeat_age_seconds: float | None
+
+
+class JobCounts(BaseModel):
+    queued: int = 0
+    running: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    cancelled: int = 0
+
+
+class OpsDiagnostics(BaseModel):
+    mode: Literal["normal", "degraded"]
+    database: Literal["ok"]
+    redis_wakeup: WakeupStatus
+    worker: WorkerDiagnostics
+    jobs: JobCounts
 
 
 class Error(BaseModel):
@@ -56,6 +92,48 @@ class EventPage(BaseModel):
 
 async def _deny(_request: Request) -> UUID:
     raise HTTPException(401)
+
+
+def _worker_readiness(health: WorkerHealth) -> WorkerReadiness:
+    if health.status is None:
+        return "missing"
+    age = health.heartbeat_age_seconds
+    if age is None or not (0 <= age < 15):
+        return "stale"
+    if health.status == "blocked":
+        return "blocked"
+    return "ready"
+
+
+def _format_metrics(snapshot: OpsDiagnostics) -> str:
+    lines = [
+        "# HELP pda_worker_ready Whether the agent worker heartbeat is ready and fresh.",
+        "# TYPE pda_worker_ready gauge",
+        f"pda_worker_ready {1 if snapshot.worker.ready else 0}",
+    ]
+    if snapshot.worker.heartbeat_age_seconds is not None:
+        lines.extend(
+            [
+                "# HELP pda_worker_heartbeat_age_seconds Age of the latest agent worker heartbeat in seconds.",
+                "# TYPE pda_worker_heartbeat_age_seconds gauge",
+                f"pda_worker_heartbeat_age_seconds {snapshot.worker.heartbeat_age_seconds}",
+            ]
+        )
+    lines.extend(
+        [
+            "# HELP pda_redis_wakeup_reachable Whether Redis wakeup coordination is reachable.",
+            "# TYPE pda_redis_wakeup_reachable gauge",
+            f"pda_redis_wakeup_reachable {1 if snapshot.redis_wakeup == 'ok' else 0}",
+            "# HELP pda_chat_jobs Current chat jobs by state.",
+            "# TYPE pda_chat_jobs gauge",
+            f'pda_chat_jobs{{state="queued"}} {snapshot.jobs.queued}',
+            f'pda_chat_jobs{{state="running"}} {snapshot.jobs.running}',
+            f'pda_chat_jobs{{state="succeeded"}} {snapshot.jobs.succeeded}',
+            f'pda_chat_jobs{{state="failed"}} {snapshot.jobs.failed}',
+            f'pda_chat_jobs{{state="cancelled"}} {snapshot.jobs.cancelled}',
+        ]
+    )
+    return "\n".join(lines) + "\n"
 
 
 def create_app(
@@ -138,11 +216,102 @@ def create_app(
             raise ChatUnavailable
         return store
 
+    def diagnostics_store(request: Request) -> ChatDiagnostics:
+        store = getattr(request.app.state, "diagnostics", None)
+        if store is None:
+            raise ChatUnavailable
+        return store
+
+    async def collect_diagnostics(request: Request, owner_id: UUID) -> OpsDiagnostics:
+        store = diagnostics_store(request)
+        health = await store.worker_health()
+        counts = await store.job_counts(owner_id)
+        wakeup = getattr(request.app.state, "wakeup", None)
+        redis_wakeup: WakeupStatus = (
+            "unconfigured"
+            if wakeup is None
+            else "ok"
+            if await wakeup.reachable()
+            else "unavailable"
+        )
+        return OpsDiagnostics(
+            mode="normal" if health.ready else "degraded",
+            database="ok",
+            redis_wakeup=redis_wakeup,
+            worker=WorkerDiagnostics(
+                status=health.status,
+                ready=health.ready,
+                heartbeat_age_seconds=health.heartbeat_age_seconds,
+            ),
+            jobs=JobCounts(**counts),
+        )
+
     Owner = Annotated[UUID, Depends(owner)]
 
     @app.get("/health/live")
     async def liveness() -> Liveness:
         return {"status": "ok"}
+
+    @app.get(
+        "/health/ready",
+        response_model=Readiness,
+        responses={200: {"model": Readiness}, 503: {"model": Readiness}},
+    )
+    async def readiness(request: Request) -> Response:
+        store = getattr(request.app.state, "diagnostics", None)
+        if store is None:
+            body = Readiness(
+                status="not_ready",
+                mode="unavailable",
+                database="unavailable",
+                worker="unknown",
+            )
+            return JSONResponse(body.model_dump(mode="json"), status_code=503)
+        try:
+            health = await store.worker_health()
+        except ChatUnavailable:
+            body = Readiness(
+                status="not_ready",
+                mode="unavailable",
+                database="unavailable",
+                worker="unknown",
+            )
+            return JSONResponse(body.model_dump(mode="json"), status_code=503)
+        worker_state = _worker_readiness(health)
+        if health.ready:
+            body = Readiness(status="ok", mode="normal", database="ok", worker="ready")
+            return JSONResponse(body.model_dump(mode="json"), status_code=200)
+        body = Readiness(
+            status="not_ready",
+            mode="degraded",
+            database="ok",
+            worker=worker_state,
+        )
+        return JSONResponse(body.model_dump(mode="json"), status_code=503)
+
+    @app.get("/api/v1/ops/diagnostics")
+    async def ops_diagnostics(request: Request, owner_id: Owner) -> OpsDiagnostics:
+        return await collect_diagnostics(request, owner_id)
+
+    @app.get(
+        "/api/v1/ops/metrics",
+        response_class=PlainTextResponse,
+        responses={
+            200: {
+                "content": {
+                    "text/plain; version=0.0.4; charset=utf-8": {
+                        "schema": {"type": "string"}
+                    }
+                }
+            }
+        },
+    )
+    async def ops_metrics(request: Request, owner_id: Owner) -> PlainTextResponse:
+        snapshot = await collect_diagnostics(request, owner_id)
+        return PlainTextResponse(
+            _format_metrics(snapshot),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/api/v1/conversations/active")
     async def active(request: Request, owner_id: Owner) -> Conversation:

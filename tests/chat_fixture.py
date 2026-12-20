@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from secrets import compare_digest
@@ -17,6 +17,7 @@ from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_api.main import create_app
+from pda_persistence.migrations import apply_migrations
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.resources import open_chat
 from pda_persistence.settings import ChatSettings
@@ -66,10 +67,15 @@ class SmokeProvider:
         return CancelResult.CONFIRMED
 
 
-async def seed(settings: ChatSettings) -> None:
-    connection = await asyncpg.connect(
-        settings.postgres_ref.read_text().strip(), timeout=3, command_timeout=3
-    )
+async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> None:
+    dsn = settings.postgres_ref.read_text().strip()
+    if migrations_dir is None:
+        candidate = Path("/app/migrations")
+        if not candidate.is_dir():
+            candidate = Path(__file__).resolve().parents[1] / "migrations"
+        migrations_dir = candidate
+    await apply_migrations(dsn, migrations_dir)
+    connection = await asyncpg.connect(dsn, timeout=3, command_timeout=3)
     try:
         async with connection.transaction():
             await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
@@ -138,20 +144,14 @@ def fixture_app(
         return settings.owner_id
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         async with open_chat(settings) as (store, wakeup):
             app.state.chat = store
+            app.state.diagnostics = store
             app.state.wakeup = wakeup
             yield
 
-    app = create_app(authorize=authorize, origin=origin, lifespan=lifespan)
-
-    @app.get("/health/ready")
-    async def ready(request: Request) -> dict[str, str]:
-        await request.app.state.chat.active(settings.owner_id)
-        return {"status": "ok"}
-
-    return app
+    return create_app(authorize=authorize, origin=origin, lifespan=lifespan)
 
 
 def read_settings() -> ChatSettings:

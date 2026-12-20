@@ -1,7 +1,7 @@
 import errno
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import UUID
@@ -20,7 +20,7 @@ class LLMSlotUnavailable(RuntimeError):
 
 
 @contextmanager
-def _exclusive_lock(fd: int) -> Iterator[bool]:
+def _exclusive_lock(fd: int) -> Generator[bool]:
     try:
         if os.name == "nt":
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
@@ -108,7 +108,7 @@ class LLMSlotStore:
         return store
 
     @contextmanager
-    def _open(self) -> Iterator[_LockedSlot]:
+    def _open(self) -> Generator[_LockedSlot]:
         # Read/write mode allows SQLite to recover a hot journal. It never
         # creates an empty database when existing state is unavailable.
         uri = f"{self._db_path.as_uri()}?mode=rw"
@@ -131,7 +131,7 @@ class LLMSlotStore:
             return slot.request_id()
 
     @contextmanager
-    def locked(self) -> Iterator[_LockedSlot | None]:
+    def locked(self) -> Generator[_LockedSlot | None]:
         """Hold exclusive access during submission or termination confirmation."""
         with (
             self._lock_path.open("r+b", buffering=0) as lock_file,

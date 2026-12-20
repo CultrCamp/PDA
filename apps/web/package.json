@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite --strictPort",
+    "lint": "oxlint src e2e vite.config.ts playwright.config.ts",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "test:e2e": "playwright test",
