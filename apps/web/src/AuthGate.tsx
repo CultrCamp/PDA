@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { CharacterSettings } from "./CharacterSettings";
 import { AUTH_DENIED_EVENT, navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
 
@@ -110,19 +111,37 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setSessions(sessionList.items); setDevices(deviceList.items);
   }
 
-  if (legacy) return children;
+  const character = page === "/settings/character";
+  if (legacy) {
+    if (character) {
+      return <main className="auth-page">
+        <section className="auth-card" aria-label="캐릭터 설정">
+          <h1>캐릭터 설정</h1>
+          <CharacterSettings />
+          <button type="button" onClick={() => navigate("/app")}>대화로 돌아가기</button>
+        </section>
+      </main>;
+    }
+    return <div className="app-shell">
+      {children}
+      <button type="button" className="settings-overlay" onClick={() => navigate("/settings/character")}>설정</button>
+    </div>;
+  }
   const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
   const security = page === "/settings/security";
   const providers = page === "/settings/providers";
-  const inSettings = security || providers;
+  const inSettings = security || providers || character;
   if (loggedIn && !inSettings && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
     {children}
     <button type="button" className="settings-overlay" onClick={() => { navigate("/settings/security"); void run(inspect); }}>설정</button>
   </div>;
   return <main className="auth-page">
-    <section className={`auth-card${providers ? " auth-card-wide" : ""}`} aria-label={providers && loggedIn ? "Provider 설정" : "소유자 인증"}>
-      <h1>{providers && loggedIn ? "Provider 설정" : security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
+    <section
+      className={`auth-card${providers ? " auth-card-wide" : ""}`}
+      aria-label={providers && loggedIn ? "Provider 설정" : character && loggedIn ? "캐릭터 설정" : "소유자 인증"}
+    >
+      <h1>{providers && loggedIn ? "Provider 설정" : character && loggedIn ? "캐릭터 설정" : security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
       {inSettings && loggedIn && !unavailable && (
         <nav className="settings-tabs" aria-label="설정 메뉴">
           <button
@@ -141,12 +160,23 @@ export function AuthGate({ children }: { children: ReactNode }) {
           >
             Provider 설정
           </button>
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={character}
+            onClick={() => navigate("/settings/character")}
+          >
+            캐릭터 설정
+          </button>
         </nav>
       )}
       {status?.warning && <p role="alert">{status.warning}</p>}
       {error && <p role="alert">{error}</p>}
       {unavailable ? <button onClick={() => void run(refresh)} disabled={busy}>다시 연결</button> : !status ? <p role="status">인증 상태 확인 중</p> : providers && loggedIn ? <>
         <ProviderSettings />
+        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+      </> : character && loggedIn ? <>
+        <CharacterSettings />
         <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
       </> : security && loggedIn ? <>
         <p>인증수단 변경과 세션 철회 전 Passkey로 재인증해 주세요.</p>

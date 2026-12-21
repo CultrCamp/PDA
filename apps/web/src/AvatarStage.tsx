@@ -4,13 +4,10 @@ import { createLive2DAvatarController } from "@pda/live2d-adapter";
 import type {
   AvatarControllerState,
   AvatarErrorCode,
-  AvatarExpressionId,
-  AvatarModelSource,
   AvatarMotionState,
   Live2DAvatarController,
 } from "@pda/live2d-adapter";
-import { EXPRESSION_OPTIONS, USER_AVATAR_MODELS } from "./avatarModels";
-import { useAutoHideChrome } from "./useAutoHideChrome";
+import { useAvatarPreferences } from "./useAvatarPreferences";
 
 const ERROR_COPY: Record<AvatarErrorCode, string> = {
   WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
@@ -20,36 +17,26 @@ const ERROR_COPY: Record<AvatarErrorCode, string> = {
   RENDER_FAILED: "아바타 화면을 그리는 중 오류가 발생했습니다.",
 };
 
-function readInitialReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 export interface AvatarStageProps {
   readonly motionState: AvatarMotionState;
   readonly personaName: string;
   readonly captionAbove?: ReactNode;
   readonly captionBelow?: ReactNode;
-  readonly captionsHidden?: boolean;
 }
 
-export function AvatarStage({ motionState, personaName, captionAbove, captionBelow, captionsHidden = false }: AvatarStageProps) {
-  const controlsChrome = useAutoHideChrome("bottom");
-  const [selectedId, setSelectedId] = useState<string>(USER_AVATAR_MODELS[0].id);
-  const [reducedMotion, setReducedMotion] = useState<boolean>(readInitialReducedMotion);
+export function AvatarStage({ motionState, personaName, captionAbove, captionBelow }: AvatarStageProps) {
+  const { selectedModel, reducedMotion } = useAvatarPreferences();
   const [reloadNonce, setReloadNonce] = useState(0);
   const [avatarState, setAvatarState] = useState<AvatarControllerState>({
     status: "idle",
-    modelId: USER_AVATAR_MODELS[0].id,
-    modelName: USER_AVATAR_MODELS[0].name,
-    attribution: USER_AVATAR_MODELS[0].attribution,
-    license: USER_AVATAR_MODELS[0].license,
+    modelId: selectedModel.id,
+    modelName: selectedModel.name,
+    attribution: selectedModel.attribution,
+    license: selectedModel.license,
     expression: "neutral",
     expressionIntensity: 1,
     motion: "idle",
-    reducedMotion: readInitialReducedMotion(),
+    reducedMotion,
     playing: false,
     errorCode: null,
     errorMessage: null,
@@ -59,17 +46,6 @@ export function AvatarStage({ motionState, personaName, captionAbove, captionBel
   const stageRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<Live2DAvatarController | null>(null);
   const initialReducedRef = useRef(reducedMotion);
-
-  const selectedModel: AvatarModelSource =
-    USER_AVATAR_MODELS.find((model) => model.id === selectedId) ?? USER_AVATAR_MODELS[0];
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const onChange = (event: MediaQueryListEvent) => setReducedMotion(event.matches);
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -144,10 +120,6 @@ export function AvatarStage({ motionState, personaName, captionAbove, captionBel
     controllerRef.current?.setGaze({ x: 0, y: 0 });
   }
 
-  function selectExpression(expressionId: AvatarExpressionId) {
-    controllerRef.current?.setExpression(expressionId, 1);
-  }
-
   const errorText = avatarState.errorCode ? ERROR_COPY[avatarState.errorCode] : null;
 
   return (
@@ -164,7 +136,7 @@ export function AvatarStage({ motionState, personaName, captionAbove, captionBel
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
       >
-        <div id="caption-above" className="caption-above" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
+        <div id="caption-above" className="caption-above">
           {captionAbove}
         </div>
         <div className="avatar-render-area">
@@ -201,61 +173,8 @@ export function AvatarStage({ motionState, personaName, captionAbove, captionBel
             </div>
           )}
         </div>
-        <div id="caption-below" className="caption-below" aria-hidden={captionsHidden} data-hidden={captionsHidden}>
+        <div id="caption-below" className="caption-below">
           {captionBelow}
-        </div>
-      </div>
-
-      <div
-        className="chrome-collapse"
-        data-chrome="bottom"
-        data-shown={controlsChrome.shown}
-        ref={controlsChrome.wrapperRef}
-      >
-        <div className="avatar-controls" ref={controlsChrome.contentRef}>
-          <div className="avatar-control-row">
-            <div className="avatar-model-switcher" role="group" aria-label="허용된 아바타 모델">
-              {USER_AVATAR_MODELS.map((model) => (
-                <button
-                  key={model.id}
-                  type="button"
-                  className="chip"
-                  aria-pressed={selectedModel.id === model.id}
-                  onClick={() => setSelectedId(model.id)}
-                >
-                  {model.name}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              className="chip"
-              aria-pressed={reducedMotion}
-              onClick={() => setReducedMotion((previous) => !previous)}
-            >
-              {reducedMotion ? "모션 감소 켜짐" : "모션 감소"}
-            </button>
-          </div>
-
-          <div className="avatar-expressions" role="group" aria-label="기본 표정">
-            {EXPRESSION_OPTIONS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                className="chip chip-sm"
-                aria-pressed={avatarState.expression === option.id}
-                disabled={avatarState.status !== "ready"}
-                onClick={() => selectExpression(option.id)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-
-          <p className="avatar-attribution">
-            {selectedModel.name} · {selectedModel.attribution} · {selectedModel.license}
-          </p>
         </div>
       </div>
     </section>
