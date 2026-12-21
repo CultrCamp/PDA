@@ -1,0 +1,200 @@
+"""Server-only speech source selection; discovery is not an audio support test."""
+
+from time import monotonic
+from typing import Literal, TypedDict
+from uuid import UUID
+
+from fastapi import FastAPI
+
+from pda_providers.llm import (
+    LLMAuthenticationError,
+    LLMEndpointBlocked,
+    LLMProviderError,
+    LLMRateLimited,
+    LLMTimeout,
+)
+from pda_providers.openai_compatible import (
+    OpenAICompatibleConfig,
+    OpenAICompatibleLLMProvider,
+)
+from pda_providers.openai_speech import (
+    OpenAICompatibleSTTProvider,
+    OpenAICompatibleTTSProvider,
+)
+from pda_providers.speech import (
+    SpeechCapabilities,
+    SpeechProviderError,
+    STTProvider,
+    TTSProvider,
+)
+
+
+def _options(capability: str, model: str) -> SpeechCapabilities:
+    return SpeechCapabilities(
+        voices=("alloy", "echo", "fable", "onyx", "nova", "shimmer")
+        if capability == "tts"
+        else (),
+        supports_language=capability == "stt",
+        supports_style=capability == "tts" and model == "gpt-4o-mini-tts",
+    )
+
+
+class SpeechPreferences(TypedDict):
+    voice: str
+    language: str | None
+    style: str | None
+
+
+async def speech_preferences(app: FastAPI, owner_id: UUID) -> SpeechPreferences:
+    stt = await _selected(app, owner_id, "stt")
+    tts = await _selected(app, owner_id, "tts")
+    stt_options = getattr(stt, "speech_options", None)
+    tts_options = getattr(tts, "speech_options", None)
+    return {
+        "voice": tts_options.voice if tts_options is not None else "alloy",
+        "language": stt_options.language if stt_options is not None else "ko",
+        "style": tts_options.style if tts_options is not None else None,
+    }
+
+
+async def _selected(app: FastAPI, owner_id: UUID, capability: str):
+    store = getattr(app.state, "providers_store", None)
+    if store is None:
+        return None
+    items = [
+        p
+        for p in await store.list_providers(owner_id)
+        if p.enabled
+        and capability in p.capabilities
+        and p.capability_models.get(capability)
+    ]
+    items.sort(key=lambda p: (not p.is_default, p.fallback_order, str(p.id)))
+    return items[0] if items else None
+
+
+SPEECH_PROVIDER_CACHE_TTL_SECONDS = 60.0
+
+_CACHE_ATTR = "_speech_provider_cache"
+_CACHE_GENERATION_ATTR = "_speech_provider_cache_generation"
+
+
+def invalidate_speech_providers(app: FastAPI) -> None:
+    cache = getattr(app.state, _CACHE_ATTR, None)
+    if cache is not None:
+        cache.clear()
+    setattr(
+        app.state,
+        _CACHE_GENERATION_ATTR,
+        getattr(app.state, _CACHE_GENERATION_ATTR, 0) + 1,
+    )
+
+
+def _cache(
+    app: FastAPI,
+) -> dict[tuple[UUID, str], tuple[float, object, STTProvider | TTSProvider]]:
+    cache = getattr(app.state, _CACHE_ATTR, None)
+    if cache is None:
+        cache = {}
+        setattr(app.state, _CACHE_ATTR, cache)
+    return cache
+
+
+async def resolve_speech_provider(
+    app: FastAPI, owner_id: UUID, capability: Literal["stt", "tts"]
+) -> STTProvider | TTSProvider:
+    injected = getattr(app.state, f"voice_{capability}", None)
+    if injected is not None:
+        return injected
+    store = getattr(app.state, "providers_store", None)
+    if store is None:
+        raise SpeechProviderError("not_configured")
+    cache = _cache(app)
+    key = (owner_id, capability)
+    cached = cache.get(key)
+    if cached is not None and cached[0] > monotonic() and cached[1] is store:
+        return cached[2]
+    generation = getattr(app.state, _CACHE_GENERATION_ATTR, 0)
+    item = await _selected(app, owner_id, capability)
+    if item is None:
+        raise SpeechProviderError("not_configured")
+    # Without atomic reservations, even request-count limits cannot be enforced safely.
+    if item.usage_policy.mode == "hard":
+        raise SpeechProviderError("quota_unavailable")
+    settings = app.state.providers_settings
+    secret = await app.state.providers_store.read_secret(owner_id, item.id)
+    config = OpenAICompatibleConfig(
+        base_url=item.endpoint,
+        timeout_seconds=item.timeout_seconds,
+        connect_timeout_seconds=min(item.timeout_seconds, 10.0),
+        allowed_local_hosts=frozenset(settings.allowed_local_hosts),
+    )
+    transport = getattr(app.state, "providers_transport", None)
+    discovery = OpenAICompatibleLLMProvider(
+        config, api_key_supplier=lambda: secret, transport=transport
+    )
+    model = item.capability_models[capability]
+    try:
+        discovered = await discovery.capabilities()
+    except LLMProviderError as exc:
+        code = "provider_error"
+        for error_type, error_code in (
+            (LLMAuthenticationError, "authentication"),
+            (LLMEndpointBlocked, "endpoint_blocked"),
+            (LLMRateLimited, "rate_limit"),
+            (LLMTimeout, "timeout"),
+        ):
+            if isinstance(exc, error_type):
+                code = error_code
+                break
+        raise SpeechProviderError(code) from None
+    if model not in discovered.text_models:
+        raise SpeechProviderError("unsupported_model")
+    adapter = (
+        OpenAICompatibleSTTProvider
+        if capability == "stt"
+        else OpenAICompatibleTTSProvider
+    )
+    provider = adapter(
+        config,
+        model,
+        api_key_supplier=lambda: secret,
+        transport=transport,
+        capabilities=_options(capability, model),
+    )
+    if getattr(app.state, _CACHE_GENERATION_ATTR, 0) == generation:
+        cache[key] = (
+            monotonic() + SPEECH_PROVIDER_CACHE_TTL_SECONDS,
+            store,
+            provider,
+        )
+    return provider
+
+
+async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
+    result = {}
+    for capability in ("stt", "tts"):
+        injected = getattr(app.state, f"voice_{capability}", None)
+        item = (
+            None if injected is not None else await _selected(app, owner_id, capability)
+        )
+        available = injected is not None or (
+            item is not None and item.usage_policy.mode != "hard"
+        )
+        options = (
+            await injected.capabilities()
+            if injected is not None
+            else _options(
+                capability,
+                item.capability_models[capability] if item is not None else "",
+            )
+        )
+        result[capability] = {"available": available}
+        if capability == "stt":
+            result[capability]["supports_language"] = options.supports_language
+        else:
+            result[capability].update(
+                voices=list(options.voices) if available else [],
+                supports_style=options.supports_style,
+                supports_timing=options.supports_timing,
+            )
+    return result

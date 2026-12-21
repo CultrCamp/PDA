@@ -1,3 +1,4 @@
+import { VoiceControls } from "./VoiceControls";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import type { AvatarMotionState } from "@pda/live2d-adapter";
@@ -10,6 +11,8 @@ import {
   readMessages,
 } from "./chat";
 import type { Conversation, Message } from "./chat";
+import { detectBlockedSlot } from "./slotDiagnostics";
+import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
 import { navigateTo, notifyAuthDenied, parseAppRoute, usePathname } from "./navigation";
@@ -43,6 +46,7 @@ export function App() {
   const [notice, setNotice] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState("");
+  const [voiceCancel, setVoiceCancel] = useState(0);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
@@ -53,6 +57,7 @@ export function App() {
     typeof navigator === "undefined" ? true : navigator.onLine,
   );
   const [backendMode, setBackendMode] = useState<"normal" | "degraded" | "unknown">("unknown");
+  const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
 
   // PWA state
   const [pwaPanelOpen, setPwaPanelOpen] = useState(false);
@@ -121,6 +126,7 @@ export function App() {
     let streamHandle: { close: () => void } | undefined;
     let refreshTimer: ReturnType<typeof setTimeout>;
     let reconnectTimer: ReturnType<typeof setTimeout>;
+    let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined;
     let generation = 0;
 
     const handleUnauthorized = (message: string, mockLogin: boolean) => {
@@ -199,7 +205,10 @@ export function App() {
         }
         setLastEventSeq(trackerRef.current.lastSeq);
         setPartials(trackerRef.current.partials);
-        if (sawLifecycle) catchUpMessages(false);
+        if (sawLifecycle) {
+          catchUpMessages(false);
+          refreshDiagnostics();
+        }
       } catch (error: unknown) {
         if (controller.signal.aborted) return;
         if (error instanceof ChatRequestError && error.status === 401) {
@@ -209,10 +218,17 @@ export function App() {
     };
 
     const refreshDiagnostics = () => {
+      if (controller.signal.aborted) return;
       void readDiagnostics(controller.signal)
         .then((diag) => {
           if (controller.signal.aborted || !diag) return;
           setBackendMode(diag.mode);
+          const blocked = detectBlockedSlot(diag);
+          setSlotBlocked(blocked);
+          clearTimeout(diagnosticsTimer);
+          if (diag.mode === "degraded" || blocked) {
+            diagnosticsTimer = setTimeout(refreshDiagnostics, 4000);
+          }
         })
         .catch(() => {
           // Diagnostics endpoint is optional in isolated fixtures.
@@ -239,6 +255,7 @@ export function App() {
             setConnection("연결됨");
             catchUpMessages(false);
             void catchUpEvents();
+            refreshDiagnostics();
           },
           onEvent: (event) => {
             if (controller.signal.aborted) return;
@@ -251,6 +268,9 @@ export function App() {
             }
             if (event.type !== "chat.delta") {
               catchUpMessages(false);
+            }
+            if (result.terminal) {
+              refreshDiagnostics();
             }
           },
           onError: ({ transport, policyClosed }) => {
@@ -313,6 +333,7 @@ export function App() {
       streamHandle?.close();
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
+      clearTimeout(diagnosticsTimer);
     };
   }, [attempt, transportPreference]);
 
@@ -346,6 +367,7 @@ export function App() {
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
+    setVoiceCancel(value => value + 1);
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending || !conversation) return;
@@ -375,6 +397,7 @@ export function App() {
   }
 
   async function cancel(turn: string) {
+    setVoiceCancel(value => value + 1);
     setCancelling((previous) => [...previous, turn]);
     try {
       const result = await chatRequest<{ state: string }>(`/turns/${turn}/cancellation`, {
@@ -532,10 +555,23 @@ export function App() {
           />
         ) : (
           <>
-            {backendMode === "degraded" && (
-              <p className="state-banner state-banner-degraded" role="alert">
-                제한 모드(Degraded): 워커 상태가 지연 중입니다. 기존 이력 조회는 가능합니다.
-              </p>
+            {(backendMode === "degraded" || slotBlocked !== null) && (
+              <div className="state-banner state-banner-degraded" role="alert">
+                <span>
+                  {slotBlocked
+                    ? "제한 모드(Degraded): LLM 응답 슬롯이 불명확한 상태로 보류 중입니다. Provider 설정에서 슬롯 상태를 확인하고 운영자 해제해 주세요."
+                    : "제한 모드(Degraded): 워커 상태가 지연 중입니다. 기존 이력 조회는 가능합니다."}
+                </span>
+                {slotBlocked && (
+                  <button
+                    type="button"
+                    className="chip chip-sm"
+                    onClick={() => navigateTo("/settings/providers")}
+                  >
+                    Provider 설정
+                  </button>
+                )}
+              </div>
             )}
             {companionAsyncState === "stale" && (
               <div className="state-banner state-banner-stale" role="alert">
@@ -551,7 +587,7 @@ export function App() {
             )}
 
             <div className="companion-workspace">
-              <AvatarStage
+              <AvatarStage overlayControls={<VoiceControls disabled={!online || authDenied || !conversation} cancelSignal={voiceCancel} />}
                 motionState={avatarMotion}
                 personaName={conversation?.persona_name ?? "Main"}
                 captionAbove={
@@ -643,6 +679,7 @@ export function App() {
                           {notice}
                         </p>
                       )}
+
                       <form onSubmit={(event) => void send(event)}>
                         <label htmlFor="draft">메시지</label>
                         <div className="compose-row">

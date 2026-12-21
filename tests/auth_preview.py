@@ -30,6 +30,7 @@ from pda_api.server import install_pwa_static_routes
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.providers import InMemoryProviderStore
 from pda_persistence.settings import ChatCipher
+from pda_providers.mock_speech import MockSTTProvider, MockTTSProvider
 from pda_worker.runtime import build_router_from_provider_store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,6 +158,8 @@ def preview():
                     await task
 
     app = create_app(origin=ORIGIN, lifespan=lifespan)
+    app.state.voice_stt = MockSTTProvider(text="합성 음성 입력")
+    app.state.voice_tts = MockTTSProvider()
     service = install_auth(
         app,
         AuthSettings(origin=ORIGIN, attempt_limit=200),

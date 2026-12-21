@@ -18,13 +18,14 @@ const ERROR_COPY: Record<AvatarErrorCode, string> = {
 };
 
 export interface AvatarStageProps {
+  readonly overlayControls?: ReactNode;
   readonly motionState: AvatarMotionState;
   readonly personaName: string;
   readonly captionAbove?: ReactNode;
   readonly captionBelow?: ReactNode;
 }
 
-export function AvatarStage({ motionState, personaName, captionAbove, captionBelow }: AvatarStageProps) {
+export function AvatarStage({ overlayControls, motionState, personaName, captionAbove, captionBelow }: AvatarStageProps) {
   const { selectedModel, reducedMotion } = useAvatarPreferences();
   const [reloadNonce, setReloadNonce] = useState(0);
   const [avatarState, setAvatarState] = useState<AvatarControllerState>({
@@ -140,6 +141,7 @@ export function AvatarStage({ motionState, personaName, captionAbove, captionBel
           {captionAbove}
         </div>
         <div className="avatar-render-area">
+          {overlayControls}
           <canvas
             ref={canvasRef}
             className="avatar-canvas"

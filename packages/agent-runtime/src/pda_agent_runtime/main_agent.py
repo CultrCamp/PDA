@@ -4,6 +4,7 @@ from importlib.resources import files
 from typing import Literal, Protocol
 from uuid import UUID
 
+from pda_agent_runtime.llm_slot import SlotState
 from pda_providers.llm import (
     CancelResult,
     LLMCompleted,
@@ -19,6 +20,8 @@ from pda_providers.llm import (
 class LLMGatewayLike(Protocol):
     @property
     def active_request_id(self) -> UUID | None: ...
+
+    def slot_state(self) -> SlotState: ...
 
     def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]: ...
 
@@ -73,8 +76,11 @@ class MainAgent:
                         if await publish_delta(event.text):
                             parts.append(event.text)
                         else:
+                            # Stop emitting deltas immediately, but keep draining
+                            # the stream. The provider only confirms termination
+                            # when the stream ends; closing it locally would leave
+                            # the durable LLM slot unknown and wedge later turns.
                             cancelled = True
-                            await self.gateway.cancel_active(request_id)
                     elif isinstance(event, LLMCompleted):
                         if cancelled:
                             return None

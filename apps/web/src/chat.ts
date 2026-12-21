@@ -1,4 +1,5 @@
 import { csrfToken } from "./AuthGate";
+import type { OpsDiagnostics } from "./slotDiagnostics";
 
 export type TurnState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
@@ -46,17 +47,6 @@ export type ChatEvent = ChatEventEnvelope &
         payload: Record<string, never>;
       }
   );
-
-export type OpsDiagnostics = {
-  mode: "normal" | "degraded";
-  database: "ok";
-  redis_wakeup: "ok" | "unavailable" | "unconfigured";
-  worker: {
-    status: "ready" | "blocked" | null;
-    ready: boolean;
-    heartbeat_age_seconds: number | null;
-  };
-};
 
 export class ChatRequestError extends Error {
   constructor(

@@ -6,7 +6,9 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_api.main import app, create_app
+from pda_api.provider_service import ProviderAPISettings
 from pda_persistence.chat import ChatUnavailable, TurnState, WorkerHealth
 
 
@@ -245,6 +247,7 @@ def test_authenticated_diagnostics_and_low_cardinality_metrics() -> None:
             "failed": 1,
             "cancelled": 0,
         },
+        "slots": [],
     }
     assert metrics.status_code == 200
     assert metrics.headers["Cache-Control"] == "no-store"
@@ -258,3 +261,59 @@ def test_authenticated_diagnostics_and_low_cardinality_metrics() -> None:
     assert 'pda_chat_jobs{state="failed"} 1' in body
     assert 'pda_chat_jobs{state="cancelled"} 0' in body
     assert str(owner_id) not in body
+
+
+def test_diagnostics_exposes_llm_slot_state_without_secrets(tmp_path: Path) -> None:
+    owner_id = uuid4()
+    provider_id = uuid4()
+    request_id = uuid4()
+
+    class _Provider:
+        id = provider_id
+        provider_key = "compat-primary"
+        capabilities = ("llm",)
+        enabled = True
+
+    class _ProviderStore:
+        async def list_providers(self, owner: UUID) -> list[_Provider]:
+            return [_Provider()]
+
+        async def get_provider(self, owner: UUID, target: UUID) -> _Provider:
+            return _Provider()
+
+    slot_store = LLMSlotStore.initialize(
+        tmp_path / str(provider_id), subscription_id=provider_id
+    )
+    with slot_store.locked() as slot:
+        assert slot is not None
+        assert slot.claim(request_id) == 1
+        slot.mark_unknown(request_id, "timeout", expected_epoch=1)
+
+    async def authorize(_request: Request) -> UUID:
+        return owner_id
+
+    test_app = create_app(authorize=authorize, origin="http://testserver")
+    test_app.state.diagnostics = _FakeDiagnostics(
+        WorkerHealth(status="blocked", heartbeat_age_seconds=1.0)
+    )
+    test_app.state.wakeup = _FakeWakeup(True)
+    test_app.state.providers_store = _ProviderStore()
+    test_app.state.providers_settings = ProviderAPISettings(slot_root=tmp_path)
+
+    with TestClient(test_app) as client:
+        response = client.get("/api/v1/ops/diagnostics")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["worker"]["status"] == "blocked"
+    assert body["mode"] == "degraded"
+    assert body["slots"] == [
+        {
+            "provider_id": str(provider_id),
+            "lifecycle_state": "unknown",
+            "request_id": str(request_id),
+            "owner_epoch": 1,
+            "unknown_reason": "timeout",
+        }
+    ]
+    assert "sk-" not in response.text

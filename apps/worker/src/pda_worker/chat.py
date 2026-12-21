@@ -1,7 +1,10 @@
+import asyncio
 import logging
+import math
 from uuid import UUID, uuid4
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
+from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_persistence.chat import ChatUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
@@ -15,11 +18,19 @@ class ChatWorker:
         store: PostgresChat,
         main: MainAgent,
         owner_id: UUID,
+        *,
+        lease_renew_interval_seconds: float = 2.0,
     ) -> None:
         self._store = store
         self._main = main
         self._owner_id = owner_id
         self._worker_id = uuid4()
+        if (
+            not math.isfinite(lease_renew_interval_seconds)
+            or not 0 < lease_renew_interval_seconds <= 2
+        ):
+            raise ValueError("Lease renewal interval must be in (0, 2] seconds")
+        self._lease_renew_interval_seconds = lease_renew_interval_seconds
 
     async def tick(self) -> bool:
         async with self._store.worker_lock() as acquired:
@@ -28,9 +39,30 @@ class ChatWorker:
             previous = self._main.gateway.active_request_id
             if previous is not None:
                 await self._main.gateway.confirm_termination(previous)
-                if self._main.gateway.active_request_id is not None:
+                remaining = self._main.gateway.active_request_id
+                if remaining is not None:
                     await self._store.record_worker_heartbeat(
                         self._worker_id, "blocked"
+                    )
+                    reason = "slot_held"
+                    owner_epoch: int | None = None
+                    unknown_reason: str | None = None
+                    slot_state_getter = getattr(self._main.gateway, "slot_state", None)
+                    if callable(slot_state_getter):
+                        try:
+                            slot_state = slot_state_getter()
+                        except LLMSlotUnavailable:
+                            slot_state = None
+                        if slot_state is not None:
+                            reason = slot_state.lifecycle_state
+                            owner_epoch = slot_state.owner_epoch
+                            unknown_reason = slot_state.unknown_reason
+                    logging.getLogger(__name__).warning(
+                        "chat_worker_blocked reason=%s request_id=%s owner_epoch=%s unknown_reason=%s",
+                        reason,
+                        remaining,
+                        owner_epoch,
+                        unknown_reason,
                     )
                     return False
             await self._store.record_worker_heartbeat(self._worker_id, "ready")
@@ -50,14 +82,11 @@ class ChatWorker:
             await wakeup.wait()
 
     async def _process(self, claim: Claim) -> None:
-        async def publish_delta(text: str) -> bool:
-            return await self._store.delta(claim, text)
-
         try:
-            history = await self._store.context(claim)
-            reply = await self._main.reply(
-                claim.request_id, claim.core_version, claim.tone, history, publish_delta
-            )
+            reply = await self._maintained_reply(claim)
+            # The renewal task is stopped before finalization. Refresh once more
+            # so finish has a full lease and cannot race a background renewal.
+            await self._renew_lease(claim)
             if reply is None:
                 await self._store.finish(claim, "chat.cancelled")
             else:
@@ -66,7 +95,6 @@ class ChatWorker:
             code = (
                 "provider_busy" if isinstance(exc, LLMGatewayBusy) else "reply_failed"
             )
-            await self._store.finish(claim, "chat.failed", code=code)
             logging.getLogger(__name__).warning(
                 "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
                 code,
@@ -74,3 +102,53 @@ class ChatWorker:
                 claim.turn.id,
                 claim.request_id,
             )
+            try:
+                await self._renew_lease(claim)
+            except ChatUnavailable:
+                # Lease refresh failure must not skip the failure record.
+                # finish() still fences on the persisted lease/owner and raises
+                # ChatUnavailable if ownership is really lost (fail-closed).
+                pass
+            await self._store.finish(claim, "chat.failed", code=code)
+
+    async def _renew_lease(self, claim: Claim) -> bool:
+        try:
+            async with asyncio.timeout(2):
+                return await self._store.renew_lease(claim)
+        except TimeoutError as exc:
+            raise ChatUnavailable from exc
+
+    async def _maintained_reply(self, claim: Claim) -> str | None:
+        async def publish_delta(text: str) -> bool:
+            return await self._store.delta(claim, text)
+
+        async def reply() -> str | None:
+            history = await self._store.context(claim)
+            return await self._main.reply(
+                claim.request_id, claim.core_version, claim.tone, history, publish_delta
+            )
+
+        async def renew() -> None:
+            while True:
+                await asyncio.sleep(self._lease_renew_interval_seconds)
+                # Cancellation is enforced by the delta publisher; renewal only
+                # extends the lease. Never close/cancel the upstream stream here:
+                # drain it to completion so the slot is released only when the
+                # provider confirms termination.
+                await self._renew_lease(claim)
+
+        work = asyncio.create_task(reply())
+        renewal = asyncio.create_task(renew())
+        try:
+            done, _ = await asyncio.wait(
+                (work, renewal), return_when=asyncio.FIRST_COMPLETED
+            )
+            if renewal in done:
+                await renewal
+            return await work
+        finally:
+            work.cancel()
+            renewal.cancel()
+            # Cleanup also closes a cancelled upstream stream. Gateway alone
+            # records its termination/unknown state; this never frees its slot.
+            await asyncio.gather(work, renewal, return_exceptions=True)

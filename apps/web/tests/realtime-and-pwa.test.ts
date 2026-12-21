@@ -12,7 +12,9 @@ import {
 } from "../src/pwa.ts";
 import { localDateToUtcBoundary } from "../src/dateRange.ts";
 import { renderServiceWorker } from "../sw-plugin.ts";
+import { detectBlockedSlot } from "../src/slotDiagnostics.ts";
 import type { ChatEvent, Message } from "../src/chat.ts";
+import type { OpsDiagnostics } from "../src/slotDiagnostics.ts";
 
 function makeEvent(overrides: Partial<ChatEvent> & { type: ChatEvent["type"] }): ChatEvent {
   const base = {
@@ -231,4 +233,37 @@ test("rendered Service Worker enforces versioned cache eviction and bypasses API
   assert.match(sw, /cacheControl\.includes\("no-store"\)/);
   assert.match(sw, /key !== SHELL_CACHE/);
   assert.match(sw, /caches\.delete\(staleKey\)/);
+});
+
+test("diagnostics detection surfaces unknown LLM slots and blocked workers without requiring slots", () => {
+  const base: OpsDiagnostics = {
+    mode: "normal",
+    database: "ok",
+    redis_wakeup: "ok",
+    worker: { status: "ready", ready: true, heartbeat_age_seconds: 1 },
+  };
+  assert.equal(detectBlockedSlot(base), null);
+  assert.deepEqual(
+    detectBlockedSlot({
+      ...base,
+      worker: { status: "blocked", ready: false, heartbeat_age_seconds: 1 },
+    }),
+    { providerId: null, unknownReason: null },
+  );
+  assert.deepEqual(
+    detectBlockedSlot({
+      ...base,
+      mode: "degraded",
+      slots: [
+        {
+          provider_id: "p1",
+          lifecycle_state: "unknown",
+          request_id: "r1",
+          owner_epoch: 3,
+          unknown_reason: "timeout",
+        },
+      ],
+    }),
+    { providerId: "p1", unknownReason: "timeout" },
+  );
 });

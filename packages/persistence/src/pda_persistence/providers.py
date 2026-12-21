@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
@@ -27,7 +27,7 @@ ALL_AI_CAPABILITIES: tuple[AICapability, ...] = (
     "embedding",
     "vision",
 )
-IMPLEMENTED_CAPABILITIES: tuple[AICapability, ...] = ("llm",)
+IMPLEMENTED_CAPABILITIES: tuple[AICapability, ...] = ("llm", "stt", "tts")
 
 
 class ProviderNotFound(LookupError):
@@ -109,6 +109,16 @@ class UsagePolicyConfig(BaseModel):
         return self
 
 
+class ProviderSpeechOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal[1] = 1
+    voice: str = Field(
+        default="alloy", min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$"
+    )
+    language: str | None = Field(default="ko", pattern=r"^[a-z]{2,3}$")
+    style: str | None = Field(default=None, max_length=200)
+
+
 class ProviderView(BaseModel):
     """Public AI provider source DTO; never includes plaintext secrets."""
 
@@ -131,6 +141,7 @@ class ProviderView(BaseModel):
     fallback_order: int
     capability: ProviderCapabilityView
     usage_policy: UsagePolicyConfig
+    speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
     policy_version: int
     created_at: datetime
     updated_at: datetime
@@ -219,6 +230,7 @@ class ProviderCreateRecord:
     allow_fallback: bool
     fallback_order: int
     usage_policy: UsagePolicyConfig
+    speech_options: ProviderSpeechOptions = field(default_factory=ProviderSpeechOptions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +247,7 @@ class ProviderUpdateRecord:
     enabled: bool | None = None
     allow_fallback: bool | None = None
     fallback_order: int | None = None
+    speech_options: ProviderSpeechOptions | None = None
     usage_policy: UsagePolicyConfig | None = None
 
 
@@ -504,6 +517,7 @@ class InMemoryProviderStore:
             allow_fallback=record.allow_fallback,
             fallback_order=record.fallback_order,
             capability=ProviderCapabilityView(),
+            speech_options=record.speech_options,
             usage_policy=record.usage_policy,
             policy_version=1,
             created_at=now,
@@ -624,6 +638,9 @@ class InMemoryProviderStore:
                     if record.fallback_order is not None
                     else stored.view.fallback_order
                 ),
+                "speech_options": record.speech_options
+                if record.speech_options is not None
+                else stored.view.speech_options,
                 "usage_policy": (
                     record.usage_policy
                     if record.usage_policy is not None
@@ -779,6 +796,11 @@ class PostgresProviderStore:
             allow_fallback=row["allow_fallback"],
             fallback_order=row["fallback_order"],
             capability=capability,
+            speech_options=ProviderSpeechOptions.model_validate(
+                json.loads(row["speech_options"])
+                if isinstance(row["speech_options"], str)
+                else row["speech_options"]
+            ),
             usage_policy=usage_policy,
             policy_version=row["policy_version"],
             created_at=row["created_at"],
@@ -787,7 +809,7 @@ class PostgresProviderStore:
 
     _SELECT_BASE = """
         SELECT p.id, p.provider_key, p.adapter_type, p.endpoint,
-               p.capabilities, p.capability_models, p.secret_ref_id,
+               p.capabilities, p.capability_models, p.speech_options, p.secret_ref_id,
                p.timeout_seconds, p.is_default, p.enabled, p.allow_fallback,
                p.fallback_order, p.capability, p.policy_version,
                p.created_at, p.updated_at,
@@ -899,6 +921,12 @@ class PostgresProviderStore:
                     record.allow_fallback,
                     record.fallback_order,
                     now,
+                )
+                await conn.execute(
+                    "UPDATE provider SET speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
+                    record.speech_options.model_dump_json(),
+                    provider_id,
+                    owner_id,
                 )
                 up = record.usage_policy
                 await conn.execute(
@@ -1073,6 +1101,13 @@ class PostgresProviderStore:
                     owner_id,
                     provider_id,
                 )
+                if record.speech_options is not None:
+                    await conn.execute(
+                        "UPDATE provider SET speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
+                        record.speech_options.model_dump_json(),
+                        provider_id,
+                        owner_id,
+                    )
                 if record.usage_policy is not None:
                     up = record.usage_policy
                     await conn.execute(

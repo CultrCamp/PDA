@@ -13,6 +13,7 @@ from typing import Literal
 from uuid import UUID
 
 from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
+from pda_agent_runtime.llm_slot import SlotState
 from pda_providers.llm import (
     CancelResult,
     LLMAuthenticationError,
@@ -225,6 +226,12 @@ class PolicyLLMRouter:
             if active is not None:
                 return active
         return None
+
+    def slot_state(self) -> SlotState:
+        for route in self._routes:
+            if route.gateway.active_request_id is not None:
+                return route.gateway.slot_state()
+        return self.primary.gateway.slot_state()
 
     async def _record(self, record: UsageRecord) -> None:
         if self._usage_recorder is None:
