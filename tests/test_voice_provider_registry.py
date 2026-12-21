@@ -29,6 +29,104 @@ def test_missing_configuration_is_unavailable():
     asyncio.run(_missing())
 
 
+def test_character_voice_uses_its_source_and_replaces_an_older_cached_selection():
+    asyncio.run(_character_voice())
+
+
+async def _character_voice():
+    import json
+
+    from pda_api.speech_output import synthesize_sentence
+    from pda_api.voice_providers import speech_preferences
+    from pda_persistence.characters import CharacterBundle
+
+    owner = uuid4()
+    app = FastAPI()
+    store = _store()
+    app.state.providers_store = store
+    app.state.providers_settings = ProviderAPISettings(
+        allowed_local_hosts=("localhost",)
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx2.Response(
+            200, content=b"\x00\x00\x01\x00", headers={"Content-Type": "audio/pcm"}
+        )
+
+    app.state.providers_transport = httpx2.MockTransport(respond)
+    await _add(
+        store,
+        owner,
+        "old",
+        "tts",
+        "tts-1",
+        speech_options=ProviderSpeechOptions(tts=TTSSpeechOptions(voice="alloy")),
+    )
+    old = await resolve_speech_provider(app, owner, "tts")
+    source = await _add(
+        store,
+        owner,
+        "shared",
+        "tts",
+        "tts-1",
+        speech_options=ProviderSpeechOptions(tts=TTSSpeechOptions(voice="alloy")),
+    )
+    character_id = uuid4()
+    character = CharacterBundle(
+        id=character_id,
+        name="Character",
+        version=1,
+        persona_id=uuid4(),
+        live2d={
+            "character_id": character_id,
+            "model_id": "iruka",
+            "rig_path": "/models/iruka/rig.json",
+        },
+        personality={"character_id": character_id, "tone": "kind"},
+        voice={"character_id": character_id, "provider_id": source.id, "voice": "nova"},
+    )
+
+    class CharacterStorage:
+        async def active(self, owner_id):
+            assert owner_id == owner
+            return character
+
+    app.state.characters = CharacterStorage()
+    preferences = await speech_preferences(app, owner)
+    assert preferences["voice"] == "nova"
+    assert (await speech_capabilities(app, owner))["tts"]["voices"] == ["nova"]
+    selected = await resolve_speech_provider(app, owner, "tts")
+    assert selected is not old
+    chunks, failures = [], []
+
+    async def getter():
+        return cast(TTSProvider, selected)
+
+    async def emit_chunk(chunk):
+        chunks.append(chunk)
+
+    async def emit_failure(code):
+        failures.append(code)
+
+    result = await synthesize_sentence(
+        "Hello.",
+        provider_getter=getter,
+        voice=preferences["voice"],
+        language=None,
+        style=None,
+        emit_chunk=emit_chunk,
+        emit_failure=emit_failure,
+    )
+    assert result == "ok" and chunks and not failures
+    assert requests[-1].url.path == "/shared/audio/speech"
+    assert json.loads(requests[-1].content)["voice"] == "nova"
+    character.voice.voice = None
+    assert (await speech_preferences(app, owner))["voice"] == "alloy"
+    assert (await speech_capabilities(app, owner))["tts"]["voices"] == ["alloy"]
+
+
 async def _missing():
     app = FastAPI()
     owner = uuid4()
@@ -102,9 +200,7 @@ async def _registry():
         "speak",
         "tts",
         "custom-tts",
-        speech_options=ProviderSpeechOptions(
-            tts=TTSSpeechOptions(voice="echo")
-        ),
+        speech_options=ProviderSpeechOptions(tts=TTSSpeechOptions(voice="echo")),
     )
     caps = await speech_capabilities(app, owner)
     assert not requests

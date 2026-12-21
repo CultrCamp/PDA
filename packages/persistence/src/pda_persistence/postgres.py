@@ -84,34 +84,14 @@ class PostgresChat:
             "SELECT character_id FROM conversation WHERE id=$1", row["id"]
         )
         if character_id is not None:
-            from pda_persistence.characters import CharacterBundle
+            from pda_persistence.characters import bundle_from_row
 
             bundle = await connection.fetchrow(
                 """SELECT b.*, p.core_version, t.tone FROM character_bundle b
                 JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id WHERE b.id=$1""",
                 character_id,
             )
-            value = CharacterBundle(
-                id=bundle["id"],
-                name=bundle["name"],
-                version=bundle["version"],
-                persona_id=bundle["persona_id"],
-                live2d={
-                    "character_id": character_id,
-                    "model_id": bundle["model_id"],
-                    "rig_path": bundle["rig_path"],
-                },
-                personality={
-                    "character_id": character_id,
-                    "core_version": bundle["core_version"],
-                    "tone": bundle["tone"],
-                },
-                voice={
-                    "character_id": character_id,
-                    "provider_id": bundle["provider_id"],
-                    "voice": bundle["voice"],
-                },
-            )
+            value = bundle_from_row(dict(bundle))
             data.update(
                 character_id=character_id,
                 bundle_version=value.version,

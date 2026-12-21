@@ -70,16 +70,41 @@ async def exercise(dsn):
                         legacy_persona_id=legacy.persona_id,
                     ),
                 )
+            mapping_key, mapping_trace = uuid4(), uuid4()
+            mapping_body = CharacterCreate(
+                name="Main character",
+                model_id="hanaka-haru",
+                provider_id=source_id,
+                voice="synthetic",
+                legacy_persona_id=legacy.persona_id,
+            )
             active = await store.create(
                 owner_id,
-                CharacterCreate(
-                    name="Main character",
-                    model_id="hanaka-haru",
-                    provider_id=source_id,
-                    voice="synthetic",
-                    legacy_persona_id=legacy.persona_id,
-                ),
+                mapping_body,
+                idempotency_key=mapping_key,
+                trace_id=mapping_trace,
             )
+            repeated = await asyncio.gather(
+                *[
+                    store.create(owner_id, mapping_body, idempotency_key=mapping_key)
+                    for _ in range(3)
+                ]
+            )
+            assert all(item.id == active.id for item in repeated)
+            assert len(await store.list(owner_id)) == 2
+            with pytest.raises(ChatConflict, match="character_request_conflict"):
+                await store.create(
+                    owner_id,
+                    mapping_body.model_copy(update={"name": "Changed"}),
+                    idempotency_key=mapping_key,
+                )
+            mapping_audit = await pool.fetch(
+                "SELECT * FROM auth_audit WHERE trace_id=$1", mapping_trace
+            )
+            assert len(mapping_audit) == 1
+            assert mapping_audit[0]["event"] == "character.mapped"
+            assert mapping_audit[0]["actor_id"] == owner_id
+            assert mapping_audit[0]["target_id"] == str(active.id)
             assert active.voice.provider_id == inactive.voice.provider_id == source_id
             assert active.persona_id == legacy.persona_id
             assert await chat.messages(owner_id, 0, 50) == messages
@@ -167,11 +192,31 @@ async def exercise(dsn):
                 assert (await client.get(f"/api/v1/characters/{active.id}")).json()[
                     "id"
                 ] == str(active.id)
+                registration_headers = {
+                    "Origin": "http://testserver",
+                    "Idempotency-Key": str(uuid4()),
+                }
                 result = await client.post(
                     "/api/v1/characters",
-                    headers={"Origin": "http://testserver"},
+                    headers=registration_headers,
                     json={"name": "Third", "model_id": "iruka"},
                 )
+                retry = await client.post(
+                    "/api/v1/characters",
+                    headers=registration_headers,
+                    json={"name": "Third", "model_id": "iruka"},
+                )
+                assert retry.status_code == 201 and retry.json() == result.json()
+                mismatch = await client.post(
+                    "/api/v1/characters",
+                    headers=registration_headers,
+                    json={"name": "Fourth", "model_id": "iruka"},
+                )
+                assert (
+                    mismatch.status_code == 409
+                    and mismatch.json()["code"] == "character_request_conflict"
+                )
+                assert len((await client.get("/api/v1/characters")).json()) == 3
                 assert result.status_code == 201
                 assert "secret" not in result.text
                 assert (await client.get("/api/v1/conversations/active")).json()[

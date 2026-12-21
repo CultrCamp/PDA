@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { USER_AVATAR_MODELS } from "./avatarModels";
 import { useAvatarPreferences } from "./useAvatarPreferences";
@@ -30,6 +30,7 @@ export function CharacterSettings() {
   const [busy, setBusy] = useState(false);
   const [updatePath, setUpdatePath] = useState("");
   const [updateModel, setUpdateModel] = useState("hanaka-haru");
+  const registration = useRef<{ body: string; key: string } | null>(null);
 
   const failure = (reason: unknown) => setError(reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.");
   async function refresh() {
@@ -53,11 +54,14 @@ export function CharacterSettings() {
   async function create(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
     try {
-      const item = await chatRequest<CharacterBundle>("/characters", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      const body = JSON.stringify({
         name, model_id: modelId, tone, provider_id: providerId || null, voice: providerId && voice ? voice : null,
         legacy_persona_id: mapLegacy ? legacy?.persona_id : null,
-      }) });
-      await refresh(); await select(item.id); setName(""); setMapLegacy(false);
+      });
+      if (registration.current?.body !== body) registration.current = { body, key: crypto.randomUUID() };
+      const item = await chatRequest<CharacterBundle>("/characters", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": registration.current.key }, body });
+      setName(""); setMapLegacy(false); registration.current = null;
+      await refresh(); await select(item.id);
     } catch (reason) { failure(reason); } finally { setBusy(false); }
   }
   async function update(event: FormEvent) {

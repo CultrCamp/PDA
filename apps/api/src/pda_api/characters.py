@@ -2,11 +2,16 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from pda_persistence.characters import CharacterBundle, CharacterCreate, ModelUpdate
-from pda_persistence.chat import ChatConflict, ChatUnavailable
+from pda_persistence.characters import (
+    CharacterBundle,
+    CharacterConflict,
+    CharacterCreate,
+    ModelUpdate,
+)
+from pda_persistence.chat import ChatUnavailable
 
 
 def install_characters(
@@ -41,8 +46,14 @@ def install_characters(
         request: Request,
         body: CharacterCreate,
         owner: Annotated[UUID, Depends(authorize)],
+        idempotency_key: Annotated[UUID, Header()],
     ) -> CharacterBundle:
-        result = await store(request).create(owner, body)
+        result = await store(request).create(
+            owner,
+            body,
+            idempotency_key=idempotency_key,
+            trace_id=request.state.trace_id,
+        )
         from pda_api.voice_providers import invalidate_speech_providers
 
         invalidate_speech_providers(app)
@@ -55,10 +66,12 @@ def install_characters(
         body: ModelUpdate,
         owner: Annotated[UUID, Depends(authorize)],
     ) -> CharacterBundle:
-        return await store(request).update_model(owner, character_id, body)
+        return await store(request).update_model(
+            owner, character_id, body, trace_id=request.state.trace_id
+        )
 
-    @app.exception_handler(ChatConflict)
-    async def conflict(request: Request, exc: ChatConflict):
+    @app.exception_handler(CharacterConflict)
+    async def conflict(request: Request, exc: CharacterConflict):
         code = str(exc) or "idempotency_conflict"
         return JSONResponse(
             status_code=409,

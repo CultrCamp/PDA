@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 import builtins
+from hashlib import sha256
 from uuid import UUID, uuid4
 
-from pda_persistence.characters import CharacterBundle, CharacterCreate, ModelUpdate
-from pda_persistence.chat import ChatConflict, ChatMissing
+import asyncpg
+
+from pda_persistence.characters import (
+    CharacterBundle,
+    CharacterConflict,
+    CharacterCreate,
+    ModelUpdate,
+    bundle_from_row,
+)
+from pda_persistence.chat import ChatMissing
 from pda_persistence.postgres import PostgresChat
 
 
@@ -22,37 +31,39 @@ class PostgresCharacters:
             )
         return [await self.get(owner_id, row["id"]) for row in rows]
 
-    async def get(self, owner_id: UUID, character_id: UUID) -> CharacterBundle:
-        async with self.chat._connection() as connection:
-            row = await connection.fetchrow(
-                """SELECT b.*, p.core_version, t.tone FROM character_bundle b
-                JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id
-                WHERE b.owner_id=$1 AND b.id=$2""",
-                owner_id,
-                character_id,
-            )
+    async def _get(
+        self, connection: asyncpg.Connection, owner_id: UUID, character_id: UUID
+    ) -> CharacterBundle:
+        row = await connection.fetchrow(
+            """SELECT b.*, p.core_version, t.tone FROM character_bundle b
+            JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id
+            WHERE b.owner_id=$1 AND b.id=$2""",
+            owner_id,
+            character_id,
+        )
         if row is None:
             raise ChatMissing
-        return CharacterBundle(
-            id=row["id"],
-            name=row["name"],
-            version=row["version"],
-            persona_id=row["persona_id"],
-            live2d={
-                "character_id": character_id,
-                "model_id": row["model_id"],
-                "rig_path": row["rig_path"],
-            },
-            personality={
-                "character_id": character_id,
-                "core_version": row["core_version"],
-                "tone": row["tone"],
-            },
-            voice={
-                "character_id": character_id,
-                "provider_id": row["provider_id"],
-                "voice": row["voice"],
-            },
+        return bundle_from_row(dict(row))
+
+    async def get(self, owner_id: UUID, character_id: UUID) -> CharacterBundle:
+        async with self.chat._connection() as connection:
+            return await self._get(connection, owner_id, character_id)
+
+    async def _audit(
+        self,
+        connection: asyncpg.Connection,
+        owner_id: UUID,
+        character_id: UUID,
+        event: str,
+        trace_id: UUID,
+    ) -> None:
+        await connection.execute(
+            """INSERT INTO auth_audit(event,outcome,trace_id,occurred_at,actor_id,target_id,status_code)
+            VALUES($1,'ok',$2,clock_timestamp(),$3,$4,200)""",
+            event,
+            trace_id,
+            owner_id,
+            str(character_id),
         )
 
     async def active(self, owner_id: UUID) -> CharacterBundle:
@@ -62,14 +73,33 @@ class PostgresCharacters:
                 owner_id,
             )
         if character_id is None:
-            raise ChatConflict("character_mapping_required")
+            raise CharacterConflict("character_mapping_required")
         return await self.get(owner_id, character_id)
 
-    async def create(self, owner_id: UUID, body: CharacterCreate) -> CharacterBundle:
+    async def create(
+        self,
+        owner_id: UUID,
+        body: CharacterCreate,
+        *,
+        idempotency_key: UUID | None = None,
+        trace_id: UUID | None = None,
+    ) -> CharacterBundle:
         character_id = uuid4()
+        request_key = idempotency_key or uuid4()
+        request_hash = sha256(body.model_dump_json().encode()).digest()
         async with self.chat._connection() as connection, connection.transaction():
             # Same bootstrap lock as legacy conversation provisioning, across processes.
             await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
+            prior = await connection.fetchrow(
+                "SELECT character_id, request_hash FROM character_registration WHERE owner_id=$1 AND idempotency_key=$2",
+                owner_id,
+                request_key,
+            )
+            if prior is not None:
+                if prior["request_hash"] != request_hash:
+                    raise CharacterConflict("character_request_conflict")
+                return await self._get(connection, owner_id, prior["character_id"])
+
             if not await connection.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM owner WHERE id=$1)", owner_id
             ):
@@ -85,9 +115,9 @@ class PostgresCharacters:
                     or not provider["enabled"]
                     or "tts" not in provider["capabilities"]
                 ):
-                    raise ChatConflict("voice_source_unavailable")
+                    raise CharacterConflict("voice_source_unavailable")
             elif body.voice is not None:
-                raise ChatConflict("voice_source_required")
+                raise CharacterConflict("voice_source_required")
             persona_id = body.legacy_persona_id
             if persona_id is not None:
                 legacy = await connection.fetchrow(
@@ -99,12 +129,12 @@ class PostgresCharacters:
                 if legacy is None:
                     raise ChatMissing
                 if legacy["core_version"] != 1 or legacy["tone"] != body.tone:
-                    raise ChatConflict("legacy_personality_mismatch")
+                    raise CharacterConflict("legacy_personality_mismatch")
                 if await connection.fetchval(
                     "SELECT EXISTS(SELECT 1 FROM character_bundle WHERE persona_id=$1)",
                     persona_id,
                 ):
-                    raise ChatConflict("persona_already_bound")
+                    raise CharacterConflict("persona_already_bound")
                 # Never reassign work which may already have an external effect.
                 await connection.fetch(
                     "SELECT id FROM conversation WHERE persona_id=$1 FOR UPDATE",
@@ -115,7 +145,7 @@ class PostgresCharacters:
                     ON c.id=j.conversation_id WHERE c.persona_id=$1 AND j.state IN ('queued','running'))""",
                     persona_id,
                 ):
-                    raise ChatConflict("conversation_busy")
+                    raise CharacterConflict("conversation_busy")
             else:
                 persona_id = uuid4()
                 await connection.execute(
@@ -157,10 +187,31 @@ class PostgresCharacters:
                     persona_id,
                     character_id,
                 )
-        return await self.get(owner_id, character_id)
+            await connection.execute(
+                "INSERT INTO character_registration(owner_id,idempotency_key,character_id,request_hash) VALUES($1,$2,$3,$4)",
+                owner_id,
+                request_key,
+                character_id,
+                request_hash,
+            )
+            await self._audit(
+                connection,
+                owner_id,
+                character_id,
+                "character.mapped"
+                if body.legacy_persona_id is not None
+                else "character.created",
+                trace_id or uuid4(),
+            )
+            return await self._get(connection, owner_id, character_id)
 
     async def update_model(
-        self, owner_id: UUID, character_id: UUID, body: ModelUpdate
+        self,
+        owner_id: UUID,
+        character_id: UUID,
+        body: ModelUpdate,
+        *,
+        trace_id: UUID | None = None,
     ) -> CharacterBundle:
         async with self.chat._connection() as connection, connection.transaction():
             await connection.fetch(
@@ -174,7 +225,7 @@ class PostgresCharacters:
                 character_id,
                 owner_id,
             ):
-                raise ChatConflict("conversation_busy")
+                raise CharacterConflict("conversation_busy")
             updated = await connection.fetchval(
                 """UPDATE character_bundle SET model_id=$3, rig_path=$4, version=version+1
                 WHERE id=$1 AND owner_id=$2 AND version=$5 RETURNING id""",
@@ -185,5 +236,19 @@ class PostgresCharacters:
                 body.expected_version,
             )
             if updated is None:
-                raise ChatConflict("character_version_conflict")
-        return await self.get(owner_id, character_id)
+                existing = await self._get(connection, owner_id, character_id)
+                if (
+                    existing.version == body.expected_version + 1
+                    and existing.live2d.model_id == body.model_id
+                    and existing.live2d.rig_path == body.rig_path
+                ):
+                    return existing
+                raise CharacterConflict("character_version_conflict")
+            await self._audit(
+                connection,
+                owner_id,
+                character_id,
+                "character.model_updated",
+                trace_id or uuid4(),
+            )
+            return await self._get(connection, owner_id, character_id)
