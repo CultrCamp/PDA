@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { VoiceSession } from '../src/voice.ts';
-test('cancel invalidates a generation and rejects late transcript', () => {
- const frames: string[] = []; const transcripts: string[] = [];
- const voice = new VoiceSession(frame => frames.push(frame), text => transcripts.push(text));
- const id = voice.start(); voice.cancel();
- voice.receive(JSON.stringify({schema_version:1,stream_id:id,type:'voice.transcript',payload:{text:'late'}}));
- assert.deepEqual(transcripts, []);
+test('cancel invalidates a generation and rejects late transcript status', () => {
+ const frames: string[] = []; let statuses = 0;
+ const voice = new VoiceSession(frame => frames.push(frame), () => { statuses++; });
+ const id = voice.start();
+ voice.receive(JSON.stringify({schema_version:1,stream_id:id,seq:1,type:'voice.transcript',payload:{text:'now'}}));
+ assert.equal(statuses, 1);
+ voice.cancel();
+ voice.receive(JSON.stringify({schema_version:1,stream_id:id,seq:2,type:'voice.transcript',payload:{text:'late'}}));
+ assert.equal(statuses, 1);
  assert.equal(JSON.parse(frames[1]).type, 'voice.cancel');
 });
 test('out of order and unsupported audio frames never reach playback', () => {
@@ -20,4 +23,20 @@ test('out of order and unsupported audio frames never reach playback', () => {
  voice.receive(event(1,{audio:'AAA=',format:'pcm_s16le',sample_rate:24000}));
  assert.deepEqual(events,['speech.chunk']);
 });
-
+test('muted session stops sending audio frames until unmuted or restarted', () => {
+ const frames: string[] = [];
+ const voice = new VoiceSession(frame => frames.push(frame), () => {});
+ voice.start();
+ voice.setMuted(true);
+ voice.audio('AAA=');
+ assert.equal(frames.length, 1);
+ assert.equal(JSON.parse(frames[0]).type, 'voice.start');
+ voice.setMuted(false);
+ voice.audio('AAA=');
+ assert.equal(frames.length, 2);
+ assert.equal(JSON.parse(frames[1]).type, 'voice.audio');
+ voice.setMuted(true);
+ voice.start();
+ voice.audio('BBB=');
+ assert.equal(JSON.parse(frames.at(-1)!).type, 'voice.audio');
+});

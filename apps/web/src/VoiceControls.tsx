@@ -12,6 +12,7 @@ type ActiveVoice = {
   context: AudioContext;
   stream?: MediaStream;
   node?: AudioWorkletNode;
+  sink?: GainNode;
   timer?: number;
   sources: Set<AudioBufferSourceNode>;
   end: number;
@@ -23,6 +24,7 @@ type ActiveVoice = {
 export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolean; cancelSignal?: number }) {
   const [status, setStatus] = useState('중지됨');
   const [recording, setRecording] = useState(false);
+  const [muted, setMuted] = useState(false);
 
 
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
@@ -48,11 +50,14 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
       active.socket.close();
       active.stream?.getTracks().forEach(track => track.stop());
       active.node?.disconnect();
+      active.sink?.disconnect();
       if (active.node) active.node.port.onmessage = null;
       clearTimeout(active.timer);
       stopOutput(active);
       void active.context.close();
     }
+    mute.current = false;
+    setMuted(false);
     setRecording(false);
     setStatus('중지됨');
   }
@@ -81,20 +86,36 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
     };
   }, []);
 
+  function toggleMute() {
+    const next = !mute.current;
+    mute.current = next;
+    setMuted(next);
+    current.current?.session.setMuted(next);
+    if (recording) setStatus(next ? '마이크 음소거됨 · 녹음 중' : '마이크 허용됨 · 녹음 중');
+  }
+
   function finish() {
     const active = current.current;
     if (!active?.node) return;
     active.stream?.getTracks().forEach(track => track.stop());
     active.node.disconnect();
+    active.sink?.disconnect();
     active.node.port.onmessage = null;
     clearTimeout(active.timer);
+    mute.current = false;
+    setMuted(false);
+    if (active.bytes === 0) {
+      stop();
+      setStatus('음소거된 녹음은 전송하지 않았습니다.');
+      return;
+    }
     active.session.commit();
     setRecording(false);
     setStatus('마이크 중지됨 · 인식 중');
   }
 
   function play(active: ActiveVoice, audio: string) {
-    if (active.outputStopped || mute.current) return;
+    if (active.outputStopped) return;
     const raw = atob(audio);
     if (!raw.length || raw.length > 32768 || raw.length % 2) return;
     const duration = raw.length / 48000;
@@ -178,14 +199,20 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
       const node = new AudioWorkletNode(context, 'voice-capture');
       active.node = node;
       node.port.onmessage = event => {
-        if (current.current !== active) return;
+        if (current.current !== active || mute.current) return;
         const bytes = new Uint8Array(event.data);
         active.bytes += bytes.length;
         if (active.bytes > 2880000) { finish(); return; }
         session.audio(btoa(String.fromCharCode(...bytes)));
       };
       context.createMediaStreamSource(stream).connect(node);
-      node.connect(context.destination);
+      // A gain-0 sink keeps the worklet graph processing without monitoring
+      // microphone input on the speakers.
+      const sink = context.createGain();
+      sink.gain.value = 0;
+      active.sink = sink;
+      node.connect(sink);
+      sink.connect(context.destination);
       setRecording(true);
       setStatus('마이크 허용됨 · 녹음 중');
       active.timer = window.setTimeout(finish, 60000);
@@ -199,9 +226,10 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
   }
 
   return <section className="voice-dock" aria-label="음성 대화">
-    {recording && <span className="voice-active">녹음 중</span>}
+    {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
     <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status} · AI 생성 음성 · 화면이 열린 동안만 사용</span>
     <button type="button" className={recording ? 'voice-recording' : ''} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작 · AI 생성 음성으로 응답합니다'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>{recording ? '■' : '🎙'}</button>
+    {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? '마이크 음소거 해제' : '마이크 음소거'} aria-pressed={muted} title={muted ? '마이크 음소거 해제' : '마이크 음소거'} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
     <button type="button" aria-label="음성 출력 중지" title="음성 출력 중지" onClick={() => { if (current.current) stopOutput(current.current); setStatus('음성 재생 중지됨'); }}>◼</button>
   </section>;
 }

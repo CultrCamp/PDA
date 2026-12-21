@@ -73,8 +73,6 @@ class ChatWorker:
             code = (
                 "provider_busy" if isinstance(exc, LLMGatewayBusy) else "reply_failed"
             )
-            await self._renew_lease(claim)
-            await self._store.finish(claim, "chat.failed", code=code)
             logging.getLogger(__name__).warning(
                 "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
                 code,
@@ -82,6 +80,14 @@ class ChatWorker:
                 claim.turn.id,
                 claim.request_id,
             )
+            try:
+                await self._renew_lease(claim)
+            except ChatUnavailable:
+                # Lease refresh failure must not skip the failure record.
+                # finish() still fences on the persisted lease/owner and raises
+                # ChatUnavailable if ownership is really lost (fail-closed).
+                pass
+            await self._store.finish(claim, "chat.failed", code=code)
 
     async def _renew_lease(self, claim: Claim) -> bool:
         try:

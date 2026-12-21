@@ -40,13 +40,17 @@ class MockTTSProvider:
         self.delay_seconds = delay_seconds
 
     async def capabilities(self) -> SpeechCapabilities:
-        return SpeechCapabilities(voices=("alloy",), supports_language=True)
+        return SpeechCapabilities(voices=("alloy",))
 
     async def synthesize(self, request: SpeechRequest) -> AsyncGenerator[bytes]:
         await asyncio.sleep(self.delay_seconds)
         if self.failure:
             raise SpeechProviderError(self.failure)
-        if request.voice != "alloy" or request.style is not None:
+        if (
+            request.voice != "alloy"
+            or request.language is not None
+            or request.style is not None
+        ):
             raise SpeechProviderError("unsupported_option")
         if not request.text.strip():
             raise SpeechProviderError("invalid_request")

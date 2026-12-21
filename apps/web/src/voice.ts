@@ -5,14 +5,15 @@ export class VoiceSession {
   private id: string | null = null;
   private seq = 0;
   private receivedSeq = -1;
+  private muted = false;
   private send: (frame: string) => void;
-  private transcript: (text: string) => void;
+  private onStatus: () => void;
   private event: (type: string, payload: Payload) => void;
 
-  constructor(send: (frame: string) => void, transcript: (text: string) => void,
+  constructor(send: (frame: string) => void, onStatus: () => void,
     event: (type: string, payload: Payload) => void = () => {}) {
     this.send = send;
-    this.transcript = transcript;
+    this.onStatus = onStatus;
     this.event = event;
   }
 
@@ -21,6 +22,7 @@ export class VoiceSession {
     this.id = crypto.randomUUID();
     this.seq = 0;
     this.receivedSeq = -1;
+    this.muted = false;
     this.frame('voice.start', options);
     return this.id;
   }
@@ -32,7 +34,11 @@ export class VoiceSession {
       seq: this.seq++, ...(payload ? { payload } : {}) }));
   }
 
-  audio(audio: string) { this.frame('voice.audio', { audio }); }
+  setMuted(muted: boolean) { this.muted = muted; }
+  audio(audio: string) {
+    if (this.muted) return;
+    this.frame('voice.audio', { audio });
+  }
   commit() { this.frame('voice.commit'); }
   cancel() {
     this.frame('voice.cancel');
@@ -52,7 +58,7 @@ export class VoiceSession {
         || payload.audio.length > 43692 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload.audio))) return;
       this.receivedSeq = envelope.seq;
       if (envelope.type === 'voice.transcript' && typeof payload.text === 'string') {
-        this.transcript(payload.text);
+        this.onStatus();
       }
       this.event(envelope.type, payload);
     } catch { /* Ignore malformed remote envelopes. */ }

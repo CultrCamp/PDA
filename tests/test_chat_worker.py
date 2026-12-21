@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from pda_agent_runtime.llm_gateway import LLMGateway
+from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_persistence.chat import (
@@ -304,3 +304,93 @@ def test_worker_failure_log_redacts_user_message_text(
     assert any(str(turn.trace_id) in record.message for record in caplog.records)
     assert all(secret_text not in record.message for record in caplog.records)
     assert all("sk-secret-12345" not in record.message for record in caplog.records)
+
+
+def test_failed_reply_records_finish_and_log_when_lease_renewal_is_unavailable(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class FailingRenew(_FakeStore):
+        async def renew_lease(self, claim):
+            raise ChatUnavailable
+
+    class BusyGateway:
+        active_request_id = None
+
+        def stream(self, request):
+            raise LLMGatewayBusy("slot held")
+
+    owner_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+    )
+    store = FailingRenew(claim_result=claim, history=[("user", "synthetic")])
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(cast(LLMGateway, BusyGateway()), "mock-text"),
+        owner_id,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(worker.tick()) is True
+
+    assert store.finished == [("chat.failed", None, "provider_busy")]
+    assert any(
+        f"chat_failed code=provider_busy trace_id={turn.trace_id}" in record.message
+        for record in caplog.records
+    )
+
+
+def test_failed_reply_logs_and_fails_closed_when_finish_loses_lease(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class LostLease(_FakeStore):
+        async def renew_lease(self, claim):
+            raise ChatUnavailable
+
+        async def finish(self, claim, event_type, *, reply=None, code=None):
+            raise ChatUnavailable
+
+    owner_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+    )
+    store = LostLease(claim_result=claim, history=[("user", "synthetic")])
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
+    )
+
+    with caplog.at_level(logging.WARNING), pytest.raises(ChatUnavailable):
+        asyncio.run(worker.tick())
+
+    assert store.finished == []
+    assert any(
+        f"chat_failed code=reply_failed trace_id={turn.trace_id}" in record.message
+        for record in caplog.records
+    )

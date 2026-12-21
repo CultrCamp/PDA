@@ -146,11 +146,11 @@ class VoiceSession:
             await self.emit(generation, "speech.stopped")
             await self.stop()
         elif frame.type == "voice.audio":
-            if (
-                self.stage != "recording"
-                or set(data) != {"audio"}
-                or not isinstance(data["audio"], str)
-            ):
+            if self.stage != "recording":
+                # Audio delayed past commit/cancel is discarded without
+                # tearing down the still-live generation connection.
+                return
+            if set(data) != {"audio"} or not isinstance(data["audio"], str):
                 raise ValueError("invalid_audio")
             chunk = base64.b64decode(data["audio"], validate=True)
             if (

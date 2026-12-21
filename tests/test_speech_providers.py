@@ -150,6 +150,14 @@ def test_unsupported_speech_options_are_rejected(option):
         )
 
 
+def test_mock_tts_declares_and_enforces_no_language_support():
+    provider = MockTTSProvider()
+    caps = asyncio.run(provider.capabilities())
+    assert caps.supports_language is False
+    with pytest.raises(SpeechProviderError, match="unsupported_option"):
+        asyncio.run(collect(provider, SpeechRequest(uuid4(), "hello", language="ko")))
+
+
 def test_metadata_endpoint_is_rejected():
     from pda_providers.llm import LLMEndpointBlocked
 

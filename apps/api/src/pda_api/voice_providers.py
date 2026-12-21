@@ -1,5 +1,6 @@
 """Server-only speech source selection; discovery is not an audio support test."""
 
+from time import monotonic
 from typing import Literal, TypedDict
 from uuid import UUID
 
@@ -71,12 +72,48 @@ async def _selected(app: FastAPI, owner_id: UUID, capability: str):
     return items[0] if items else None
 
 
+SPEECH_PROVIDER_CACHE_TTL_SECONDS = 60.0
+
+_CACHE_ATTR = "_speech_provider_cache"
+_CACHE_GENERATION_ATTR = "_speech_provider_cache_generation"
+
+
+def invalidate_speech_providers(app: FastAPI) -> None:
+    cache = getattr(app.state, _CACHE_ATTR, None)
+    if cache is not None:
+        cache.clear()
+    setattr(
+        app.state,
+        _CACHE_GENERATION_ATTR,
+        getattr(app.state, _CACHE_GENERATION_ATTR, 0) + 1,
+    )
+
+
+def _cache(
+    app: FastAPI,
+) -> dict[tuple[UUID, str], tuple[float, object, STTProvider | TTSProvider]]:
+    cache = getattr(app.state, _CACHE_ATTR, None)
+    if cache is None:
+        cache = {}
+        setattr(app.state, _CACHE_ATTR, cache)
+    return cache
+
+
 async def resolve_speech_provider(
     app: FastAPI, owner_id: UUID, capability: Literal["stt", "tts"]
 ) -> STTProvider | TTSProvider:
     injected = getattr(app.state, f"voice_{capability}", None)
     if injected is not None:
         return injected
+    store = getattr(app.state, "providers_store", None)
+    if store is None:
+        raise SpeechProviderError("not_configured")
+    cache = _cache(app)
+    key = (owner_id, capability)
+    cached = cache.get(key)
+    if cached is not None and cached[0] > monotonic() and cached[1] is store:
+        return cached[2]
+    generation = getattr(app.state, _CACHE_GENERATION_ATTR, 0)
     item = await _selected(app, owner_id, capability)
     if item is None:
         raise SpeechProviderError("not_configured")
@@ -117,13 +154,20 @@ async def resolve_speech_provider(
         if capability == "stt"
         else OpenAICompatibleTTSProvider
     )
-    return adapter(
+    provider = adapter(
         config,
         model,
         api_key_supplier=lambda: secret,
         transport=transport,
         capabilities=_options(capability, model),
     )
+    if getattr(app.state, _CACHE_GENERATION_ATTR, 0) == generation:
+        cache[key] = (
+            monotonic() + SPEECH_PROVIDER_CACHE_TTL_SECONDS,
+            store,
+            provider,
+        )
+    return provider
 
 
 async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:

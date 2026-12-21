@@ -919,3 +919,5 @@ button:disabled { opacity: 0.55; cursor: default; }
 .voice-active { align-self: center; padding: 0.3rem; border-radius: 0.5rem; background: #fff5f3; color: #b42318; font-size: 0.75rem; }
 
 .voice-feedback { position: absolute; right: 0; bottom: 3rem; width: max-content; max-width: min(18rem, 75vw); padding: 0.4rem 0.6rem; border-radius: 0.6rem; background: var(--panel, #f5faf7); font-size: 0.75rem; box-shadow: 0 2px 12px #0002; }
+.voice-dock .voice-mute[aria-pressed="true"] { color: #8b5a00; border-color: #c98a1b; background: #fff4d6; }
+.voice-muted { background: #f3f1eb; color: #6b5a35; }

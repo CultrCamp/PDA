@@ -269,7 +269,9 @@ def install_providers(
     async def create_provider(
         request: Request, body: ProviderCreateRequest, owner_id: Owner
     ) -> ProviderView:
-        return await _service(request).create_provider(
+        from pda_api.voice_providers import invalidate_speech_providers
+
+        created = await _service(request).create_provider(
             owner_id,
             provider_key=body.provider_key,
             adapter_type=body.adapter_type,
@@ -286,6 +288,8 @@ def install_providers(
             usage_policy=body.usage_policy,
             trace_id=request.state.trace_id,
         )
+        invalidate_speech_providers(request.app)
+        return created
 
     @app.patch("/api/v1/providers/{provider_id}")
     async def update_provider(
@@ -294,7 +298,9 @@ def install_providers(
         body: ProviderUpdateRequest,
         owner_id: Owner,
     ) -> ProviderView:
-        return await _service(request).update_provider(
+        from pda_api.voice_providers import invalidate_speech_providers
+
+        updated = await _service(request).update_provider(
             owner_id,
             provider_id,
             endpoint=body.endpoint,
@@ -311,14 +317,19 @@ def install_providers(
             usage_policy=body.usage_policy,
             trace_id=request.state.trace_id,
         )
+        invalidate_speech_providers(request.app)
+        return updated
 
     @app.delete("/api/v1/providers/{provider_id}", status_code=204)
     async def delete_provider(
         request: Request, provider_id: UUID, owner_id: Owner
     ) -> Response:
+        from pda_api.voice_providers import invalidate_speech_providers
+
         await _service(request).delete_provider(
             owner_id, provider_id, trace_id=request.state.trace_id
         )
+        invalidate_speech_providers(request.app)
         return Response(status_code=204)
 
     @app.post("/api/v1/providers/{provider_id}/test")

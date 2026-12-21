@@ -206,6 +206,36 @@ def test_tts_failure_keeps_the_completed_main_text(tmp_path):
         )
 
 
+def test_late_audio_after_commit_is_ignored_without_closing_the_socket(tmp_path):
+    app, _auth, _chat = fixture(tmp_path)
+    generation = str(uuid4())
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, generation)
+        socket.send_json(
+            frame(
+                "voice.audio",
+                generation,
+                3,
+                audio=base64.b64encode(b"\x02\x00" * 100).decode(),
+            )
+        )
+        transcript = socket.receive_json()
+        assert transcript["type"] == "voice.transcript"
+        assert transcript["payload"]["text"] == "인식된 원문"
+        events = []
+        while not events or events[-1]["type"] != "speech.completed":
+            events.append(socket.receive_json())
+        socket.send_json(frame("voice.start", str(uuid4()), 0))
+        assert socket.receive_json()["type"] == "voice.ready"
+        messages = client.get("/api/v1/messages").json()["items"]
+        assert len([m for m in messages if m["role"] == "user"]) == 1
+
+
 def test_barge_in_invalidates_old_generation_and_cancels_main_without_replay(tmp_path):
     app, _auth, _chat = fixture(tmp_path, tts=MockTTSProvider(delay_seconds=0.1))
     with (
