@@ -55,10 +55,11 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | device | owner_id, label, device_type, last_seen, revoked_at |
 | setup_token | token_hash, expires_at, consumed_at; only setup_pending state |
 | settings | scope,key,value/schema_version, updated_by, version; unique(scope,key) |
-| provider | kind, provider_key, endpoint, model_or_voice, credential_ref, capability, timeout, default, enabled, fallback_order, policy_version |
+| provider | provider_key unique per owner, adapter_type(openai_compatible 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision), capability_models(jsonb schema_version), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
 | secret_ref | logical secret identifier, key_version, encrypted blob or external ref, rotated_at; not exposed in DTO |
 | usage_policy | provider_id, metric/unit, window, mode(unlimited/soft/hard), nullable threshold, on_limit, version |
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
+| provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |
@@ -175,7 +176,7 @@ Event envelope:
 ```
 타입: chat.started/delta/completed/cancelled, character.changed, character.settings_updated, speech.started/chunk/segment_started/segment_completed/completed/cancelled/stopped/error, speech.capability_warning, speech.timing, speech.usage, emotion.updated, job.status, approval.requested/resolved, incident.opened/updated/resolved, notification.created/read/ack, system.mode_changed. CSI 의미 이벤트와 전송 이름의 정확한 대응은 버전 명세에서 확정한다. 캐릭터/발화 이벤트 payload는 character/bundle/configuration/mapping version, generation/utterance/session/segment ID, sequence, audio format/timebase, native/estimated 타이밍 출처 및 적용/근사/생략 정보를 필요한 범위로 포함한다.
 
-payload는 typed/auth-scoped이며 character 변경 같은 영속 상태 이벤트는 cursor/catch-up으로 복구한다. 일시 mic/audio chunk·오디오 결합 timing/표정 연출은 durable outbox/REST 이력/로그/백업에 넣지 않고 재연결·재시작 시 재생하지 않는다. 필요한 사용량/terminal metadata만 원문·오디오 없이 기록한다. 실제 오디오 재생 클록으로 Live2D를 동기화하며 이전 generation이나 버전의 연출을 폐기한다. 비상 mode/state freshness와 불러올 수 없는 자산·기능은 명시한다.
+payload는 typed/auth-scoped이며 character 변경 같은 영속 상태 이벤트는 cursor/catch-up으로 복구한다. 일시 mic/audio chunk·오디오 결합 timing/표정 연출은 durable outbox/REST 이력/로그/백업에 넣지 않고 재연결·재시작 시 재생하지 않는다. 텍스트 턴 speech ephemeral 오디오는 인메모리 follower가 생성하며, API 재시작 시 진행 중 턴의 잔여 오디오는 생성되지 않는다(비영속 트레이드오프). 필요한 사용량/terminal metadata만 원문·오디오 없이 기록한다. 실제 오디오 재생 클록으로 Live2D를 동기화하며 이전 generation이나 버전의 연출을 폐기한다. 비상 mode/state freshness와 불러올 수 없는 자산·기능은 명시한다.
 ## 5. 인덱스/마이그레이션
 FK 및 unique constraints, character(owner,id), active_character(owner unique), character_version(character,version), 1:1 구성 소유권, message(conversation,seq), memory(owner,scope_kind,character,area,status), incident(fingerprint,status), job(status,priority,due_at), outbox(created_at,published_at), usage(provider,period), notification(owner,read_at,created_at) 등. vector index는 embedding_space/model/dimension별이며 원문과 같은 scope 경계를 적용한다. Migration version 명시, forward/backward compatibility window, SQLite migration 별도, backup before destructive change. 필요 데이터·검색·큐 상태의 schema validation이 실패하면 fail safely.
 

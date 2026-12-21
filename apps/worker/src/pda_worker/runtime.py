@@ -1,0 +1,315 @@
+"""Server-side worker wiring for OpenAI-compatible providers, durable slots, and usage persistence."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+import httpx2
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
+
+from pda_agent_runtime.llm_gateway import LLMGateway
+from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.provider_router import (
+    PolicyLLMRouter,
+    ProviderRoute,
+    UsagePolicy,
+    UsageReader,
+    UsageRecord,
+    UsageRecorder,
+    compute_key_scope_hash,
+)
+from pda_persistence.postgres import PostgresChat
+from pda_persistence.providers import ProviderRepository, UsagePolicyConfig
+from pda_providers.openai_compatible import (
+    OpenAICompatibleConfig,
+    OpenAICompatibleLLMProvider,
+)
+from pda_worker.chat import ChatWorker
+
+
+class ProviderRuntimeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    provider_id: UUID
+    provider_key: str
+    base_url: str
+    model: str
+    api_key_ref: Path | None = None
+    slot_directory: Path
+    timeout_seconds: PositiveFloat = 60.0
+    connect_timeout_seconds: PositiveFloat = 10.0
+    max_concurrent_requests: Literal[1] = 1
+    include_stream_usage: bool = True
+    usage_policy: UsagePolicyConfig = Field(default_factory=UsagePolicyConfig)
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> ProviderRuntimeConfig:
+        if not self.provider_key.strip():
+            raise ValueError("provider_key is required")
+        if not self.model.strip():
+            raise ValueError("model is required")
+        return self
+
+
+class WorkerLLMConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1] = 1
+    primary: ProviderRuntimeConfig
+    fallback: tuple[ProviderRuntimeConfig, ...] = ()
+    allow_fallback: bool = False
+    allowed_local_hosts: tuple[str, ...] = ()
+
+
+def _read_secret(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    text = path.read_text(encoding="utf-8").strip()
+    return text or None
+
+
+def _to_runtime_policy(cfg: UsagePolicyConfig) -> UsagePolicy:
+    return UsagePolicy(
+        mode=cfg.mode,
+        metric=cfg.metric,
+        window=cfg.window,
+        threshold=cfg.threshold,
+        cost_per_1k_input_tokens=cfg.cost_per_1k_input_tokens,
+        cost_per_1k_output_tokens=cfg.cost_per_1k_output_tokens,
+        currency=cfg.currency,
+    )
+
+
+def build_worker_router(
+    config: WorkerLLMConfig,
+    *,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    usage_reader: UsageReader | None = None,
+    usage_recorder: UsageRecorder | None = None,
+) -> PolicyLLMRouter:
+    allowed_hosts = frozenset(config.allowed_local_hosts)
+    routes: list[ProviderRoute] = []
+    for item in (config.primary, *config.fallback):
+        secret_path = item.api_key_ref
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(
+                base_url=item.base_url,
+                timeout_seconds=item.timeout_seconds,
+                connect_timeout_seconds=item.connect_timeout_seconds,
+                allowed_local_hosts=allowed_hosts,
+                include_stream_usage=item.include_stream_usage,
+            ),
+            api_key_supplier=lambda p=secret_path: _read_secret(p),
+            transport=transport,
+        )
+        slot_store = LLMSlotStore(item.slot_directory, subscription_id=item.provider_id)
+        gateway = LLMGateway(
+            provider,
+            slot_store=slot_store,
+            timeout_seconds=item.timeout_seconds,
+        )
+        routes.append(
+            ProviderRoute(
+                provider_id=item.provider_id,
+                provider_key=item.provider_key,
+                model=item.model,
+                key_scope_hash=compute_key_scope_hash(
+                    item.base_url, _read_secret(secret_path)
+                ),
+                gateway=gateway,
+                policy=_to_runtime_policy(item.usage_policy),
+                enabled=item.enabled,
+            )
+        )
+    return PolicyLLMRouter(
+        routes,
+        allow_fallback=config.allow_fallback,
+        usage_reader=usage_reader,
+        usage_recorder=usage_recorder,
+    )
+
+
+def build_chat_worker(
+    store: PostgresChat,
+    owner_id: UUID,
+    config: WorkerLLMConfig,
+    *,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    usage_reader: UsageReader | None = None,
+    usage_recorder: UsageRecorder | None = None,
+) -> ChatWorker:
+    router = build_worker_router(
+        config,
+        transport=transport,
+        usage_reader=usage_reader,
+        usage_recorder=usage_recorder,
+    )
+    return ChatWorker(store, MainAgent(router, config.primary.model), owner_id)
+
+
+async def build_router_from_provider_store(
+    provider_store: ProviderRepository,
+    owner_id: UUID,
+    *,
+    slot_root: Path,
+    allowed_local_hosts: tuple[str, ...] = (),
+    transport: httpx2.AsyncBaseTransport | None = None,
+    initialize_missing_slots: bool = False,
+    connect_timeout_seconds: float = 10.0,
+    include_stream_usage: bool = True,
+) -> PolicyLLMRouter:
+    """Build a policy-checked router directly from persisted server-side provider records."""
+    items = await provider_store.list_providers(owner_id)
+    llm_items = [
+        item
+        for item in items
+        if "llm" in item.capabilities
+        and item.enabled
+        and item.adapter_type == "openai_compatible"
+        and item.capability_models.get("llm")
+    ]
+    if not llm_items:
+        raise ValueError(
+            "No enabled OpenAI-compatible LLM provider with a selected model is configured"
+        )
+
+    allowed_hosts = frozenset(allowed_local_hosts)
+    slot_root.mkdir(parents=True, exist_ok=True)
+    routes: list[ProviderRoute] = []
+    for item in llm_items:
+        secret = await provider_store.read_secret(owner_id, item.id)
+        slot_dir = slot_root / str(item.id)
+        if not slot_dir.exists() and initialize_missing_slots:
+            slot_store = LLMSlotStore.initialize(slot_dir, subscription_id=item.id)
+        else:
+            slot_store = LLMSlotStore(slot_dir, subscription_id=item.id)
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(
+                base_url=item.endpoint,
+                timeout_seconds=item.timeout_seconds,
+                connect_timeout_seconds=connect_timeout_seconds,
+                allowed_local_hosts=allowed_hosts,
+                include_stream_usage=include_stream_usage,
+            ),
+            api_key_supplier=lambda s=secret: s,
+            transport=transport,
+        )
+        gateway = LLMGateway(
+            provider, slot_store=slot_store, timeout_seconds=item.timeout_seconds
+        )
+        routes.append(
+            ProviderRoute(
+                provider_id=item.id,
+                provider_key=item.provider_key,
+                model=item.capability_models["llm"],
+                key_scope_hash=compute_key_scope_hash(item.endpoint, secret),
+                gateway=gateway,
+                policy=_to_runtime_policy(item.usage_policy),
+                enabled=True,
+            )
+        )
+
+    async def read_usage(provider_id: UUID, policy: UsagePolicy) -> float:
+        return await provider_store.windowed_usage(
+            owner_id,
+            provider_id,
+            metric=policy.metric,
+            window=policy.window,
+        )
+
+    async def record_usage(record: UsageRecord) -> None:
+        await provider_store.record_usage(owner_id, record)
+
+    return PolicyLLMRouter(
+        routes,
+        allow_fallback=llm_items[0].allow_fallback,
+        usage_reader=read_usage,
+        usage_recorder=record_usage,
+    )
+
+
+async def build_worker_from_provider_store(
+    chat_store: PostgresChat,
+    provider_store: ProviderRepository,
+    owner_id: UUID,
+    *,
+    slot_root: Path,
+    allowed_local_hosts: tuple[str, ...] = (),
+    transport: httpx2.AsyncBaseTransport | None = None,
+    initialize_missing_slots: bool = False,
+) -> ChatWorker:
+    router = await build_router_from_provider_store(
+        provider_store,
+        owner_id,
+        slot_root=slot_root,
+        allowed_local_hosts=allowed_local_hosts,
+        transport=transport,
+        initialize_missing_slots=initialize_missing_slots,
+    )
+    return ChatWorker(chat_store, MainAgent(router, router.primary.model), owner_id)
+
+
+class DynamicProviderChatWorker:
+    """PostgreSQL-backed worker that resolves the owner's configured LLM provider per tick."""
+
+    def __init__(
+        self,
+        chat_store: PostgresChat,
+        provider_store: ProviderRepository,
+        *,
+        slot_root: Path,
+        allowed_local_hosts: tuple[str, ...] = (),
+        connect_timeout_seconds: float = 10.0,
+        include_stream_usage: bool = True,
+        transport: httpx2.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._chat_store = chat_store
+        self._provider_store = provider_store
+        self._slot_root = slot_root
+        self._allowed_local_hosts = allowed_local_hosts
+        self._connect_timeout_seconds = connect_timeout_seconds
+        self._include_stream_usage = include_stream_usage
+        self._transport = transport
+
+    async def tick_owner(self, owner_id: UUID) -> bool:
+        import logging
+        from uuid import uuid4
+
+        try:
+            router = await build_router_from_provider_store(
+                self._provider_store,
+                owner_id,
+                slot_root=self._slot_root,
+                allowed_local_hosts=self._allowed_local_hosts,
+                transport=self._transport,
+                initialize_missing_slots=True,
+                connect_timeout_seconds=self._connect_timeout_seconds,
+                include_stream_usage=self._include_stream_usage,
+            )
+        except ValueError:
+            # No LLM provider/model configured yet: keep heartbeat ready and fail any pending turn explicitly.
+            worker_id = uuid4()
+            async with self._chat_store.worker_lock() as acquired:
+                if not acquired:
+                    return False
+                await self._chat_store.record_worker_heartbeat(worker_id, "ready")
+                claim = await self._chat_store.claim(owner_id, worker_id)
+                if claim is None:
+                    return False
+                await self._chat_store.finish(
+                    claim, "chat.failed", code="provider_unconfigured"
+                )
+                logging.getLogger(__name__).warning(
+                    "chat_failed code=provider_unconfigured trace_id=%s job_id=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                )
+                return True
+        worker = ChatWorker(
+            self._chat_store, MainAgent(router, router.primary.model), owner_id
+        )
+        return await worker.tick()

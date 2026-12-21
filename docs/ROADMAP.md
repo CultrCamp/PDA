@@ -15,11 +15,11 @@ v1.1 / 2026-12-21 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 
 ## Phase 1 — Vertical Slice 및 기반
 - 저장소, vendor commit 및 에셋 허가 검증, React/Vite 및 FastAPI 초기화. provider/agent/policy/persistence interface, 실제 스키마 version, durable job/event/outbox 기초. config secret ref, mock adapters.
-- Live2D adapter 초기 render/idle/표정 테스트, 텍스트 대화 스트리밍, Coral 구독 중앙 slot, 사용자 대화 컨텍스트. 설정/모델 capability.
+- Live2D adapter 초기 render/idle/표정 테스트, 텍스트 대화 스트리밍, OpenAI-compatible 중앙 slot, 사용자 대화 컨텍스트. 설정/모델 capability.
 - Passkey, 최초 token, 세션 관리 및 복구, OIDC RP(연결 허용 계정, 다중 IdP 설정) 및 CF Access 외부 경로 검증. enforce/disabled 서버 명시 구성. 단일 사용자·서버 전체 활성 캐릭터 1개 제한.
 - `character_id` 및 구성 버전, Live2D·성격·음성 1:1:1 결합과 공유/캐릭터별 scope 기초. 하나의 초기 캐릭터로 vertical slice를 검증하고 여러 묶음의 생성·전환 UI는 Phase 3에서 완성한다. 동기화된 DATA_MODEL의 계약을 실제 구현 브랜치에 적용할 migration/rollback을 검토한다.
 - 기본 PWA install/service worker, 반응형 화면, REST/WS/SSE, Docker Compose 기본, telemetry baseline, Git CI.
-**Exit:** 실제 vendor render 또는 사용자 제공 허용 에셋 render; mock + 허용된 Coral 계정 통신, 동시 1요청 테스트, Passkey/OIDC/CF 경로 및 disabled 검증, 기본 PWA 설치·대화 재연결, secrets 없음. 전역 단일 활성 캐릭터와 결합 버전/scope 기초 검증.
+**Exit:** 실제 vendor render 또는 사용자 제공 허용 에셋 render; mock + 허용된 OpenAI-compatible 소스 통신, 동시 1요청 테스트, Passkey/OIDC/CF 경로 및 disabled 검증, 기본 PWA 설치·대화 재연결, secrets 없음. 전역 단일 활성 캐릭터와 결합 버전/scope 기초 검증.
 
 ## Phase 2 — 음성/감정
 - OpenAI STT adapter, 독립 TTS Provider capability/mock, 캐릭터별 음성 선택, VAD/wake-word, PTT/continuous, 문장/자연스러운 구절 스트리밍, barge-in ID, AudioWorklet/lip-sync.

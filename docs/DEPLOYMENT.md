@@ -83,17 +83,19 @@ storage:
     encryption_key_ref: secret://emergency/key
     snapshot_interval_seconds: 60 # proposed, configurable
 providers:
-  llm:
-    primary:
-      type: coralbricks_subscription
-      base_url: https://inference.coralbricks.ai/v1
-      api_key_ref: secret://llm/coral
-      model: null # selected from supported model list at setup
+  allowed_local_hosts: [] # explicit server-side allowlist for local/private OpenAI-compatible hosts
+  sources:
+    - provider_key: primary-openai-compatible
+      adapter_type: openai_compatible
+      endpoint: https://llm.example.test/v1
+      api_key_ref: secret://provider/primary-openai-compatible
+      capabilities: [llm, stt, tts, embedding, vision]
+      capability_models: {} # selected from discovered /models at setup
       max_concurrent_requests: 1
-      limits:
+      is_default: true
+      allow_fallback: false
+      usage_policy:
         mode: unlimited
-    fallback: []
-  stt: {type: openai, api_key_ref: "secret://stt/openai"}
   tts:
     sources:
       - id: qwen-reference
@@ -101,8 +103,7 @@ providers:
         api_key_ref: secret://tts/qwen-reference
         region: null # select from verified account-specific support
         endpoint: null # no inferred endpoint or cross-service credential reuse
-  embedding: {type: local_or_api}
-  vision: {type: configurable}
+# Search & Weather are configured as MCP integrations; Firebase/Push notifications via server .env.
 characters:
   active_character_id: example-character-id
   bundles:
@@ -140,7 +141,7 @@ Not executable config; field names, symbolic IDs/references and sample defaults 
 ## 5. Failure modes and continuity
 | Failure | Behavior |
 |---|---|
-| Coral/LLM unavailable or limit | rule monitoring and basic alerts continue; queue/backoff; allowed alternate Provider, otherwise explicit degraded chat |
+| LLM unavailable or limit | rule monitoring and basic alerts continue; queue/backoff; allowed alternate Provider, otherwise explicit degraded chat |
 | STT/TTS unavailable | text conversation and explicit degraded state; TTS uses only the character's preapproved fallback satisfying required features, otherwise text-only; no automatic full-utterance replay after partial audio |
 | Character target invalid/unavailable | validate/load before activation; keep previous complete bundle, display failure; never mix old/new appearance/personality/voice |
 | PG unavailable | mark DEGRADED_DB, stop primary writes, local SQLite fallback for core state and emergency journal; full history/vector search unavailable |

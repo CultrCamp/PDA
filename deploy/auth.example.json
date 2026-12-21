@@ -1,0 +1,15 @@
+{
+  "origin": "https://companion.example.test",
+  "mode": "enforce",
+  "postgres_ref": "/run/secrets/postgres_dsn",
+  "tool_approval_key_ref": null,
+  "tool_call_ttl": 300,
+  "tool_timeout_seconds": 10,
+  "idle_seconds": 1800,
+  "absolute_seconds": 86400,
+  "challenge_seconds": 120,
+  "reauth_seconds": 300,
+  "recovery_seconds": 2592000,
+  "attempt_limit": 20,
+  "attempt_window": 300
+}

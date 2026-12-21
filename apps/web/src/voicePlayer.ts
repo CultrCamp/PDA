@@ -1,0 +1,179 @@
+export const VOICE_SAMPLE_RATE = 24000;
+const MAX_CHUNK_DECODED_BYTES = 32768;
+/** Maximum unplayed scheduled audio kept ahead of playback (lookahead cap). */
+const MAX_SCHEDULED_AHEAD_SECONDS = 30;
+/** Absolute cap for chunks held while the lookahead window is full. */
+const MAX_HOLD_SECONDS = 600;
+const MAX_HOLD_BYTES = MAX_HOLD_SECONDS * VOICE_SAMPLE_RATE * 2;
+const HOLD_LIMIT_STATUS =
+  "응답이 매우 길어 음성 재생을 여기서 종료합니다. 텍스트 응답을 확인하세요.";
+
+type HeldChunk = {
+  readonly bytes: Uint8Array;
+  readonly duration: number;
+};
+
+/**
+ * Shared PCM playback queue for voice-session and text-turn speech events.
+ * Audio is scheduled from a single AudioContext so chunks stay gapless.
+ * Chunks that would exceed the scheduler lookahead window are held as raw
+ * s16le PCM and drained in FIFO order when scheduled time becomes available.
+ */
+export class VoicePlayer {
+  private context: AudioContext | null;
+  private readonly sources = new Set<AudioBufferSourceNode>();
+  private readonly held: HeldChunk[] = [];
+  private heldBytes = 0;
+  private end = 0;
+  private played = false;
+  private stopped = false;
+  private completed = false;
+  private readonly onStatus: (status: string) => void;
+
+  constructor(onStatus: (status: string) => void = () => {}, context: AudioContext | null = null) {
+    this.onStatus = onStatus;
+    this.context = context;
+  }
+
+  get isStopped(): boolean {
+    return this.stopped;
+  }
+
+  get hasPlayed(): boolean {
+    return this.played;
+  }
+
+  /** Stops any in-flight audio and prepares the player for a new turn. */
+  begin(): void {
+    this.stopSources();
+    this.clearHeld();
+    this.end = 0;
+    this.played = false;
+    this.stopped = false;
+    this.completed = false;
+  }
+
+  /** Resets the player for a new turn, clearing scheduled and held audio. */
+  reset(): void {
+    this.begin();
+  }
+
+  /** Creates or resumes the AudioContext; call from a user gesture. */
+  prepare(): void {
+    if (!this.context) {
+      this.context = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
+    }
+    if (this.context.state === "suspended") {
+      void this.context.resume();
+    }
+  }
+
+  play(audio: string): void {
+    if (this.stopped || !this.context) return;
+    let raw: string;
+    try {
+      raw = atob(audio);
+    } catch {
+      return;
+    }
+    if (!raw.length || raw.length > MAX_CHUNK_DECODED_BYTES || raw.length % 2) return;
+    const bytes = new Uint8Array(raw.length);
+    for (let index = 0; index < raw.length; index += 1) {
+      bytes[index] = raw.charCodeAt(index);
+    }
+    this.held.push({
+      bytes,
+      duration: raw.length / (VOICE_SAMPLE_RATE * 2),
+    });
+    this.heldBytes += bytes.length;
+    this.drain();
+    if (this.stopped) return;
+    if (this.heldBytes > MAX_HOLD_BYTES) {
+      this.stop(HOLD_LIMIT_STATUS);
+    }
+  }
+
+  complete(): void {
+    if (this.stopped) return;
+    this.completed = true;
+    this.maybeFinish();
+  }
+
+  /** Stops playback immediately and returns whether audio had been queued. */
+  stop(status?: string): boolean {
+    const hadPlayback = this.played && !this.stopped;
+    this.stopped = true;
+    this.completed = false;
+    this.stopSources();
+    this.clearHeld();
+    if (this.context) this.end = this.context.currentTime;
+    if (status !== undefined) this.onStatus(status);
+    return hadPlayback;
+  }
+
+  private drain(): void {
+    const context = this.context;
+    if (!context || this.stopped) return;
+    while (this.held.length > 0) {
+      const next = this.held[0];
+      if (!next) break;
+      const lookahead = Math.max(0, this.end - context.currentTime);
+      if (lookahead + next.duration > MAX_SCHEDULED_AHEAD_SECONDS) break;
+      this.held.shift();
+      this.heldBytes -= next.bytes.length;
+      this.schedule(context, next);
+    }
+    this.maybeFinish();
+  }
+
+  private schedule(context: AudioContext, chunk: HeldChunk): void {
+    const pcm = new DataView(
+      chunk.bytes.buffer,
+      chunk.bytes.byteOffset,
+      chunk.bytes.byteLength,
+    );
+    const buffer = context.createBuffer(1, chunk.bytes.length / 2, VOICE_SAMPLE_RATE);
+    const output = buffer.getChannelData(0);
+    for (let index = 0; index < output.length; index++) {
+      output[index] = pcm.getInt16(index * 2, true) / 32768;
+    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    this.sources.add(source);
+    source.onended = () => {
+      this.sources.delete(source);
+      this.drain();
+    };
+    const at = Math.max(context.currentTime, this.end);
+    source.start(at);
+    this.played = true;
+    this.end = at + chunk.duration;
+    this.onStatus("AI 생성 음성 재생 중");
+  }
+
+  private maybeFinish(): void {
+    if (this.stopped || !this.completed) return;
+    if (this.held.length > 0) return;
+    const context = this.context;
+    const exhausted = context === null || this.end <= context.currentTime;
+    if (!exhausted) return;
+    this.onStatus(this.played ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+  }
+
+  private clearHeld(): void {
+    this.held.length = 0;
+    this.heldBytes = 0;
+  }
+
+  private stopSources(): void {
+    for (const source of this.sources) {
+      try {
+        source.stop();
+      } catch {
+        /* Already ended. */
+      }
+    }
+    this.sources.clear();
+  }
+}

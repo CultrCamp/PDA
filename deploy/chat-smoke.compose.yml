@@ -1,0 +1,81 @@
+name: pda-chat-smoke
+
+x-smoke-app: &smoke-app
+  image: pda-chat-smoke
+  build:
+    context: ..
+    dockerfile: deploy/chat-smoke.Dockerfile
+  environment:
+    PDA_SMOKE_CONFIG: /run/smoke/chat.json
+    PDA_SMOKE_OWNER_REF: /run/smoke/owner-password
+    PDA_SMOKE_ORIGIN: http://localhost:8080
+  volumes:
+    - ./.smoke-secrets:/run/smoke:ro
+    - worker-state:/state
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [data]
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg17-bookworm
+    environment:
+      POSTGRES_DB: smoke
+      POSTGRES_USER: smoke
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres
+    secrets: [postgres]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: [CMD, pg_isready, "-h", "127.0.0.1", "-U", smoke, "-d", smoke]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks: [data]
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--protected-mode", "no"]
+    networks: [data]
+  bootstrap:
+    <<: *smoke-app
+    command: [python, /app/chat_fixture.py, seed]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  api:
+    <<: *smoke-app
+    command: [uvicorn, "chat_fixture:compose_app", --factory, --host, 0.0.0.0, --no-access-log]
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8080:8000"
+    networks: [data, ingress]
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  agent-worker:
+    <<: *smoke-app
+    command: [python, /app/chat_fixture.py]
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+
+networks:
+  data:
+    internal: true
+  ingress:
+
+volumes:
+  postgres-data:
+  worker-state:
+
+secrets:
+  postgres:
+    file: ./.smoke-secrets/postgres-password
