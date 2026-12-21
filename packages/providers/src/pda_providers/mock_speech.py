@@ -47,7 +47,7 @@ class MockTTSProvider:
         if self.failure:
             raise SpeechProviderError(self.failure)
         if (
-            request.voice != "alloy"
+            (request.voice is not None and request.voice != "alloy")
             or request.language is not None
             or request.style is not None
         ):

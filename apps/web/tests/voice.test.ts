@@ -54,7 +54,7 @@ test('muted session replaces frames with equal-length silence and restores audio
  voice.audio(audio);
  assert.equal(JSON.parse(frames.at(-1)!).payload.audio, audio);
 });
-test('voice failure messages distinguish empty transcripts from other STT failures', () => {
+test('voice failure messages distinguish empty transcripts and TTS failure codes', () => {
  assert.equal(
   voiceFailedMessage({stage: 'stt', code: 'empty_transcript'}),
   '음성을 인식하지 못했습니다. 다시 말씀해 주세요.',
@@ -64,7 +64,50 @@ test('voice failure messages distinguish empty transcripts from other STT failur
   '음성 처리 실패 (stt). 텍스트 응답을 확인하세요.',
  );
  assert.equal(
-  voiceFailedMessage({stage: 'tts', code: 'empty_transcript'}),
-  '음성 처리 실패 (tts). 텍스트 응답을 확인하세요.',
+  voiceFailedMessage({stage: 'tts', code: 'not_configured'}),
+  '음성 합성에 실패했습니다. (사유: TTS Provider가 설정되지 않았습니다, 코드: not_configured) 텍스트로 확인하세요.',
  );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'unsupported_model'}),
+  '음성 합성에 실패했습니다. (사유: 설정된 TTS 모델을 사용할 수 없습니다, 코드: unsupported_model) 텍스트로 확인하세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'invalid_request'}),
+  '음성 합성에 실패했습니다. (사유: TTS 요청이 거부되었습니다, 코드: invalid_request) 텍스트로 확인하세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'authentication'}),
+  '음성 합성에 실패했습니다. (사유: TTS 인증에 실패했습니다, 코드: authentication) 텍스트로 확인하세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'quota_unavailable'}),
+  '음성 합성에 실패했습니다. (사유: 사용량 정책으로 TTS를 사용할 수 없습니다, 코드: quota_unavailable) 텍스트로 확인하세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'unsupported_format'}),
+  '음성 합성에 실패했습니다. (사유: TTS 응답 오디오 형식이 지원되지 않습니다, 코드: unsupported_format) 텍스트로 확인하세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'unexpected_code'}),
+  '음성 합성에 실패했습니다. (사유: 알 수 없는 오류, 코드: unexpected_code) 텍스트로 확인하세요.',
+ );
+});
+test('event handler failures are reported to console without payload data', () => {
+ const logged: unknown[][] = [];
+ const original = console.error;
+ console.error = (...args: unknown[]) => { logged.push(args); };
+ try {
+  const voice = new VoiceSession(() => {}, () => {}, () => {
+   throw new Error('private user text');
+  });
+  const id = voice.start();
+  voice.receive(JSON.stringify({schema_version:1,stream_id:id,seq:1,
+   type:'voice.transcript',payload:{text:'private user text'}}));
+ } finally {
+  console.error = original;
+ }
+ assert.equal(logged.length, 1);
+ assert.equal(logged[0][0], '[voice] event handler failed');
+ assert.equal(logged[0][1], 'voice.transcript');
+ assert.ok(!JSON.stringify(logged).includes('private user text'));
 });

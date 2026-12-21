@@ -13,7 +13,7 @@ from pda_persistence.migrations import (
 def test_discover_migrations_orders_repository_sql_files() -> None:
     migrations = discover_migrations(Path("migrations"))
 
-    assert [migration.version for migration in migrations] == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert [migration.version for migration in migrations] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
     assert [migration.path.name for migration in migrations] == [
         "0001_chat.sql",
         "0002_worker_heartbeat.sql",
@@ -23,6 +23,7 @@ def test_discover_migrations_orders_repository_sql_files() -> None:
         "0006_providers.sql",
         "0007_provider_capabilities.sql",
         "0008_provider_speech_options.sql",
+        "0009_provider_speech_optional_voice.sql",
     ]
 
 

@@ -1,16 +1,27 @@
 import asyncio
+import secrets
+from typing import cast
 from uuid import UUID, uuid4
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 
 from pda_api import voice_providers
+from pda_api.provider_service import ProviderAPISettings
 from pda_api.voice_providers import (
     invalidate_speech_providers,
     resolve_speech_provider,
     speech_capabilities,
 )
-from pda_providers.speech import SpeechProviderError
+from pda_persistence.providers import (
+    InMemoryProviderStore,
+    ProviderCreateRecord,
+    ProviderSpeechOptions,
+    UsagePolicyConfig,
+)
+from pda_persistence.settings import ChatCipher
+from pda_providers.speech import SpeechProviderError, SpeechRequest, TTSProvider
 
 
 def test_missing_configuration_is_unavailable():
@@ -25,106 +36,107 @@ async def _missing():
         await resolve_speech_provider(app, owner, "stt")
 
 
-import secrets
-
-import httpx2
-
-from pda_api.provider_service import ProviderAPISettings
-from pda_persistence.providers import (
-    InMemoryProviderStore,
-    ProviderCreateRecord,
-    UsagePolicyConfig,
-)
-from pda_persistence.settings import ChatCipher
+def _store() -> InMemoryProviderStore:
+    return InMemoryProviderStore(
+        ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+    )
 
 
-def test_registry_selection_discovery_and_fail_closed():
+async def _add(
+    store,
+    owner,
+    key,
+    capability,
+    model,
+    *,
+    enabled=True,
+    policy=None,
+    speech_options=None,
+):
+    return await store.create_provider(
+        owner,
+        ProviderCreateRecord(
+            provider_key=key,
+            adapter_type="openai_compatible",
+            endpoint=f"http://localhost/{key}",
+            capabilities=[capability],
+            capability_models={capability: model},
+            api_key="secret-test",
+            key_scope_hash=None,
+            timeout_seconds=3,
+            is_default=False,
+            enabled=enabled,
+            allow_fallback=False,
+            fallback_order=0,
+            usage_policy=policy or UsagePolicyConfig(),
+            speech_options=speech_options or ProviderSpeechOptions(),
+        ),
+    )
+
+
+def test_registry_selects_configured_speech_without_models_discovery():
     asyncio.run(_registry())
 
 
 async def _registry():
     owner = uuid4()
     app = FastAPI()
-    store = InMemoryProviderStore(
-        ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
-    )
+    store = _store()
     app.state.providers_store = store
     app.state.providers_settings = ProviderAPISettings(
         allowed_local_hosts=("localhost",)
     )
     requests = []
-    status = 200
-    models = ["whisper-1", "gpt-4o-mini-tts"]
 
     def respond(request):
         requests.append(request)
-        assert request.headers["authorization"] == "Bearer secret-test"
-        return httpx2.Response(status, json={"data": [{"id": m} for m in models]})
+        return httpx2.Response(401, json={"error": {"message": "unauthorized"}})
 
     app.state.providers_transport = httpx2.MockTransport(respond)
-
-    async def add(key, capability, model, *, enabled=True, policy=None):
-        return await store.create_provider(
-            owner,
-            ProviderCreateRecord(
-                provider_key=key,
-                adapter_type="openai_compatible",
-                endpoint=f"http://localhost/{key}",
-                capabilities=[capability],
-                capability_models={capability: model},
-                api_key="secret-test",
-                key_scope_hash=None,
-                timeout_seconds=3,
-                is_default=False,
-                enabled=enabled,
-                allow_fallback=False,
-                fallback_order=0,
-                usage_policy=policy or UsagePolicyConfig(),
-            ),
-        )
-
-    await add("disabled", "stt", "bad", enabled=False)
-    await add("transcribe", "stt", "whisper-1")
-    await add("speak", "tts", "gpt-4o-mini-tts")
+    await _add(store, owner, "disabled", "stt", "bad", enabled=False)
+    await _add(store, owner, "transcribe", "stt", "whisper-1")
+    await _add(
+        store,
+        owner,
+        "speak",
+        "tts",
+        "custom-tts",
+        speech_options=ProviderSpeechOptions(voice="echo"),
+    )
     caps = await speech_capabilities(app, owner)
     assert not requests
+    assert caps["tts"]["available"] is True
     assert caps["tts"]["supports_style"] is True
-    assert "alloy" in caps["tts"]["voices"]
+    assert caps["tts"]["voices"] == ["echo"]
+    assert caps["stt"]["available"] is True
     stt = await resolve_speech_provider(app, owner, "stt")
     tts = await resolve_speech_provider(app, owner, "tts")
-    assert requests[0].url.path == "/transcribe/models"
-    assert requests[1].url.path == "/speak/models"
+    assert not requests
     assert "secret-test" not in repr(stt) + repr(tts)
     assert await resolve_speech_provider(app, owner, "tts") is tts
-    assert len(requests) == 2
-    models.clear()
-    assert await resolve_speech_provider(app, owner, "tts") is tts
     invalidate_speech_providers(app)
-    with pytest.raises(SpeechProviderError, match="unsupported_model"):
-        await resolve_speech_provider(app, owner, "tts")
-    status = 401
+    assert await resolve_speech_provider(app, owner, "tts") is not tts
+    assert not requests
+    tts_provider = cast(TTSProvider, tts)
     with pytest.raises(SpeechProviderError, match="authentication"):
-        await resolve_speech_provider(app, owner, "tts")
+        [
+            chunk
+            async for chunk in tts_provider.synthesize(
+                SpeechRequest(uuid4(), "hello", "echo")
+            )
+        ]
+    assert requests[-1].url.path == "/speak/audio/speech"
+    assert all(request.url.path != "/speak/models" for request in requests)
     other = uuid4()
     with pytest.raises(SpeechProviderError, match="not_configured"):
         await resolve_speech_provider(app, other, "stt")
-    await store.create_provider(
+    await _add(
+        store,
         other,
-        ProviderCreateRecord(
-            provider_key="quota",
-            adapter_type="openai_compatible",
-            endpoint="http://localhost/v1",
-            capabilities=["tts"],
-            capability_models={"tts": "tts-1"},
-            api_key=None,
-            key_scope_hash=None,
-            timeout_seconds=3,
-            is_default=False,
-            enabled=True,
-            allow_fallback=False,
-            fallback_order=0,
-            usage_policy=UsagePolicyConfig(mode="hard", threshold=1),
-        ),
+        "quota",
+        "tts",
+        "tts-1",
+        policy=UsagePolicyConfig(mode="hard", threshold=1),
     )
     count = len(requests)
     with pytest.raises(SpeechProviderError, match="quota_unavailable"):
@@ -140,9 +152,7 @@ def test_speech_provider_cache_respects_ttl(monkeypatch):
 async def _cache_ttl(monkeypatch):
     owner = uuid4()
     app = FastAPI()
-    store = InMemoryProviderStore(
-        ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
-    )
+    store = _store()
     app.state.providers_store = store
     app.state.providers_settings = ProviderAPISettings(
         allowed_local_hosts=("localhost",)
@@ -154,39 +164,18 @@ async def _cache_ttl(monkeypatch):
         return httpx2.Response(200, json={"data": [{"id": "whisper-1"}]})
 
     app.state.providers_transport = httpx2.MockTransport(respond)
-    await store.create_provider(
-        owner,
-        ProviderCreateRecord(
-            provider_key="cache-stt",
-            adapter_type="openai_compatible",
-            endpoint="http://localhost/cache",
-            capabilities=["stt"],
-            capability_models={"stt": "whisper-1"},
-            api_key="secret-test",
-            key_scope_hash=None,
-            timeout_seconds=3,
-            is_default=False,
-            enabled=True,
-            allow_fallback=False,
-            fallback_order=0,
-            usage_policy=UsagePolicyConfig(),
-        ),
-    )
+    await _add(store, owner, "cache-stt", "stt", "whisper-1")
     now = [100.0]
     monkeypatch.setattr(voice_providers, "monotonic", lambda: now[0])
 
     first = await resolve_speech_provider(app, owner, "stt")
     assert await resolve_speech_provider(app, owner, "stt") is first
-    assert len(requests) == 1
-
     now[0] += 59.9
     assert await resolve_speech_provider(app, owner, "stt") is first
-    assert len(requests) == 1
-
     now[0] += 0.2
     second = await resolve_speech_provider(app, owner, "stt")
     assert second is not first
-    assert len(requests) == 2
+    assert not requests
 
 
 def test_provider_api_changes_invalidate_speech_provider_cache():
@@ -208,9 +197,7 @@ async def _provider_api_invalidation():
         return owner
 
     app = create_app(authorize=authorize, origin=origin)
-    store = InMemoryProviderStore(
-        ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
-    )
+    store = _store()
     requests = []
 
     def respond(request):
@@ -240,11 +227,12 @@ async def _provider_api_invalidation():
             },
         )
         assert created.status_code == 201, created.text
+        assert created.json()["speech_options"]["voice"] is None
         provider_id = created.json()["id"]
 
         first = await resolve_speech_provider(app, owner, "tts")
         assert await resolve_speech_provider(app, owner, "tts") is first
-        assert len(requests) == 1
+        assert not requests
 
         updated = await client.patch(
             f"/api/v1/providers/{provider_id}",
@@ -254,7 +242,7 @@ async def _provider_api_invalidation():
         assert updated.status_code == 200, updated.text
         second = await resolve_speech_provider(app, owner, "tts")
         assert second is not first
-        assert len(requests) == 2
+        assert not requests
 
         deleted = await client.delete(
             f"/api/v1/providers/{provider_id}", headers=headers

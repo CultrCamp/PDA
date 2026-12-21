@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+import json
 import secrets
 import threading
 import time
@@ -11,6 +12,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from uuid import UUID, uuid4
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -22,8 +24,10 @@ from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
+from pda_api.provider_service import ProviderAPISettings
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.providers import (
+    AICapability,
     InMemoryProviderStore,
     ProviderCreateRecord,
     ProviderSpeechOptions,
@@ -84,7 +88,14 @@ class _UnconfirmedSlowProvider:
 
 
 def fixture(
-    tmp_path, *, stt=None, tts=None, enforce=False, chat_type=PreviewChat, provider=None
+    tmp_path,
+    *,
+    stt=None,
+    tts=None,
+    enforce=False,
+    chat_type=PreviewChat,
+    provider=None,
+    inject_speech=True,
 ):
     auth_store = MemoryAuthStore()
     auth_store.state.owner_id = uuid4()
@@ -119,8 +130,9 @@ def fixture(
     if enforce:
         asyncio.run(service.bootstrap(SETUP_TOKEN, 4102444800))
     app.state.chat = chat
-    app.state.voice_stt = stt or MockSTTProvider(text="인식된 원문")
-    app.state.voice_tts = tts or MockTTSProvider()
+    if inject_speech:
+        app.state.voice_stt = stt or MockSTTProvider(text="인식된 원문")
+        app.state.voice_tts = tts or MockTTSProvider()
     return app, auth_store, chat
 
 
@@ -153,6 +165,245 @@ def record(socket, generation):
         )
     )
     socket.send_json(frame("voice.commit", generation, 2))
+
+
+def speech_registry(tmp_path, handler):
+    app, auth, _chat = fixture(tmp_path, inject_speech=False)
+    store = InMemoryProviderStore(
+        ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+    )
+    app.state.providers_store = store
+    app.state.providers_settings = ProviderAPISettings(allowed_local_hosts=())
+    requests: list[httpx2.Request] = []
+
+    def respond(request):
+        requests.append(request)
+        return handler(request)
+
+    app.state.providers_transport = httpx2.MockTransport(respond)
+    return app, auth, store, requests
+
+
+def register_speech_provider(
+    store: InMemoryProviderStore,
+    owner: UUID,
+    *,
+    capabilities: list[AICapability] | None = None,
+    models: dict[AICapability, str] | None = None,
+    speech_options: ProviderSpeechOptions | None = None,
+) -> None:
+    asyncio.run(
+        store.create_provider(
+            owner,
+            ProviderCreateRecord(
+                provider_key="registry-speech",
+                adapter_type="openai_compatible",
+                endpoint="https://speech.example.test/v1",
+                capabilities=capabilities or ["stt", "tts"],
+                capability_models=models
+                or {"stt": "custom-stt", "tts": "custom-tts"},
+                api_key="secret-speech",
+                key_scope_hash=None,
+                timeout_seconds=5,
+                is_default=False,
+                enabled=True,
+                allow_fallback=False,
+                fallback_order=0,
+                usage_policy=UsagePolicyConfig(),
+                speech_options=speech_options or ProviderSpeechOptions(),
+            ),
+        )
+    )
+
+
+def collect_voice_events(socket):
+    events = []
+    while not events or events[-1]["type"] != "speech.completed":
+        events.append(socket.receive_json())
+    return events
+
+
+def speech_handler(*, speech_response):
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/models"):
+            return httpx2.Response(404, json={"error": {"message": "no model list"}})
+        if path.endswith("/audio/transcriptions"):
+            return httpx2.Response(200, json={"text": "레지스트리 발화"})
+        if path.endswith("/audio/speech"):
+            return speech_response(request)
+        return httpx2.Response(404, json={"error": {"message": "not found"}})
+
+    return handler
+
+
+def pcm_audio_response(request):
+    del request
+    return httpx2.Response(
+        200,
+        content=b"\x01\x00" * 600,
+        headers={"content-type": "audio/pcm"},
+    )
+
+
+def test_registry_tts_not_configured_reports_tts_failure_and_text_fallback(tmp_path):
+    app, auth, store, requests = speech_registry(
+        tmp_path, speech_handler(speech_response=pcm_audio_response)
+    )
+    register_speech_provider(
+        store,
+        auth.state.owner_id,
+        capabilities=["stt"],
+        models={"stt": "custom-stt"},
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, str(uuid4()))
+        events = collect_voice_events(socket)
+    failures = [e for e in events if e["type"] == "voice.failed"]
+    assert failures
+    assert failures[0]["payload"] == {"stage": "tts", "code": "not_configured"}
+    assert not any(e["type"] == "speech.chunk" for e in events)
+    assert events[-1]["payload"]["text_fallback"] is True
+    assert all(not request.url.path.endswith("/models") for request in requests)
+
+
+def test_registry_tts_ignores_models_listing_and_omits_unset_voice(tmp_path):
+    app, auth, store, requests = speech_registry(
+        tmp_path, speech_handler(speech_response=pcm_audio_response)
+    )
+    register_speech_provider(store, auth.state.owner_id)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        capabilities = client.get("/api/v1/voice/capabilities").json()
+        assert capabilities["tts"]["available"] is True
+        assert capabilities["tts"]["voices"] == []
+        record(socket, str(uuid4()))
+        events = collect_voice_events(socket)
+    assert any(
+        e["type"] == "voice.transcript" and e["payload"]["text"] == "레지스트리 발화"
+        for e in events
+    )
+    assert any(e["type"] == "speech.chunk" for e in events)
+    assert not any(e["type"] == "voice.failed" for e in events)
+    assert events[-1]["payload"]["text_fallback"] is False
+    speech_requests = [
+        request
+        for request in requests
+        if request.url.path.endswith("/audio/speech")
+    ]
+    assert speech_requests
+    payloads = [json.loads(request.content) for request in speech_requests]
+    assert all(payload["model"] == "custom-tts" for payload in payloads)
+    assert all("voice" not in payload for payload in payloads)
+    assert all(not request.url.path.endswith("/models") for request in requests)
+
+
+def test_registry_tts_uses_configured_voice_binding(tmp_path):
+    app, auth, store, requests = speech_registry(
+        tmp_path, speech_handler(speech_response=pcm_audio_response)
+    )
+    register_speech_provider(
+        store,
+        auth.state.owner_id,
+        speech_options=ProviderSpeechOptions(voice="custom-voice"),
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        capabilities = client.get("/api/v1/voice/capabilities").json()
+        assert capabilities["tts"]["voices"] == ["custom-voice"]
+        record(socket, str(uuid4()))
+        events = collect_voice_events(socket)
+    assert any(e["type"] == "speech.chunk" for e in events)
+    payloads = [
+        json.loads(request.content)
+        for request in requests
+        if request.url.path.endswith("/audio/speech")
+    ]
+    assert payloads
+    assert all(payload["voice"] == "custom-voice" for payload in payloads)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(400, "invalid_request"), (404, "unsupported_model")],
+)
+def test_registry_tts_http_error_codes_surface_as_voice_failed(
+    tmp_path, status, code
+):
+    def failed_response(request):
+        del request
+        return httpx2.Response(
+            status, json={"error": {"message": "synthetic tts failure"}}
+        )
+
+    app, auth, store, _requests = speech_registry(
+        tmp_path, speech_handler(speech_response=failed_response)
+    )
+    register_speech_provider(store, auth.state.owner_id)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, str(uuid4()))
+        events = collect_voice_events(socket)
+    failures = [
+        e["payload"]
+        for e in events
+        if e["type"] == "voice.failed"
+        and e["payload"]["stage"] == "tts"
+        and e["payload"]["code"] == code
+    ]
+    assert failures
+    assert not any(e["type"] == "speech.chunk" for e in events)
+    assert events[-1]["payload"]["text_fallback"] is True
+
+
+def test_registry_tts_rejects_non_pcm_audio_response(tmp_path):
+    def mp3_response(request):
+        del request
+        return httpx2.Response(
+            200,
+            content=b"ID3synthetic-mp3",
+            headers={"content-type": "audio/mpeg"},
+        )
+
+    app, auth, store, _requests = speech_registry(
+        tmp_path, speech_handler(speech_response=mp3_response)
+    )
+    register_speech_provider(store, auth.state.owner_id)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, str(uuid4()))
+        events = collect_voice_events(socket)
+    failures = [
+        e["payload"]
+        for e in events
+        if e["type"] == "voice.failed"
+        and e["payload"]["stage"] == "tts"
+        and e["payload"]["code"] == "unsupported_format"
+    ]
+    assert failures
+    assert not any(e["type"] == "speech.chunk" for e in events)
+    assert events[-1]["payload"]["text_fallback"] is True
 
 
 def test_ptt_transcript_enters_main_automatically_and_speech_is_transient(tmp_path):

@@ -66,7 +66,7 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await page.getByRole("button", { name: "설정·키 편집" }).click();
   const editCard = page.locator(".provider-edit-form");
   await editCard.getByLabel("STT 인식 언어").selectOption("en");
-  await editCard.getByLabel("TTS 음성", { exact: true }).selectOption("nova");
+  await editCard.getByLabel("TTS 음성", { exact: true }).fill("nova");
   await editCard.getByLabel("새 API Key (비워두면 기존 키 유지)").fill(rotatedSecret);
   await editCard.getByLabel("사용량 정책").selectOption("soft");
   await editCard.getByLabel("임계치").fill("50");

@@ -17,6 +17,7 @@ type ActiveVoice = {
   sources: Set<AudioBufferSourceNode>;
   end: number;
   bytes: number;
+  played: boolean;
   outputStopped: boolean;
   outputComplete: boolean;
 };
@@ -67,7 +68,8 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
     void fetch('/api/v1/voice/capabilities', { cache: 'no-store', signal: controller.signal })
       .then(response => { if (!response.ok) throw new Error('Unavailable'); return response.json(); })
       .then((value: Capabilities) => {
-        if (!Array.isArray(value.tts?.voices) || typeof value.stt?.available !== 'boolean') return;
+        if (!Array.isArray(value.tts?.voices) || typeof value.tts?.available !== 'boolean'
+          || typeof value.stt?.available !== 'boolean') return;
         setCapabilities(value);
 
       }).catch(() => {});
@@ -138,6 +140,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
     };
     const at = Math.max(active.context.currentTime, active.end);
     source.start(at);
+    active.played = true;
     active.end = at + buffer.duration;
     setStatus('AI 생성 음성 재생 중');
   }
@@ -169,10 +172,12 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
           play(active, payload.audio);
         } else if (type === 'speech.completed' && !active.outputStopped) {
           active.outputComplete = true;
-          if (!active.sources.size) setStatus('음성 재생 완료');
+          if (!active.sources.size) {
+            setStatus(active.played ? '음성 재생 완료' : '음성 합성 결과가 없습니다.');
+          }
         }
       });
-      active = { session, socket, context, sources: new Set(), end: 0, bytes: 0, outputStopped: false, outputComplete: false };
+      active = { session, socket, context, sources: new Set(), end: 0, bytes: 0, played: false, outputStopped: false, outputComplete: false };
       current.current = active;
       const opened = new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => reject(new Error('Voice connection timeout')), 10000);
@@ -226,6 +231,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
   }
 
   return <section className="voice-dock" aria-label="음성 대화">
+    {capabilities && !capabilities.tts.available && <span className="voice-feedback" role="alert">TTS가 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.</span>}
     {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
     <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status} · AI 생성 음성 · 화면이 열린 동안만 사용</span>
     <button type="button" className={recording ? 'voice-recording' : ''} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작 · AI 생성 음성으로 응답합니다'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>{recording ? '■' : '🎙'}</button>

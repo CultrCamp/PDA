@@ -51,7 +51,7 @@ class VoiceSession:
         self.output_seq = 0
         self.audio = bytearray()
         self.stage = "idle"
-        self.voice = "alloy"
+        self.voice: str | None = None
         self.language: str | None = None
         self.style: str | None = None
         self.turn_id: UUID | None = None
@@ -276,9 +276,9 @@ class VoiceSession:
             caps = await provider.capabilities()
             if caps.sample_rate != SAMPLE_RATE or caps.audio_format != "pcm_s16le":
                 raise SpeechProviderError("unsupported_format")
-            if self.voice not in caps.voices or (
-                self.style and not caps.supports_style
-            ):
+            if (
+                self.voice is not None and self.voice not in caps.voices
+            ) or (self.style and not caps.supports_style):
                 raise SpeechProviderError("unsupported_option")
             request = SpeechRequest(
                 uuid4(),

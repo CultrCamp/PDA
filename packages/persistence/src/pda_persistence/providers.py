@@ -112,8 +112,8 @@ class UsagePolicyConfig(BaseModel):
 class ProviderSpeechOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[1] = 1
-    voice: str = Field(
-        default="alloy", min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$"
+    voice: str | None = Field(
+        default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$"
     )
     language: str | None = Field(default="ko", pattern=r"^[a-z]{2,3}$")
     style: str | None = Field(default=None, max_length=200)

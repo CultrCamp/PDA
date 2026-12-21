@@ -233,3 +233,120 @@ def test_closing_synthesis_immediately_closes_http_stream():
         assert closed == [True]
 
     asyncio.run(run())
+
+
+def test_tts_voice_parameter_is_omitted_when_unset_and_sent_when_configured():
+    import json
+
+    from pda_providers.speech import SpeechCapabilities
+
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx2.Response(
+            200, content=b"\x01\x02", headers={"content-type": "audio/pcm"}
+        )
+
+    def provider(**kwargs):
+        return OpenAICompatibleTTSProvider(
+            OpenAICompatibleConfig("https://example.com/v1"),
+            "configured",
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+            **kwargs,
+        )
+
+    asyncio.run(collect(provider()))
+    assert seen[0]["model"] == "configured"
+    assert "voice" not in seen[0]
+
+    configured = provider(
+        capabilities=SpeechCapabilities(voices=("custom",), supports_style=True)
+    )
+    asyncio.run(collect(configured, SpeechRequest(uuid4(), "hello", voice="custom")))
+    assert seen[1]["voice"] == "custom"
+
+
+def test_tts_accepts_pcm_content_type_with_parameters():
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(
+                200,
+                content=b"\x01\x02",
+                headers={"content-type": "audio/L16;rate=24000;channels=1"},
+            )
+        ),
+    )
+    assert asyncio.run(collect(provider)) == [b"\x01\x02"]
+
+
+@pytest.mark.parametrize("content_type", ["audio/mpeg", "audio/wav", "audio/ogg"])
+def test_tts_rejects_non_pcm_content_types(content_type):
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(
+                200,
+                content=b"\x01\x02",
+                headers={"content-type": content_type},
+            )
+        ),
+    )
+    with pytest.raises(SpeechProviderError, match="unsupported_format"):
+        asyncio.run(collect(provider))
+
+
+def test_tts_rejects_json_error_body_returned_with_200():
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(
+                200, json={"error": {"message": "synthetic failure"}}
+            )
+        ),
+    )
+    with pytest.raises(SpeechProviderError, match="invalid_response"):
+        asyncio.run(collect(provider))
+
+
+def test_backend_400_logs_redacted_error_message(caplog):
+    import logging
+
+    secret = "sk-supersecret1234567890"
+    user_text = "private user sentence"
+
+    def handler(_):
+        return httpx2.Response(
+            400,
+            json={
+                "error": {
+                    "message": f"rejected {user_text} with {secret} Bearer abcdef"
+                }
+            },
+        )
+
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(handler),
+    )
+    with (
+        caplog.at_level(logging.WARNING, logger="pda_providers.openai_speech"),
+        pytest.raises(SpeechProviderError, match="invalid_request"),
+    ):
+        asyncio.run(collect(provider, SpeechRequest(uuid4(), user_text)))
+    logged = caplog.text
+    assert "rejected" in logged
+    assert user_text not in logged
+    assert secret not in logged
+    assert "Bearer abcdef" not in logged
+    assert "[redacted]" in logged

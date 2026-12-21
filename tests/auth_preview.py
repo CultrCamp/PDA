@@ -28,9 +28,12 @@ from pda_api.main import create_app
 from pda_api.providers import ProviderAPISettings, install_providers
 from pda_api.server import install_pwa_static_routes
 from pda_persistence.auth import MemoryAuthStore
-from pda_persistence.providers import InMemoryProviderStore
+from pda_persistence.providers import (
+    InMemoryProviderStore,
+    ProviderCreateRecord,
+    UsagePolicyConfig,
+)
 from pda_persistence.settings import ChatCipher
-from pda_providers.mock_speech import MockSTTProvider, MockTTSProvider
 from pda_worker.runtime import build_router_from_provider_store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +51,12 @@ def _live_provider_http() -> bool:
     return os.environ.get("PDA_PREVIEW_LIVE_PROVIDER_HTTP", "0") == "1"
 
 
+def _voice_registry_enabled() -> bool:
+    # Only the voice e2e config opts in; providers e2e must start with no seeded
+    # providers so its single-provider card locators keep their original meaning.
+    return os.environ.get("PDA_PREVIEW_VOICE_REGISTRY", "0") == "1"
+
+
 def _synthetic_provider_transport() -> httpx2.MockTransport:
     async def handler(request: httpx2.Request) -> httpx2.Response:
         if str(request.url) == "https://compat.example.test/v1/models":
@@ -63,6 +72,19 @@ def _synthetic_provider_transport() -> httpx2.MockTransport:
             )
         if str(request.url) == "https://bad-auth.example.test/v1/models":
             return httpx2.Response(401, json={"error": {"message": "unauthorized"}})
+        if _voice_registry_enabled() and str(request.url) == (
+            "https://speech.example.test/v1/audio/transcriptions"
+        ):
+            return httpx2.Response(200, json={"text": "합성 음성 입력"})
+        if _voice_registry_enabled() and str(request.url) == (
+            "https://speech.example.test/v1/audio/speech"
+        ):
+            # No GET /models handler for this host: speech must rely on /audio/*.
+            return httpx2.Response(
+                200,
+                content=b"\x01\x00" * 2400,
+                headers={"content-type": "audio/pcm"},
+            )
         return httpx2.Response(503, json={"error": {"message": "unavailable"}})
 
     return httpx2.MockTransport(handler)
@@ -149,6 +171,28 @@ def preview():
                     ],
                 )
             app.state.chat = chat_store
+            if _voice_registry_enabled() and not live_http:
+                await provider_store.create_provider(
+                    owner_id,
+                    ProviderCreateRecord(
+                        provider_key="preview-speech",
+                        adapter_type="openai_compatible",
+                        endpoint="https://speech.example.test/v1",
+                        capabilities=["stt", "tts"],
+                        capability_models={
+                            "stt": "preview-stt",
+                            "tts": "preview-tts",
+                        },
+                        api_key=None,
+                        key_scope_hash=None,
+                        timeout_seconds=5,
+                        is_default=False,
+                        enabled=True,
+                        allow_fallback=False,
+                        fallback_order=0,
+                        usage_policy=UsagePolicyConfig(),
+                    ),
+                )
             task = asyncio.create_task(app.state.chat.run())
             try:
                 yield
@@ -158,8 +202,6 @@ def preview():
                     await task
 
     app = create_app(origin=ORIGIN, lifespan=lifespan)
-    app.state.voice_stt = MockSTTProvider(text="합성 음성 입력")
-    app.state.voice_tts = MockTTSProvider()
     service = install_auth(
         app,
         AuthSettings(origin=ORIGIN, attempt_limit=200),

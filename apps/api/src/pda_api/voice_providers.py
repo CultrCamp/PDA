@@ -1,4 +1,4 @@
-"""Server-only speech source selection; discovery is not an audio support test."""
+"""Server-only speech source selection; configured models are trusted, audio requests decide support."""
 
 from time import monotonic
 from typing import Literal, TypedDict
@@ -6,17 +6,8 @@ from uuid import UUID
 
 from fastapi import FastAPI
 
-from pda_providers.llm import (
-    LLMAuthenticationError,
-    LLMEndpointBlocked,
-    LLMProviderError,
-    LLMRateLimited,
-    LLMTimeout,
-)
-from pda_providers.openai_compatible import (
-    OpenAICompatibleConfig,
-    OpenAICompatibleLLMProvider,
-)
+from pda_providers.llm import LLMEndpointBlocked
+from pda_providers.openai_compatible import OpenAICompatibleConfig
 from pda_providers.openai_speech import (
     OpenAICompatibleSTTProvider,
     OpenAICompatibleTTSProvider,
@@ -29,18 +20,17 @@ from pda_providers.speech import (
 )
 
 
-def _options(capability: str, model: str) -> SpeechCapabilities:
-    return SpeechCapabilities(
-        voices=("alloy", "echo", "fable", "onyx", "nova", "shimmer")
-        if capability == "tts"
-        else (),
-        supports_language=capability == "stt",
-        supports_style=capability == "tts" and model == "gpt-4o-mini-tts",
-    )
+def _options(capability: str, *, voice: str | None = None) -> SpeechCapabilities:
+    if capability == "tts":
+        return SpeechCapabilities(
+            voices=(voice,) if voice else (),
+            supports_style=True,
+        )
+    return SpeechCapabilities(supports_language=True)
 
 
 class SpeechPreferences(TypedDict):
-    voice: str
+    voice: str | None
     language: str | None
     style: str | None
 
@@ -51,7 +41,7 @@ async def speech_preferences(app: FastAPI, owner_id: UUID) -> SpeechPreferences:
     stt_options = getattr(stt, "speech_options", None)
     tts_options = getattr(tts, "speech_options", None)
     return {
-        "voice": tts_options.voice if tts_options is not None else "alloy",
+        "voice": tts_options.voice if tts_options is not None else None,
         "language": stt_options.language if stt_options is not None else "ko",
         "style": tts_options.style if tts_options is not None else None,
     }
@@ -129,38 +119,25 @@ async def resolve_speech_provider(
         allowed_local_hosts=frozenset(settings.allowed_local_hosts),
     )
     transport = getattr(app.state, "providers_transport", None)
-    discovery = OpenAICompatibleLLMProvider(
-        config, api_key_supplier=lambda: secret, transport=transport
-    )
     model = item.capability_models[capability]
-    try:
-        discovered = await discovery.capabilities()
-    except LLMProviderError as exc:
-        code = "provider_error"
-        for error_type, error_code in (
-            (LLMAuthenticationError, "authentication"),
-            (LLMEndpointBlocked, "endpoint_blocked"),
-            (LLMRateLimited, "rate_limit"),
-            (LLMTimeout, "timeout"),
-        ):
-            if isinstance(exc, error_type):
-                code = error_code
-                break
-        raise SpeechProviderError(code) from None
-    if model not in discovered.text_models:
-        raise SpeechProviderError("unsupported_model")
+    speech_options = getattr(item, "speech_options", None)
     adapter = (
         OpenAICompatibleSTTProvider
         if capability == "stt"
         else OpenAICompatibleTTSProvider
     )
-    provider = adapter(
-        config,
-        model,
-        api_key_supplier=lambda: secret,
-        transport=transport,
-        capabilities=_options(capability, model),
-    )
+    try:
+        provider = adapter(
+            config,
+            model,
+            api_key_supplier=lambda: secret,
+            transport=transport,
+            capabilities=_options(
+                capability, voice=getattr(speech_options, "voice", None)
+            ),
+        )
+    except LLMEndpointBlocked:
+        raise SpeechProviderError("endpoint_blocked") from None
     if getattr(app.state, _CACHE_GENERATION_ATTR, 0) == generation:
         cache[key] = (
             monotonic() + SPEECH_PROVIDER_CACHE_TTL_SECONDS,
@@ -180,14 +157,15 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         available = injected is not None or (
             item is not None and item.usage_policy.mode != "hard"
         )
-        options = (
-            await injected.capabilities()
-            if injected is not None
-            else _options(
-                capability,
-                item.capability_models[capability] if item is not None else "",
+        if injected is not None:
+            options = await injected.capabilities()
+        else:
+            speech_options = (
+                getattr(item, "speech_options", None) if item is not None else None
             )
-        )
+            options = _options(
+                capability, voice=getattr(speech_options, "voice", None)
+            )
         result[capability] = {"available": available}
         if capability == "stt":
             result[capability]["supports_language"] = options.supports_language

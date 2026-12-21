@@ -115,7 +115,7 @@ export function ProviderCard({
     const keyClean = newApiKey.trim();
     await onUpdate(item, {
       endpoint: endpoint.trim(),
-      speech_options: speech,
+      speech_options: { ...speech, voice: speech.voice?.trim() || null },
       capabilities,
       ...(keyClean ? { api_key: keyClean } : {}),
       timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
@@ -314,12 +314,10 @@ export function ProviderCard({
           {capabilities.includes("tts") && <fieldset>
             <legend>TTS 음성 설정</legend>
             <div className="provider-form-row"><label htmlFor={`speech-voice-${item.id}`}>TTS 음성</label>
-            <select id={`speech-voice-${item.id}`} value={speech.voice} onChange={e => setSpeech({...speech, voice: e.target.value})}>
-              {["alloy", "echo", "fable", "onyx", "nova", "shimmer"].map(voice => <option key={voice} value={voice}>{voice}</option>)}
-            </select></div>
+            <input id={`speech-voice-${item.id}`} value={speech.voice ?? ""} placeholder="비워두면 백엔드 기본 보이스" maxLength={64} onChange={e => setSpeech({...speech, voice: e.target.value || null})}/></div>
             <div className="provider-form-row"><label htmlFor={`speech-style-${item.id}`}>TTS 말하기 스타일</label>
-            <input id={`speech-style-${item.id}`} value={speech.style ?? ""} disabled={item.capability_models.tts !== "gpt-4o-mini-tts"} maxLength={200} onChange={e => setSpeech({...speech, style: e.target.value || null})}/></div>
-            <p className="provider-meta">말하기 스타일은 gpt-4o-mini-tts 모델에서만 지원합니다. 단어 타이밍은 현재 지원하지 않습니다.</p>
+            <input id={`speech-style-${item.id}`} value={speech.style ?? ""} maxLength={200} onChange={e => setSpeech({...speech, style: e.target.value || null})}/></div>
+            <p className="provider-meta">말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.</p>
           </fieldset>}
           <div className="provider-form-grid">
             <div className="provider-form-row">

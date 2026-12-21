@@ -27,7 +27,7 @@ class AudioSource:
 class SpeechRequest:
     request_id: UUID
     text: str = field(repr=False)
-    voice: str = "alloy"
+    voice: str | None = None
     language: str | None = None
     style: str | None = None
 

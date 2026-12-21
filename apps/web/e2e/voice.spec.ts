@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 
+type AudioStats = { started: number; connectedToDestination: number; ended: number };
+
 test('floating PTT auto-submits with stable composer on desktop and mobile', async ({ page, context }) => {
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
@@ -11,6 +13,26 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   await page.getByLabel('Setup Token', { exact: true }).fill('synthetic-browser-setup-token-not-a-real-secret-123456');
   await page.getByRole('button', { name: '소유자 Passkey 등록' }).click();
   await expect(page.getByRole('heading', { name: '보안 설정' })).toBeVisible();
+  await page.addInitScript(() => {
+    const stats = { started: 0, connectedToDestination: 0, ended: 0 };
+    (window as unknown as { __voiceAudio: typeof stats }).__voiceAudio = stats;
+    const original = AudioContext.prototype.createBufferSource;
+    AudioContext.prototype.createBufferSource = function (this: AudioContext) {
+      const source = original.call(this);
+      source.addEventListener('ended', () => { stats.ended += 1; });
+      const connect = source.connect.bind(source);
+      source.connect = ((destination: AudioNode, ...rest: unknown[]) => {
+        if (destination === this.destination) stats.connectedToDestination += 1;
+        return (connect as (...args: unknown[]) => AudioNode)(destination, ...rest);
+      }) as typeof source.connect;
+      const start = source.start.bind(source);
+      source.start = ((...args: Parameters<typeof source.start>) => {
+        stats.started += 1;
+        return start(...args);
+      }) as typeof source.start;
+      return source;
+    };
+  });
   await page.goto('/app');
   const start = page.getByRole('button', { name: '음성 녹음 시작', exact: true });
   const composer = page.getByLabel('메시지', { exact: true });
@@ -30,6 +52,17 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   await page.getByRole('button', { name: '녹음 완료', exact: true }).click();
   await expect(page.getByRole('region', { name: '내 발화' })).toContainText('합성 음성 입력');
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 완료');
+  await page.waitForFunction(() => {
+    const stats = (window as unknown as { __voiceAudio?: AudioStats }).__voiceAudio;
+    return stats !== undefined && stats.started >= 1
+      && stats.connectedToDestination >= 1 && stats.ended >= 1;
+  });
+  const audioStats = await page.evaluate(
+    () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
+  );
+  expect(audioStats.started).toBeGreaterThanOrEqual(1);
+  expect(audioStats.connectedToDestination).toBeGreaterThanOrEqual(1);
+  expect(audioStats.ended).toBeGreaterThanOrEqual(1);
   await start.click();
   await expect(page.getByText('녹음 중', { exact: true })).toBeVisible();
   await page.waitForTimeout(150);
@@ -60,7 +93,3 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   await page.getByRole('button',{name:'음성 출력 중지',exact:true}).click();
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 중지됨');
 });
-
-
-
-
