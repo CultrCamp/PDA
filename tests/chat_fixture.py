@@ -43,11 +43,21 @@ class SmokeProvider:
 
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
         scenario = request.messages[-1].text
+        if scenario == "/math":
+            deltas = (
+                "리만 제타 함수는 ",
+                "$\\zeta(s)=\\sum_{n=1}^{\\infty} n^{-s}$",
+                " 로 정의됩니다. ",
+                "$$\\zeta(2)=\\frac{\\pi^2}{6}$$",
+                " 로 알려져 있습니다.",
+            )
+        elif scenario == "/slow":
+            deltas = ("응답 중… ",) * 18
+        else:
+            deltas = ("모의 응답입니다. ", "메시지를 받았어요.")
         provider = MockLLMProvider(
             model=MODEL,
-            deltas=("모의 응답입니다. ", "메시지를 받았어요.")
-            if scenario != "/slow"
-            else ("응답 중… ",) * 18,
+            deltas=deltas,
             failure=LLMRateLimited if scenario == "/fail" else None,
         )
         self._requests[request.request_id] = provider

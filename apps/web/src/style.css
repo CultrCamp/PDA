@@ -347,7 +347,7 @@ button:disabled { opacity: 0.55; cursor: default; }
   text-align: center;
 }
 
-.caption-text, .user-caption p {
+.caption-text, .user-caption p, .user-caption .user-caption-text {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

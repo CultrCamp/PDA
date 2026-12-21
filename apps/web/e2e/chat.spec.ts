@@ -40,6 +40,20 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
   }
 });
 
+test("assistant reply renders LaTeX math while preserving surrounding plain text", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByRole("status")).toHaveText("연결됨");
+  await send(page, "/math");
+  await expect(page.locator("main")).toHaveAttribute("data-reply-state", "final");
+  const caption = page.getByRole("region", { name: "에이전트 응답" });
+  await expect(caption.locator(".caption-text .katex")).toHaveCount(2);
+  await expect(caption.locator(".caption-text")).toContainText("리만 제타 함수는");
+  await expect(caption.locator(".caption-text")).toContainText("로 정의됩니다.");
+  await expect(caption.locator(".caption-text")).toContainText("로 알려져 있습니다.");
+});
+
 async function send(page: Page, text: string) {
   await page.getByRole("textbox", { name: "메시지" }).fill(text);
   await page.getByRole("button", { name: "보내기" }).click();

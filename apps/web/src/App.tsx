@@ -15,6 +15,7 @@ import { detectBlockedSlot } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
+import { MathText } from "./MathRenderer";
 import { navigateTo, notifyAuthDenied, parseAppRoute, usePathname } from "./navigation";
 import {
   detectInstallSupport,
@@ -703,11 +704,9 @@ export function App() {
                             ))}
                         </div>
                       )}
-                      {reply && <p className="caption-text">{reply.text}</p>}
+                      {reply && <MathText text={reply.text} className="caption-text" />}
                       {partial && (
-                        <p className="caption-text partial" data-partial="true">
-                          {partial}
-                        </p>
+                        <MathText text={partial} className="caption-text partial" partial />
                       )}
                       {latestTurn?.state === "failed" && (
                         <p className="caption-text reply-error">
@@ -725,7 +724,7 @@ export function App() {
                   <div className="dialogue-bottom">
                     {latestTurn && (
                       <section className="user-caption" aria-label="내 발화" tabIndex={0}>
-                        <p>{latestTurn.text}</p>
+                        <MathText text={latestTurn.text} className="user-caption-text" />
                       </section>
                     )}
                     <footer className="composer">

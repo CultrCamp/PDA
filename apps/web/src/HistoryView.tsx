@@ -9,6 +9,7 @@ import {
 } from "./chat";
 import type { Conversation, Message, TurnState } from "./chat";
 import { localDateToUtcBoundary } from "./dateRange";
+import { MathText } from "./MathRenderer";
 import { navigateTo, notifyAuthDenied } from "./navigation";
 
 export type AsyncUiState = "loading" | "ready" | "empty" | "error" | "denied" | "stale" | "degraded";
@@ -357,7 +358,7 @@ export function HistoryView({
                     </button>
                   )}
                 </div>
-                <p className="history-message-text">{message.text}</p>
+                <MathText text={message.text} className="history-message-text" />
               </li>
             ))}
           </ol>
