@@ -23,12 +23,13 @@
 
 ## 3. 사용자 제공 허용 모델 목록 (`apps/web/public/models/`)
 
-사용자(`fregmented`)가 직접 제공하여 포함을 승인한 두 모델의 런타임 팩(`characters/<id>/**`)만 무수정 원본 그대로 포함합니다.
+사용자(`fregmented`)가 직접 제공하여 포함을 승인한 세 모델의 런타임 팩(`characters/<id>/**`)만 무수정 원본 그대로 포함합니다.
 
 | 모델 ID | 표시 이름 | 출처 저장소 | 고정 커밋 | 포함 경로 | 파츠 수 / 형식 | 라이선스 및 저작자 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `hanaka-haru` | 하나카 하루 (Hanaka Haru) | `https://github.com/fregmented/hanaka_haru` | `db36f0c823403187a5ddd1286a4a053f1e7e85dd` | `apps/web/public/models/hanaka-haru/` | 43 RGBA PNG · LangCore `rig.json` schema 2 (`996×1328`) | `CC-BY-NC-ND-4.0` · Copyright `fregmented` (`LICENSE.md` 포함) |
 | `iruka` | iRUKA(이루카) | `https://github.com/fregmented/iRUKA` | `f7055f127bb5c173759d4931e78a484509b95cf6` | `apps/web/public/models/iruka/` | 41 RGBA PNG · LangCore `rig.json` schema 2 (`864×1152`) | `CC-BY-NC-ND-4.0` · Copyright `fregmented` (`LICENSE.md` 포함) |
+| `baek-sundeok` | 백순덕 | `https://github.com/fregmented/baek-sundeok` | `689672b96d405c28013b62f09be8d596be107106` | `apps/web/public/models/baek-sundeok/` | 46 RGBA PNG · LangCore `rig.json` schema 2 (`1080×1440`) | `CC-BY-NC-ND-4.0` · Copyright `fregmented` (`LICENSE.md` 포함) |
 
 ### 포함 및 준수 조건
 

@@ -241,6 +241,26 @@ test("S4: real user-provided models switch via settings with license info, no bo
     writeFileSync(path.join(EVIDENCE_DIR, "desktop-iruka.png"), await page.screenshot());
   }
 
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("button", { name: "백순덕" }).click();
+  await expect(page.getByRole("button", { name: "백순덕" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator(".avatar-attribution")).toContainText(
+    "백순덕 · fregmented · CC-BY-NC-ND-4.0",
+  );
+
+  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await expect(pane).toHaveAttribute("data-avatar-model", "baek-sundeok");
+  await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
+  await assertCanvasDrawsVisiblePixels(page);
+
+  if (EVIDENCE_DIR) {
+    writeFileSync(path.join(EVIDENCE_DIR, "desktop-baek-sundeok.png"), await page.screenshot());
+  }
+
   // Verify mobile viewport (Pixel 7)
   const phone = await browser.newContext({ ...devices["Pixel 7"], baseURL, httpCredentials });
   try {

@@ -12,7 +12,7 @@ const REPO_ROOT = path.resolve(__dirname, "../../..");
 const VENDOR_DIR = path.join(REPO_ROOT, "vendor/langcore-live2d-studio");
 const MODELS_DIR = path.join(REPO_ROOT, "apps/web/public/models");
 const PINNED_UPSTREAM_SHA = "e49a900f0228a9ec037971507f83081e20839aca";
-const ALLOWED_MODEL_IDS = ["hanaka-haru", "iruka"] as const;
+const ALLOWED_MODEL_IDS = ["hanaka-haru", "iruka", "baek-sundeok"] as const;
 
 test("S3: upstream LangCore submodule is pinned cleanly and manifest/patches docs exist", () => {
   const manifestPath = path.join(REPO_ROOT, "vendor/ASSET_MANIFEST.md");
@@ -27,6 +27,7 @@ test("S3: upstream LangCore submodule is pinned cleanly and manifest/patches doc
   assert.match(manifestText, /banana-live2d-player/);
   assert.match(manifestText, /hanaka-haru/);
   assert.match(manifestText, /iruka/);
+  assert.match(manifestText, /baek-sundeok/);
 
   const gitmodulesText = readFileSync(gitmodulesPath, "utf8");
   assert.match(gitmodulesText, /vendor\/langcore-live2d-studio/);

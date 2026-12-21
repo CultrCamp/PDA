@@ -57,7 +57,7 @@ npm run build
 npm run test:e2e:avatar
 ```
 
-`npm run build`는 TypeScript 검사(`npm run typecheck`)와 Vite 번들링을 함께 실행합니다. `npm run test:e2e:avatar`는 합성 fixture 및 허용된 사용자 모델(`hanaka-haru`, `iruka`)의 WebGL2 렌더·오류 복구·모션 감소를 검증합니다.
+`npm run build`는 TypeScript 검사(`npm run typecheck`)와 Vite 번들링을 함께 실행합니다. `npm run test:e2e:avatar`는 합성 fixture 및 허용된 사용자 모델(`hanaka-haru`, `iruka`, `baek-sundeok`)의 WebGL2 렌더·오류 복구·모션 감소를 검증합니다.
 
 ### 네이티브 PostgreSQL + Redis 통합 테스트
 
