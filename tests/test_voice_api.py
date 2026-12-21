@@ -7,8 +7,9 @@ import secrets
 import threading
 import time
 import wave
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,6 +30,15 @@ from pda_persistence.providers import (
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
+from pda_providers.llm import (
+    CancelResult,
+    LLMCapabilities,
+    LLMCompleted,
+    LLMEvent,
+    LLMProviderError,
+    LLMRequest,
+    LLMTextDelta,
+)
 from pda_providers.mock_speech import MockSTTProvider, MockTTSProvider
 from pda_providers.speech import SpeechCapabilities
 from test_auth import ORIGIN, Authenticator, post, setup
@@ -36,11 +46,50 @@ from test_auth import ORIGIN, Authenticator, post, setup
 SETUP_TOKEN = "synthetic-voice-test-setup-token-long-enough-123456"
 
 
-def fixture(tmp_path, *, stt=None, tts=None, enforce=False, chat_type=PreviewChat):
+class _UnconfirmedSlowProvider:
+    """Streams slowly and never confirms remote cancellation."""
+
+    def __init__(self) -> None:
+        self._active: dict[UUID, bool] = {}
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({MODEL}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        request_id = request.request_id
+        self._active[request_id] = False
+        try:
+            if request.messages[-1].text == "긴 응답":
+                for _ in range(20):
+                    yield LLMTextDelta(request_id, "조각. ")
+                    if self._active[request_id]:
+                        raise LLMProviderError(
+                            "Local stream closed; remote termination unconfirmed"
+                        )
+                    await asyncio.sleep(0.02)
+            else:
+                yield LLMTextDelta(request_id, "짧은 응답")
+                if self._active[request_id]:
+                    raise LLMProviderError(
+                        "Local stream closed; remote termination unconfirmed"
+                    )
+        finally:
+            self._active.pop(request_id, None)
+        yield LLMCompleted(request_id)
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        if request_id in self._active:
+            self._active[request_id] = True
+        return CancelResult.UNCONFIRMED
+
+
+def fixture(
+    tmp_path, *, stt=None, tts=None, enforce=False, chat_type=PreviewChat, provider=None
+):
     auth_store = MemoryAuthStore()
     auth_store.state.owner_id = uuid4()
     gateway = LLMGateway(
-        SmokeProvider(),
+        provider or SmokeProvider(),
         slot_store=LLMSlotStore.initialize(
             tmp_path / "slot", subscription_id=auth_store.state.owner_id
         ),
@@ -486,11 +535,11 @@ def test_cancel_during_admission_waits_for_receipt_and_cancels_that_turn(tmp_pat
         assert socket.receive_json()["type"] == "speech.stopped"
         socket.send_json(frame("voice.start", str(uuid4()), 0))
         assert socket.receive_json()["type"] == "voice.ready"
-        for _ in range(30):
+        for _ in range(15):
             messages = client.get("/api/v1/messages").json()["items"]
             if messages[0]["state"] == "cancelled":
                 break
-            time.sleep(0.05)
+            time.sleep(0.2)
         assert messages[0]["state"] == "cancelled"
         assert len([message for message in messages if message["role"] == "user"]) == 1
 
@@ -547,3 +596,57 @@ def test_saved_provider_speech_options_drive_recognition_and_playback(tmp_path):
         while socket.receive_json()["type"] != "speech.completed":
             pass
     assert observed == ["en", "echo", "echo"]
+
+
+def test_voice_cancel_mid_stream_releases_slot_for_followup_text(tmp_path):
+    provider = _UnconfirmedSlowProvider()
+    app, _auth, _chat = fixture(
+        tmp_path, stt=MockSTTProvider(text="긴 응답"), provider=provider
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        with client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket:
+            generation = str(uuid4())
+            record(socket, generation)
+            transcript = socket.receive_json()
+            assert transcript["type"] == "voice.transcript"
+            while True:
+                event = socket.receive_json()
+                if event["type"] == "speech.chunk":
+                    break
+
+            socket.send_json(frame("voice.cancel", generation, 3))
+            while True:
+                event = socket.receive_json()
+                if event["type"] == "speech.stopped":
+                    break
+
+            user_state = "running"
+            for _ in range(12):
+                items = client.get("/api/v1/messages").json()["items"]
+                users = [m for m in items if m["role"] == "user"]
+                if users and users[0]["state"] in {"cancelled", "failed"}:
+                    user_state = users[0]["state"]
+                    break
+                time.sleep(0.1)
+            assert user_state == "cancelled"
+
+        turn_response = client.post(
+            "/api/v1/turns",
+            json={"text": "다음 질문"},
+            headers={"Origin": ORIGIN, "Idempotency-Key": str(uuid4())},
+        )
+        assert turn_response.status_code == 202
+        for _ in range(10):
+            items = client.get("/api/v1/messages").json()["items"]
+            if any(
+                message["role"] == "assistant" and message["text"] == "짧은 응답"
+                for message in items
+            ):
+                break
+            time.sleep(0.1)
+        assert any(
+            message["role"] == "assistant" and message["text"] == "짧은 응답"
+            for message in items
+        )

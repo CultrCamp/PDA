@@ -4,6 +4,7 @@ import math
 from uuid import UUID, uuid4
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
+from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_persistence.chat import ChatUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
@@ -38,9 +39,30 @@ class ChatWorker:
             previous = self._main.gateway.active_request_id
             if previous is not None:
                 await self._main.gateway.confirm_termination(previous)
-                if self._main.gateway.active_request_id is not None:
+                remaining = self._main.gateway.active_request_id
+                if remaining is not None:
                     await self._store.record_worker_heartbeat(
                         self._worker_id, "blocked"
+                    )
+                    reason = "slot_held"
+                    owner_epoch: int | None = None
+                    unknown_reason: str | None = None
+                    slot_state_getter = getattr(self._main.gateway, "slot_state", None)
+                    if callable(slot_state_getter):
+                        try:
+                            slot_state = slot_state_getter()
+                        except LLMSlotUnavailable:
+                            slot_state = None
+                        if slot_state is not None:
+                            reason = slot_state.lifecycle_state
+                            owner_epoch = slot_state.owner_epoch
+                            unknown_reason = slot_state.unknown_reason
+                    logging.getLogger(__name__).warning(
+                        "chat_worker_blocked reason=%s request_id=%s owner_epoch=%s unknown_reason=%s",
+                        reason,
+                        remaining,
+                        owner_epoch,
+                        unknown_reason,
                     )
                     return False
             await self._store.record_worker_heartbeat(self._worker_id, "ready")
@@ -109,8 +131,11 @@ class ChatWorker:
         async def renew() -> None:
             while True:
                 await asyncio.sleep(self._lease_renew_interval_seconds)
-                if await self._renew_lease(claim):
-                    await self._main.gateway.cancel_active(claim.request_id)
+                # Cancellation is enforced by the delta publisher; renewal only
+                # extends the lease. Never close/cancel the upstream stream here:
+                # drain it to completion so the slot is released only when the
+                # provider confirms termination.
+                await self._renew_lease(claim)
 
         work = asyncio.create_task(reply())
         renewal = asyncio.create_task(renew())

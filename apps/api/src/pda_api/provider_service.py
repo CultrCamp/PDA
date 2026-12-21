@@ -356,6 +356,16 @@ class ProviderService:
             return None
         return self._settings.slot_root / str(provider_id)
 
+    async def inspect_llm_slots(self, owner_id: UUID) -> list[SlotStatusView]:
+        """Inspect durable slots for enabled LLM providers without exposing secrets."""
+        providers = await self._repo.list_providers(owner_id)
+        result: list[SlotStatusView] = []
+        for item in providers:
+            if not item.enabled or "llm" not in item.capabilities:
+                continue
+            result.append(await self.inspect_slot(owner_id, item.id))
+        return result
+
     async def inspect_slot(self, owner_id: UUID, provider_id: UUID) -> SlotStatusView:
         await self._repo.get_provider(owner_id, provider_id)
         directory = self._slot_dir(provider_id)

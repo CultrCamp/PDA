@@ -22,9 +22,12 @@ from pda_persistence.postgres import Claim, PostgresChat
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
+    LLMCompleted,
     LLMEvent,
+    LLMProviderError,
     LLMRateLimited,
     LLMRequest,
+    LLMTextDelta,
 )
 from pda_providers.mock_llm import MockLLMProvider
 from pda_worker.chat import ChatWorker
@@ -89,6 +92,122 @@ class _UnconfirmedCancelProvider:
 
     async def cancel(self, request_id: UUID) -> CancelResult:
         return CancelResult.UNCONFIRMED
+
+
+class _UnconfirmedCancelStreamingProvider:
+    """Models an OpenAI-compatible provider whose cancel is always UNCONFIRMED."""
+
+    def __init__(
+        self, deltas: tuple[str, ...], *, hold_after_deltas: float = 0.0
+    ) -> None:
+        self._deltas = deltas
+        self._hold_after_deltas = hold_after_deltas
+        self._cancelled: dict[UUID, bool] = {}
+        self.cancel_calls: list[UUID] = []
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({"mock-text"}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        request_id = request.request_id
+        self._cancelled[request_id] = False
+        try:
+            for text in self._deltas:
+                yield LLMTextDelta(request_id, text)
+                if self._cancelled[request_id]:
+                    raise LLMProviderError(
+                        "Local stream closed; remote termination unconfirmed"
+                    )
+            if self._hold_after_deltas:
+                await asyncio.sleep(self._hold_after_deltas)
+                if self._cancelled[request_id]:
+                    raise LLMProviderError(
+                        "Local stream closed; remote termination unconfirmed"
+                    )
+        finally:
+            self._cancelled.pop(request_id, None)
+        yield LLMCompleted(request_id)
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        self.cancel_calls.append(request_id)
+        if request_id in self._cancelled:
+            self._cancelled[request_id] = True
+        return CancelResult.UNCONFIRMED
+
+
+class _QueuedCancelStore(_FakeStore):
+    """Claims queued turns and reports durable cancellation after N deltas."""
+
+    def __init__(
+        self,
+        claims: list[Claim],
+        *,
+        cancel_after_deltas: dict[UUID, int] | None = None,
+    ) -> None:
+        super().__init__()
+        self._queue = list(claims)
+        self._cancel_after = dict(cancel_after_deltas or {})
+        self._delta_calls: dict[UUID, int] = {}
+        self.cancel_requested: set[UUID] = set()
+        self.delivered: list[str] = []
+
+    async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
+        self.calls.append(("claim", owner_id))
+        if not self._queue:
+            return None
+        return self._queue.pop(0)
+
+    async def delta(self, claim: Claim, text: str) -> bool:
+        calls = self._delta_calls.get(claim.turn.id, 0) + 1
+        self._delta_calls[claim.turn.id] = calls
+        threshold = self._cancel_after.get(claim.turn.id)
+        if threshold is not None and calls > threshold:
+            self.cancel_requested.add(claim.turn.id)
+            return False
+        self.delivered.append(text)
+        return True
+
+    async def renew_lease(self, claim: Claim) -> bool:
+        return claim.turn.id in self.cancel_requested
+
+
+def _running_claim() -> Claim:
+    return Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=2,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+    )
+
+
+def _fresh_slot_worker(
+    directory: Path,
+    store: _FakeStore,
+    *,
+    owner_id: UUID,
+    provider: object,
+    timeout_seconds: float = 2,
+    lease_renew_interval_seconds: float = 2.0,
+) -> ChatWorker:
+    gateway = LLMGateway(
+        cast(MockLLMProvider, provider),
+        slot_store=LLMSlotStore(directory, subscription_id=owner_id),
+        timeout_seconds=timeout_seconds,
+    )
+    return ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(gateway, "mock-text"),
+        owner_id,
+        lease_renew_interval_seconds=lease_renew_interval_seconds,
+    )
 
 
 def _make_worker(
@@ -232,6 +351,98 @@ def test_lease_loss_closes_upstream_without_finishing_or_releasing_unknown_slot(
     assert state.request_id == claim.request_id
 
 
+def test_cancelled_stream_drains_to_completion_releases_slot_and_next_tick_completes(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+    first_claim, second_claim = _running_claim(), _running_claim()
+    store = _QueuedCancelStore(
+        [first_claim, second_claim],
+        cancel_after_deltas={first_claim.turn.id: 1},
+    )
+    slot_dir = tmp_path / "slot"
+    LLMSlotStore.initialize(slot_dir, subscription_id=owner_id)
+
+    first_provider = _UnconfirmedCancelStreamingProvider(
+        ("첫 조각 ", "둘째 조각 "), hold_after_deltas=0.05
+    )
+    first_worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=first_provider,
+        lease_renew_interval_seconds=0.005,
+    )
+    assert asyncio.run(first_worker.tick()) is True
+    assert store.finished == [("chat.cancelled", None, None)]
+    assert store.delivered == ["첫 조각 "]
+    assert first_provider.cancel_calls == []
+    released = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+    assert released.lifecycle_state == "idle"
+    assert released.request_id is None
+
+    # Every worker tick creates a fresh gateway/provider against the durable slot.
+    next_provider = _UnconfirmedCancelStreamingProvider(("다음 응답",))
+    next_worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=next_provider,
+    )
+    assert asyncio.run(next_worker.tick()) is True
+    assert store.finished == [
+        ("chat.cancelled", None, None),
+        ("chat.completed", "다음 응답", None),
+    ]
+    assert store.delivered == ["첫 조각 ", "다음 응답"]
+    assert next_provider.cancel_calls == []
+    final = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+    assert final.lifecycle_state == "idle"
+    assert final.request_id is None
+
+
+def test_cancel_drain_still_applies_timeout_and_holds_unknown_slot(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+    claim = _running_claim()
+    store = _QueuedCancelStore(
+        [claim],
+        cancel_after_deltas={claim.turn.id: 1},
+    )
+    slot_dir = tmp_path / "slot"
+    LLMSlotStore.initialize(slot_dir, subscription_id=owner_id)
+    provider = _UnconfirmedCancelStreamingProvider(
+        ("첫 조각 ", "둘째 조각 "), hold_after_deltas=5
+    )
+    worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=provider,
+        timeout_seconds=0.05,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+
+    assert store.finished == [("chat.failed", None, "reply_failed")]
+    assert provider.cancel_calls == []
+    state = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+    assert state.lifecycle_state == "unknown"
+    assert state.request_id == claim.request_id
+    assert state.unknown_reason == "timeout"
+
+    # Timeout still requires explicit operator release; the next tick stays blocked.
+    blocked_worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=_UnconfirmedCancelStreamingProvider(("다음 응답",)),
+    )
+    assert asyncio.run(blocked_worker.tick()) is False
+    assert store.finished == [("chat.failed", None, "reply_failed")]
+
+
 def test_worker_records_ready_heartbeat_before_claiming(tmp_path: Path) -> None:
     owner_id = uuid4()
     store = _FakeStore()
@@ -253,7 +464,7 @@ def test_worker_does_not_claim_when_ready_heartbeat_fails(tmp_path: Path) -> Non
 
 
 def test_worker_records_blocked_heartbeat_without_claiming_when_slot_held(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     owner_id = uuid4()
     store = _FakeStore()
@@ -265,8 +476,21 @@ def test_worker_records_blocked_heartbeat_without_claiming_when_slot_held(
         hold_slot=True,
     )
 
-    assert asyncio.run(worker.tick()) is False
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(worker.tick()) is False
     assert store.calls == [("heartbeat", "blocked")]
+    state = LLMSlotStore(tmp_path / "slot", subscription_id=owner_id).state()
+    assert state.lifecycle_state == "unknown"
+    blocked_logs = [
+        record.message
+        for record in caplog.records
+        if "chat_worker_blocked" in record.message
+    ]
+    assert len(blocked_logs) == 1
+    assert "reason=unknown" in blocked_logs[0]
+    assert f"request_id={state.request_id}" in blocked_logs[0]
+    assert f"owner_epoch={state.owner_epoch}" in blocked_logs[0]
+    assert "unknown_reason=unconfirmed_after_restart" in blocked_logs[0]
 
 
 def test_worker_failure_log_redacts_user_message_text(

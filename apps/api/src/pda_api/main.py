@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -65,6 +66,14 @@ class WorkerDiagnostics(BaseModel):
     heartbeat_age_seconds: float | None
 
 
+class SlotDiagnostics(BaseModel):
+    provider_id: UUID
+    lifecycle_state: Literal["idle", "active", "unknown", "uninitialized"]
+    request_id: UUID | None
+    owner_epoch: int
+    unknown_reason: str | None
+
+
 class JobCounts(BaseModel):
     queued: int = 0
     running: int = 0
@@ -79,6 +88,7 @@ class OpsDiagnostics(BaseModel):
     redis_wakeup: WakeupStatus
     worker: WorkerDiagnostics
     jobs: JobCounts
+    slots: list[SlotDiagnostics]
 
 
 class Error(BaseModel):
@@ -248,10 +258,34 @@ def create_app(
             raise ChatUnavailable
         return store
 
+    async def collect_slot_diagnostics(
+        request: Request, owner_id: UUID
+    ) -> list[SlotDiagnostics]:
+        store = getattr(request.app.state, "providers_store", None)
+        settings = getattr(request.app.state, "providers_settings", None)
+        if store is None or not isinstance(settings, ProviderAPISettings):
+            return []
+        service = ProviderService(store, settings=settings)
+        try:
+            slots = await service.inspect_llm_slots(owner_id)
+        except ProviderUnavailable:
+            return []
+        return [
+            SlotDiagnostics(
+                provider_id=slot.provider_id,
+                lifecycle_state=slot.lifecycle_state,
+                request_id=slot.request_id,
+                owner_epoch=slot.owner_epoch,
+                unknown_reason=slot.unknown_reason,
+            )
+            for slot in slots
+        ]
+
     async def collect_diagnostics(request: Request, owner_id: UUID) -> OpsDiagnostics:
         store = diagnostics_store(request)
         health = await store.worker_health()
         counts = await store.job_counts(owner_id)
+        slots = await collect_slot_diagnostics(request, owner_id)
         wakeup = getattr(request.app.state, "wakeup", None)
         redis_wakeup: WakeupStatus = (
             "unconfigured"
@@ -270,6 +304,7 @@ def create_app(
                 heartbeat_age_seconds=health.heartbeat_age_seconds,
             ),
             jobs=JobCounts(**counts),
+            slots=slots,
         )
 
     Owner = Annotated[UUID, Depends(owner)]
