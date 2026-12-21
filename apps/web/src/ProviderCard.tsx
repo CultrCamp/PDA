@@ -296,7 +296,7 @@ export function ProviderCard({
                       id={`speech-voice-${item.id}`}
                       value={ttsOptions.voice ?? ""}
                       placeholder="비워두면 백엔드 기본 보이스"
-                      maxLength={64}
+                      maxLength={200}
                       onChange={(event) => updateTts({ voice: event.target.value || null })}
                     />
                   </div>

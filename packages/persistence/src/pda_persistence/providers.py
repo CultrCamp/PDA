@@ -112,14 +112,21 @@ class UsagePolicyConfig(BaseModel):
 class STTSpeechOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    language: str | None = Field(default="ko", pattern=r"^[a-z]{2,3}$")
+    language: str | None = Field(
+        default="ko",
+        max_length=32,
+        pattern=r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$",
+    )
 
 
 class TTSSpeechOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     voice: str | None = Field(
-        default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$"
+        default=None,
+        min_length=1,
+        max_length=200,
+        pattern=r"^[A-Za-z0-9_.-]{1,200}$",
     )
     style: str | None = Field(default=None, max_length=200)
 
@@ -131,6 +138,11 @@ class ProviderSpeechOptions(BaseModel):
     schema_version: Literal[1] = 1
     stt: STTSpeechOptions | None = None
     tts: TTSSpeechOptions | None = None
+
+
+def _validated_speech_options(value: ProviderSpeechOptions) -> ProviderSpeechOptions:
+    """Re-validate write-side speech options so store paths share read validation."""
+    return ProviderSpeechOptions.model_validate(value.model_dump())
 
 
 class ProviderView(BaseModel):
@@ -246,6 +258,11 @@ class ProviderCreateRecord:
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = field(default_factory=ProviderSpeechOptions)
 
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "speech_options", _validated_speech_options(self.speech_options)
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ProviderUpdateRecord:
@@ -263,6 +280,12 @@ class ProviderUpdateRecord:
     fallback_order: int | None = None
     speech_options: ProviderSpeechOptions | None = None
     usage_policy: UsagePolicyConfig | None = None
+
+    def __post_init__(self) -> None:
+        if self.speech_options is not None:
+            object.__setattr__(
+                self, "speech_options", _validated_speech_options(self.speech_options)
+            )
 
 
 class UsageRecordLike(Protocol):

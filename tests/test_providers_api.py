@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 from fastapi import FastAPI
+from pydantic import ValidationError
 
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
@@ -15,7 +16,15 @@ from pda_agent_runtime.provider_router import UsageRecord
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
-from pda_persistence.providers import InMemoryProviderStore
+from pda_persistence.providers import (
+    InMemoryProviderStore,
+    ProviderCreateRecord,
+    ProviderSpeechOptions,
+    ProviderUpdateRecord,
+    STTSpeechOptions,
+    TTSSpeechOptions,
+    UsagePolicyConfig,
+)
 from pda_persistence.settings import ChatCipher
 from pda_providers.llm import LLMMessage, LLMRequest, LLMTimeout
 from pda_providers.mock_llm import MockLLMProvider
@@ -467,3 +476,134 @@ def test_provider_speech_options_persist_through_api(tmp_path: Path) -> None:
             assert tts_only.json()["speech_options"]["tts"]["voice"] == "narrator"
 
     asyncio.run(run())
+
+
+def test_speech_option_models_accept_dotted_voice_and_language_subtags() -> None:
+    options = ProviderSpeechOptions.model_validate(
+        {
+            "schema_version": 1,
+            "stt": {"language": "zh-yue"},
+            "tts": {"voice": "xunanchuan_v3.1", "style": "calm"},
+        }
+    )
+    assert options.stt == STTSpeechOptions(language="zh-yue")
+    assert options.tts == TTSSpeechOptions(voice="xunanchuan_v3.1", style="calm")
+    for voice in (
+        "alloy",
+        "nova",
+        "longanlingxin_v3.1",
+        "123e4567-e89b-12d3-a456-426614174000",
+        "voice_ice-1.0",
+    ):
+        assert TTSSpeechOptions(voice=voice).voice == voice
+    assert TTSSpeechOptions(voice="a" * 200).voice == "a" * 200
+    assert TTSSpeechOptions().voice is None
+    for bad_voice in ("bad voice", "voice/name", "voice;drop", "", "a" * 201):
+        with pytest.raises(ValidationError):
+            TTSSpeechOptions(voice=bad_voice)
+    for language in ("ko", "en", "yue", "zh-yue", "zh-CN", "cmn-Hans-CN"):
+        assert STTSpeechOptions(language=language).language == language
+    assert STTSpeechOptions().language == "ko"
+    for bad_language in ("e", "toolonglanguage", "zh--yue", "ko-KR!", "a" * 33):
+        with pytest.raises(ValidationError):
+            STTSpeechOptions(language=bad_language)
+
+
+def test_provider_dotted_voice_and_language_persist_through_api(tmp_path: Path) -> None:
+    async def run() -> None:
+        owner = uuid4()
+        app, _, _ = _make_app(tmp_path, owner_id=owner)
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            headers = {"x-test-auth": "owner", "origin": ORIGIN}
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "aliyun-speech",
+                    "endpoint": "https://speech.example.test/v1",
+                    "capabilities": ["stt", "tts"],
+                    "capability_models": {"stt": "whisper-1", "tts": "cosyvoice-v3"},
+                    "speech_options": {
+                        "stt": {"language": "zh-yue"},
+                        "tts": {"voice": "xunanchuan_v3.1", "style": "calm"},
+                    },
+                },
+            )
+            assert created.status_code == 201
+            provider_id = created.json()["id"]
+            assert created.json()["speech_options"]["tts"]["voice"] == "xunanchuan_v3.1"
+            assert created.json()["speech_options"]["stt"]["language"] == "zh-yue"
+
+            listed = await client.get("/api/v1/providers", headers=headers)
+            assert listed.status_code == 200
+            stored = next(
+                item for item in listed.json()["items"] if item["id"] == provider_id
+            )
+            assert stored["speech_options"]["tts"]["voice"] == "xunanchuan_v3.1"
+            assert stored["speech_options"]["stt"]["language"] == "zh-yue"
+
+            patched = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={
+                    "speech_options": {
+                        "stt": {"language": "zh-yue"},
+                        "tts": {"voice": "longanlingxin_v3.1", "style": "calm"},
+                    }
+                },
+            )
+            assert patched.status_code == 200
+            assert (
+                patched.json()["speech_options"]["tts"]["voice"] == "longanlingxin_v3.1"
+            )
+
+            rejected = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={"speech_options": {"tts": {"voice": "bad voice"}}},
+            )
+            assert rejected.status_code == 422
+            refreshed = await client.get("/api/v1/providers", headers=headers)
+            stored = next(
+                item for item in refreshed.json()["items"] if item["id"] == provider_id
+            )
+            assert stored["speech_options"]["tts"]["voice"] == "longanlingxin_v3.1"
+
+    asyncio.run(run())
+
+
+def test_provider_write_records_revalidate_speech_options() -> None:
+    invalid = ProviderSpeechOptions.model_construct(
+        schema_version=1,
+        stt=None,
+        tts=TTSSpeechOptions.model_construct(voice="bad voice", style=None),
+    )
+    with pytest.raises(ValidationError):
+        ProviderCreateRecord(
+            provider_key="bad-voice",
+            adapter_type="openai_compatible",
+            endpoint="https://speech.example.test/v1",
+            capabilities=["tts"],
+            capability_models={"tts": "tts-1"},
+            api_key=None,
+            key_scope_hash=None,
+            timeout_seconds=60.0,
+            is_default=False,
+            enabled=True,
+            allow_fallback=False,
+            fallback_order=0,
+            usage_policy=UsagePolicyConfig(mode="unlimited"),
+            speech_options=invalid,
+        )
+    with pytest.raises(ValidationError):
+        ProviderUpdateRecord(speech_options=invalid)
+    valid = ProviderUpdateRecord(
+        speech_options=ProviderSpeechOptions(
+            tts=TTSSpeechOptions(voice="xunanchuan_v3.1")
+        )
+    )
+    assert valid.speech_options is not None
+    assert valid.speech_options.tts is not None
+    assert valid.speech_options.tts.voice == "xunanchuan_v3.1"

@@ -16,6 +16,10 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderConflict,
     ProviderCreateRecord,
+    ProviderSpeechOptions,
+    ProviderUpdateRecord,
+    STTSpeechOptions,
+    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -66,13 +70,48 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
                     allow_fallback=False,
                     fallback_order=0,
                     usage_policy=UsagePolicyConfig(mode="unlimited"),
+                    speech_options=ProviderSpeechOptions(
+                        stt=STTSpeechOptions(language="zh-yue"),
+                        tts=TTSSpeechOptions(voice="xunanchuan_v3.1", style="calm"),
+                    ),
                 ),
             )
             assert created.has_secret is True
             assert created.secret_ref == "secret://provider/pg-openai"
             assert created.capabilities == ["llm", "stt", "tts", "embedding"]
             assert created.capability_models == {"llm": "compat-model-1"}
+            assert created.speech_options == ProviderSpeechOptions(
+                stt=STTSpeechOptions(language="zh-yue"),
+                tts=TTSSpeechOptions(voice="xunanchuan_v3.1", style="calm"),
+            )
             assert await store.read_secret(owner_id, created.id) == secret
+
+            updated_speech = await store.update_provider(
+                owner_id,
+                created.id,
+                ProviderUpdateRecord(
+                    speech_options=ProviderSpeechOptions(
+                        stt=STTSpeechOptions(language="zh-yue"),
+                        tts=TTSSpeechOptions(voice="longanlingxin_v3.1"),
+                    )
+                ),
+            )
+            assert updated_speech.speech_options.tts == TTSSpeechOptions(
+                voice="longanlingxin_v3.1"
+            )
+            listed = await store.list_providers(owner_id)
+            assert listed[0].speech_options.tts == TTSSpeechOptions(
+                voice="longanlingxin_v3.1"
+            )
+            fetched = await store.get_provider(owner_id, created.id)
+            assert fetched.speech_options.tts == TTSSpeechOptions(
+                voice="longanlingxin_v3.1"
+            )
+            raw_voice = await pool.fetchval(
+                "SELECT capability_speech_options->'tts'->>'voice' FROM provider WHERE id = $1",
+                created.id,
+            )
+            assert raw_voice == "longanlingxin_v3.1"
 
             raw_cipher = await pool.fetchval(
                 "SELECT secret_cipher FROM secret_ref WHERE owner_id = $1", owner_id
