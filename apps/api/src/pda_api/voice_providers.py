@@ -18,6 +18,7 @@ from pda_providers.speech import (
     STTProvider,
     TTSProvider,
 )
+from pda_providers.typecast_speech import TypeCastTTSProvider
 
 
 def _options(capability: str, *, voice: str | None = None) -> SpeechCapabilities:
@@ -27,6 +28,17 @@ def _options(capability: str, *, voice: str | None = None) -> SpeechCapabilities
             supports_style=True,
         )
     return SpeechCapabilities(supports_language=True)
+
+
+def _typecast_tts_capabilities(item) -> SpeechCapabilities:
+    return SpeechCapabilities(
+        voices=tuple(item.capability.voices),
+        supports_language=True,
+        supports_style=True,
+        supports_timing=False,
+        sample_rate=32_000,
+        audio_format="pcm_s16le",
+    )
 
 
 class SpeechPreferences(TypedDict):
@@ -131,18 +143,25 @@ async def resolve_speech_provider(
         if capability == "tts"
         else None
     )
-    adapter = (
-        OpenAICompatibleSTTProvider
-        if capability == "stt"
-        else OpenAICompatibleTTSProvider
-    )
+    if item.adapter_type == "typecast":
+        if capability != "tts":
+            raise SpeechProviderError("not_configured")
+        adapter = TypeCastTTSProvider
+        capabilities = _typecast_tts_capabilities(item)
+    else:
+        adapter = (
+            OpenAICompatibleSTTProvider
+            if capability == "stt"
+            else OpenAICompatibleTTSProvider
+        )
+        capabilities = _options(capability, voice=voice)
     try:
         provider = adapter(
             config,
             model,
             api_key_supplier=lambda: secret,
             transport=transport,
-            capabilities=_options(capability, voice=voice),
+            capabilities=capabilities,
         )
     except LLMEndpointBlocked:
         raise SpeechProviderError("endpoint_blocked") from None
@@ -165,8 +184,17 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         available = injected is not None or (
             item is not None and item.usage_policy.mode != "hard"
         )
+        if (
+            injected is None
+            and item is not None
+            and item.adapter_type == "typecast"
+            and capability != "tts"
+        ):
+            available = False
         if injected is not None:
             options = await injected.capabilities()
+        elif item is not None and item.adapter_type == "typecast":
+            options = _typecast_tts_capabilities(item)
         else:
             capability_options = _capability_options(item, capability)
             voice = (

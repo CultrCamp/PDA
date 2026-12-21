@@ -4,12 +4,14 @@ const MAX_CHUNK_DECODED_BYTES = 32768;
 const MAX_SCHEDULED_AHEAD_SECONDS = 30;
 /** Absolute cap for chunks held while the lookahead window is full. */
 const MAX_HOLD_SECONDS = 600;
+/** Byte cap computed at 24kHz; 32kHz chunks hit this cap sooner (conservative). */
 const MAX_HOLD_BYTES = MAX_HOLD_SECONDS * VOICE_SAMPLE_RATE * 2;
 const HOLD_LIMIT_STATUS =
   "응답이 매우 길어 음성 재생을 여기서 종료합니다. 텍스트 응답을 확인하세요.";
 
 type HeldChunk = {
   readonly bytes: Uint8Array;
+  readonly sampleRate: number;
   readonly duration: number;
 };
 
@@ -61,6 +63,7 @@ export class VoicePlayer {
   /** Creates or resumes the AudioContext; call from a user gesture. */
   prepare(): void {
     if (!this.context) {
+      // AudioContext stays at 24kHz; 32kHz buffers rely on browser resampling.
       this.context = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
     }
     if (this.context.state === "suspended") {
@@ -68,7 +71,7 @@ export class VoicePlayer {
     }
   }
 
-  play(audio: string): void {
+  play(audio: string, sampleRate = VOICE_SAMPLE_RATE): void {
     if (this.stopped || !this.context) return;
     let raw: string;
     try {
@@ -83,7 +86,8 @@ export class VoicePlayer {
     }
     this.held.push({
       bytes,
-      duration: raw.length / (VOICE_SAMPLE_RATE * 2),
+      sampleRate,
+      duration: raw.length / (sampleRate * 2),
     });
     this.heldBytes += bytes.length;
     this.drain();
@@ -132,7 +136,7 @@ export class VoicePlayer {
       chunk.bytes.byteOffset,
       chunk.bytes.byteLength,
     );
-    const buffer = context.createBuffer(1, chunk.bytes.length / 2, VOICE_SAMPLE_RATE);
+    const buffer = context.createBuffer(1, chunk.bytes.length / 2, chunk.sampleRate);
     const output = buffer.getChannelData(0);
     for (let index = 0; index < output.length; index++) {
       output[index] = pcm.getInt16(index * 2, true) / 32768;

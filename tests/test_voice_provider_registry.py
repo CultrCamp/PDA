@@ -16,6 +16,7 @@ from pda_api.voice_providers import (
 )
 from pda_persistence.providers import (
     InMemoryProviderStore,
+    ProviderCapabilityView,
     ProviderCreateRecord,
     ProviderSpeechOptions,
     TTSSpeechOptions,
@@ -23,6 +24,7 @@ from pda_persistence.providers import (
 )
 from pda_persistence.settings import ChatCipher
 from pda_providers.speech import SpeechProviderError, SpeechRequest, TTSProvider
+from pda_providers.typecast_speech import TypeCastTTSProvider
 
 
 def test_missing_configuration_is_unavailable():
@@ -53,12 +55,13 @@ async def _add(
     enabled=True,
     policy=None,
     speech_options=None,
+    adapter_type="openai_compatible",
 ):
     return await store.create_provider(
         owner,
         ProviderCreateRecord(
             provider_key=key,
-            adapter_type="openai_compatible",
+            adapter_type=adapter_type,
             endpoint=f"http://localhost/{key}",
             capabilities=[capability],
             capability_models={capability: model},
@@ -146,6 +149,143 @@ async def _registry():
         await resolve_speech_provider(app, other, "tts")
     assert len(requests) == count
     assert (await speech_capabilities(app, other))["tts"]["available"] is False
+
+
+def test_typecast_tts_provider_uses_cached_voices_without_network():
+    asyncio.run(_typecast_resolution())
+
+
+async def _typecast_resolution():
+    owner = uuid4()
+    app = FastAPI()
+    store = _store()
+    app.state.providers_store = store
+    app.state.providers_settings = ProviderAPISettings(
+        allowed_local_hosts=("localhost",)
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx2.Response(503, json={"error": {"message": "unexpected"}})
+
+    app.state.providers_transport = httpx2.MockTransport(respond)
+    created = await _add(
+        store,
+        owner,
+        "typecast",
+        "tts",
+        "ssfm-v31",
+        adapter_type="typecast",
+    )
+    await store.update_capability(
+        owner,
+        created.id,
+        ProviderCapabilityView(voices=["voice-b", "voice-a"]),
+    )
+    caps = await speech_capabilities(app, owner)
+    assert not requests
+    assert caps["tts"]["available"] is True
+    assert caps["tts"]["voices"] == ["voice-b", "voice-a"]
+    provider = await resolve_speech_provider(app, owner, "tts")
+    assert isinstance(provider, TypeCastTTSProvider)
+    assert not requests
+    provider_caps = await provider.capabilities()
+    assert provider_caps.sample_rate == 32000
+    assert provider_caps.audio_format == "pcm_s16le"
+    assert provider_caps.supports_language is True
+    assert provider_caps.supports_style is True
+    assert provider_caps.supports_timing is False
+    assert provider_caps.voices == ("voice-b", "voice-a")
+
+
+def test_typecast_stt_is_not_configured():
+    asyncio.run(_typecast_stt())
+
+
+async def _typecast_stt():
+    owner = uuid4()
+    app = FastAPI()
+    store = _store()
+    app.state.providers_store = store
+    app.state.providers_settings = ProviderAPISettings(
+        allowed_local_hosts=("localhost",)
+    )
+    app.state.providers_transport = httpx2.MockTransport(
+        lambda _: httpx2.Response(500)
+    )
+    await _add(
+        store,
+        owner,
+        "typecast-stt",
+        "stt",
+        "ssfm-v31",
+        adapter_type="typecast",
+    )
+    with pytest.raises(SpeechProviderError, match="not_configured"):
+        await resolve_speech_provider(app, owner, "stt")
+    caps = await speech_capabilities(app, owner)
+    assert caps["stt"]["available"] is False
+
+
+def test_typecast_synthesis_does_not_call_voices_endpoint():
+    asyncio.run(_typecast_synthesis())
+
+
+async def _typecast_synthesis():
+    import struct
+
+    pcm = b"\x01\x02\x03\x04"
+    fmt = struct.pack("<HHIIHH", 1, 1, 32000, 64000, 2, 16)
+    body = (
+        b"WAVE"
+        + b"fmt "
+        + struct.pack("<I", len(fmt))
+        + fmt
+        + b"data"
+        + struct.pack("<I", len(pcm))
+        + pcm
+    )
+    wav = b"RIFF" + struct.pack("<I", len(body)) + body
+    owner = uuid4()
+    app = FastAPI()
+    store = _store()
+    app.state.providers_store = store
+    app.state.providers_settings = ProviderAPISettings(
+        allowed_local_hosts=("localhost",)
+    )
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        return httpx2.Response(
+            200, content=wav, headers={"content-type": "audio/wav"}
+        )
+
+    app.state.providers_transport = httpx2.MockTransport(respond)
+    created = await _add(
+        store,
+        owner,
+        "typecast-tts",
+        "tts",
+        "ssfm-v31",
+        adapter_type="typecast",
+    )
+    await store.update_capability(
+        owner,
+        created.id,
+        ProviderCapabilityView(voices=["voice-1"]),
+    )
+    provider = cast(TTSProvider, await resolve_speech_provider(app, owner, "tts"))
+    chunks = [
+        chunk
+        async for chunk in provider.synthesize(
+            SpeechRequest(uuid4(), "hello", voice="voice-1")
+        )
+    ]
+    assert chunks == [pcm]
+    assert paths == ["/typecast-tts/v1/text-to-speech/stream"]
+    assert not any(path.endswith("/v3/voices") for path in paths)
 
 
 def test_speech_provider_cache_respects_ttl(monkeypatch):

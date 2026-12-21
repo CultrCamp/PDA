@@ -374,8 +374,8 @@ export function App() {
     const player = textPlayerRef.current;
     if (!player) return;
     if (speech.type === "speech.chunk") {
-      const audio = speechChunkAudio(speech.payload);
-      if (audio !== null) player.play(audio);
+      const chunk = speechChunkAudio(speech.payload);
+      if (chunk !== null) player.play(chunk.audio, chunk.sampleRate);
     } else if (speech.type === "speech.completed") {
       if (speech.payload.skipped !== true) player.complete();
     } else if (speech.type === "speech.stopped") {

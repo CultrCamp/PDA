@@ -1,7 +1,7 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
 import { speechOutputLabel } from './speechOutput';
-import { VoiceSession, voiceFailedMessage } from './voice';
+import { speechChunkAudio, VoiceSession, voiceFailedMessage } from './voice';
 import { VoicePlayer } from './voicePlayer';
 
 type Capabilities = {
@@ -157,8 +157,9 @@ export function VoiceControls({
         if (type === 'voice.failed' || type === 'speech.stopped') {
           active.player.stop();
           setStatus(type === 'voice.failed' ? voiceFailedMessage(payload) : '음성 재생 중지됨');
-        } else if (type === 'speech.chunk' && typeof payload.audio === 'string') {
-          active.player.play(payload.audio);
+        } else if (type === 'speech.chunk') {
+          const chunk = speechChunkAudio(payload);
+          if (chunk !== null) active.player.play(chunk.audio, chunk.sampleRate);
         } else if (type === 'speech.completed') {
           if (payload.skipped !== true && !active.player.isStopped) active.player.complete();
         }

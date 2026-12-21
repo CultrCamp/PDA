@@ -94,7 +94,8 @@ def test_speech_audio_limit_allows_exactly_sixty_seconds_per_sentence() -> None:
     async def provider_getter() -> TTSProvider:
         return _FixedBytesTTS(b"\x01\x00" * (MAX_AUDIO_BYTES // 2))
 
-    async def emit_chunk(audio: str) -> None:
+    async def emit_chunk(audio: str, sample_rate: int) -> None:
+        assert sample_rate == 24000
         decoded = base64.b64decode(audio)
         assert len(decoded) <= MAX_CHUNK_BYTES
         chunks.append(decoded)
@@ -129,7 +130,8 @@ def test_speech_audio_limit_marks_sentence_limited_with_failure_diagnostics(
     async def provider_getter() -> TTSProvider:
         return _FixedBytesTTS(b"\x01\x00" * (MAX_AUDIO_BYTES // 2 + 1))
 
-    async def emit_chunk(audio: str) -> None:
+    async def emit_chunk(audio: str, sample_rate: int) -> None:
+        del sample_rate
         chunks.append(audio)
 
     async def emit_failure(code: str) -> None:
@@ -367,8 +369,8 @@ def test_speech_failure_log_correlates_turn_and_diagnostics_without_text(
     async def provider_getter() -> TTSProvider:
         return _FailingTTS()
 
-    async def emit_chunk(audio: str) -> None:
-        del audio
+    async def emit_chunk(audio: str, sample_rate: int) -> None:
+        del audio, sample_rate
 
     async def emit_failure(code: str) -> None:
         failures.append(code)

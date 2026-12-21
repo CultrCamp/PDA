@@ -166,6 +166,7 @@ export function ProviderCard({
   }
 
   const hasLlm = item.capabilities.includes("llm");
+  const cachedVoices = item.capability.voices ?? [];
 
   return (
     <li className="provider-card">
@@ -294,11 +295,18 @@ export function ProviderCard({
                     <label htmlFor={`speech-voice-${item.id}`}>TTS 음성</label>
                     <input
                       id={`speech-voice-${item.id}`}
+                      list={`speech-voices-${item.id}`}
                       value={ttsOptions.voice ?? ""}
                       placeholder="비워두면 백엔드 기본 보이스"
                       maxLength={200}
                       onChange={(event) => updateTts({ voice: event.target.value || null })}
                     />
+                    <datalist id={`speech-voices-${item.id}`}>
+                      {cachedVoices.map((voice) => (
+                        <option key={voice} value={voice} />
+                      ))}
+                    </datalist>
+                    <p className="provider-meta">캐시된 보이스 {cachedVoices.length}개</p>
                   </div>
                   <div className="provider-form-row">
                     <label htmlFor={`speech-style-${item.id}`}>TTS 말하기 스타일</label>

@@ -126,6 +126,7 @@ class ProviderTestResponse(BaseModel):
     latency_ms: int
     error_code: str | None = None
     tested_at: datetime
+    voices: list[str] = Field(default_factory=list)
 
 
 class SlotReleaseRequest(BaseModel):
@@ -336,9 +337,12 @@ def install_providers(
     async def test_provider(
         request: Request, provider_id: UUID, owner_id: Owner
     ) -> ProviderTestResponse:
+        from pda_api.voice_providers import invalidate_speech_providers
+
         result = await _service(request).test_provider(
             owner_id, provider_id, trace_id=request.state.trace_id
         )
+        invalidate_speech_providers(request.app)
         return ProviderTestResponse(
             provider_id=result.provider_id,
             status=result.status,
@@ -350,6 +354,7 @@ def install_providers(
             latency_ms=result.latency_ms,
             error_code=result.error_code,
             tested_at=result.tested_at,
+            voices=result.voices,
         )
 
     @app.get("/api/v1/providers/{provider_id}/slot")

@@ -354,14 +354,14 @@ class VoiceSession:
         async def provider_getter():
             return await self.provider("tts")
 
-        async def emit_chunk(audio: str) -> None:
+        async def emit_chunk(audio: str, sample_rate: int) -> None:
             if not self.speech_enabled:
                 return
             await self.emit(
                 generation,
                 "speech.chunk",
                 audio=audio,
-                sample_rate=SAMPLE_RATE,
+                sample_rate=sample_rate,
                 format="pcm_s16le",
             )
             self._turn_audio_emitted = True

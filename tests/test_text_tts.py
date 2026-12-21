@@ -32,13 +32,20 @@ SOLO_WS = "wss://testserver/api/v1/events/ws?after=0"
 class RecordingTTS:
     """Synthetic TTS that records requested sentences and yields paced PCM."""
 
-    def __init__(self, *, delay_seconds: float = 0.0, chunks: int = 1) -> None:
+    def __init__(
+        self,
+        *,
+        delay_seconds: float = 0.0,
+        chunks: int = 1,
+        sample_rate: int = 24000,
+    ) -> None:
         self.requests: list[str] = []
         self.delay_seconds = delay_seconds
         self.chunks = chunks
+        self.sample_rate = sample_rate
 
     async def capabilities(self) -> SpeechCapabilities:
-        return SpeechCapabilities(voices=("alloy",))
+        return SpeechCapabilities(voices=("alloy",), sample_rate=self.sample_rate)
 
     async def synthesize(self, request: SpeechRequest):
         self.requests.append(request.text)
@@ -160,6 +167,26 @@ def test_text_turn_speech_streams_ephemerally_over_ws_and_never_persists(tmp_pat
                     break
                 received.append(event)
         assert received == durable
+
+
+def test_text_turn_speech_streams_32khz_sample_rate_when_provider_declares_it(tmp_path):
+    tts = RecordingTTS(sample_rate=32000)
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "32kHz 음성 응답", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+    chunks = [event for event in events if event["type"] == "speech.chunk"]
+    assert chunks
+    assert all(
+        event["payload"]["sample_rate"] == 32000
+        and event["payload"]["format"] == "pcm_s16le"
+        for event in chunks
+    )
+    assert events[-1]["payload"] == {"text_fallback": False}
 
 
 def test_text_turn_strips_emoji_from_tts_but_keeps_chat_event_text(tmp_path):
