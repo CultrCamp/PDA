@@ -152,7 +152,7 @@ export function PwaStatusPanel({
           <h3>실시간 스트림 및 동기화</h3>
           <dl className="pwa-kv">
             <dt>네트워크</dt>
-            <dd>{online ? "온라인" : "오프라인 (오래된 데이터 표시)"}</dd>
+            <dd>{online ? "온라인" : "오프라인"}</dd>
             <dt>실시간 상태</dt>
             <dd>{connectionLabel}</dd>
             <dt>활성 전송</dt>
@@ -209,9 +209,9 @@ export function PwaStatusPanel({
             {notificationPermission === "granted"
               ? "브라우저 알림이 허용되어 있습니다."
               : notificationPermission === "denied"
-                ? "알림 권한이 거부되어 있습니다. 중요한 알림은 앱 화면과 인박스에서 확인할 수 있습니다."
+                ? "알림 권한이 거부되어 있습니다."
                 : notificationPermission === "unsupported"
-                  ? "이 브라우저 환경에서는 웹 알림이 지원되지 않습니다. 앱 내 화면에서 상태를 확인해 주세요."
+                  ? "이 브라우저 환경에서는 웹 알림이 지원되지 않습니다."
                   : "알림 권한이 아직 설정되지 않았습니다."}
           </p>
         </div>
