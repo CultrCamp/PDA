@@ -118,8 +118,11 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 ### 2.5 도구·작업
 | 테이블 | 필드 |
 |---|---|
-| integration | kind(mcp_stdio/mcp_http/native), enabled, config_schema, secret_ref, server fingerprint |
+| integration | kind(mcp_stdio/mcp_http/native), enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 데이터소스별 독립 MCP, 단일 MCP 관리자 |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, review_state, enabled |
+| widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline_cipher, template_hash, params_schema, placement, enabled |
+| message_part | message_id, position, part_type(text/widget), text_or_ref_cipher, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |
+| widget_instance | message_part_id, widget_id(optional), template_hash, render_mode, sanitized_html_cipher, source_cipher, data_cipher, created_at |
 | policy_rule | role, tool_id, resource_scope, decision, immutable, version |
 | job | kind, origin_character_id(nullable), scope_kind(owner_shared/character), generation_id(nullable), bundle_version(nullable), priority_base/effective, status, idempotency_key unique, due_at, attempts, lease_owner/epoch, deadline, budget, checkpoint_ref, created_at |
 | job_attempt | job_id, attempt_no unique per job, worker_id, started/ended, error_code, usage |
@@ -130,7 +133,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | outbox | event_id unique, topic, payload/schema_version, trace_id, created_at, published_at, retry_state |
 | inbox_consumption | consumer, event_id, processed_at; unique(consumer,event_id) |
 | gateway_request | request_id unique, key_scope_hash, lifecycle_state, remote_id, started/ended, owner_epoch, unknown_status |
-캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 기존 승인·idempotency·상위 DENY를 유지한다.
+MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구분하며 ON이어도 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 기존 승인·idempotency·상위 DENY를 유지한다.
 ### 2.6 알림 및 감사
 | 테이블 | 필드 |
 |---|---|
@@ -160,7 +163,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 발화마다 character/bundle/persona/speech configuration/mapping/실제 binding version을 고정한다. 일반 설정 변경은 다음 발화부터 적용한다. 이미 재생된 구절은 확정하며 늦은 감정 제안이나 장애로 재합성하지 않는다. 부분 재생 후 오류는 음성 중단·남은 텍스트·중단 표시로 처리하며 terminal event는 한 번만 발행한다. 오디오 재생 중단과 원격 요청 종료/과금 종료는 구분한다.
 
 ## 4. API 및 실시간 계약 (초기 제안)
-REST /api/v1: /auth/passkey/{options,verify}, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /approvals, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음.
+REST /api/v1: /auth/passkey/{options,verify}, /widgets, /widgets/{id}, /messages/{id}/parts, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /approvals, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음.
 Event envelope:
 ```json
 {
@@ -174,7 +177,7 @@ Event envelope:
   "payload": {}
 }
 ```
-타입: chat.started/delta/completed/cancelled, character.changed, character.settings_updated, speech.started/chunk/segment_started/segment_completed/completed/cancelled/stopped/error, speech.capability_warning, speech.timing, speech.usage, emotion.updated, job.status, approval.requested/resolved, incident.opened/updated/resolved, notification.created/read/ack, system.mode_changed. CSI 의미 이벤트와 전송 이름의 정확한 대응은 버전 명세에서 확정한다. 캐릭터/발화 이벤트 payload는 character/bundle/configuration/mapping version, generation/utterance/session/segment ID, sequence, audio format/timebase, native/estimated 타이밍 출처 및 적용/근사/생략 정보를 필요한 범위로 포함한다.
+타입: chat.started/part.started/part.delta/part.completed/completed/cancelled(기존 delta는 text part delta로 호환), widget.rendered, character.changed, character.settings_updated, speech.started/chunk/segment_started/segment_completed/completed/cancelled/stopped/error, speech.capability_warning, speech.timing, speech.usage, emotion.updated, job.status, approval.requested/resolved, incident.opened/updated/resolved, notification.created/read/ack, system.mode_changed. CSI 의미 이벤트와 전송 이름의 정확한 대응은 버전 명세에서 확정한다. 캐릭터/발화 이벤트 payload는 character/bundle/configuration/mapping version, generation/utterance/session/segment ID, sequence, audio format/timebase, native/estimated 타이밍 출처 및 적용/근사/생략 정보를 필요한 범위로 포함한다.
 
 payload는 typed/auth-scoped이며 character 변경 같은 영속 상태 이벤트는 cursor/catch-up으로 복구한다. 일시 mic/audio chunk·오디오 결합 timing/표정 연출은 durable outbox/REST 이력/로그/백업에 넣지 않고 재연결·재시작 시 재생하지 않는다. 텍스트 턴 speech ephemeral 오디오는 인메모리 follower가 생성하며, API 재시작 시 진행 중 턴의 잔여 오디오는 생성되지 않는다(비영속 트레이드오프). 필요한 사용량/terminal metadata만 원문·오디오 없이 기록한다. 실제 오디오 재생 클록으로 Live2D를 동기화하며 이전 generation이나 버전의 연출을 폐기한다. 비상 mode/state freshness와 불러올 수 없는 자산·기능은 명시한다.
 ## 5. 인덱스/마이그레이션

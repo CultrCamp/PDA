@@ -1,5 +1,5 @@
 # Security Model and Threat Model
-v1.1 / 2026-12-21 KST | FR-01/03/04/06/10/11/12/13/15/16/17/20/21/25/26/27
+v1.2 / 2026-12-22 KST | FR-01/03/04/06/10/11/12/13/15/16/17/20/21/25/26/27
 
 ## 1. 자산과 신뢰 경계
 사용자·페르소나·기억·대화/첨부, 인증 수단, 도구 자격 증명, 인프라 정보, 외부 서비스 계정, 구독 키, 모니터링 로그 및 백업. 신뢰 경계: 사용자 브라우저 ↔ 애플리케이션 API, 내부망 직접/외부 Access 경로, 서버 ↔ 외부 AI/IdP/MCP/연동, PG/Redis와 emergency store, 외부 Watchdog. LLM 출력/외부 문서/웹/메일/MCP 메타데이터·출력은 신뢰하지 않는다. 관리자만 연동·정책 설정 변경 가능.
@@ -64,6 +64,7 @@ user input -> orchestrator proposal -> canonicalize+schema validation
 - SSRF: 외부 URL scheme/port/domain/주소 확인, DNS rebinding·redirect 재검증, metadata/loopback/link-local/internal 차단. 단, 관리자가 설정한 모니터링/MCP/private IdP/WebDAV 등 대상별 전용 allowlist에서만 필요한 접근. 네트워크 ACL 분리.
 - MCP STDIO는 관리자 승인 프로그램/args; shell interpolation 금지; 제한된 환경·디렉터리·secret scope, 비신뢰 server code 격리. HTTP TLS, timeout/size, auth redaction. arbitrary command 실행 금지.
 - 첨부/model package: extension과 magic/MIME 확인, 압축 폭탄/경로 traversal/symlink/oversize/unsafe active content 차단, 문서 원문 실행 금지, parsing sandbox. XSS-safe markdown/render sanitization, CSP, uploads 별도 origin 또는 attachment download. 파일 허용값은 실제 검증된 라이브러리 범위.
+- 위젯 템플릿·가이드라인·모델 생성 Jinja2는 불신 데이터다. 서버 측 `SandboxedEnvironment` + autoescape + `StrictUndefined`, 크기·시간·루프 제한, `nh3` 허용 목록 sanitizer, CSP, 필요 시 iframe sandbox를 적용하고 임의 코드/플러그인·외부 스크립트를 금지한다. 이스케이핑·sanitize는 데이터가 깨지지 않는 한 데이터를 핸들링할 때마다 적용하며 정제 HTML과 원본 템플릿/데이터를 모두 저장한다. 데이터소스별 MCP는 독립 자격 증명·네트워크·프로세스 경계를 갖는다(ADR-015/016).
 - rate limits, CSRF, CORS exact origins, websocket origin; input schema 제한, error details 최소화.
 - CSI의 원문과 제어 데이터 분리: 검증된 IR/enum/범위와 승인된 템플릿으로만 연출 지시를 생성한다. LLM 자유 지시·원문의 SSML/태그를 제어로 실행하지 않는다. 단어/의미 보존과 안전한 escape를 만족하지 못하면 오류/텍스트 폴백으로 처리한다.
 - 음성 매핑/Manifest/캐릭터 패키지는 불신 설정 데이터다. 스키마·길이·버전·허용 필드를 검증하고 코드 평가/플러그인 실행·secret 포함을 금지한다. 기존 Adapter가 지원하지 않는 API는 별도 코드 검토/검증 후 등록한다. 사용자 지정 TTS endpoint도 기존 SSRF/redirect/자격 증명 전달 정책을 적용한다.
@@ -97,10 +98,12 @@ TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, env
 | 전환/설정 race 및 출력 혼입 | 사전 검증·원자적 활성화·발화 버전/generation 고정 | 두 기기 동시 전환·늦은 chunk/표정·실패 시 기존 유지 |
 | TTS 태그/매핑 주입 | 원문/제어 분리, 검증된 선언형 템플릿·Adapter | 악성 SSML/태그, 임의 코드·endpoint·secret 삽입 거부 |
 | 음성/패키지 유출·오인 | 승인된 바인딩·권한 자산, 기억/비밀 제외, 명시적 손실 | 미승인 대체·필수 조건 폴백·export/duplicate 검사 |
+| 위젯 XSS·템플릿 주입 | Jinja2 샌드박스·autoescape·StrictUndefined, nh3 sanitize, CSP, 크기/시간 제한 | 악성 템플릿·가이드라인·모델 생성 Jinja2, 이중 인코딩/이스케이프, 다른 기기 렌더 |
+| 데이터소스 MCP 격리 침해 | 데이터소스별 독립 MCP·자격 증명·네트워크 경계, 도구 정책/감사 | MCP 간 권한·비밀 전파, widget capability 전환, 미승인 도구 거부 |
 
 ## 7. 감사 및 배포 보안
 감사 레코드는 auth/config/process mode/tool request/approval/execution/result/notification/security events, UTC timestamp, actor, correlation/target/status/error code, secret redaction. 임의 원문·토큰·비밀번호·MCP 비밀 저장 금지. append-only 권한/보존/무결성 점검, 비상 저널 합류. 운영 로그/opentelemetry에 민감 원문 미포함.
 컨테이너 non-root, read-only filesystem 가능 범위, 최소 capability/network egress, resource limits. ICMP가 필요한 worker만 제한된 권한. DB/Redis public expose 금지. 외부 Watchdog에는 heartbeat 검증 비밀과 비상 알림 최소 권한만. 별도 사용자/구독 relay 공개 금지.
 공개 전 소스/asset license, secret scan(현재 파일+Git history), 개인 도메인/호스트/토큰/기억/설정 제거, 라이선스 attribution와 대응 소스 의무 검증. 유출 의심 자격 증명은 즉시 교체.
 
-캐릭터 생성/설정/전환·핵심 편집·바인딩 승인/패키지 작업도 actor/character/version/generation/outcome로 감사한다. 원문·오디오·비밀을 넣지 않고 사용량/표현 손실·폴백·terminal 상태만 필요한 범위로 기록한다. 실제 제공자 테스트/미리 듣기는 명시 허용 범위와 비용 정책에서 수행하며 CI는 Mock을 사용한다. 본 문서는 승인 설계의 동기화이며 공격/실기기 검증 통과를 주장하지 않는다.
+캐릭터 생성/설정/전환·핵심 편집·바인딩 승인/패키지 작업도 actor/character/version/generation/outcome로 감사한다. 위젯 렌더·MCP 데이터 도구 호출·템플릿/가이드라인 변경은 tool_call·audit_event에 통합 id, 위젯/템플릿 해시, sanitize 결과를 원문·비밀 없이 기록한다. 원문·오디오·비밀을 넣지 않고 사용량/표현 손실·폴백·terminal 상태만 필요한 범위로 기록한다. 실제 제공자 테스트/미리 듣기는 명시 허용 범위와 비용 정책에서 수행하며 CI는 Mock을 사용한다. 본 문서는 승인 설계의 동기화이며 공격/실기기 검증 통과를 주장하지 않는다.

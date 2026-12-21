@@ -1,5 +1,5 @@
 # Information Architecture — AI Companion
-버전 1.1 / 2026-12-21 KST | FR-03/04/06/10/13/15/17/18/21/26/27
+버전 1.2 / 2026-12-22 KST | FR-03/04/06/07/10/11/13/15/17/18/21/26/27
 
 캐릭터/CSI 화면은 [SRS](SRS.md), [ADR-013/014](ADR.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. Live2D·성격·음성 구성을 묶음으로 선택하며 서버 전체 활성 캐릭터 하나를 모든 기기에 표시한다. 아래 경로는 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
 
@@ -42,6 +42,9 @@
 경로는 권장 계약이며 SPA 라우터 기준, API 권한은 서버에도 동일하게 강제. 인박스와 승인/장애는 딥링크 지원, 인증 후 원래 목적지 복귀(allowlisted same-origin path only).
 
 ## 2. 일반 사용 화면
+
+데이터 화면(서버·인시던트·일정·할 일·인박스 등)과 대화 인라인은 MCP가 제공한 Jinja2 템플릿 또는 가이드라인 기반 위젯으로 표시한다(ADR-015/016). 위젯은 읽기 전용이며 상호작용이 필요한 모달은 별도 ADR로 결정한다. 위젯의 구체적 배치·디자인은 구현 시 정한다.
+
 | 화면 | 정보/주요 동작 | 필수 상태 |
 |---|---|---|
 | 메인 | 활성 캐릭터·전환, 대화 입력, 음성 모드, 보이스 출력 토글(보이스 재생 ↔ 보이스 생성하지 않음), 첨부, 일시정지/취소, 모드 전환, 임시 대화 | 연결/마이크/카메라/공유/응답·TTS, 전환 대기/실패·최신 버전, 음성 중단/텍스트 폴백, 비상 모드 |
@@ -73,7 +76,7 @@ PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 �
 | Character Speech | 표현력·따뜻함·장난기·절제·속도·비언어 발성 빈도/종류별 OFF, 감정별 보정, 주/승인 대체 바인딩, 고급 매핑 | 모델 독립 항목과 검증된 선언형 매핑, 원문 보존·DSP 기본 OFF·손실/필수 조건, 미리 듣기 후 적용, 일반 수정은 다음 발화 |
 | Speech Evaluation | 같은 음성/문장의 기본 TTS·캐릭터 기본·캐릭터+감정/의도 블라인드 비교, 한국어/한영 혼용·숫자·약어 | 사용자 캐릭터성 판단·자연스러움/의미 보존, 지연 구간별 p50/p95·실험 버전·비용, 미검증 표시; 파일럿 후 합격 수치 확정 |
 | Providers | OpenAI-compatible 소스 및 독립 CSI TTS 소스(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 env 분리) |
-| Integrations | STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, tools | discovery→검토→권한 부여; 미승인 도구 기본 DENY |
+| Integrations | 데이터소스별 MCP, STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, widget_enabled, tools·위젯 템플릿/가이드라인 | discovery→검토→권한 부여; 미승인 도구 기본 DENY; widget ON/OFF와 자동 반영된 템플릿/가이드라인 표시 |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |
 | Monitoring | target, type, labels, interval, threshold, deps, SSH 제한 template | 연결 검사 결과·마지막 시각, 상태 변경 도구 제공 금지 |
 | Automation | schedule/timezone, events, quiet hours, priorities, caps | 다음 실행 시간, 반복/중지, 재알림 |
@@ -96,7 +99,7 @@ PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 �
 10. 패키지: 기억·경험·자격 증명 없는 설정과 권한 확인 자산/참조만 내보내기→가져오기 검사/preview→명시 적용. 기본 패키지를 개인 데이터 백업/복원으로 표시하지 않는다.
 
 ## 6. UI 상태 및 접근성
-모든 비동기 기능은 loading/success/empty/error/permission denied/stale/degraded 상태를 제공. 마이크·카메라·화면 공유는 활성 표시+중지 버튼, 음성 없이 모든 기능 접근 가능. 키보드 탐색, focus, 명도 대비, 버튼 레이블, 모션 감소와 음소거 지원. 스트리밍 partial과 최종을 명확히 구분, 연결 끊김 시 재접속·재생/재실행 중복 방지.
+모든 비동기 기능은 loading/success/empty/error/permission denied/stale/degraded 상태를 제공. 위젯 part는 렌더 완료 전까지 로딩 상태를 표시하고 렌더 실패·타임아웃 시 위젯을 생략한 텍스트만 표시한다. 마이크·카메라·화면 공유는 활성 표시+중지 버튼, 음성 없이 모든 기능 접근 가능. 키보드 탐색, focus, 명도 대비, 버튼 레이블, 모션 감소와 음소거 지원. 스트리밍 partial과 최종을 명확히 구분, 연결 끊김 시 재접속·재생/재실행 중복 방지.
 보이스 출력 토글은 "보이스 재생" ↔ "보이스 생성하지 않음" 두 상태를 표시하며, 텍스트 입력 턴과 음성 턴에 동일하게 적용한다. 토글 상태는 세션 범위로 유지하고 새로고침 시 기본 "보이스 재생"으로 돌아간다. "보이스 생성하지 않음"으로 끄면 진행 중인 재생과 현재 턴의 남은 음성 합성을 즉시 중지하고, 이후 턴은 서버가 TTS 생성을 건너뛴다. 텍스트 턴의 음성은 해당 응답의 실시간 이벤트 스트림으로 임시 전달되며 대화 이력·커서 재생·백업에 포함하지 않는다(오디오 비영속).
 응답 텍스트의 LaTeX 수식($...$, $$...$$)은 KaTeX로 렌더링하고, 잘못된 수식은 원문을 표시한다.
 PWA service worker는 민감 API 응답과 비밀을 캐시하지 않음, 신규 버전 stale cache 파기, 알림 거부 시 인박스 사용. 설치/Push 기능이 브라우저 환경에서 지원되지 않으면 제한 표시.

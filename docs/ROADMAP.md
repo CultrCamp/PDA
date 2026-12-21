@@ -38,14 +38,14 @@ v1.1 / 2026-12-21 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 **Exit:** TTL 삭제 후 추출 기억 유지, 임시 대화 비지속, cross-area 및 캐릭터별 접근 차단, memory gold-set 조회·충돌·삭제 검증. SRS NFR-12: 1:1:1 결합과 전역 단일 활성, 정상/실패/동시 기기 전환, 설정 버전 고정, 이전 음성/연출 혼입·중복 재생 없음, 전환/모델 업데이트 시 기존 기억 보존, 복제 시 경험 미복사, 패키지 개인정보/자격 증명 제외 검증. NFR-11과 통합하여 CSI 전체 검수.
 
 ## Phase 4 — 모니터링 및 알림
-- Prometheus/Alertmanager, SSH template restricted, Docker/Podman reader, HTTP(S)/TLS/DNS/TCP/ICMP/MQTT, inventory/deps.
-- rule engine, incident coalescing/dedup/recovery, 즉시 기본 alert without LLM, AI 요약 및 원인 근거. 서버 dashboard.
+- 데이터소스별 독립 MCP(Prometheus/Alertmanager, SSH template restricted·Docker/Podman reader, HTTP(S)/TLS, DNS/TCP/ICMP/MQTT), inventory/deps. 각 MCP는 widget capability로 상태 화면 템플릿/가이드라인 제공.
+- rule engine, incident coalescing/dedup/recovery, 즉시 기본 alert without LLM, AI 요약 및 원인 근거. 위젯 엔진 기반 서버 dashboard(ADR-015/016).
 - Web Push/VAPID, websocket/inbox, SMTP/Webhook/MQTT 채널, 중요도·quiet/ack/fallback 및 다중 기기.
 **Exit:** 오류·복구·연쇄/중복, LLM offline alert, 운영 write deny, SSH escaping/resource scope, ack/retry/deep link 테스트.
 
 ## Phase 5 — 전문 에이전트, 개인 비서
-- 6 specialist roles + Main, scoped tools/prompt manifests, tool registry, state machine, checkpoints, approval binding/tool audit. MCP STDIO/Streamable HTTP + remote auth.
-- CalDAV/VTODO, mail read-only MCP, WebDAV, 웹 검색, weather, MQTT/Matterbridge, schedule/task/reminder, approval & ops UI.
+- 6 specialist roles + Main, scoped tools/prompt manifests, tool registry, state machine, checkpoints, approval binding/tool audit. 단일 MCP 관리자 + MCP별 widget capability, MCP STDIO/Streamable HTTP + remote auth(ADR-016).
+- 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 메일 read-only, 문서/WebDAV, 검색·날씨, 스마트홈, Knowledge Base), 위젯 엔진·structured content parts 응답(ADR-015), approval & ops UI.
 - 우선순위 P0~P6, fairness, quotas and fallback; 필요 시 split job.
 **Exit:** 업무·툴 정상 요청, 승인 변조/재사용/권한 누락 차단, 메일 read state 불변, L2 검사, MCP 외부 인젝션 방어, 순서·cancel·retry·idempotency 테스트.
 
@@ -98,3 +98,10 @@ v1.1 / 2026-12-21 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 - 문서 동기화만으로 실제 구현 계약·정상/비상 schema·롤백을 완료 처리하지 않는다. 다음은 실제 구현 브랜치의 데이터 매핑/호환 이행, CSI P0 근거표·파일럿 및 승인된 실검증이다. 어느 Phase의 exit도 변경하지 않는다.
 - 검증 결과: `git diff --check` 통과. PowerShell here-string → `node`로 11문서·상대 링크/앵커 37개·JSON 예제 2개/VAD·표 30개·Q1~Q38·ADR ID/과거 규범을 검사해 통과했다. 티켓 초안 12건의 형식/작업 수·의존성 비순환을 검사했으며 GitHub 조회만 수행했다. 런타임/외부 API 테스트·DB/config migration은 없고 문서 diff로 롤백 가능하다.
 - 게시 결과(후속 승인): [#11](https://github.com/CultrCamp/PDA/issues/11)을 최소 캐릭터 결합 등록/조회로 갱신하고 기존 #10 blocker를 제거했다. 신규 [#45](https://github.com/CultrCamp/PDA/issues/45)~[#55](https://github.com/CultrCamp/PDA/issues/55) 11건을 생성했다. 12건의 ready-for-agent·네이티브 blocked-by·제목/본문·OPEN 및 독립 이슈 상태를 재조회해 승인안과 대조했다. 전체 번호/직접 의존성은 [CSI 게시 결과](PDA_CSI_Research_Specification.md#214-승인된-티켓-게시-결과)에 기록한다. 기존 부모/다른 이슈는 변경하지 않았고 구현/실검증 완료를 선언하지 않는다. 문서 diff 롤백은 외부 이슈를 자동 롤백하지 않는다.
+
+### 2026-12-22 위젯 엔진·데이터소스 MCP 변경 기록
+
+- 변경: 데이터소스별 독립 MCP, 단일 MCP 관리자 + `widget_enabled` capability, 위젯 엔진(structured content parts, Jinja2 샌드박스 렌더, 가이드라인/모델 생성 경로)을 ADR-015/016으로 추가하고 SRS/AGENT_SPEC/IA/DATA_MODEL/SECURITY/ROADMAP를 동기화했다.
+- 이슈: #17~19, #22~29 9건을 ADR-015/016 링크 코멘트와 함께 닫고, [#58](https://github.com/CultrCamp/PDA/issues/58) MCP 관리자·widget capability, [#59](https://github.com/CultrCamp/PDA/issues/59) structured 응답·위젯 엔진, [#60](https://github.com/CultrCamp/PDA/issues/60) 데이터소스별 독립 MCP 어댑터, [#61](https://github.com/CultrCamp/PDA/issues/61) 필요한 MCP 목록 이슈를 생성했다. #15·16은 이미 닫혀 있다.
+- 검증 범위: 문서 변경이며 런타임/DB migration과 위젯/보안 테스트 실행은 포함하지 않는다. 실제 구현·검증은 신규 이슈에서 수행한다.
+- 롤백: 문서 diff 되돌리기로 가능하며 GitHub 이슈 닫기/생성은 자동 롤백되지 않는다.

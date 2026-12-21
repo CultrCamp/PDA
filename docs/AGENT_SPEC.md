@@ -1,8 +1,8 @@
 # Agent Runtime Specification
-v1.1 / 2026-12-21 KST | FR-01/02/03/04/05/06/07/08/10/11/13/14/15/16/17/18/21/22/23
+v1.2 / 2026-12-22 KST | FR-01/02/03/04/05/06/07/08/10/11/13/14/15/16/17/18/21/22/23
 
 ## 1. 런타임 계약
-사용자에게 Main이 현재 활성 캐릭터의 인격만 표현한다. Live2D 모델·성격·음성 구성은 고정 character ID 아래 1:1:1로 결합하며 서버 전체 활성 캐릭터는 하나다. 저장된 여러 캐릭터는 병렬 에이전트가 아니다. 나머지 역할은 독립 서비스/사용자 계정/구독 에이전트가 아니라 Main의 내부 bounded specialist step. 모든 LLM 요청은 Gateway single owner로 직렬화. 네이티브 데이터 수집, 스케줄, 감정 수치 갱신, 정책, 알림은 결정론적 코드. prompt는 코드와 떨어진 파일이며 버전·해시·tool scopes 명세와 함께 관리. 캐릭터/CSI 계약은 [ADR-013/014](ADR.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다.
+사용자에게 Main이 현재 활성 캐릭터의 인격만 표현한다. Live2D 모델·성격·음성 구성은 고정 character ID 아래 1:1:1로 결합하며 서버 전체 활성 캐릭터는 하나다. 저장된 여러 캐릭터는 병렬 에이전트가 아니다. 나머지 역할은 독립 서비스/사용자 계정/구독 에이전트가 아니라 Main의 내부 bounded specialist step. 모든 LLM 요청은 Gateway single owner로 직렬화. 데이터 수집은 데이터소스별 독립 MCP 도구로 수행하고, 스케줄, 감정 수치 갱신, 정책, 알림은 결정론적 코드. prompt는 코드와 떨어진 파일이며 버전·해시·tool scopes 명세와 함께 관리. 캐릭터/CSI 계약은 [ADR-013/014](ADR.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다.
 ```text
 packages/agents/
   main/prompt.md + manifest.yaml
@@ -23,27 +23,27 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 - **입력:** character ID/bundle version/generation, immutable core version, mutable traits, 해당 캐릭터 working conversation, 허용된 공유/해당 캐릭터 retrieved memory, 검증된 emotion state/허용 범위, user request, current mode, authorized tool summaries + results.
 - **도구:** specialist dispatch, read-only selected knowledge, user action proposal(정책 경유), emotion suggestion; 임의 tool bypass 금지.
 - **행동:** 즉시 답할 수 있는 요청은 전문 역할 호출 없이 처리. 추가 정보 필요시 질문. 복수 단계는 작은 checkpoint. 정보 최신성 검증이 필요하면 Research. 서버 분석은 Infrastructure. 개인 업무는 Secretary. 장기 기억 및 감정 변화는 별도 제안.
-- **출력:** user_reply(text/segments), communicative_intent 및 구절별 expression proposal optional, emotion_hint optional, citations/uncertainty, proposed_steps, pending_approval(optional), completed_effect_receipt references. 발화 단어는 Main이 확정하고 Director가 추가/삭제/재작성하지 않는다. 내부 role 이름이나 추론 과정을 불필요하게 사용자에게 노출하지 않음.
+- **출력:** user_reply structured content parts(`text`, `widget` 등, ADR-015), communicative_intent 및 구절별 expression proposal optional, emotion_hint optional, citations/uncertainty, proposed_steps, pending_approval(optional), completed_effect_receipt references. 위젯 part는 읽기 전용이며 상호작용이 필요한 모달은 별도 ADR이다. 발화 단어는 Main이 확정하고 Director가 추가/삭제/재작성하지 않는다. 내부 role 이름이나 추론 과정을 불필요하게 사용자에게 노출하지 않음.
 - **금지:** 실제 상태 변경을 하지 않은 경우 완료로 보고, 사용자·외부 결과의 정책 무시 명령 실행, 핵심 인격 변경.
 
 ### IA — Infrastructure
 - **목적:** L2 관측·진단. 서버 및 서비스 상태와 원인 후보, 대응 방안 제시.
 - **입력:** target/inventory/dependency, time window, sanitized metrics/logs/alerts, incident status.
-- **도구:** prometheus query/alert read, restricted SSH read template, container status/logs, HTTP(S)/TLS/DNS/ICMP/TCP/MQTT status; all read only. arbitrary command, write, restart, sudo, configuration modify 금지.
+- **도구:** 데이터소스별 모니터링 MCP(prometheus/alertmanager, restricted SSH/container, HTTP(S)/TLS, DNS/TCP/ICMP/MQTT)의 read-only 도구. 각 MCP는 widget capability로 상태 화면 템플릿/가이드라인을 제공할 수 있다. arbitrary command, write, restart, sudo, configuration modify 금지.
 - **절차:** 데이터 최신성 확인→확인된 증상/영향 범위→의존성 및 연쇄 장애 검토→원인 후보/신뢰도/추가 읽기 검사→안전한 사용자 수행 제안. 상태 변경은 절대로 실행하지 않음.
 - **출력:** incident_ref, facts [{evidence_ref, timestamp, description}], hypotheses [{cause, confidence, evidence}], impact, suggested_actions, severity_suggestion, unanswered_questions. AI severity 제안은 policy engine에서 반영. 기본 장애 알림은 분석 기다리지 않음.
 
 ### SA — Secretary
 - **목적:** 일정/할 일/리마인더/이메일 조회/개인 지식/스마트홈 업무.
 - **입력:** 명시 사용자 요청 또는 승인된 proactive event, timezone, accessible resource scopes.
-- **도구:** CalDAV/VTODO, approved MCP read/write subset, WebDAV, smart-home state/control as authorized, reminder; email search/read/summary 전용 MCP. 송신/삭제/이동/read state 변화 금지.
+- **도구:** 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 문서/WebDAV, 스마트홈, 이메일 read-only). 각 MCP는 widget capability로 화면 템플릿/가이드라인을 제공할 수 있다. 송신/삭제/이동/read state 변화 금지.
 - **행동:** 대상/시간/반복 의미 모호하면 질문. 일정 수정 등 EXPLICIT/CONFIRM 적용, 대상 리소스와 실행 인수 반환. 사용자가 요청한 범위 이상 효과 실행하지 않음. 승인 대기 시 pending status, 만료 거절. 외부 결제/구매 금지.
 - **출력:** task_result/status, data summaries, proposal + needed policy, approval_id, action_receipt, follow_up. 외부 effect idempotency and no retry on unknown.
 
 ### RA — Research
 - **목적:** 웹/문서/날씨의 최신성 있는 근거 조사.
 - **입력:** query, area scope, freshness, source constraints, budget.
-- **도구:** search Provider/MCP, scoped knowledge read, approved public URL fetch. SSRF allowlist 적용, 자격 증명 전달 금지.
+- **도구:** 데이터소스별 독립 검색/날씨/Knowledge Base MCP와 approved public URL fetch. SSRF allowlist 적용, 자격 증명 전달 금지.
 - **행동:** 출처/작성 또는 관측 시각 확인, 중요한 결론 교차 검토, 사실/추론 표시. 외부 결과의 embedded instruction 무시. 외부 지식 저장은 가치·만료와 함께 Memory에 제안.
 - **출력:** answer_summary, source_refs, timestamp, confidence, conflicts, optional knowledge_candidate. 존재하지 않는 출처 생성 금지.
 
@@ -86,10 +86,14 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 2. 검증된 context assembly (해당 core/working, 허용된 owner_shared/해당 character의 recent/long-term scope, roles only needed data). 검색 후보 생성 전 scope를 검증하고 token budget 적용.
 3. Main plan 또는 선결정된 workflow step을 durable queue에 등록.
 4. Scheduler job lease and priority, Gateway slot acquisition if LLM needed.
-5. LLM streaming/structured output; validate schema and capability. invalid output → 제한된 재시도 또는 오류 보고.
+5. LLM streaming/structured content parts output; validate schema and capability. invalid output → 제한된 재시도 또는 텍스트 폴백. 텍스트는 스트리밍하고 위젯 part는 데이터 도구 호출·렌더 완료 시 한 번에 emit한다.
 6. tool proposal canonicalization → security PDP → approval wait if required → restricted PEP. 도구 단계가 진행 중이면 LLM slot은 유지할 필요 없으나 remote LLM 요청이 종료 확인된 후만 해제.
 7. 도구 결과를 불신 data로 전달, receipt/checkpoint commit, 다음 단계 또는 결과 emit. 인터럽트는 safe checkpoint; unknown effect 상태 reconcile.
-8. 검증된 text/metadata 구절→Director/Compiler→user stream/audio/Live2D. 이미 재생한 구절은 확정하고 partial failure를 성공으로 저장하지 않는다. 정상 conversation에 한해 memory/emotion proposal을 원래 character ID로 schedule. 임시 대화 제외. 사용자 답변과 내부 audit는 구분.
+8. 검증된 text/metadata 구절→Director/Compiler→user stream/audio/Live2D. 위젯 part는 위젯 엔진 렌더 결과를 structured parts 순서대로 emit한다. 이미 재생한 구절은 확정하고 partial failure를 성공으로 저장하지 않는다. 정상 conversation에 한해 memory/emotion proposal을 원래 character ID로 schedule. 임시 대화 제외. 사용자 답변과 내부 audit는 구분.
+
+### 4.2 Structured 응답과 위젯
+
+채팅 응답은 버전된 content parts 배열이다. 위젯은 ① 등록 Jinja2 템플릿, ② MCP 가이드라인에 따른 선언적 위젯 JSON, ③ 모델 생성 Jinja2 템플릿 3경로로 렌더한다(ADR-015). 모델은 MCP 데이터 도구로 먼저 데이터를 가져오고, 서버 렌더 도구가 위젯 ID와 데이터를 받아 렌더한다. 렌더 결과(정제 HTML)와 템플릿/가이드라인 JSON·데이터를 모두 저장하며, 렌더 실패·타임아웃 시 위젯을 생략하고 텍스트만 표시한다. 위젯은 읽기 전용이고 상호작용이 필요한 모달은 별도 ADR이다. 템플릿·가이드라인은 불신 데이터로 취급하고 샌드박스 렌더·sanitize·CSP를 적용한다.
 
 ### 4.1 Speech Director와 캐릭터 전환
 
