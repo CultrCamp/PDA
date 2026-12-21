@@ -5,6 +5,8 @@ import { useAvatarPreferences } from "./useAvatarPreferences";
 import { chatRequest, ChatRequestError } from "./chat";
 import type { Conversation } from "./chat";
 import type { CharacterBundle } from "./characters";
+import { characterDraft, reconcileCharacterDraft } from "./characterDraft";
+import type { CharacterDraft } from "./characterDraft";
 
 type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[] };
 
@@ -37,6 +39,11 @@ export function CharacterSettings() {
   const registration = useRef<{ body: string; key: string } | null>(null);
 
   const failure = (reason: unknown) => setError(reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.");
+  const currentDraft = (): CharacterDraft => ({ tone: editTone, systemPrompt: editSystemPrompt, modelId: updateModel, rigPath: updatePath });
+  function loadBundle(item: CharacterBundle, draft = characterDraft(item)) {
+    setDetail(item); setEditTone(draft.tone); setEditSystemPrompt(draft.systemPrompt);
+    setUpdatePath(draft.rigPath); setUpdateModel(draft.modelId); setFeedback(""); setError("");
+  }
   async function refresh() {
     const [characters, conversation, providers] = await Promise.all([
       chatRequest<CharacterBundle[]>("/characters"),
@@ -47,11 +54,14 @@ export function CharacterSettings() {
     setLegacy(conversation.character_id ? undefined : conversation);
     setActiveId(conversation.character_id ?? undefined);
     setSources(providers.items.filter((p) => p.enabled && p.capabilities.includes("tts")));
-    if (!detail) {
-      const initial = characters.find((item) => item.id === conversation.character_id) ?? characters[0];
-      if (initial) {
-        setDetail(initial); setEditTone(initial.personality.tone); setEditSystemPrompt(initial.personality.system_prompt ?? "");
-        setUpdatePath(initial.live2d.rig_path); setUpdateModel(initial.live2d.model_id);
+    const selected = characters.find((item) => item.id === detail?.id)
+      ?? characters.find((item) => item.id === conversation.character_id) ?? characters[0];
+    if (selected) {
+      const reconciled = reconcileCharacterDraft(detail, selected, currentDraft());
+      loadBundle(selected, reconciled);
+      const saved = characterDraft(selected);
+      if (Object.keys(saved).some((key) => reconciled[key as keyof CharacterDraft] !== saved[key as keyof CharacterDraft])) {
+        setFeedback("최신 설정을 불러왔습니다. 저장하지 않은 입력은 유지했습니다. 내용을 확인한 뒤 저장해 주세요.");
       }
     }
   }
@@ -59,7 +69,7 @@ export function CharacterSettings() {
   async function select(id: string) {
     try {
       const item = await chatRequest<CharacterBundle>(`/characters/${id}`);
-      setDetail(item); setEditTone(item.personality.tone); setEditSystemPrompt(item.personality.system_prompt ?? ""); setFeedback(""); setUpdatePath(item.live2d.rig_path); setUpdateModel(item.live2d.model_id); setError("");
+      loadBundle(item);
     } catch (reason) { failure(reason); }
   }
   async function create(event: FormEvent) {
@@ -78,15 +88,16 @@ export function CharacterSettings() {
   async function update(event: FormEvent) {
     event.preventDefault(); if (!detail) return; setBusy(true); setError("");
     try {
-      await chatRequest(`/characters/${detail.id}/model`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, model_id: updateModel, rig_path: updatePath }) });
-      await refresh(); await select(detail.id);
+      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/model`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, model_id: updateModel, rig_path: updatePath }) });
+      loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), modelId: item.live2d.model_id, rigPath: item.live2d.rig_path });
+      setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
     } catch (reason) { failure(reason); } finally { setBusy(false); }
   }
   async function updatePersonality(event: FormEvent) {
     event.preventDefault(); if (!detail) return; setBusy(true); setError(""); setFeedback("");
     try {
       const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/personality`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, tone: editTone, system_prompt: editSystemPrompt }) });
-      setDetail(item); setEditTone(item.personality.tone); setEditSystemPrompt(item.personality.system_prompt ?? "");
+      loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), tone: item.personality.tone, systemPrompt: item.personality.system_prompt ?? "" });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
       setFeedback("성격 설정을 저장했습니다.");
     } catch (reason) { failure(reason); } finally { setBusy(false); }
@@ -96,22 +107,22 @@ export function CharacterSettings() {
       <h2>캐릭터</h2>
       <p>캐릭터마다 외형·성격·음성을 함께 보관합니다. 활성 캐릭터는 하나이며, 새 등록은 활성 구성을 전환하지 않습니다.</p>
       {error && <p role="alert">{error}</p>}
-      <button type="button" disabled={busy} onClick={() => void refresh().catch(failure)}>새로고침</button>
-      <ul>{items.map((item) => <li key={item.id}><button type="button" onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button><button type="button" disabled={busy} aria-label={`${item.name} 성격 설정 수정`} onClick={() => void select(item.id)}>수정</button></li>)}</ul>
+      <button type="button" disabled={busy} onClick={() => { setBusy(true); void refresh().catch(failure).finally(() => setBusy(false)); }}>새로고침</button>
+      <ul>{items.map((item) => <li key={item.id}><button type="button" disabled={busy} onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button><button type="button" disabled={busy} aria-label={`${item.name} 성격 설정 수정`} onClick={() => void select(item.id)}>수정</button></li>)}</ul>
       {detail && <article aria-label="캐릭터 상세" data-character-id={detail.id} data-bundle-version={detail.version}>
         <h3>{detail.name} · v{detail.version}</h3>
         <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>System prompt</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성 소스 참조</dt><dd>{detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
         <form className="character-create-form" aria-label="성격 설정 수정" onSubmit={(event) => void updatePersonality(event)}>
           <h4>성격 설정 수정</h4>
-          <label>성격 말투 수정<input required maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
-          <label>System prompt 수정<textarea rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
+          <label>성격 말투 수정<input required disabled={busy} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
+          <label>System prompt 수정<textarea disabled={busy} rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
           <button disabled={busy}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
           <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요.</p>
           {feedback && <p role="status">{feedback}</p>}
         </form>
         <form onSubmit={(event) => void update(event)}>
-          <label>업데이트 모델<select value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
-          <label>모델 경로<input required value={updatePath} onChange={(e) => setUpdatePath(e.target.value)} /></label>
+          <label>업데이트 모델<select disabled={busy} value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
+          <label>모델 경로<input required disabled={busy} value={updatePath} onChange={(e) => setUpdatePath(e.target.value)} /></label>
           <button disabled={busy}>모델 업데이트</button>
           <p>같은 캐릭터의 모델 업데이트는 ID와 대화를 보존합니다. 대기·실행 중 대화가 있으면 업데이트할 수 없습니다.</p>
         </form>
