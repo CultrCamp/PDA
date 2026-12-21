@@ -1,6 +1,18 @@
 export type VoiceOptions = { sample_rate: 24000 };
 type Payload = Record<string, unknown>;
 
+export function voiceFailedMessage(payload: Payload) {
+  if (payload.stage === 'stt' && payload.code === 'empty_transcript') {
+    return '음성을 인식하지 못했습니다. 다시 말씀해 주세요.';
+  }
+  return `음성 처리 실패 (${String(payload.stage)}). 텍스트 응답을 확인하세요.`;
+}
+
+// Preserve frame length and sequence while muted so the server stream stays continuous.
+function silentAudio(audio: string) {
+  return btoa('\0'.repeat(atob(audio).length));
+}
+
 export class VoiceSession {
   private id: string | null = null;
   private seq = 0;
@@ -36,8 +48,7 @@ export class VoiceSession {
 
   setMuted(muted: boolean) { this.muted = muted; }
   audio(audio: string) {
-    if (this.muted) return;
-    this.frame('voice.audio', { audio });
+    this.frame('voice.audio', { audio: this.muted ? silentAudio(audio) : audio });
   }
   commit() { this.frame('voice.commit'); }
   cancel() {

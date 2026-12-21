@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
+import io
 import secrets
 import threading
 import time
+import wave
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
@@ -235,6 +237,55 @@ def test_tts_failure_keeps_the_completed_main_text(tmp_path):
         assert (
             client.get("/api/v1/messages").json()["items"][-1]["state"] == "succeeded"
         )
+
+
+def test_continuous_silent_frames_are_accepted_and_keep_prior_audio(tmp_path):
+    observed = []
+
+    class CaptureSTT(MockSTTProvider):
+        async def transcribe(self, source):
+            observed.append(source.audio)
+            return "발화"
+
+    app, _auth, _chat = fixture(tmp_path, stt=CaptureSTT())
+    generation = str(uuid4())
+    spoken = b"\x01\x00" * 240
+    silent = b"\x00\x00" * 240
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        socket.send_json(frame("voice.start", generation, 0, sample_rate=24000))
+        assert socket.receive_json()["type"] == "voice.ready"
+        socket.send_json(
+            frame(
+                "voice.audio",
+                generation,
+                1,
+                audio=base64.b64encode(spoken).decode(),
+            )
+        )
+        for seq in range(2, 5):
+            socket.send_json(
+                frame(
+                    "voice.audio",
+                    generation,
+                    seq,
+                    audio=base64.b64encode(silent).decode(),
+                )
+            )
+        socket.send_json(frame("voice.commit", generation, 5))
+        transcript = socket.receive_json()
+        assert transcript["type"] == "voice.transcript"
+        assert transcript["payload"]["text"] == "발화"
+        assert client.get("/api/v1/messages").json()["items"][0]["text"] == "발화"
+    assert observed
+    with wave.open(io.BytesIO(observed[0]), "rb") as pcm:
+        assert pcm.getnframes() == 240 * 4
+        assert pcm.readframes(240) == spoken
+        assert pcm.readframes(240 * 3) == silent * 3
 
 
 def test_late_audio_after_commit_is_ignored_without_closing_the_socket(tmp_path):

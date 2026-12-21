@@ -1,6 +1,6 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
-import { VoiceSession } from './voice';
+import { VoiceSession, voiceFailedMessage } from './voice';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -97,7 +97,6 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
   function finish() {
     const active = current.current;
     if (!active?.node) return;
-    const wasMuted = mute.current;
     active.stream?.getTracks().forEach(track => track.stop());
     active.node.disconnect();
     active.sink?.disconnect();
@@ -105,9 +104,9 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
     clearTimeout(active.timer);
     mute.current = false;
     setMuted(false);
-    if (wasMuted || active.bytes === 0) {
+    if (active.bytes === 0) {
       stop();
-      setStatus('음소거된 녹음은 전송하지 않았습니다.');
+      setStatus('녹음된 오디오가 없어 전송하지 않았습니다.');
       return;
     }
     active.session.commit();
@@ -165,7 +164,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
         if (current.current !== active) return;
         if (type === 'voice.failed' || type === 'speech.stopped') {
           stopOutput(active);
-          setStatus(type === 'voice.failed' ? `음성 처리 실패 (${String(payload.stage)}). 텍스트 응답을 확인하세요.` : '음성 재생 중지됨');
+          setStatus(type === 'voice.failed' ? voiceFailedMessage(payload) : '음성 재생 중지됨');
         } else if (type === 'speech.chunk' && typeof payload.audio === 'string') {
           play(active, payload.audio);
         } else if (type === 'speech.completed' && !active.outputStopped) {
@@ -200,7 +199,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
       const node = new AudioWorkletNode(context, 'voice-capture');
       active.node = node;
       node.port.onmessage = event => {
-        if (current.current !== active || mute.current) return;
+        if (current.current !== active) return;
         const bytes = new Uint8Array(event.data);
         active.bytes += bytes.length;
         if (active.bytes > 2880000) { finish(); return; }
