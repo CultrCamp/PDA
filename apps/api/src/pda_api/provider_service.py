@@ -18,6 +18,7 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderCreateRecord,
     ProviderRepository,
+    ProviderSpeechOptions,
     ProviderUpdateRecord,
     ProviderView,
     SlotStatusView,
@@ -103,6 +104,7 @@ class ProviderService:
         allow_fallback: bool,
         fallback_order: int,
         usage_policy: UsagePolicyConfig,
+        speech_options: ProviderSpeechOptions | None = None,
         trace_id: UUID,
     ) -> ProviderView:
         caps = normalize_capabilities(capabilities)
@@ -131,6 +133,7 @@ class ProviderService:
                 enabled=enabled,
                 allow_fallback=allow_fallback,
                 fallback_order=fallback_order,
+                speech_options=speech_options or ProviderSpeechOptions(),
                 usage_policy=usage_policy,
             ),
         )
@@ -169,6 +172,7 @@ class ProviderService:
         allow_fallback: bool | None,
         fallback_order: int | None,
         usage_policy: UsagePolicyConfig | None,
+        speech_options: ProviderSpeechOptions | None = None,
         trace_id: UUID,
     ) -> ProviderView:
         existing = await self._repo.get_provider(owner_id, provider_id)
@@ -223,6 +227,7 @@ class ProviderService:
                 enabled=enabled,
                 allow_fallback=allow_fallback,
                 fallback_order=fallback_order,
+                speech_options=speech_options,
                 usage_policy=usage_policy,
             ),
         )

@@ -1,3 +1,4 @@
+import { VoiceControls } from "./VoiceControls";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import type { AvatarMotionState } from "@pda/live2d-adapter";
@@ -45,6 +46,7 @@ export function App() {
   const [notice, setNotice] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState("");
+  const [voiceCancel, setVoiceCancel] = useState(0);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
@@ -349,6 +351,7 @@ export function App() {
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
+    setVoiceCancel(value => value + 1);
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending || !conversation) return;
@@ -378,6 +381,7 @@ export function App() {
   }
 
   async function cancel(turn: string) {
+    setVoiceCancel(value => value + 1);
     setCancelling((previous) => [...previous, turn]);
     try {
       const result = await chatRequest<{ state: string }>(`/turns/${turn}/cancellation`, {
@@ -591,7 +595,7 @@ export function App() {
             )}
 
             <div className="companion-workspace">
-              <AvatarStage
+              <AvatarStage overlayControls={<VoiceControls disabled={!online || authDenied || !conversation} cancelSignal={voiceCancel} />}
                 motionState={avatarMotion}
                 personaName={conversation?.persona_name ?? "Main"}
                 captionsHidden={chatHidden}
@@ -684,6 +688,7 @@ export function App() {
                           {notice}
                         </p>
                       )}
+
                       <form onSubmit={(event) => void send(event)}>
                         <label htmlFor="draft">메시지</label>
                         <div className="compose-row">

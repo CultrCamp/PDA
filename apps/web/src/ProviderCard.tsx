@@ -11,6 +11,7 @@ import type {
   LimitMode,
   ProviderItem,
   SlotStatus,
+  SpeechOptions,
   UsageMetric,
   UsageWindow,
 } from "./providersApi";
@@ -26,6 +27,7 @@ type ProviderCardProps = {
     item: ProviderItem,
     patch: {
       endpoint: string;
+      speech_options: SpeechOptions;
       capabilities: AICapability[];
       api_key?: string;
       timeout_seconds: number;
@@ -59,6 +61,7 @@ export function ProviderCard({
   onDelete,
 }: ProviderCardProps) {
   const [editing, setEditing] = useState(false);
+  const [speech, setSpeech] = useState<SpeechOptions>(item.speech_options);
   const [endpoint, setEndpoint] = useState(item.endpoint);
   const [capabilities, setCapabilities] = useState<AICapability[]>(item.capabilities);
   const [newApiKey, setNewApiKey] = useState("");
@@ -80,6 +83,7 @@ export function ProviderCard({
   const [customMode, setCustomMode] = useState<Partial<Record<AICapability, boolean>>>({});
 
   function openEdit() {
+    setSpeech(item.speech_options);
     setEndpoint(item.endpoint);
     setCapabilities(item.capabilities);
     setNewApiKey("");
@@ -111,6 +115,7 @@ export function ProviderCard({
     const keyClean = newApiKey.trim();
     await onUpdate(item, {
       endpoint: endpoint.trim(),
+      speech_options: speech,
       capabilities,
       ...(keyClean ? { api_key: keyClean } : {}),
       timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
@@ -300,6 +305,22 @@ export function ProviderCard({
               placeholder="키 회전 시에만 입력"
             />
           </div>
+          {capabilities.includes("stt") && <div className="provider-form-row">
+            <label htmlFor={`speech-language-${item.id}`}>STT 인식 언어</label>
+            <select id={`speech-language-${item.id}`} value={speech.language ?? ""} onChange={e => setSpeech({...speech, language: e.target.value || null})}>
+              <option value="">자동 감지</option><option value="ko">한국어</option><option value="en">영어</option>
+            </select>
+          </div>}
+          {capabilities.includes("tts") && <fieldset>
+            <legend>TTS 음성 설정</legend>
+            <div className="provider-form-row"><label htmlFor={`speech-voice-${item.id}`}>TTS 음성</label>
+            <select id={`speech-voice-${item.id}`} value={speech.voice} onChange={e => setSpeech({...speech, voice: e.target.value})}>
+              {["alloy", "echo", "fable", "onyx", "nova", "shimmer"].map(voice => <option key={voice} value={voice}>{voice}</option>)}
+            </select></div>
+            <div className="provider-form-row"><label htmlFor={`speech-style-${item.id}`}>TTS 말하기 스타일</label>
+            <input id={`speech-style-${item.id}`} value={speech.style ?? ""} disabled={item.capability_models.tts !== "gpt-4o-mini-tts"} maxLength={200} onChange={e => setSpeech({...speech, style: e.target.value || null})}/></div>
+            <p className="provider-meta">말하기 스타일은 gpt-4o-mini-tts 모델에서만 지원합니다. 단어 타이밍은 현재 지원하지 않습니다.</p>
+          </fieldset>}
           <div className="provider-form-grid">
             <div className="provider-form-row">
               <label htmlFor={`edit-mode-${item.id}`}>사용량 정책</label>

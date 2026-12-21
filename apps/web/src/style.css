@@ -911,3 +911,11 @@ button:disabled { opacity: 0.55; cursor: default; }
     padding-inline-end: 1rem;
   }
 }
+
+.voice-dock { position: absolute; right: 0.75rem; bottom: 0.75rem; z-index: 5; display: flex; gap: 0.4rem; }
+.voice-dock button { width: 2.6rem; height: 2.6rem; padding: 0; border-radius: 50%; background: var(--panel, #f5faf7); }
+.voice-dock .voice-recording { color: #b42318; border-color: #b42318; }
+.voice-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.voice-active { align-self: center; padding: 0.3rem; border-radius: 0.5rem; background: #fff5f3; color: #b42318; font-size: 0.75rem; }
+
+.voice-feedback { position: absolute; right: 0; bottom: 3rem; width: max-content; max-width: min(18rem, 75vw); padding: 0.4rem 0.6rem; border-radius: 0.6rem; background: var(--panel, #f5faf7); font-size: 0.75rem; box-shadow: 0 2px 12px #0002; }

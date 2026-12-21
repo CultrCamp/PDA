@@ -1,0 +1,227 @@
+import asyncio
+from uuid import uuid4
+
+from pda_providers.mock_speech import MockTTSProvider
+from pda_providers.speech import SpeechRequest
+
+
+def test_mock_speech_emits_nonzero_pcm():
+    async def run():
+        return b"".join(
+            [
+                chunk
+                async for chunk in MockTTSProvider().synthesize(
+                    SpeechRequest(uuid4(), "hello")
+                )
+            ]
+        )
+
+    audio = asyncio.run(run())
+    assert len(audio) == 4800
+    assert any(audio)
+
+
+def test_stt_adapter_transcribes_multipart_response():
+    import httpx2
+
+    from pda_providers.openai_compatible import OpenAICompatibleConfig
+    from pda_providers.openai_speech import OpenAICompatibleSTTProvider
+    from pda_providers.speech import AudioSource
+
+    def handler(request):
+        assert request.url.path == "/v1/audio/transcriptions"
+        assert b'name="model"' in request.content
+        return httpx2.Response(200, json={"text": "hello"})
+
+    provider = OpenAICompatibleSTTProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured-model",
+        api_key_supplier=lambda: "test",
+        transport=httpx2.MockTransport(handler),
+        resolve_ips=lambda _: {"93.184.216.34"},
+    )
+    assert (
+        asyncio.run(provider.transcribe(AudioSource(uuid4(), b"RIFF0000WAVE")))
+        == "hello"
+    )
+
+
+def test_tts_streams_aligned_pcm_before_reading_next_network_chunk():
+    import httpx2
+
+    from pda_providers.openai_compatible import OpenAICompatibleConfig
+    from pda_providers.openai_speech import OpenAICompatibleTTSProvider
+
+    class Stream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"\x01\x02\x03"
+            assert received
+            yield b"\x04"
+
+    received = []
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, stream=Stream())),
+    )
+
+    async def run():
+        async for chunk in provider.synthesize(SpeechRequest(uuid4(), "hello")):
+            received.append(chunk)
+
+    asyncio.run(run())
+    assert received == [b"\x01\x02", b"\x03\x04"]
+
+
+import httpx2
+import pytest
+
+from pda_providers.openai_compatible import OpenAICompatibleConfig
+from pda_providers.openai_speech import (
+    OpenAICompatibleSTTProvider,
+    OpenAICompatibleTTSProvider,
+)
+from pda_providers.speech import AudioSource, SpeechProviderError
+
+
+def speech_provider(
+    cls=OpenAICompatibleTTSProvider, *, status=200, content=b"\x01\x02", **kwargs
+):
+    return cls(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(status, content=content)
+        ),
+        **kwargs,
+    )
+
+
+async def collect(provider, request=None):
+    return [
+        chunk
+        async for chunk in provider.synthesize(
+            request or SpeechRequest(uuid4(), "hello")
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (401, "authentication"),
+        (403, "authentication"),
+        (404, "unsupported_model"),
+        (429, "rate_limit"),
+        (400, "invalid_request"),
+    ],
+)
+def test_http_failure_is_explicit(status, code):
+    with pytest.raises(SpeechProviderError, match=code):
+        asyncio.run(collect(speech_provider(status=status)))
+
+
+@pytest.mark.parametrize("content", [b"", b"\x01"])
+def test_invalid_pcm_does_not_complete(content):
+    with pytest.raises(SpeechProviderError, match="invalid_audio"):
+        asyncio.run(collect(speech_provider(content=content)))
+
+
+def test_audio_limit_is_enforced():
+    with pytest.raises(SpeechProviderError, match="response_too_large"):
+        asyncio.run(collect(speech_provider(max_audio_bytes=1)))
+
+
+def test_malformed_transcription_is_rejected():
+    provider = speech_provider(OpenAICompatibleSTTProvider, content=b"not json")
+    with pytest.raises(SpeechProviderError, match="invalid_response"):
+        asyncio.run(provider.transcribe(AudioSource(uuid4(), b"RIFF0000WAVE")))
+
+
+@pytest.mark.parametrize(
+    "option", [{"voice": "unknown"}, {"language": "ko"}, {"style": "happy"}]
+)
+def test_unsupported_speech_options_are_rejected(option):
+    with pytest.raises(SpeechProviderError, match="unsupported_option"):
+        asyncio.run(
+            collect(speech_provider(), SpeechRequest(uuid4(), "hello", **option))
+        )
+
+
+def test_metadata_endpoint_is_rejected():
+    from pda_providers.llm import LLMEndpointBlocked
+
+    with pytest.raises(LLMEndpointBlocked):
+        OpenAICompatibleTTSProvider(
+            OpenAICompatibleConfig("http://169.254.169.254/v1"),
+            "configured",
+            api_key_supplier=lambda: None,
+        )
+
+
+def test_transport_timeout_is_explicit():
+    def handler(_):
+        raise httpx2.ReadTimeout("timeout")
+
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(handler),
+    )
+    with pytest.raises(SpeechProviderError, match="timeout"):
+        asyncio.run(collect(provider))
+
+
+def test_partial_stream_failure_is_not_success():
+    class FailingStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"\x01\x02"
+            raise httpx2.ReadError("lost connection")
+
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(200, stream=FailingStream())
+        ),
+    )
+    received = []
+
+    async def run():
+        async for chunk in provider.synthesize(SpeechRequest(uuid4(), "hello")):
+            received.append(chunk)
+
+    with pytest.raises(SpeechProviderError, match="transport_error"):
+        asyncio.run(run())
+    assert received == [b"\x01\x02"]
+
+
+def test_closing_synthesis_immediately_closes_http_stream():
+    closed = []
+
+    class Stream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"\x01\x02"
+            yield b"\x03\x04"
+
+        async def aclose(self):
+            closed.append(True)
+
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "configured",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, stream=Stream())),
+    )
+
+    async def run():
+        generator = provider.synthesize(SpeechRequest(uuid4(), "hello"))
+        assert await anext(generator) == b"\x01\x02"
+        await generator.aclose()
+        assert closed == [True]
+
+    asyncio.run(run())

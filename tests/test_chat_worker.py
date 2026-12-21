@@ -65,6 +65,9 @@ class _FakeStore:
     async def delta(self, claim: Claim, text: str) -> bool:
         return True
 
+    async def renew_lease(self, claim: Claim) -> bool:
+        return False
+
     async def finish(
         self,
         claim: Claim,
@@ -95,6 +98,7 @@ def _make_worker(
     owner_id: UUID,
     provider: object | None = None,
     hold_slot: bool = False,
+    lease_renew_interval_seconds: float = 2.0,
 ) -> ChatWorker:
     slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner_id)
     if hold_slot:
@@ -108,8 +112,124 @@ def _make_worker(
         timeout_seconds=2,
     )
     return ChatWorker(
-        cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner_id
+        cast(PostgresChat, store),
+        MainAgent(gateway, "mock-text"),
+        owner_id,
+        lease_renew_interval_seconds=lease_renew_interval_seconds,
     )
+
+
+def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks(
+    tmp_path: Path,
+) -> None:
+    class ExpiringStore(_FakeStore):
+        deadline = 0.0
+        renewals = 0
+
+        async def claim(self, owner_id, worker_id):
+            self.deadline = asyncio.get_running_loop().time() + 0.03
+            return await super().claim(owner_id, worker_id)
+
+        def check_lease(self):
+            if asyncio.get_running_loop().time() >= self.deadline:
+                raise ChatUnavailable
+
+        async def renew_lease(self, claim):
+            self.check_lease()
+            self.renewals += 1
+            self.deadline = asyncio.get_running_loop().time() + 0.03
+            return False
+
+        async def delta(self, claim, text):
+            self.check_lease()
+            return True
+
+        async def finish(self, claim, event_type, *, reply=None, code=None):
+            self.check_lease()
+            await super().finish(claim, event_type, reply=reply, code=code)
+
+    class SlowProvider(MockLLMProvider):
+        async def stream(self, request):
+            async for event in super().stream(request):
+                await asyncio.sleep(0.06)
+                yield event
+
+    owner_id = uuid4()
+    claim = Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=2,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+    )
+    store = ExpiringStore(claim_result=claim, history=[("user", "synthetic")])
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=SlowProvider(model="mock-text", deltas=("first", "second")),
+        lease_renew_interval_seconds=0.005,
+    )
+    assert asyncio.run(worker.tick()) is True
+    assert store.finished == [("chat.completed", "firstsecond", None)]
+    assert store.renewals >= 2
+
+
+def test_lease_loss_closes_upstream_without_finishing_or_releasing_unknown_slot(
+    tmp_path: Path,
+) -> None:
+    closed = []
+
+    class FailingLease(_FakeStore):
+        async def renew_lease(self, claim):
+            raise ChatUnavailable
+
+    class HangingProvider(MockLLMProvider):
+        async def stream(self, request):
+            try:
+                await asyncio.Future()
+                if False:
+                    yield
+            finally:
+                closed.append(True)
+
+    owner_id = uuid4()
+    claim = Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=2,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+    )
+    store = FailingLease(claim_result=claim, history=[("user", "synthetic")])
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=HangingProvider(model="mock-text", deltas=()),
+        lease_renew_interval_seconds=0.005,
+    )
+    with pytest.raises(ChatUnavailable):
+        asyncio.run(worker.tick())
+    assert closed == [True]
+    assert store.finished == []
+    state = LLMSlotStore(tmp_path / "slot", subscription_id=owner_id).state()
+    assert state.lifecycle_state == "unknown"
+    assert state.request_id == claim.request_id
 
 
 def test_worker_records_ready_heartbeat_before_claiming(tmp_path: Path) -> None:

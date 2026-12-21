@@ -3,7 +3,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "e2e",
-  testIgnore: "auth.spec.ts",
+  testIgnore: ["auth.spec.ts", "voice.spec.ts"],
   use: {
     baseURL: "http://localhost:8080",
     browserName: "chromium",

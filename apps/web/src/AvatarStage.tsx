@@ -28,6 +28,7 @@ function readInitialReducedMotion(): boolean {
 }
 
 export interface AvatarStageProps {
+  readonly overlayControls?: ReactNode;
   readonly motionState: AvatarMotionState;
   readonly personaName: string;
   readonly captionAbove?: ReactNode;
@@ -35,7 +36,7 @@ export interface AvatarStageProps {
   readonly captionsHidden?: boolean;
 }
 
-export function AvatarStage({ motionState, personaName, captionAbove, captionBelow, captionsHidden = false }: AvatarStageProps) {
+export function AvatarStage({ overlayControls, motionState, personaName, captionAbove, captionBelow, captionsHidden = false }: AvatarStageProps) {
   const controlsChrome = useAutoHideChrome("bottom");
   const [selectedId, setSelectedId] = useState<string>(USER_AVATAR_MODELS[0].id);
   const [reducedMotion, setReducedMotion] = useState<boolean>(readInitialReducedMotion);
@@ -168,6 +169,7 @@ export function AvatarStage({ motionState, personaName, captionAbove, captionBel
           {captionAbove}
         </div>
         <div className="avatar-render-area">
+          {overlayControls}
           <canvas
             ref={canvasRef}
             className="avatar-canvas"

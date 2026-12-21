@@ -113,13 +113,9 @@ class PostgresChat:
                 after,
                 limit,
             )
-            return [
-                await self._conversation_from_row(connection, row) for row in rows
-            ]
+            return [await self._conversation_from_row(connection, row) for row in rows]
 
-    async def conversation(
-        self, owner_id: UUID, conversation_id: UUID
-    ) -> Conversation:
+    async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         async with self._connection() as connection:
             row = await connection.fetchrow(
                 f"""{_CONVERSATION_SELECT}
@@ -287,9 +283,7 @@ class PostgresChat:
                 if all_conversations and query and skipped < after:
                     skipped += 1
                     continue
-                results.append(
-                    Message.model_validate({**dict(row), "text": text})
-                )
+                results.append(Message.model_validate({**dict(row), "text": text}))
                 if len(results) >= limit:
                     break
             return results
@@ -544,6 +538,23 @@ class PostgresChat:
         if row is None:
             raise ChatUnavailable
         return row["cancel_requested"]
+
+    async def renew_lease(self, claim: Claim) -> bool:
+        """Extend only the current, unexpired owner; stale writers stay fenced."""
+        async with self._connection() as connection, connection.transaction():
+            row = await connection.fetchrow(
+                """UPDATE chat_job
+                   SET lease_until = clock_timestamp() + interval '8 seconds'
+                   WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+                     AND lease_until > clock_timestamp()
+                   RETURNING cancel_requested""",
+                claim.turn.id,
+                claim.worker_id,
+            )
+            if row is None:
+                raise ChatUnavailable
+            await self._record_heartbeat(connection, claim.worker_id, "ready")
+            return row["cancel_requested"]
 
     async def delta(self, claim: Claim, text: str) -> bool:
         async with self._connection() as connection, connection.transaction():

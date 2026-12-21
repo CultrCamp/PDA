@@ -20,6 +20,7 @@ from pda_persistence.providers import (
     ProviderConflict,
     ProviderNotFound,
     ProviderRepository,
+    ProviderSpeechOptions,
     ProviderUnavailable,
     ProviderView,
     SlotStatusView,
@@ -66,6 +67,7 @@ class ProviderCreateRequest(BaseModel):
     enabled: bool = True
     allow_fallback: bool = False
     fallback_order: Annotated[int, Field(ge=0, le=100)] = 0
+    speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
     usage_policy: UsagePolicyConfig = Field(default_factory=UsagePolicyConfig)
 
 
@@ -96,6 +98,7 @@ class ProviderUpdateRequest(BaseModel):
     enabled: bool | None = None
     allow_fallback: bool | None = None
     fallback_order: Annotated[int, Field(ge=0, le=100)] | None = None
+    speech_options: ProviderSpeechOptions | None = None
     usage_policy: UsagePolicyConfig | None = None
 
 
@@ -279,6 +282,7 @@ def install_providers(
             enabled=body.enabled,
             allow_fallback=body.allow_fallback,
             fallback_order=body.fallback_order,
+            speech_options=body.speech_options,
             usage_policy=body.usage_policy,
             trace_id=request.state.trace_id,
         )
@@ -303,6 +307,7 @@ def install_providers(
             enabled=body.enabled,
             allow_fallback=body.allow_fallback,
             fallback_order=body.fallback_order,
+            speech_options=body.speech_options,
             usage_policy=body.usage_policy,
             trace_id=request.state.trace_id,
         )

@@ -39,6 +39,7 @@ from pda_persistence.chat import (
     WorkerReadiness,
     WorkerStatus,
 )
+from pda_persistence.providers import ProviderUnavailable
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
 type ReadinessWorker = WorkerReadiness | Literal["unknown"]
@@ -272,6 +273,15 @@ def create_app(
         )
 
     Owner = Annotated[UUID, Depends(owner)]
+
+    @app.get("/api/v1/voice/capabilities")
+    async def voice_capabilities(owner_id: Owner) -> dict[str, Any]:
+        from pda_api.voice_providers import speech_capabilities
+
+        try:
+            return await speech_capabilities(app, owner_id)
+        except ProviderUnavailable:
+            raise HTTPException(503) from None
 
     @app.get("/health/live")
     async def liveness() -> Liveness:
@@ -550,6 +560,9 @@ def create_app(
         except WebSocketDisconnect:
             return
 
+    from pda_api.voice import install_voice
+
+    install_voice(app)
     return app
 
 

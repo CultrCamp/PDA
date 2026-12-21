@@ -178,7 +178,7 @@ def test_unified_provider_crud_write_only_secret_and_guards(tmp_path: Path) -> N
             assert secret_value not in listed.text
             assert len(listed.json()["items"]) == 1
             assert listed.json()["items"][0]["capability"]["schema_version"] == 1
-            assert listed.json()["implemented_capabilities"] == ["llm"]
+            assert listed.json()["implemented_capabilities"] == ["llm", "stt", "tts"]
             assert listed.json()["personal_single_slot_enforced"] is True
 
             audits = await store.list_audit(owner_id)
@@ -241,7 +241,7 @@ def test_explicit_server_side_connectivity_test_and_multi_model_binding(
             result = test_ok.json()
             assert result["status"] == "ok"
             assert set(result["models"]) == {"qwen-2.5", "whisper-1", "bge-m3"}
-            assert result["implemented_capabilities"] == ["llm"]
+            assert result["implemented_capabilities"] == ["llm", "stt"]
             assert result["supports_streaming"] is True
             assert result["supports_remote_cancel"] is False
             assert seen_auth == ["Bearer sk-good-123"]
@@ -397,5 +397,48 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
             assert u_data["estimated_tokens"] == 12
             assert len(u_data["recent"]) == 1
             assert "sk-slot-key" not in json.dumps(u_data)
+
+    asyncio.run(run())
+
+
+def test_provider_speech_options_persist_through_api(tmp_path: Path) -> None:
+    async def run():
+        owner = uuid4()
+        app, _, _ = _make_app(tmp_path, owner_id=owner)
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            headers = {"x-test-auth": "owner", "origin": ORIGIN}
+            response = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "speech",
+                    "endpoint": "https://speech.example.test/v1",
+                    "capabilities": ["tts"],
+                    "capability_models": {"tts": "tts-1"},
+                    "speech_options": {
+                        "voice": "nova",
+                        "language": "ko",
+                        "style": "calm",
+                    },
+                },
+            )
+            assert response.status_code == 201
+            provider_id = response.json()["id"]
+            assert response.json()["speech_options"]["voice"] == "nova"
+            update = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={"speech_options": {"voice": "echo", "language": "en"}},
+            )
+            assert update.status_code == 200
+            assert update.json()["speech_options"]["voice"] == "echo"
+            preserved = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={"enabled": False},
+            )
+            assert preserved.json()["speech_options"]["voice"] == "echo"
 
     asyncio.run(run())

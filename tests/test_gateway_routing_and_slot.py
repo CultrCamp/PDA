@@ -500,6 +500,9 @@ def test_worker_runtime_streams_openai_compatible_and_rejects_parallel_config(
             self.deltas.append(text)
             return True
 
+        async def renew_lease(self, _claim) -> bool:
+            return False
+
         async def finish(self, _claim, event_type, *, reply=None, code=None) -> None:
             self.finished.append((event_type, reply, code))
 
