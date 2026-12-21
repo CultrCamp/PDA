@@ -43,7 +43,13 @@ export type UsagePolicy = {
   version: number;
 };
 
-export type SpeechOptions = { schema_version: 1; voice: string | null; language: string | null; style: string | null };
+export type STTSpeechOptions = { language: string | null };
+export type TTSSpeechOptions = { voice: string | null; style: string | null };
+export type SpeechOptions = {
+  schema_version: 1;
+  stt: STTSpeechOptions | null;
+  tts: TTSSpeechOptions | null;
+};
 
 export type ProviderItem = {
   speech_options: SpeechOptions;

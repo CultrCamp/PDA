@@ -65,8 +65,8 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   const rotatedSecret = "sk-e2e-rotated-secret-never-echo";
   await page.getByRole("button", { name: "설정·키 편집" }).click();
   const editCard = page.locator(".provider-edit-form");
-  await editCard.getByLabel("STT 인식 언어").selectOption("en");
-  await editCard.getByLabel("TTS 음성", { exact: true }).fill("nova");
+  await card.getByLabel("STT 인식 언어").selectOption("en");
+  await card.getByLabel("TTS 음성", { exact: true }).fill("nova");
   await editCard.getByLabel("새 API Key (비워두면 기존 키 유지)").fill(rotatedSecret);
   await editCard.getByLabel("사용량 정책").selectOption("soft");
   await editCard.getByLabel("임계치").fill("50");
@@ -76,8 +76,8 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
 
   await page.reload();
   await page.getByRole("button", { name: "설정·키 편집" }).click();
-  await expect(editCard.getByLabel("STT 인식 언어")).toHaveValue("en");
-  await expect(editCard.getByLabel("TTS 음성", { exact: true })).toHaveValue("nova");
+  await expect(card.getByLabel("STT 인식 언어")).toHaveValue("en");
+  await expect(card.getByLabel("TTS 음성", { exact: true })).toHaveValue("nova");
   await page.screenshot({ path: "test-results/voice-provider-settings.png", fullPage: true });
   await page.getByRole("button", { name: "편집 닫기" }).click();
 

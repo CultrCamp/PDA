@@ -415,30 +415,55 @@ def test_provider_speech_options_persist_through_api(tmp_path: Path) -> None:
                 json={
                     "provider_key": "speech",
                     "endpoint": "https://speech.example.test/v1",
-                    "capabilities": ["tts"],
-                    "capability_models": {"tts": "tts-1"},
+                    "capabilities": ["stt", "tts"],
+                    "capability_models": {
+                        "stt": "whisper-1",
+                        "tts": "tts-1",
+                    },
                     "speech_options": {
-                        "voice": "nova",
-                        "language": "ko",
-                        "style": "calm",
+                        "stt": {"language": "en"},
+                        "tts": {"voice": "nova", "style": "calm"},
                     },
                 },
             )
             assert response.status_code == 201
             provider_id = response.json()["id"]
-            assert response.json()["speech_options"]["voice"] == "nova"
+            created_options = response.json()["speech_options"]
+            assert created_options["stt"] == {"language": "en"}
+            assert created_options["tts"] == {"voice": "nova", "style": "calm"}
             update = await client.patch(
                 f"/api/v1/providers/{provider_id}",
                 headers=headers,
-                json={"speech_options": {"voice": "echo", "language": "en"}},
+                json={
+                    "speech_options": {
+                        "stt": {"language": "ko"},
+                        "tts": {"voice": "echo"},
+                    }
+                },
             )
             assert update.status_code == 200
-            assert update.json()["speech_options"]["voice"] == "echo"
+            updated_options = update.json()["speech_options"]
+            assert updated_options["stt"] == {"language": "ko"}
+            assert updated_options["tts"] == {"voice": "echo", "style": None}
             preserved = await client.patch(
                 f"/api/v1/providers/{provider_id}",
                 headers=headers,
                 json={"enabled": False},
             )
-            assert preserved.json()["speech_options"]["voice"] == "echo"
+            assert preserved.json()["speech_options"] == updated_options
+            tts_only = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "tts-only",
+                    "endpoint": "https://speech.example.test/v1",
+                    "capabilities": ["tts"],
+                    "capability_models": {"tts": "tts-1"},
+                    "speech_options": {"tts": {"voice": "narrator"}},
+                },
+            )
+            assert tts_only.status_code == 201
+            assert tts_only.json()["speech_options"]["stt"] is None
+            assert tts_only.json()["speech_options"]["tts"]["voice"] == "narrator"
 
     asyncio.run(run())

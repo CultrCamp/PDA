@@ -109,14 +109,28 @@ class UsagePolicyConfig(BaseModel):
         return self
 
 
-class ProviderSpeechOptions(BaseModel):
+class STTSpeechOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    schema_version: Literal[1] = 1
+
+    language: str | None = Field(default="ko", pattern=r"^[a-z]{2,3}$")
+
+
+class TTSSpeechOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     voice: str | None = Field(
         default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$"
     )
-    language: str | None = Field(default="ko", pattern=r"^[a-z]{2,3}$")
     style: str | None = Field(default=None, max_length=200)
+
+
+class ProviderSpeechOptions(BaseModel):
+    """Speech options keyed by capability (each capability has one selected model)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal[1] = 1
+    stt: STTSpeechOptions | None = None
+    tts: TTSSpeechOptions | None = None
 
 
 class ProviderView(BaseModel):
@@ -797,9 +811,9 @@ class PostgresProviderStore:
             fallback_order=row["fallback_order"],
             capability=capability,
             speech_options=ProviderSpeechOptions.model_validate(
-                json.loads(row["speech_options"])
-                if isinstance(row["speech_options"], str)
-                else row["speech_options"]
+                json.loads(row["capability_speech_options"])
+                if isinstance(row["capability_speech_options"], str)
+                else row["capability_speech_options"]
             ),
             usage_policy=usage_policy,
             policy_version=row["policy_version"],
@@ -809,7 +823,7 @@ class PostgresProviderStore:
 
     _SELECT_BASE = """
         SELECT p.id, p.provider_key, p.adapter_type, p.endpoint,
-               p.capabilities, p.capability_models, p.speech_options, p.secret_ref_id,
+               p.capabilities, p.capability_models, p.capability_speech_options, p.secret_ref_id,
                p.timeout_seconds, p.is_default, p.enabled, p.allow_fallback,
                p.fallback_order, p.capability, p.policy_version,
                p.created_at, p.updated_at,
@@ -890,6 +904,7 @@ class PostgresProviderStore:
                     INSERT INTO provider (
                         id, owner_id, kind, provider_key, adapter_type, endpoint,
                         model_or_voice, capabilities, capability_models,
+                        capability_speech_options,
                         secret_ref_id, key_scope_hash,
                         max_concurrent_requests, capability, timeout_seconds,
                         is_default, enabled, allow_fallback, fallback_order,
@@ -897,10 +912,11 @@ class PostgresProviderStore:
                     ) VALUES (
                         $1, $2, $3, $4, $5, $6,
                         $7, $8::text[], $9::jsonb,
-                        $10, $11,
-                        1, $12::jsonb, $13,
-                        $14, $15, $16, $17,
-                        1, $18, $18
+                        $10::jsonb,
+                        $11, $12,
+                        1, $13::jsonb, $14,
+                        $15, $16, $17, $18,
+                        1, $19, $19
                     )
                     """,
                     provider_id,
@@ -912,6 +928,7 @@ class PostgresProviderStore:
                     cap_models.get("llm"),
                     caps,
                     _pack_capability_models(cap_models),
+                    record.speech_options.model_dump_json(),
                     secret_id,
                     record.key_scope_hash,
                     ProviderCapabilityView().model_dump_json(),
@@ -921,12 +938,6 @@ class PostgresProviderStore:
                     record.allow_fallback,
                     record.fallback_order,
                     now,
-                )
-                await conn.execute(
-                    "UPDATE provider SET speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
-                    record.speech_options.model_dump_json(),
-                    provider_id,
-                    owner_id,
                 )
                 up = record.usage_policy
                 await conn.execute(
@@ -1103,7 +1114,7 @@ class PostgresProviderStore:
                 )
                 if record.speech_options is not None:
                     await conn.execute(
-                        "UPDATE provider SET speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
+                        "UPDATE provider SET capability_speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
                         record.speech_options.model_dump_json(),
                         provider_id,
                         owner_id,

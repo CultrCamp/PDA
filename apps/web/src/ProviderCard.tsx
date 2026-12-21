@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { FormEvent } from "react";
 import {
   ALL_AI_CAPABILITIES,
@@ -12,6 +12,8 @@ import type {
   ProviderItem,
   SlotStatus,
   SpeechOptions,
+  STTSpeechOptions,
+  TTSSpeechOptions,
   UsageMetric,
   UsageWindow,
 } from "./providersApi";
@@ -110,12 +112,41 @@ export function ProviderCard({
     });
   }
 
+  function updateSttLanguage(language: string | null) {
+    setSpeech((prev) => ({
+      ...prev,
+      stt: { ...(prev.stt ?? { language: "ko" }), language },
+    }));
+  }
+
+  function updateTts(patch: Partial<TTSSpeechOptions>) {
+    setSpeech((prev) => ({
+      ...prev,
+      tts: {
+        voice: prev.tts?.voice ?? null,
+        style: prev.tts?.style ?? null,
+        ...patch,
+      },
+    }));
+  }
+
+  const sttOptions: STTSpeechOptions = speech.stt ?? { language: "ko" };
+  const ttsOptions: TTSSpeechOptions = speech.tts ?? { voice: null, style: null };
+
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const keyClean = newApiKey.trim();
     await onUpdate(item, {
       endpoint: endpoint.trim(),
-      speech_options: { ...speech, voice: speech.voice?.trim() || null },
+      speech_options: {
+        schema_version: 1,
+        stt: capabilities.includes("stt")
+          ? { language: sttOptions.language }
+          : null,
+        tts: capabilities.includes("tts")
+          ? { voice: ttsOptions.voice?.trim() || null, style: ttsOptions.style }
+          : null,
+      },
       capabilities,
       ...(keyClean ? { api_key: keyClean } : {}),
       timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
@@ -182,66 +213,109 @@ export function ProviderCard({
           const draftVal = manualModels[cap] ?? selected;
 
           return (
-            <div key={cap} className="provider-form-row">
-              <label htmlFor={`model-${item.id}-${cap}`}>
-                {CAPABILITY_LABELS[cap]} 모델
-                {!ready ? " (Phase 2+ 파이프라인 연결 예정)" : ""}
-              </label>
-              {!useManual ? (
-                <select
-                  id={`model-${item.id}-${cap}`}
-                  value={selected}
-                  disabled={busy}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    if (value === "__custom__") {
-                      setCustomMode((prev) => ({ ...prev, [cap]: true }));
-                      setManualModels((prev) => ({ ...prev, [cap]: selected }));
-                      return;
-                    }
-                    void onSelectModel(item, cap, value);
-                  }}
-                >
-                  <option value="">-- 활성 모델 선택 --</option>
-                  {discovered.map((model) => (
-                    <option key={model} value={model}>{model}</option>
-                  ))}
-                  <option value="__custom__">-- 직접 입력 --</option>
-                </select>
-              ) : (
-                <div className="slot-release-form">
-                  <input
+            <Fragment key={cap}>
+              <div className="provider-form-row">
+                <label htmlFor={`model-${item.id}-${cap}`}>
+                  {CAPABILITY_LABELS[cap]} 모델
+                  {!ready ? " (Phase 2+ 파이프라인 연결 예정)" : ""}
+                </label>
+                {!useManual ? (
+                  <select
                     id={`model-${item.id}-${cap}`}
-                    value={draftVal}
+                    value={selected}
                     disabled={busy}
-                    onChange={(event) =>
-                      setManualModels((prev) => ({ ...prev, [cap]: event.target.value }))
-                    }
-                    placeholder="모델 ID 입력 또는 연결·모델 검사 실행"
-                    maxLength={128}
-                  />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setCustomMode((prev) => ({ ...prev, [cap]: false }));
-                      void onSelectModel(item, cap, draftVal);
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      if (value === "__custom__") {
+                        setCustomMode((prev) => ({ ...prev, [cap]: true }));
+                        setManualModels((prev) => ({ ...prev, [cap]: selected }));
+                        return;
+                      }
+                      void onSelectModel(item, cap, value);
                     }}
                   >
-                    모델 저장
-                  </button>
-                  {discovered.length > 0 && (
+                    <option value="">-- 활성 모델 선택 --</option>
+                    {discovered.map((model) => (
+                      <option key={model} value={model}>{model}</option>
+                    ))}
+                    <option value="__custom__">-- 직접 입력 --</option>
+                  </select>
+                ) : (
+                  <div className="slot-release-form">
+                    <input
+                      id={`model-${item.id}-${cap}`}
+                      value={draftVal}
+                      disabled={busy}
+                      onChange={(event) =>
+                        setManualModels((prev) => ({ ...prev, [cap]: event.target.value }))
+                      }
+                      placeholder="모델 ID 입력 또는 연결·모델 검사 실행"
+                      maxLength={128}
+                    />
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => setCustomMode((prev) => ({ ...prev, [cap]: false }))}
+                      onClick={() => {
+                        setCustomMode((prev) => ({ ...prev, [cap]: false }));
+                        void onSelectModel(item, cap, draftVal);
+                      }}
                     >
-                      목록에서 선택
+                      모델 저장
                     </button>
-                  )}
+                    {discovered.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setCustomMode((prev) => ({ ...prev, [cap]: false }))}
+                      >
+                        목록에서 선택
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              {editing && cap === "stt" && (
+                <div className="provider-form-row">
+                  <label htmlFor={`speech-language-${item.id}`}>STT 인식 언어</label>
+                  <select
+                    id={`speech-language-${item.id}`}
+                    value={sttOptions.language ?? ""}
+                    onChange={(event) => updateSttLanguage(event.target.value || null)}
+                  >
+                    <option value="">자동 감지</option>
+                    <option value="ko">한국어</option>
+                    <option value="en">영어</option>
+                  </select>
                 </div>
               )}
-            </div>
+              {editing && cap === "tts" && (
+                <>
+                  <div className="provider-form-row">
+                    <label htmlFor={`speech-voice-${item.id}`}>TTS 음성</label>
+                    <input
+                      id={`speech-voice-${item.id}`}
+                      value={ttsOptions.voice ?? ""}
+                      placeholder="비워두면 백엔드 기본 보이스"
+                      maxLength={64}
+                      onChange={(event) => updateTts({ voice: event.target.value || null })}
+                    />
+                  </div>
+                  <div className="provider-form-row">
+                    <label htmlFor={`speech-style-${item.id}`}>TTS 말하기 스타일</label>
+                    <input
+                      id={`speech-style-${item.id}`}
+                      value={ttsOptions.style ?? ""}
+                      maxLength={200}
+                      onChange={(event) => updateTts({ style: event.target.value || null })}
+                    />
+                  </div>
+                  <p className="provider-meta">
+                    말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어
+                    타이밍은 현재 지원하지 않습니다.
+                  </p>
+                </>
+              )}
+            </Fragment>
           );
         })}
       </div>
@@ -305,20 +379,6 @@ export function ProviderCard({
               placeholder="키 회전 시에만 입력"
             />
           </div>
-          {capabilities.includes("stt") && <div className="provider-form-row">
-            <label htmlFor={`speech-language-${item.id}`}>STT 인식 언어</label>
-            <select id={`speech-language-${item.id}`} value={speech.language ?? ""} onChange={e => setSpeech({...speech, language: e.target.value || null})}>
-              <option value="">자동 감지</option><option value="ko">한국어</option><option value="en">영어</option>
-            </select>
-          </div>}
-          {capabilities.includes("tts") && <fieldset>
-            <legend>TTS 음성 설정</legend>
-            <div className="provider-form-row"><label htmlFor={`speech-voice-${item.id}`}>TTS 음성</label>
-            <input id={`speech-voice-${item.id}`} value={speech.voice ?? ""} placeholder="비워두면 백엔드 기본 보이스" maxLength={64} onChange={e => setSpeech({...speech, voice: e.target.value || null})}/></div>
-            <div className="provider-form-row"><label htmlFor={`speech-style-${item.id}`}>TTS 말하기 스타일</label>
-            <input id={`speech-style-${item.id}`} value={speech.style ?? ""} maxLength={200} onChange={e => setSpeech({...speech, style: e.target.value || null})}/></div>
-            <p className="provider-meta">말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.</p>
-          </fieldset>}
           <div className="provider-form-grid">
             <div className="provider-form-row">
               <label htmlFor={`edit-mode-${item.id}`}>사용량 정책</label>

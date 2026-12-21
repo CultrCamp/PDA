@@ -9,7 +9,7 @@
 - 녹음 완료 후 STT 결과를 기존 durable 대화 큐에 자동 제출한다. 인식문 수정·확인 단계는 없다. 기존 단일 LLM Gateway로 텍스트 응답을 생성하고 문장 단위 TTS로 보낸다. STT 실패 시 대화를 제출하지 않으며, TTS 실패 시 텍스트 응답을 유지한다.
 - 제출 중 취소가 겹치면 `asyncio.shield`로 제출 결과를 확인한 뒤 생성된 작업에 취소를 요청한다. 결과가 불명확한 제출을 다시 실행하지 않는다. 중지·새 녹음·연결 종료는 세대를 먼저 무효화한다. 원격 LLM 종료가 불명확하면 기존 Gateway 슬롯을 해제하지 않는다. 재연결 시 오디오를 자동 재생하지 않는다.
 - `apps/web/src/{VoiceControls.tsx,voice.ts,voice-worklet.ts}`와 `AvatarStage.tsx`: 대화 입력 폼 밖의 작은 아바타 오버레이 dock에서 녹음 시작/완료와 음성 출력 중지를 제어한다. 사용자 조작으로 마이크·AudioContext를 활성화하고 AudioWorklet으로 캡처, WebAudio로 재생한다. 출력 중지는 로컬 재생을 멈추며, 전체 응답 취소는 기존 응답 중지 동작을 따른다. 화면 숨김·오프라인·장치 종료 시 캡처와 재생을 정리한다.
-- `ProviderCard.tsx`와 Provider API·저장소: Provider 편집 화면에서 STT 인식 언어와 TTS 음성·말하기 스타일을 저장한다. `ProviderSpeechOptions`로 검증하고 Provider별 `speech_options` JSONB에 보존한다. 새 녹음을 시작하면 서버가 선택한 STT 소스의 언어와 TTS 소스의 음성·스타일을 읽는다. 메인 화면에는 이 설정을 두지 않는다.
+- `ProviderCard.tsx`와 Provider API·저장소: Provider 편집 화면에서 STT 인식 언어와 TTS 음성·말하기 스타일을 저장한다. `ProviderSpeechOptions`로 검증하고 capability별 모델 바인딩에 대응하는 `speech_options` JSONB(`{"schema_version":1,"stt":{"language":...},"tts":{"voice":...,"style":...}}`)에 보존한다. STT 언어 입력은 STT 모델 행, TTS 음성·스타일 입력은 TTS 모델 행에 인접해 배치한다. 새 녹음을 시작하면 서버가 선택한 STT 소스의 언어와 TTS 소스의 음성·스타일을 읽는다. 메인 화면에는 이 설정을 두지 않는다.
 
 원본 오디오는 메모리에서만 다루며 DB·outbox·로그·브라우저 저장소에 보존하지 않는다. 자동 제출한 텍스트에는 기존 대화 저장 정책이 적용된다. 새 의존성은 추가하지 않았다.
 
@@ -98,6 +98,8 @@ npm run test:e2e:providers
 ## migration과 되돌리기
 
 `migrations/0008_provider_speech_options.sql`은 `provider.speech_options` 열을 추가한다. 기본값은 schema version 1, voice `alloy`, language `ko`, style `null`이다. JSONB 객체와 schema version을 제약하고 DB schema version을 8로 올린다. 사용자 요청으로 시작한 실제 `.env` 서버에서 적용됐다.
+
+`migrations/0009_provider_speech_optional_voice.sql`은 `alloy` 기본 voice를 제거하고, `migrations/0010_provider_capability_speech_options.sql`은 `provider.capability_speech_options` 열에 capability-keyed 구조(`{"schema_version":1,"stt":{"language":...},"tts":{"voice":...,"style":...}}`)로 데이터를 이관한 뒤 기존 `provider.speech_options` 열을 삭제해 DB schema version을 10으로 올린다. 모델 바인딩이 없는 capability 항목은 `null`이며, 미설정 voice는 TTS 항목에 키를 두지 않는다. 0010은 열 삭제를 포함하는 단방향 migration이므로 다운그레이드에는 별도 복원 migration이 필요하다.
 
 자동 down migration은 없다. 이전 실행 파일은 schema version 7을 엄격히 확인하므로 코드만 이전 버전으로 바꿔 실행하면 안 된다. 열 삭제나 schema version 수정을 자동으로 수행하지 않는다. 수정 버전을 적용하는 방법을 우선하고, 복원이 필요하면 백업·데이터 보존·삭제 정책을 검토해 사용자가 승인한 절차로 진행한다.
 

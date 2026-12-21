@@ -18,6 +18,7 @@ from pda_persistence.providers import (
     InMemoryProviderStore,
     ProviderCreateRecord,
     ProviderSpeechOptions,
+    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -101,7 +102,9 @@ async def _registry():
         "speak",
         "tts",
         "custom-tts",
-        speech_options=ProviderSpeechOptions(voice="echo"),
+        speech_options=ProviderSpeechOptions(
+            tts=TTSSpeechOptions(voice="echo")
+        ),
     )
     caps = await speech_capabilities(app, owner)
     assert not requests
@@ -227,7 +230,7 @@ async def _provider_api_invalidation():
             },
         )
         assert created.status_code == 201, created.text
-        assert created.json()["speech_options"]["voice"] is None
+        assert created.json()["speech_options"]["tts"] is None
         provider_id = created.json()["id"]
 
         first = await resolve_speech_provider(app, owner, "tts")
@@ -237,7 +240,7 @@ async def _provider_api_invalidation():
         updated = await client.patch(
             f"/api/v1/providers/{provider_id}",
             headers=headers,
-            json={"speech_options": {"voice": "nova"}},
+            json={"speech_options": {"tts": {"voice": "nova"}}},
         )
         assert updated.status_code == 200, updated.text
         second = await resolve_speech_provider(app, owner, "tts")

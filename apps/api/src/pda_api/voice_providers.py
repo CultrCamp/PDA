@@ -35,11 +35,16 @@ class SpeechPreferences(TypedDict):
     style: str | None
 
 
+def _capability_options(item, capability: Literal["stt", "tts"]):
+    speech_options = getattr(item, "speech_options", None)
+    return getattr(speech_options, capability, None)
+
+
 async def speech_preferences(app: FastAPI, owner_id: UUID) -> SpeechPreferences:
     stt = await _selected(app, owner_id, "stt")
     tts = await _selected(app, owner_id, "tts")
-    stt_options = getattr(stt, "speech_options", None)
-    tts_options = getattr(tts, "speech_options", None)
+    stt_options = _capability_options(stt, "stt")
+    tts_options = _capability_options(tts, "tts")
     return {
         "voice": tts_options.voice if tts_options is not None else None,
         "language": stt_options.language if stt_options is not None else "ko",
@@ -120,7 +125,12 @@ async def resolve_speech_provider(
     )
     transport = getattr(app.state, "providers_transport", None)
     model = item.capability_models[capability]
-    speech_options = getattr(item, "speech_options", None)
+    capability_options = _capability_options(item, capability)
+    voice = (
+        getattr(capability_options, "voice", None)
+        if capability == "tts"
+        else None
+    )
     adapter = (
         OpenAICompatibleSTTProvider
         if capability == "stt"
@@ -132,9 +142,7 @@ async def resolve_speech_provider(
             model,
             api_key_supplier=lambda: secret,
             transport=transport,
-            capabilities=_options(
-                capability, voice=getattr(speech_options, "voice", None)
-            ),
+            capabilities=_options(capability, voice=voice),
         )
     except LLMEndpointBlocked:
         raise SpeechProviderError("endpoint_blocked") from None
@@ -160,12 +168,13 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         if injected is not None:
             options = await injected.capabilities()
         else:
-            speech_options = (
-                getattr(item, "speech_options", None) if item is not None else None
+            capability_options = _capability_options(item, capability)
+            voice = (
+                getattr(capability_options, "voice", None)
+                if capability == "tts"
+                else None
             )
-            options = _options(
-                capability, voice=getattr(speech_options, "voice", None)
-            )
+            options = _options(capability, voice=voice)
         result[capability] = {"available": available}
         if capability == "stt":
             result[capability]["supports_language"] = options.supports_language

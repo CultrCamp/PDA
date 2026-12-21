@@ -31,6 +31,9 @@ from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.providers import (
     InMemoryProviderStore,
     ProviderCreateRecord,
+    ProviderSpeechOptions,
+    STTSpeechOptions,
+    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -191,6 +194,10 @@ def preview():
                         allow_fallback=False,
                         fallback_order=0,
                         usage_policy=UsagePolicyConfig(),
+                        speech_options=ProviderSpeechOptions(
+                            stt=STTSpeechOptions(language="ko"),
+                            tts=TTSSpeechOptions(),
+                        ),
                     ),
                 )
             task = asyncio.create_task(app.state.chat.run())

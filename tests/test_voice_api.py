@@ -31,6 +31,8 @@ from pda_persistence.providers import (
     InMemoryProviderStore,
     ProviderCreateRecord,
     ProviderSpeechOptions,
+    STTSpeechOptions,
+    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -314,7 +316,9 @@ def test_registry_tts_uses_configured_voice_binding(tmp_path):
     register_speech_provider(
         store,
         auth.state.owner_id,
-        speech_options=ProviderSpeechOptions(voice="custom-voice"),
+        speech_options=ProviderSpeechOptions(
+            tts=TTSSpeechOptions(voice="custom-voice")
+        ),
     )
     with (
         TestClient(app, base_url=ORIGIN) as client,
@@ -833,7 +837,10 @@ def test_saved_provider_speech_options_drive_recognition_and_playback(tmp_path):
                 allow_fallback=False,
                 fallback_order=0,
                 usage_policy=UsagePolicyConfig(),
-                speech_options=ProviderSpeechOptions(voice="echo", language="en"),
+                speech_options=ProviderSpeechOptions(
+                    stt=STTSpeechOptions(language="en"),
+                    tts=TTSSpeechOptions(voice="echo"),
+                ),
             ),
         )
     )

@@ -39,7 +39,7 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
         for path in sorted(Path("migrations").glob("*.sql"))[:5]:
             (legacy / path.name).write_bytes(path.read_bytes())
         assert await apply_migrations(url, legacy) == [1, 2, 3, 4, 5]
-        assert await apply_migrations(url, Path("migrations")) == [6, 7, 8, 9]
+        assert await apply_migrations(url, Path("migrations")) == [6, 7, 8, 9, 10]
         assert await apply_migrations(url, Path("migrations")) == []
 
         cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
