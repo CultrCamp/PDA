@@ -137,6 +137,9 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await page.getByRole("button", { name: "응답 중지", exact: true }).click();
   await expect(page.getByText("응답이 중지되었습니다.", { exact: true })).toBeVisible();
   await expect(page.locator("main.companion")).toHaveAttribute("data-reply-state", "cancelled");
+  await expect(page.locator(".app-header")).toHaveCount(0);
+  await expect(page.locator(".reply-state-pill")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toHaveText("연결됨");
 
   // 4. Responsive Navigation to History, search, date filter, empty state, and persistent conversation reopen.
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "이력" }).click();
@@ -241,8 +244,12 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(page.getByRole("button", { name: "다시 시도" })).toBeVisible();
   await page.unroute("**/api/v1/conversations**");
 
-  // 7. Revoked session reconnect rejection: revoke all sessions and verify WS/REST/UI deny access.
+  // 7. Character settings tab and revoked session reconnect rejection.
   await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("button", { name: "캐릭터 설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await expect(page.locator(".avatar-attribution")).toContainText("CC-BY-NC-ND-4.0");
+  await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await page.getByRole("button", { name: "모든 세션 폐기" }).click();
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   const deniedApi = await page.request.get("/api/v1/conversations");

@@ -54,18 +54,18 @@
 ## 3. 모드별 표시 계약
 | 모드 | 데스크톱 | 모바일 |
 |---|---|---|
-| Companion | 모델 중심, 캐릭터 위(응답)·아래(내 발화/입력) 오버레이, 대화 숨기기/보기 토글. 위·아래 크롬 바(앱 헤더, 아바타 컨트롤)는 평소 숨겨지며 화면 가장자리 접근·키보드 포커스·터치 탭으로만 노출된다. 메시지 입력줄은 항상 표시된다. 우상단 고정 `설정` 오버레이 버튼으로 보안 설정에 진입한다. | 모델 중심 + 하단 입력, 동일 오버레이, 대화 숨기기/보기 토글 |
+| Companion | 모델 중심, 캐릭터 위(응답)·아래(내 발화/입력) 오버레이. 상·하단 크롬 바와 수동 표정 선택은 두지 않고 메시지 입력줄을 항상 표시한다. 접속 상태는 좌측 사이드바 하단에 표시하며, 우상단 고정 `설정` 오버레이 버튼으로 설정 화면(보안·Provider·캐릭터)에 진입한다. | 모델 중심 + 하단 입력, 동일 오버레이(상·하단 크롬 바 없음). 접속 상태는 하단 네비게이션 바에 표시한다. |
 | Assistant | 캐릭터/결과/출처 분할 | 결과와 아바타 간 탭/패널 |
 | Dashboard | 일정, 할 일, 최근 장애, 아바타, 알림 | 핵심 카드·상세 진입 |
 | Mini | 작은 아바타 및 빠른 입력 | 작은 인앱 패널, 터치 전환 |
 | Ambient | 전체 화면, 유휴 모션/필요시 브리핑 | 화면 활성 중 전용 태블릿 모드 |
 Mini는 OS 전역 always-on-top 창을 보장하지 않는다. Ambient의 화면 켜기 정책은 브라우저 제공 기능과 사용자 선택에 따름. 실제 아바타 상태와 음성/모션은 서버 event 또는 로컬 idle animation으로 동기화.
-PC는 좌측 네비게이션 + 주 패널, 모바일은 주요 화면 하단 네비게이션 및 더보기. 레이아웃 설정과 캐릭터 위치/줌을 기기별 저장.
+PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 주요 화면 하단 네비게이션(접속 상태 포함) 및 더보기. 레이아웃 설정과 캐릭터 선택·모션 감소·위치/줌을 기기별 저장.
 
 ## 4. 관리 화면 요구사항
 | 기능 | 입력 및 행동 | 검증/피드백 |
 |---|---|---|
-| Character | 패키지 import/export, 모델 선택, parameter mapping, persona version, voice, 표현 강도 | 라이선스/형식/preview, 핵심 인격 변경은 사용자 명시 편집 |
+| Character | 패키지 import/export, 캐릭터 모델 선택, 모션 감소, parameter mapping, persona version, voice, 표현 강도 | 원작자·라이선스/형식/preview, 핵심 인격 변경은 사용자 명시 편집 |
 | Providers | OpenAI-compatible 소스(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 env 분리) |
 | Integrations | STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, tools | discovery→검토→권한 부여; 미승인 도구 기본 DENY |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |

@@ -29,14 +29,12 @@ import {
   RealtimeEventTracker,
 } from "./realtime";
 import type { RealtimeTransport, TransportPreference } from "./realtime";
-import { useAutoHideChrome } from "./useAutoHideChrome";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
 
 export function App() {
   const pathname = usePathname();
   const route = parseAppRoute(pathname);
-  const topChrome = useAutoHideChrome("top");
 
   const [conversation, setConversation] = useState<Conversation>();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -55,7 +53,6 @@ export function App() {
   const [authDenied, setAuthDenied] = useState(false);
   const [mockLoginAvailable, setMockLoginAvailable] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
-  const [chatHidden, setChatHidden] = useState(false);
   const [online, setOnline] = useState(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
   );
@@ -341,10 +338,10 @@ export function App() {
   }, [attempt, transportPreference]);
 
   useEffect(() => {
-    if (!chatHidden && scrollNearEnd.current) {
+    if (scrollNearEnd.current) {
       end.current?.scrollIntoView({ block: "end" });
     }
-  }, [messages, partials, chatHidden]);
+  }, [messages, partials]);
 
   const reconnect = useCallback(() => {
     retryDelay.current = 1000;
@@ -529,6 +526,9 @@ export function App() {
       >
         앱·연결
       </button>
+      <span className="connection nav-connection" data-connected={connected} role="status">
+        {connection}
+      </span>
     </nav>
   );
 
@@ -555,46 +555,6 @@ export function App() {
           />
         ) : (
           <>
-            <div
-              className="chrome-collapse"
-              data-chrome="top"
-              data-shown={topChrome.shown}
-              ref={topChrome.wrapperRef}
-            >
-              <header className="app-header" ref={topChrome.contentRef}>
-                <span className="brand-mark" aria-hidden="true">M</span>
-                <div className="app-title">
-                  <span>AI Companion</span>
-                  <h1>{conversation?.persona_name ?? "Main"}</h1>
-                </div>
-                <span className="reply-state-pill" data-reply-state={replyStateTag}>
-                  {replyStateTag === "partial"
-                    ? "부분 응답"
-                    : replyStateTag === "final"
-                      ? "최종 응답"
-                      : replyStateTag === "cancelled"
-                        ? "취소됨"
-                        : replyStateTag === "failed"
-                          ? "오류"
-                          : replyStateTag === "disconnected"
-                            ? "미연결"
-                            : "대기"}
-                </span>
-                <button
-                  type="button"
-                  className="chat-toggle"
-                  aria-expanded={!chatHidden}
-                  aria-controls="caption-above caption-below"
-                  onClick={() => setChatHidden((previous) => !previous)}
-                >
-                  {chatHidden ? "대화 보기" : "대화 숨기기"}
-                </button>
-                <span className="connection" data-connected={connected} role="status">
-                  {connection}
-                </span>
-              </header>
-            </div>
-
             {(backendMode === "degraded" || slotBlocked !== null) && (
               <div className="state-banner state-banner-degraded" role="alert">
                 <span>
@@ -630,7 +590,6 @@ export function App() {
               <AvatarStage overlayControls={<VoiceControls disabled={!online || authDenied || !conversation} cancelSignal={voiceCancel} />}
                 motionState={avatarMotion}
                 personaName={conversation?.persona_name ?? "Main"}
-                captionsHidden={chatHidden}
                 captionAbove={
                   <section className="agent-caption" aria-label="에이전트 응답">
                     {inProgress && latestTurn && (

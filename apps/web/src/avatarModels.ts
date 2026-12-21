@@ -1,21 +1,4 @@
-import { BASIC_EXPRESSION_IDS } from "@pda/live2d-adapter";
-import type { AvatarModelSource, BasicAvatarExpressionId } from "@pda/live2d-adapter";
-
-const EXPRESSION_LABELS: Record<BasicAvatarExpressionId, string> = {
-  neutral: "기본",
-  happy: "기쁨",
-  focused: "집중",
-  amused: "장난",
-  sleepy: "졸림",
-  shy: "수줍음",
-  surprised: "놀람",
-  smug: "자신감",
-};
-
-export const EXPRESSION_OPTIONS: ReadonlyArray<{
-  readonly id: BasicAvatarExpressionId;
-  readonly label: string;
-}> = BASIC_EXPRESSION_IDS.map((id) => ({ id, label: EXPRESSION_LABELS[id] }));
+import type { AvatarModelSource } from "@pda/live2d-adapter";
 
 export const USER_AVATAR_MODELS: readonly AvatarModelSource[] = [
   {
