@@ -28,7 +28,9 @@ import {
   mergeMessages,
   RealtimeEventTracker,
 } from "./realtime";
-import type { RealtimeTransport, TransportPreference } from "./realtime";
+import type { RealtimeTransport, SpeechEvent, TransportPreference } from "./realtime";
+import { speechChunkAudio, voiceFailedMessage } from "./voice";
+import { VoicePlayer } from "./voicePlayer";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
 
@@ -47,6 +49,8 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState("");
   const [voiceCancel, setVoiceCancel] = useState(0);
+  const [voiceStatus, setVoiceStatus] = useState("중지됨");
+  const [speechOutput, setSpeechOutput] = useState(true);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
@@ -71,6 +75,8 @@ export function App() {
   const trackerRef = useRef(new RealtimeEventTracker());
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
+  const speechOutputRef = useRef(true);
+  const textPlayerRef = useRef<VoicePlayer | null>(null);
   const pending = useRef<{ text: string; key: string } | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
@@ -273,6 +279,10 @@ export function App() {
               refreshDiagnostics();
             }
           },
+          onSpeech: (speech) => {
+            if (controller.signal.aborted) return;
+            handleSpeechEvent(speech);
+          },
           onError: ({ transport, policyClosed }) => {
             if (controller.signal.aborted) return;
             setActiveTransport(null);
@@ -352,6 +362,42 @@ export function App() {
     setAttempt((previous) => previous + 1);
   }, []);
 
+  function textPlayer(): VoicePlayer {
+    if (!textPlayerRef.current) {
+      textPlayerRef.current = new VoicePlayer(status => setVoiceStatus(status));
+    }
+    return textPlayerRef.current;
+  }
+
+  function handleSpeechEvent(speech: SpeechEvent) {
+    const player = textPlayerRef.current;
+    if (!player) return;
+    if (speech.type === "speech.chunk") {
+      const audio = speechChunkAudio(speech.payload);
+      if (audio !== null) player.play(audio);
+    } else if (speech.type === "speech.completed") {
+      if (speech.payload.skipped !== true) player.complete();
+    } else if (speech.type === "speech.stopped") {
+      player.stop("음성 재생 중지됨");
+    } else if (speech.type === "voice.failed") {
+      player.stop(voiceFailedMessage(speech.payload));
+    }
+  }
+
+  function changeSpeechOutput(enabled: boolean) {
+    speechOutputRef.current = enabled;
+    setSpeechOutput(enabled);
+    if (!enabled) {
+      const hadPlayback = textPlayerRef.current?.stop() ?? false;
+      if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+      void chatRequest("/speech/output", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      }).catch(() => {});
+    }
+  }
+
   async function mockLogin() {
     setSigningIn(true);
     setNotice("");
@@ -367,10 +413,13 @@ export function App() {
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
-    setVoiceCancel(value => value + 1);
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending || !conversation) return;
+    setVoiceCancel(value => value + 1);
+    const player = textPlayer();
+    player.begin();
+    if (speechOutputRef.current) player.prepare();
     const submission =
       pending.current?.text === text ? pending.current : { text, key: crypto.randomUUID() };
     pending.current = submission;
@@ -380,7 +429,7 @@ export function App() {
       await chatRequest("/turns", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": submission.key },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, speech: speechOutputRef.current }),
       });
       pending.current = null;
       setDraft("");
@@ -398,6 +447,8 @@ export function App() {
 
   async function cancel(turn: string) {
     setVoiceCancel(value => value + 1);
+    const hadPlayback = textPlayerRef.current?.stop() ?? false;
+    if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     setCancelling((previous) => [...previous, turn]);
     try {
       const result = await chatRequest<{ state: string }>(`/turns/${turn}/cancellation`, {
@@ -587,7 +638,16 @@ export function App() {
             )}
 
             <div className="companion-workspace">
-              <AvatarStage overlayControls={<VoiceControls disabled={!online || authDenied || !conversation} cancelSignal={voiceCancel} />}
+              <AvatarStage overlayControls={
+                <VoiceControls
+                  disabled={!online || authDenied || !conversation}
+                  cancelSignal={voiceCancel}
+                  speechEnabled={speechOutput}
+                  onSpeechEnabledChange={changeSpeechOutput}
+                  status={voiceStatus}
+                  onStatus={setVoiceStatus}
+                />
+              }
                 motionState={avatarMotion}
                 personaName={conversation?.persona_name ?? "Main"}
                 captionAbove={

@@ -1,8 +1,25 @@
 import { test, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 type AudioStats = { started: number; connectedToDestination: number; ended: number };
 
 test('floating PTT auto-submits with stable composer on desktop and mobile', async ({ page, context }) => {
+  const speechEventTypes: string[] = [];
+  page.on('websocket', socket => {
+    if (!socket.url().includes('/api/v1/events/ws')) return;
+    socket.on('framereceived', frame => {
+      const raw = typeof frame.payload === 'string' ? frame.payload : String(frame.payload);
+      try {
+        const parsed = JSON.parse(raw) as { type?: unknown };
+        if (typeof parsed.type === 'string'
+          && (parsed.type.startsWith('speech.') || parsed.type === 'voice.failed')) {
+          speechEventTypes.push(parsed.type);
+        }
+      } catch {
+        // Ignore keepalive or invalid frames.
+      }
+    });
+  });
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
   await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
@@ -90,6 +107,48 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   await page.getByRole('button',{name:'녹음 완료',exact:true}).click();
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 완료');
   await page.screenshot({path:'test-results/voice-mobile.png',fullPage:true});
-  await page.getByRole('button',{name:'음성 출력 중지',exact:true}).click();
+
+  // Text turns play TTS through the same realtime stream while the toggle is on.
+  const beforeText: AudioStats = await page.evaluate(
+    () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
+  );
+  await send(page, '텍스트 보이스 재생 확인');
+  await expect(page.getByRole('region', { name: '내 발화' })).toContainText('텍스트 보이스 재생 확인');
+  await page.waitForFunction(previous => {
+    const stats = (window as unknown as { __voiceAudio?: AudioStats }).__voiceAudio;
+    return stats !== undefined && stats.started > previous.started;
+  }, beforeText);
+  await page.waitForFunction(previous => {
+    const stats = (window as unknown as { __voiceAudio?: AudioStats }).__voiceAudio;
+    return stats !== undefined && stats.ended > previous.ended;
+  }, beforeText);
+  await expect(page.locator('main')).toHaveAttribute('data-reply-state', 'final');
+  await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 완료');
+  await expect.poll(() => speechEventTypes.filter(type => type === 'speech.completed').length)
+    .toBeGreaterThan(0);
+  expect(speechEventTypes).toContain('speech.chunk');
+
+  // Turning the toggle off stops playback, changes the label, and skips server TTS.
+  await page.getByRole('button', { name: '보이스 재생', exact: true }).click();
+  await expect(page.getByRole('button', { name: '보이스 생성하지 않음', exact: true }))
+    .toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 중지됨');
+  const speechEventsBeforeOff = speechEventTypes.length;
+  const statsBeforeOff: AudioStats = await page.evaluate(
+    () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
+  );
+  await send(page, '보이스 끄고 텍스트만');
+  await expect(page.getByRole('region', { name: '내 발화' })).toContainText('보이스 끄고 텍스트만');
+  await expect(page.locator('main')).toHaveAttribute('data-reply-state', 'final');
+  await page.waitForTimeout(500);
+  expect(speechEventTypes.length).toBe(speechEventsBeforeOff);
+  const statsAfterOff: AudioStats = await page.evaluate(
+    () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
+  );
+  expect(statsAfterOff.started).toBe(statsBeforeOff.started);
 });
+
+async function send(page: Page, text: string) {
+  await page.getByRole('textbox', { name: '메시지' }).fill(text);
+  await page.getByRole('button', { name: '보내기' }).click();
+}

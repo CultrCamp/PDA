@@ -1,8 +1,9 @@
 import asyncio
+import json
 import os
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, suppress
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from runpy import run_path
@@ -25,6 +26,7 @@ from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException
 
 from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.speech_output import SpeechOutputService, SpeechSubscription
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -101,6 +103,11 @@ class TurnInput(BaseModel):
     text: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
     ]
+    speech: bool = True
+
+
+class SpeechOutputInput(BaseModel):
+    enabled: bool = True
 
 
 class ConversationPage(BaseModel):
@@ -159,17 +166,32 @@ def create_app(
     origin: str | None = None,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
 ) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan_with_speech(target: FastAPI) -> AsyncGenerator[None]:
+        try:
+            if lifespan is None:
+                yield
+            else:
+                async with lifespan(target):
+                    yield
+        finally:
+            service = getattr(target.state, "speech_output", None)
+            if isinstance(service, SpeechOutputService):
+                await service.shutdown()
+
     app = FastAPI(
         title="AI Companion API",
         version="1.0.0",
         openapi_url="/api/v1/openapi.json",
         docs_url=None,
         redoc_url=None,
-        lifespan=lifespan,
+        lifespan=lifespan_with_speech,
         responses={
             status: {"model": Error} for status in (401, 403, 404, 409, 422, 429, 503)
         },
     )
+    speech_output = SpeechOutputService(app)
+    app.state.speech_output = speech_output
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Any) -> Response:
@@ -494,6 +516,7 @@ def create_app(
         turn = await repository(request).submit(
             owner_id, idempotency_key, body.text, request.state.trace_id
         )
+        speech_output.start_turn(owner_id, turn.id, enabled=body.speech)
         wakeup = getattr(request.app.state, "wakeup", None)
         if wakeup is not None:
             await wakeup.signal()
@@ -501,7 +524,18 @@ def create_app(
 
     @app.put("/api/v1/turns/{turn_id}/cancellation")
     async def cancel(request: Request, turn_id: UUID, owner_id: Owner) -> Turn:
-        return await repository(request).cancel(owner_id, turn_id)
+        turn = await repository(request).cancel(owner_id, turn_id)
+        await speech_output.stop_turn(owner_id, turn_id)
+        return turn
+
+    @app.put("/api/v1/speech/output")
+    async def set_speech_output(
+        request: Request, body: SpeechOutputInput, owner_id: Owner
+    ) -> dict[str, bool]:
+        del request
+        if not body.enabled:
+            await speech_output.disable_owner(owner_id)
+        return {"enabled": body.enabled}
 
     @app.get("/api/v1/events")
     async def events(
@@ -535,26 +569,40 @@ def create_app(
 
         async def frames() -> AsyncIterator[str]:
             nonlocal cursor
-            batch = initial
-            # Reconnect periodically to revalidate the authenticated session.
-            for _ in range(120):
-                try:
-                    authenticated_owner = await authenticate(request, revalidate=True)
-                except HTTPException, AuthUnavailable:
-                    return
-                if authenticated_owner != owner_id:
-                    return
-                for event in batch:
-                    cursor = event.seq
-                    yield f"id: {cursor}\ndata: {event.model_dump_json()}\n\n"
-                if not batch:
-                    yield ": keepalive\n\n"
-                if len(batch) < 100:
-                    await asyncio.sleep(0.25)
-                try:
-                    batch = await store.events(owner_id, cursor, 100)
-                except ChatUnavailable:
-                    return
+            subscription = speech_output.hub.subscribe(owner_id)
+            try:
+                batch = initial
+                deadline = asyncio.get_running_loop().time() + 30.0
+                # Reconnect periodically to revalidate the authenticated session.
+                while asyncio.get_running_loop().time() < deadline:
+                    try:
+                        authenticated_owner = await authenticate(
+                            request, revalidate=True
+                        )
+                    except HTTPException, AuthUnavailable:
+                        return
+                    if authenticated_owner != owner_id:
+                        return
+                    had_events = bool(batch)
+                    for event in batch:
+                        cursor = event.seq
+                        yield f"id: {cursor}\ndata: {event.model_dump_json()}\n\n"
+                    for item in subscription.drain():
+                        had_events = True
+                        yield (
+                            f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
+                            "\n\n"
+                        )
+                    if not had_events:
+                        yield ": keepalive\n\n"
+                    if len(batch) < 100:
+                        await subscription.wait(0.25)
+                    try:
+                        batch = await store.events(owner_id, cursor, 100)
+                    except ChatUnavailable:
+                        return
+            finally:
+                speech_output.hub.unsubscribe(owner_id, subscription)
 
         return StreamingResponse(
             frames(),
@@ -571,10 +619,13 @@ def create_app(
         if auth is None:
             await socket.close(code=1008)
             return
+        owner_id: UUID | None = None
+        subscription: SpeechSubscription | None = None
         try:
             owner_id = await auth.authorize(socket)
             await socket.accept()
             cursor = after
+            subscription = speech_output.hub.subscribe(owner_id)
             while True:
                 if await auth.authorize(socket, revalidate=True) != owner_id:
                     await socket.close(code=1008)
@@ -586,14 +637,21 @@ def create_app(
                 for event in batch:
                     cursor = event.seq
                     await socket.send_json(event.model_dump(mode="json"))
-                if not batch:
+                ephemeral = subscription.drain()
+                for item in ephemeral:
+                    await socket.send_json(item)
+                if not batch and not ephemeral:
                     await socket.send_json({"type": "keepalive"})
-                await asyncio.sleep(0.25)
+                if len(batch) < 100:
+                    await subscription.wait(0.25)
         except HTTPException, AuthUnavailable, ChatUnavailable, ChatMissing:
             with suppress(WebSocketDisconnect, RuntimeError):
                 await socket.close(code=1008)
         except WebSocketDisconnect:
             return
+        finally:
+            if owner_id is not None and subscription is not None:
+                speech_output.hub.unsubscribe(owner_id, subscription)
 
     from pda_api.voice import install_voice
 

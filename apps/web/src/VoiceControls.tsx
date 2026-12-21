@@ -1,6 +1,8 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
+import { speechOutputLabel } from './speechOutput';
 import { VoiceSession, voiceFailedMessage } from './voice';
+import { VoicePlayer } from './voicePlayer';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -10,20 +12,29 @@ type ActiveVoice = {
   session: VoiceSession;
   socket: WebSocket;
   context: AudioContext;
+  player: VoicePlayer;
   stream?: MediaStream;
   node?: AudioWorkletNode;
   sink?: GainNode;
   timer?: number;
-  sources: Set<AudioBufferSourceNode>;
-  end: number;
   bytes: number;
-  played: boolean;
-  outputStopped: boolean;
-  outputComplete: boolean;
 };
 
-export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolean; cancelSignal?: number }) {
-  const [status, setStatus] = useState('중지됨');
+export function VoiceControls({
+  disabled,
+  cancelSignal = 0,
+  speechEnabled,
+  onSpeechEnabledChange,
+  status,
+  onStatus: setStatus,
+}: {
+  disabled: boolean;
+  cancelSignal?: number;
+  speechEnabled: boolean;
+  onSpeechEnabledChange: (enabled: boolean) => void;
+  status: string;
+  onStatus: (status: string) => void;
+}) {
   const [recording, setRecording] = useState(false);
   const [muted, setMuted] = useState(false);
 
@@ -34,13 +45,8 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
   const current = useRef<ActiveVoice | null>(null);
   const attempt = useRef(0);
   const mute = useRef(false);
-
-  function stopOutput(active: ActiveVoice) {
-    active.outputStopped = true;
-    active.sources.forEach(source => { try { source.stop(); } catch { /* Already ended. */ } });
-    active.sources.clear();
-    active.end = active.context.currentTime;
-  }
+  const speechEnabledRef = useRef(speechEnabled);
+  speechEnabledRef.current = speechEnabled;
 
   function stop() {
     attempt.current++;
@@ -54,7 +60,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
       active.sink?.disconnect();
       if (active.node) active.node.port.onmessage = null;
       clearTimeout(active.timer);
-      stopOutput(active);
+      active.player.stop();
       void active.context.close();
     }
     mute.current = false;
@@ -77,6 +83,15 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
   }, []);
   useEffect(() => { if (disabled) stop(); }, [disabled]);
   useEffect(() => { stop(); }, [cancelSignal]);
+  useEffect(() => {
+    const active = current.current;
+    if (!active) return;
+    active.session.setSpeech(speechEnabled);
+    if (!speechEnabled) {
+      const hadPlayback = active.player.stop();
+      if (hadPlayback) setStatus('음성 재생 중지됨');
+    }
+  }, [speechEnabled]);
   useEffect(() => {
     const hide = () => { if (document.hidden) stop(); };
     window.addEventListener('offline', stop);
@@ -116,35 +131,6 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
     setStatus('마이크 중지됨 · 인식 중');
   }
 
-  function play(active: ActiveVoice, audio: string) {
-    if (active.outputStopped) return;
-    const raw = atob(audio);
-    if (!raw.length || raw.length > 32768 || raw.length % 2) return;
-    const duration = raw.length / 48000;
-    if (Math.max(0, active.end - active.context.currentTime) + duration > 30) {
-      stopOutput(active);
-      setStatus('음성 버퍼 한도 초과. 텍스트 응답을 확인하세요.');
-      return;
-    }
-    const pcm = new DataView(Uint8Array.from(raw, character => character.charCodeAt(0)).buffer);
-    const buffer = active.context.createBuffer(1, raw.length / 2, 24000);
-    const output = buffer.getChannelData(0);
-    for (let index = 0; index < output.length; index++) output[index] = pcm.getInt16(index * 2, true) / 32768;
-    const source = active.context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(active.context.destination);
-    active.sources.add(source);
-    source.onended = () => {
-      active.sources.delete(source);
-      if (current.current === active && active.outputComplete && active.sources.size === 0) setStatus('음성 재생 완료');
-    };
-    const at = Math.max(active.context.currentTime, active.end);
-    source.start(at);
-    active.played = true;
-    active.end = at + buffer.duration;
-    setStatus('AI 생성 음성 재생 중');
-  }
-
   async function start() {
     stop();
 
@@ -161,23 +147,23 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
       if (token !== attempt.current) { await context.close(); return; }
       const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/voice/ws`);
       let active: ActiveVoice;
+      const player = new VoicePlayer(statusText => {
+        if (current.current === active) setStatus(statusText);
+      }, context);
       const session = new VoiceSession(frame => {
         if (socket.readyState === WebSocket.OPEN) socket.send(frame);
       }, () => { setStatus("마이크 중지됨 · 응답 준비 중"); }, (type, payload) => {
         if (current.current !== active) return;
         if (type === 'voice.failed' || type === 'speech.stopped') {
-          stopOutput(active);
+          active.player.stop();
           setStatus(type === 'voice.failed' ? voiceFailedMessage(payload) : '음성 재생 중지됨');
         } else if (type === 'speech.chunk' && typeof payload.audio === 'string') {
-          play(active, payload.audio);
-        } else if (type === 'speech.completed' && !active.outputStopped) {
-          active.outputComplete = true;
-          if (!active.sources.size) {
-            setStatus(active.played ? '음성 재생 완료' : '음성 합성 결과가 없습니다.');
-          }
+          active.player.play(payload.audio);
+        } else if (type === 'speech.completed') {
+          if (payload.skipped !== true && !active.player.isStopped) active.player.complete();
         }
       });
-      active = { session, socket, context, sources: new Set(), end: 0, bytes: 0, played: false, outputStopped: false, outputComplete: false };
+      active = { session, socket, context, player, bytes: 0 };
       current.current = active;
       const opened = new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => reject(new Error('Voice connection timeout')), 10000);
@@ -200,7 +186,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
       await context.audioWorklet.addModule(captureUrl);
       await opened;
       if (current.current !== active) return;
-      session.start({ sample_rate: 24000 });
+      session.start({ sample_rate: 24000, speech: speechEnabledRef.current });
       const node = new AudioWorkletNode(context, 'voice-capture');
       active.node = node;
       node.port.onmessage = event => {
@@ -236,8 +222,6 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
     <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status} · AI 생성 음성 · 화면이 열린 동안만 사용</span>
     <button type="button" className={recording ? 'voice-recording' : ''} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작 · AI 생성 음성으로 응답합니다'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>{recording ? '■' : '🎙'}</button>
     {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? '마이크 음소거 해제' : '마이크 음소거'} aria-pressed={muted} title={muted ? '마이크 음소거 해제' : '마이크 음소거'} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
-    <button type="button" aria-label="음성 출력 중지" title="음성 출력 중지" onClick={() => { if (current.current) stopOutput(current.current); setStatus('음성 재생 중지됨'); }}>◼</button>
+    <button type="button" className="voice-output" aria-pressed={speechEnabled} title={speechEnabled ? '보이스 재생 켜짐 · 클릭하면 보이스 생성을 중지합니다' : '보이스 생성하지 않음 · 클릭하면 보이스를 다시 재생합니다'} onClick={() => onSpeechEnabledChange(!speechEnabled)}>{speechOutputLabel(speechEnabled)}</button>
   </section>;
 }
-
-

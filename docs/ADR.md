@@ -71,7 +71,7 @@ MCP client(검증된 STDIO/Streamable HTTP)와 native adapters. 외부 결과를
 Passkey + OIDC RP 옵션; enforce 기본, configured disabled만 허용. 외부 Access 검증 경로와 내부 HTTPS 경로 독립, header spoof 방지. 초기 setup token, 세션/CSRF/same-origin, 사용자 복구 코드. 로컬 비상 운영 인증 상태와 정책 최신ness 검증. 변경 승인 누락/상태 불확실 시 fail closed. 자세한 사항 SECURITY.md.
 
 ## ADR-007: UI/실시간/음성 (FR-04/06/13/17/18)
-동일 origin BFF. REST는 설정·조회·사용자 명령, WS는 세션 이벤트/사용자 대화/감정/오디오 데이터(협의된 framing), SSE는 텍스트 스트림 선택. 동일 이벤트 ID/seq/replay cursor, reconnect 및 resync. WS 후 missed messages REST catch-up.
+동일 origin BFF. REST는 설정·조회·사용자 명령, WS는 세션 이벤트/사용자 대화/감정/오디오 데이터(협의된 framing), SSE는 텍스트 스트림 + 임시 speech 이벤트(비영속, id 미부여). 동일 이벤트 ID/seq/replay cursor, reconnect 및 resync. WS 후 missed messages REST catch-up.
 음성 VAD/호출어 로컬, STT→LLM→TTS→WebAudio→lip-sync. message generation ID로 barge-in 지연 chunk 폐기. Provider capability(voice style/timing, stream) 기준 graceful degradation. 모바일 외부 백그라운드 상시 호출 및 자동 음성 재생 보장 없음. PWA는 static shell만 기본 캐시, 응답 no-store; Web Push 민감 메시지는 기본 generic payload.
 멀티모달은 활성 명시 및 로컬 인식 우선, 파일 검사, 필요한 샘플만. Avatar Adapter 추상화, 네이티브 모델 구조는 upstream version 확인 후 mapping.
 

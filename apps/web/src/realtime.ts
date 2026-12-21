@@ -1,4 +1,4 @@
-import type { ChatEvent, Message, TurnState } from "./chat";
+import type { ChatEvent, ChatEventEnvelope, Message, TurnState } from "./chat";
 
 export type RealtimeTransport = "ws" | "sse";
 export type TransportPreference = "auto" | RealtimeTransport;
@@ -115,11 +115,56 @@ export function isChatEvent(value: unknown): value is ChatEvent {
   );
 }
 
+export type SpeechEventType =
+  | "speech.chunk"
+  | "speech.completed"
+  | "speech.stopped"
+  | "voice.failed";
+
+const SPEECH_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "speech.chunk",
+  "speech.completed",
+  "speech.stopped",
+  "voice.failed",
+]);
+
+export type SpeechEvent = ChatEventEnvelope & {
+  type: SpeechEventType;
+  payload: Record<string, unknown>;
+};
+
+export function isSpeechEvent(value: unknown): value is SpeechEvent {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    candidate.schema_version === 1 &&
+    typeof candidate.event_id === "string" &&
+    typeof candidate.trace_id === "string" &&
+    typeof candidate.stream_id === "string" &&
+    typeof candidate.seq === "number" &&
+    typeof candidate.type === "string" &&
+    SPEECH_EVENT_TYPES.has(candidate.type) &&
+    typeof candidate.payload === "object" &&
+    candidate.payload !== null
+  );
+}
+
+export type RealtimeEvent =
+  | { readonly kind: "chat"; readonly event: ChatEvent }
+  | { readonly kind: "speech"; readonly event: SpeechEvent };
+
+export function parseRealtimeEvent(value: unknown): RealtimeEvent | null {
+  if (isChatEvent(value)) return { kind: "chat", event: value };
+  if (isSpeechEvent(value)) return { kind: "speech", event: value };
+  return null;
+}
+
 export interface RealtimeConnectionOptions {
   readonly preference: TransportPreference;
   readonly getAfterSeq: () => number;
   readonly onOpen: (transport: RealtimeTransport, fallbackFromWs: boolean) => void;
   readonly onEvent: (event: ChatEvent) => void;
+  readonly onSpeech?: (event: SpeechEvent) => void;
   readonly onError: (detail: { transport: RealtimeTransport; policyClosed: boolean }) => void;
 }
 
@@ -163,8 +208,9 @@ export function connectRealtimeStream(
     source.onmessage = ({ data }) => {
       if (closed) return;
       try {
-        const parsed: unknown = JSON.parse(data);
-        if (isChatEvent(parsed)) options.onEvent(parsed);
+        const parsed = parseRealtimeEvent(JSON.parse(data));
+        if (parsed?.kind === "chat") options.onEvent(parsed.event);
+        else if (parsed?.kind === "speech") options.onSpeech?.(parsed.event);
       } catch {
         // Ignore malformed non-JSON comments/keepalives.
       }
@@ -194,8 +240,9 @@ export function connectRealtimeStream(
     socket.onmessage = ({ data }) => {
       if (closed || typeof data !== "string") return;
       try {
-        const parsed: unknown = JSON.parse(data);
-        if (isChatEvent(parsed)) options.onEvent(parsed);
+        const parsed = parseRealtimeEvent(JSON.parse(data));
+        if (parsed?.kind === "chat") options.onEvent(parsed.event);
+        else if (parsed?.kind === "speech") options.onSpeech?.(parsed.event);
       } catch {
         // Ignore keepalive or invalid frame.
       }

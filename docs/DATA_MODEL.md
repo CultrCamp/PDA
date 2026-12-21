@@ -145,5 +145,6 @@ Event envelope:
 }
 ```
 타입: chat.started/delta/completed/cancelled, speech.chunk/stopped, emotion.updated, job.status, approval.requested/resolved, incident.opened/updated/resolved, notification.created/read/ack, system.mode_changed. payload typed per event, auth-scoped. stream cursor와 REST catch-up, generation id for late output rejection. transient mic/audio chunk는 보존하지 않음. 비상 모드 mode/state freshness는 명시.
+텍스트 턴 speech ephemeral 오디오는 인메모리 follower가 생성하며, API 재시작 시 진행 중 턴의 잔여 오디오는 생성되지 않는다(비영속 트레이드오프).
 ## 5. 인덱스/마이그레이션
 FK 및 unique constraints, message(conversation,seq), memory(persona,area,status), incident(fingerprint,status), job(status,priority,due_at), outbox(created_at,published_at), usage(provider,period), notification(owner,read_at,created_at) 등. vector index는 embedding_space/model/dimension별. Migration version 명시, forward/backward compatibility window, SQLite migration 별도, backup before destructive change. 필요 데이터·검색·큐 상태의 schema validation이 실패하면 fail safely.

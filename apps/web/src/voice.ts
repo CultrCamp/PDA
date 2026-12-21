@@ -1,5 +1,12 @@
-export type VoiceOptions = { sample_rate: 24000 };
+export type VoiceOptions = { sample_rate: 24000; speech?: boolean };
 type Payload = Record<string, unknown>;
+
+export function speechChunkAudio(payload: Payload): string | null {
+  if (payload.format !== 'pcm_s16le' || payload.sample_rate !== 24000
+    || typeof payload.audio !== 'string' || payload.audio.length > 43692
+    || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload.audio)) return null;
+  return payload.audio;
+}
 
 const TTS_FAILURE_REASONS: Record<string, string> = {
   not_configured: 'TTS Provider가 설정되지 않았습니다',
@@ -73,6 +80,7 @@ export class VoiceSession {
   }
 
   setMuted(muted: boolean) { this.muted = muted; }
+  setSpeech(speech: boolean) { this.frame('voice.output', { speech }); }
   audio(audio: string) {
     this.frame('voice.audio', { audio: this.muted ? silentAudio(audio) : audio });
   }
@@ -96,9 +104,7 @@ export class VoiceSession {
         || typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= this.receivedSeq
         || typeof envelope.payload !== 'object' || !envelope.payload) return;
       payload = envelope.payload as Payload;
-      if (envelope.type === 'speech.chunk' && (payload.format !== 'pcm_s16le'
-        || payload.sample_rate !== 24000 || typeof payload.audio !== 'string'
-        || payload.audio.length > 43692 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload.audio))) return;
+      if (envelope.type === 'speech.chunk' && speechChunkAudio(payload) === null) return;
       this.receivedSeq = seq;
       type = envelope.type;
     } catch { /* Ignore malformed remote envelopes. */ return; }

@@ -4,9 +4,8 @@ import asyncio
 import base64
 import binascii
 import io
-import re
 import wave
-from contextlib import aclosing, suppress
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -15,6 +14,13 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 
+from pda_api.speech_output import (
+    SAMPLE_RATE,
+    SynthesisResult,
+    error_code,
+    split_sentences,
+    synthesize_sentence,
+)
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -23,9 +29,8 @@ from pda_persistence.chat import (
     ChatUnavailable,
 )
 from pda_persistence.providers import ProviderUnavailable
-from pda_providers.speech import AudioSource, SpeechProviderError, SpeechRequest
+from pda_providers.speech import AudioSource, SpeechProviderError
 
-SAMPLE_RATE = 24000
 MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 60
 MAX_CHUNK_BYTES = 32768
 
@@ -34,7 +39,13 @@ class VoiceFrame(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     schema_version: Literal[1]
-    type: Literal["voice.start", "voice.audio", "voice.commit", "voice.cancel"]
+    type: Literal[
+        "voice.start",
+        "voice.audio",
+        "voice.commit",
+        "voice.cancel",
+        "voice.output",
+    ]
     generation_id: str = Field(min_length=36, max_length=36)
     seq: int = Field(ge=0, le=10000)
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -54,6 +65,7 @@ class VoiceSession:
         self.voice: str | None = None
         self.language: str | None = None
         self.style: str | None = None
+        self.speech_enabled = True
         self.turn_id: UUID | None = None
         self.task: asyncio.Task[None] | None = None
         self.send_lock = asyncio.Lock()
@@ -119,7 +131,10 @@ class VoiceSession:
                 raise ValueError("invalid_generation")
             if data.get("sample_rate", SAMPLE_RATE) != SAMPLE_RATE:
                 raise ValueError("unsupported_format")
-            if set(data) - {"sample_rate"}:
+            if set(data) - {"sample_rate", "speech"}:
+                raise ValueError("invalid_options")
+            speech = data.get("speech", True)
+            if not isinstance(speech, bool):
                 raise ValueError("invalid_options")
             await self.stop()
             from pda_api.voice_providers import speech_preferences
@@ -131,6 +146,7 @@ class VoiceSession:
             self.voice = options["voice"]
             self.language = options["language"]
             self.style = options["style"]
+            self.speech_enabled = speech
             self.stage = "recording"
             await self.emit(
                 generation, "voice.ready", sample_rate=SAMPLE_RATE, format="pcm_s16le"
@@ -142,7 +158,13 @@ class VoiceSession:
         if frame.seq != self.input_seq + 1:
             raise ValueError("invalid_sequence")
         self.input_seq = frame.seq
-        if frame.type == "voice.cancel":
+        if frame.type == "voice.output":
+            if set(data) != {"speech"} or not isinstance(data["speech"], bool):
+                raise ValueError("invalid_options")
+            self.speech_enabled = data["speech"]
+            if not self.speech_enabled and self.stage == "responding":
+                await self.emit(generation, "speech.stopped")
+        elif frame.type == "voice.cancel":
             await self.emit(generation, "speech.stopped")
             await self.stop()
         elif frame.type == "voice.audio":
@@ -192,7 +214,7 @@ class VoiceSession:
             if self.generation == generation:
                 self.stage = "failed"
             await self.emit(
-                generation, "voice.failed", stage="stt", code=_error_code(exc)
+                generation, "voice.failed", stage="stt", code=error_code(exc)
             )
             return
         del pcm, source
@@ -234,34 +256,46 @@ class VoiceSession:
                     if event.stream_id != turn_id:
                         continue
                     if event.type == "chat.delta" and not tts_failed:
+                        if not self.speech_enabled:
+                            pending = ""
+                            continue
                         pending += event.payload.text
-                        while pending:
-                            match = re.search(r"[.!?。！？](?:\s|$)", pending)
-                            cut = (
-                                match.end()
-                                if match
-                                else 300
-                                if len(pending) >= 300
-                                else 0
-                            )
-                            if not cut:
-                                break
-                            sentence, pending = pending[:cut], pending[cut:]
-                            tts_failed = not await self.speak(generation, sentence)
-                            if tts_failed:
+                        sentences, pending = split_sentences(pending)
+                        for sentence in sentences:
+                            result = await self.speak(generation, sentence)
+                            if result == "cancelled":
                                 pending = ""
                                 break
+                            if result == "failed":
+                                tts_failed = True
+                                pending = ""
+                                break
+                        if tts_failed or not self.speech_enabled:
+                            pending = ""
                     elif event.type in {"chat.failed", "chat.cancelled"}:
                         await self.emit(generation, "speech.stopped")
                         self.turn_id = None
                         return
                     elif event.type == "chat.completed":
-                        if pending and not tts_failed:
-                            tts_failed = not await self.speak(generation, pending)
+                        skipped = not self.speech_enabled
+                        if pending and not tts_failed and not skipped:
+                            result = await self.speak(generation, pending)
+                            if result == "failed":
+                                tts_failed = True
+                            elif result == "cancelled":
+                                skipped = True
                         self.turn_id = None
-                        await self.emit(
-                            generation, "speech.completed", text_fallback=tts_failed
-                        )
+                        if skipped:
+                            await self.emit(
+                                generation,
+                                "speech.completed",
+                                text_fallback=False,
+                                skipped=True,
+                            )
+                        else:
+                            await self.emit(
+                                generation, "speech.completed", text_fallback=tts_failed
+                            )
                         self.stage = "completed"
                         return
                 await asyncio.sleep(0.05)
@@ -270,54 +304,37 @@ class VoiceSession:
                 generation, "voice.failed", stage="chat", code="chat_unavailable"
             )
 
-    async def speak(self, generation: UUID, sentence: str) -> bool:
-        try:
-            provider = await self.provider("tts")
-            caps = await provider.capabilities()
-            if caps.sample_rate != SAMPLE_RATE or caps.audio_format != "pcm_s16le":
-                raise SpeechProviderError("unsupported_format")
-            if (
-                self.voice is not None and self.voice not in caps.voices
-            ) or (self.style and not caps.supports_style):
-                raise SpeechProviderError("unsupported_option")
-            request = SpeechRequest(
-                uuid4(),
-                sentence,
-                self.voice,
-                self.language if caps.supports_language else None,
-                self.style,
-            )
-            emitted = 0
-            async with aclosing(provider.synthesize(request)) as stream:
-                async for audio in stream:
-                    if not audio or len(audio) % 2:
-                        raise SpeechProviderError("invalid_audio")
-                    emitted += len(audio)
-                    if emitted > SAMPLE_RATE * 2 * 30:
-                        raise SpeechProviderError("audio_limit")
-                    await self.authorize()
-                    for start in range(0, len(audio), 8192):
-                        await self.emit(
-                            generation,
-                            "speech.chunk",
-                            audio=base64.b64encode(
-                                audio[start : start + 8192]
-                            ).decode(),
-                            sample_rate=SAMPLE_RATE,
-                            format="pcm_s16le",
-                        )
-            if not emitted:
-                raise SpeechProviderError("empty_audio")
-            return True
-        except (SpeechProviderError, TimeoutError, ProviderUnavailable) as exc:
+    async def speak(self, generation: UUID, sentence: str) -> SynthesisResult:
+        async def provider_getter():
+            return await self.provider("tts")
+
+        async def emit_chunk(audio: str) -> None:
+            if not self.speech_enabled:
+                return
             await self.emit(
-                generation, "voice.failed", stage="tts", code=_error_code(exc)
+                generation,
+                "speech.chunk",
+                audio=audio,
+                sample_rate=SAMPLE_RATE,
+                format="pcm_s16le",
             )
-            return False
 
+        async def emit_failure(code: str) -> None:
+            await self.emit(generation, "voice.failed", stage="tts", code=code)
 
-def _error_code(exc: Exception) -> str:
-    return exc.code if isinstance(exc, SpeechProviderError) else "provider_unavailable"
+        return await synthesize_sentence(
+            sentence,
+            provider_getter=provider_getter,
+            voice=self.voice,
+            language=self.language,
+            style=self.style,
+            emit_chunk=emit_chunk,
+            emit_failure=emit_failure,
+            authorize=self.authorize,
+            cancelled=(
+                lambda: self.generation != generation or not self.speech_enabled
+            ),
+        )
 
 
 def install_voice(app: FastAPI) -> None:
