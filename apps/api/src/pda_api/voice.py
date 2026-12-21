@@ -69,6 +69,7 @@ class VoiceSession:
         self.turn_id: UUID | None = None
         self.task: asyncio.Task[None] | None = None
         self.send_lock = asyncio.Lock()
+        self._turn_audio_emitted = False
 
     async def authorize(self) -> None:
         if (
@@ -248,6 +249,8 @@ class VoiceSession:
     async def follow_turn(self, generation: UUID, turn_id: UUID) -> None:
         cursor, pending, tts_failed = 0, "", False
         sentence_index = 0
+        failure_seen = False
+        self._turn_audio_emitted = False
         try:
             while self.generation == generation:
                 await self.authorize()
@@ -273,6 +276,8 @@ class VoiceSession:
                             if result == "cancelled":
                                 pending = ""
                                 break
+                            if result in {"failed", "limited"}:
+                                failure_seen = True
                             if result == "failed":
                                 tts_failed = True
                                 pending = ""
@@ -294,6 +299,9 @@ class VoiceSession:
                             )
                             if result == "failed":
                                 tts_failed = True
+                                failure_seen = True
+                            elif result == "limited":
+                                failure_seen = True
                             elif result == "cancelled":
                                 skipped = True
                         self.turn_id = None
@@ -306,7 +314,11 @@ class VoiceSession:
                             )
                         else:
                             await self.emit(
-                                generation, "speech.completed", text_fallback=tts_failed
+                                generation,
+                                "speech.completed",
+                                text_fallback=(
+                                    failure_seen and not self._turn_audio_emitted
+                                ),
                             )
                         self.stage = "completed"
                         return
@@ -337,6 +349,7 @@ class VoiceSession:
                 sample_rate=SAMPLE_RATE,
                 format="pcm_s16le",
             )
+            self._turn_audio_emitted = True
 
         async def emit_failure(code: str) -> None:
             await self.emit(generation, "voice.failed", stage="tts", code=code)

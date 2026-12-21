@@ -1,12 +1,13 @@
 """TTS text filtering and speech diagnostics remain pure and log-safe."""
 
 import asyncio
+import base64
 import logging
 from uuid import uuid4
 
 import pytest
 
-from pda_api.speech_output import synthesize_sentence
+from pda_api.speech_output import MAX_AUDIO_BYTES, MAX_CHUNK_BYTES, synthesize_sentence
 from pda_providers.speech import (
     SpeechCapabilities,
     SpeechProviderError,
@@ -56,6 +57,96 @@ def test_non_speech_diagnostics_report_unique_codepoints_and_length() -> None:
     assert non_speech_codepoints("평범한 문장") == []
     assert speech_text_diagnostics("비밀 🌙") == "text_len=4 non_speech=[U+1F319]"
     assert speech_text_diagnostics("평범한 문장") == "text_len=6 non_speech=[]"
+
+
+class _FixedBytesTTS:
+    def __init__(self, audio: bytes) -> None:
+        self.audio = audio
+
+    async def capabilities(self) -> SpeechCapabilities:
+        return SpeechCapabilities(voices=("alloy",))
+
+    async def synthesize(self, request: SpeechRequest):
+        del request
+        yield self.audio
+
+
+def test_speech_audio_limit_allows_exactly_sixty_seconds_per_sentence() -> None:
+    assert MAX_AUDIO_BYTES == 24000 * 2 * 60
+    chunks: list[bytes] = []
+    failures: list[str] = []
+
+    async def provider_getter() -> TTSProvider:
+        return _FixedBytesTTS(b"\x01\x00" * (MAX_AUDIO_BYTES // 2))
+
+    async def emit_chunk(audio: str) -> None:
+        decoded = base64.b64decode(audio)
+        assert len(decoded) <= MAX_CHUNK_BYTES
+        chunks.append(decoded)
+
+    async def emit_failure(code: str) -> None:
+        failures.append(code)
+
+    result = asyncio.run(
+        synthesize_sentence(
+            "정확히 육십 초.",
+            provider_getter=provider_getter,
+            voice="alloy",
+            language=None,
+            style=None,
+            emit_chunk=emit_chunk,
+            emit_failure=emit_failure,
+        )
+    )
+    assert result == "ok"
+    assert failures == []
+    assert len(chunks) == 352
+    assert sum(len(chunk) for chunk in chunks) == MAX_AUDIO_BYTES
+
+
+def test_speech_audio_limit_marks_sentence_limited_with_failure_diagnostics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    turn_id = uuid4()
+    chunks: list[str] = []
+    failures: list[str] = []
+
+    async def provider_getter() -> TTSProvider:
+        return _FixedBytesTTS(b"\x01\x00" * (MAX_AUDIO_BYTES // 2 + 1))
+
+    async def emit_chunk(audio: str) -> None:
+        chunks.append(audio)
+
+    async def emit_failure(code: str) -> None:
+        failures.append(code)
+
+    with caplog.at_level(logging.DEBUG, logger="pda_api.speech_output"):
+        result = asyncio.run(
+            synthesize_sentence(
+                "잘 자요. 🌙",
+                provider_getter=provider_getter,
+                voice="alloy",
+                language=None,
+                style=None,
+                emit_chunk=emit_chunk,
+                emit_failure=emit_failure,
+                turn_id=turn_id,
+                sentence_index=4,
+            )
+        )
+    assert result == "limited"
+    assert failures == ["audio_limit"]
+    assert chunks == []
+    logged = caplog.text
+    assert f"turn_id={turn_id}" in logged
+    assert "sentence_index=4" in logged
+    assert "code=audio_limit" in logged
+    assert "error=SpeechProviderError" in logged
+    assert "speech_text_filtered" in logged
+    assert "non_speech=[]" in logged
+    assert "text_len=" in logged
+    assert "잘 자요" not in logged
+    assert "🌙" not in logged
 
 
 class _FailingTTS:

@@ -164,6 +164,7 @@ class FakeBufferSource {
   connected: unknown = null;
   startedAt: number | null = null;
   stopped = false;
+  ended = false;
   connect(destination: unknown) {
     this.connected = destination;
     return destination;
@@ -206,6 +207,83 @@ class FakeAudioContext {
     this.sources.push(source);
     return source;
   }
+}
+
+const FAKE_SAMPLE_RATE = 24000;
+const MAX_CHUNK_SAMPLES = 16384;
+const FULL_CHUNK_DURATION = MAX_CHUNK_SAMPLES / FAKE_SAMPLE_RATE;
+const HOLD_LIMIT_MESSAGE =
+  "응답이 매우 길어 음성 재생을 여기서 종료합니다. 텍스트 응답을 확인하세요.";
+
+function pcmChunk(samples: number, value: number): string {
+  const bytes = Buffer.alloc(samples * 2);
+  for (let index = 0; index < samples; index += 1) {
+    bytes.writeInt16LE(value, index * 2);
+  }
+  return bytes.toString("base64");
+}
+
+function setupPlayer() {
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.AudioContext;
+  FakeAudioContext.instances = [];
+  globals.AudioContext = FakeAudioContext;
+  const statuses: string[] = [];
+  const player = new VoicePlayer(status => statuses.push(status));
+  player.prepare();
+  const context = FakeAudioContext.instances[0];
+  if (!context) throw new Error("FakeAudioContext was not created");
+  const restore = () => {
+    if (previous === undefined) delete globals.AudioContext;
+    else globals.AudioContext = previous;
+  };
+  return { player, context, statuses, restore };
+}
+
+function withPlayer(run: (env: ReturnType<typeof setupPlayer>) => void) {
+  const env = setupPlayer();
+  try {
+    run(env);
+  } finally {
+    env.restore();
+  }
+}
+
+function sourceEnd(source: FakeBufferSource): number {
+  const buffer = source.buffer as { duration?: number } | null;
+  return (source.startedAt ?? 0) + (buffer?.duration ?? 0);
+}
+
+function firstSample(source: FakeBufferSource): number {
+  const buffer = source.buffer as {
+    getChannelData: (channel: number) => Float32Array;
+  } | null;
+  if (!buffer) throw new Error("FakeBufferSource has no buffer");
+  return Math.round(buffer.getChannelData(0)[0] * 32768);
+}
+
+function assertClose(actual: number | null, expected: number) {
+  assert.ok(
+    actual !== null && Math.abs(actual - expected) <= 1e-9,
+    `expected ${String(actual)} to be within 1e-9 of ${expected}`,
+  );
+}
+
+function advance(context: FakeAudioContext, time: number): void {
+  context.currentTime = time;
+  const count = context.sources.length;
+  for (let index = 0; index < count; index += 1) {
+    const source = context.sources[index];
+    if (!source || source.startedAt === null || source.stopped || source.ended) continue;
+    if (sourceEnd(source) <= time) {
+      source.ended = true;
+      source.onended?.();
+    }
+  }
+}
+
+function heldCount(player: VoicePlayer): number {
+  return (player as unknown as { held: unknown[] }).held.length;
 }
 
 test("VoicePlayer creates or reuses an AudioContext and resumes it on prepare", () => {
@@ -264,6 +342,7 @@ test("VoicePlayer plays PCM chunks, completes, stops, and resets for another tur
 
     player.complete();
     assert.equal(statuses.at(-1), "AI 생성 음성 재생 중");
+    context.currentTime = 1;
     source.onended?.();
     assert.equal(statuses.at(-1), "음성 재생 완료");
 
@@ -292,6 +371,114 @@ test("VoicePlayer plays PCM chunks, completes, stops, and resets for another tur
     if (previous === undefined) delete globals.AudioContext;
     else globals.AudioContext = previous;
   }
+});
+
+test("VoicePlayer holds chunks beyond the lookahead window and drains FIFO", () => {
+  withPlayer(({ player, context, statuses }) => {
+    const totalChunks = 45;
+    for (let index = 0; index < totalChunks; index += 1) {
+      player.play(pcmChunk(MAX_CHUNK_SAMPLES, index + 1));
+    }
+    assert.equal(player.isStopped, false);
+    assert.equal(statuses.some(status => status === HOLD_LIMIT_MESSAGE), false);
+    const initiallyScheduled = context.sources.length;
+    assert.equal(initiallyScheduled, 43);
+    assert.equal(heldCount(player), totalChunks - initiallyScheduled);
+    assert.ok(initiallyScheduled * FULL_CHUNK_DURATION <= 30);
+    assert.ok((initiallyScheduled + 1) * FULL_CHUNK_DURATION > 30);
+    for (let index = 0; index < initiallyScheduled; index += 1) {
+      const source = context.sources[index];
+      assert.ok(source);
+      assertClose(source.startedAt, index * FULL_CHUNK_DURATION);
+      assert.equal(firstSample(source), index + 1);
+    }
+
+    advance(context, 10);
+    assert.equal(heldCount(player), 0);
+    assert.equal(context.sources.length, totalChunks);
+    for (let index = 0; index < totalChunks; index += 1) {
+      const source = context.sources[index];
+      assert.ok(source);
+      assertClose(source.startedAt, index * FULL_CHUNK_DURATION);
+      assert.equal(firstSample(source), index + 1);
+    }
+    player.complete();
+    assert.notEqual(statuses.at(-1), "음성 재생 완료");
+    const finalEnd = totalChunks * FULL_CHUNK_DURATION;
+    advance(context, finalEnd - 0.01);
+    assert.notEqual(statuses.at(-1), "음성 재생 완료");
+    advance(context, finalEnd + 0.01);
+    assert.equal(statuses.at(-1), "음성 재생 완료");
+    assert.ok(context.sources.every(source => source.ended));
+  });
+});
+
+test("VoicePlayer stops gracefully when held audio exceeds the absolute cap", () => {
+  withPlayer(({ player, context, statuses }) => {
+    const chunk = pcmChunk(MAX_CHUNK_SAMPLES, 1);
+    const capBytes = 600 * FAKE_SAMPLE_RATE * 2;
+    const chunkBytes = MAX_CHUNK_SAMPLES * 2;
+    const scheduled = Math.floor(30 / FULL_CHUNK_DURATION);
+    const expectedPlays = scheduled + Math.floor(capBytes / chunkBytes) + 1;
+    let plays = 0;
+    while (!player.isStopped && plays <= expectedPlays + 5) {
+      player.play(chunk);
+      plays += 1;
+    }
+    assert.equal(player.isStopped, true);
+    assert.equal(plays, expectedPlays);
+    assert.equal(statuses.at(-1), HOLD_LIMIT_MESSAGE);
+    assert.equal(heldCount(player), 0);
+    assert.equal(context.sources.length, scheduled);
+    assert.ok(context.sources.every(source => source.stopped));
+    player.play(chunk);
+    assert.equal(context.sources.length, scheduled);
+  });
+});
+
+test("VoicePlayer stop, begin, and reset clear the hold queue", () => {
+  withPlayer(({ player, context, statuses }) => {
+    const chunk = pcmChunk(MAX_CHUNK_SAMPLES, 1);
+    for (let index = 0; index < 45; index += 1) player.play(chunk);
+    assert.ok(heldCount(player) > 0);
+    assert.equal(player.stop("음성 재생 중지됨"), true);
+    assert.equal(heldCount(player), 0);
+    assert.equal(player.isStopped, true);
+    assert.equal(statuses.at(-1), "음성 재생 중지됨");
+    const sourcesAfterStop = context.sources.length;
+    player.play(chunk);
+    assert.equal(context.sources.length, sourcesAfterStop);
+
+    player.begin();
+    assert.equal(player.isStopped, false);
+    for (let index = 0; index < 45; index += 1) player.play(chunk);
+    assert.ok(heldCount(player) > 0);
+    player.reset();
+    assert.equal(heldCount(player), 0);
+    assert.equal(player.isStopped, false);
+    assert.equal(player.hasPlayed, false);
+    const sourcesAfterReset = context.sources.length;
+    player.play(chunk);
+    assert.equal(context.sources.length, sourcesAfterReset + 1);
+    assert.equal(statuses.at(-1), "AI 생성 음성 재생 중");
+  });
+});
+
+test("VoicePlayer complete ignores elapsed scheduled time while held audio remains", () => {
+  withPlayer(({ player, context, statuses }) => {
+    for (let index = 0; index < 45; index += 1) {
+      player.play(pcmChunk(MAX_CHUNK_SAMPLES, index + 1));
+    }
+    context.currentTime = 40;
+    player.complete();
+    assert.notEqual(statuses.at(-1), "음성 재생 완료");
+    assert.ok(heldCount(player) > 0);
+    advance(context, 40);
+    assert.equal(context.sources.length, 45);
+    assert.notEqual(statuses.at(-1), "음성 재생 완료");
+    advance(context, 40 + 2 * FULL_CHUNK_DURATION + 0.01);
+    assert.equal(statuses.at(-1), "음성 재생 완료");
+  });
 });
 
 test("VoiceSession sends speech toggle frames and start speech option", () => {

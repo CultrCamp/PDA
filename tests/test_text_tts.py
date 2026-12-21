@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from fastapi.testclient import TestClient
 
 from chat_fixture import MODEL
+from pda_api.speech_output import MAX_AUDIO_BYTES
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
@@ -19,7 +20,7 @@ from pda_providers.llm import (
     LLMRequest,
 )
 from pda_providers.mock_llm import MockLLMProvider
-from pda_providers.speech import SpeechCapabilities, SpeechRequest
+from pda_providers.speech import SpeechCapabilities, SpeechProviderError, SpeechRequest
 from test_auth import ORIGIN
 from test_voice_api import _UnconfirmedSlowProvider, fixture, frame, record
 
@@ -44,6 +45,33 @@ class RecordingTTS:
             if self.delay_seconds:
                 await asyncio.sleep(self.delay_seconds)
             yield b"\x01\x00" * 100
+
+
+class AudioLimitTTS:
+    """Synthetic TTS that limits or fails selected sentences and records requests."""
+
+    def __init__(
+        self,
+        *,
+        oversized: set[str] | None = None,
+        failures: dict[str, str] | None = None,
+    ) -> None:
+        self.requests: list[str] = []
+        self.oversized = oversized or set()
+        self.failures = failures or {}
+
+    async def capabilities(self) -> SpeechCapabilities:
+        return SpeechCapabilities(voices=("alloy",))
+
+    async def synthesize(self, request: SpeechRequest):
+        self.requests.append(request.text)
+        failure = self.failures.get(request.text)
+        if failure is not None:
+            raise SpeechProviderError(failure)
+        if request.text in self.oversized:
+            yield b"\x01\x00" * (MAX_AUDIO_BYTES // 2 + 1)
+            return
+        yield b"\x01\x00" * 100
 
 
 class _FixedReplyProvider:
@@ -209,6 +237,94 @@ def test_voice_turn_strips_emoji_from_tts_and_keeps_chat_event_text(tmp_path):
         event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
     ]
     assert "".join(deltas) == reply
+
+
+def test_text_turn_audio_limit_on_one_sentence_continues_remaining_sentences(tmp_path):
+    tts = AudioLimitTTS(oversized={"긴 문장. "})
+    reply = "첫 문장. 긴 문장. 마지막 문장."
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider((reply,))
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "긴 응답", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+    assert tts.requests == ["첫 문장. ", "긴 문장. ", "마지막 문장."]
+    failures = [event["payload"] for event in events if event["type"] == "voice.failed"]
+    assert failures == [{"stage": "tts", "code": "audio_limit"}]
+    chunks = [event for event in events if event["type"] == "speech.chunk"]
+    assert len(chunks) == 2
+    assert events[-1]["payload"] == {"text_fallback": False}
+
+
+def test_text_turn_audio_limit_on_every_sentence_reports_text_fallback(tmp_path):
+    tts = AudioLimitTTS(oversized={"첫 문장. ", "둘째 문장."})
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider(("첫 문장. 둘째 문장.",))
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "모두 긴 응답", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+    assert tts.requests == ["첫 문장. ", "둘째 문장."]
+    failures = [event["payload"] for event in events if event["type"] == "voice.failed"]
+    assert failures == [
+        {"stage": "tts", "code": "audio_limit"},
+        {"stage": "tts", "code": "audio_limit"},
+    ]
+    assert not any(event["type"] == "speech.chunk" for event in events)
+    assert events[-1]["payload"] == {"text_fallback": True}
+
+
+def test_text_turn_non_audio_failure_stops_remaining_sentences(tmp_path):
+    tts = AudioLimitTTS(failures={"긴 문장. ": "invalid_request"})
+    reply = "첫 문장. 긴 문장. 마지막 문장."
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider((reply,))
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "중간 실패", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+    assert tts.requests == ["첫 문장. ", "긴 문장. "]
+    failures = [event["payload"] for event in events if event["type"] == "voice.failed"]
+    assert failures == [{"stage": "tts", "code": "invalid_request"}]
+    assert len([event for event in events if event["type"] == "speech.chunk"]) == 1
+    assert events[-1]["payload"] == {"text_fallback": False}
+
+
+def test_voice_turn_audio_limit_on_one_sentence_continues_remaining_sentences(tmp_path):
+    tts = AudioLimitTTS(oversized={"긴 문장. "})
+    reply = "첫 문장. 긴 문장. 마지막 문장."
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider((reply,))
+    )
+    generation = str(uuid4())
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, generation)
+        assert socket.receive_json()["type"] == "voice.transcript"
+        events = []
+        while not events or events[-1]["type"] != "speech.completed":
+            events.append(socket.receive_json())
+    assert tts.requests == ["첫 문장. ", "긴 문장. ", "마지막 문장."]
+    failures = [event["payload"] for event in events if event["type"] == "voice.failed"]
+    assert failures == [{"stage": "tts", "code": "audio_limit"}]
+    assert len([event for event in events if event["type"] == "speech.chunk"]) == 2
+    assert events[-1]["payload"] == {"text_fallback": False}
 
 
 def test_text_turn_speech_false_skips_server_tts_and_keeps_text(tmp_path):

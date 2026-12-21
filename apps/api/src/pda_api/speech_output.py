@@ -34,11 +34,11 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
 MAX_CHUNK_BYTES = 8192
-MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 30
+MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 60
 MAX_SENTENCE_CHARS = 300
 _SENTENCE_BOUNDARY = re.compile(r"[.!?。！？](?:\s|$)")
 
-type SynthesisResult = Literal["ok", "failed", "cancelled"]
+type SynthesisResult = Literal["ok", "failed", "cancelled", "limited"]
 
 
 def split_sentences(pending: str) -> tuple[list[str], str]:
@@ -172,7 +172,7 @@ async def synthesize_sentence(
             type(exc).__name__,
         )
         await emit_failure(code)
-        return "failed"
+        return "limited" if code == "audio_limit" else "failed"
 
 
 class SpeechSubscription:
@@ -338,9 +338,14 @@ class SpeechOutputService:
             stopped = True
             emit("speech.stopped")
 
+        audio_emitted = False
+        failure_seen = False
+
         async def emit_chunk(audio: str) -> None:
+            nonlocal audio_emitted
             if stop.is_set():
                 raise asyncio.CancelledError
+            audio_emitted = True
             emit(
                 "speech.chunk",
                 audio=audio,
@@ -349,6 +354,8 @@ class SpeechOutputService:
             )
 
         async def emit_failure(code: str) -> None:
+            nonlocal failure_seen
+            failure_seen = True
             emit("voice.failed", stage="tts", code=code)
 
         try:
@@ -390,6 +397,8 @@ class SpeechOutputService:
                             if result == "cancelled":
                                 emit_stopped()
                                 return
+                            if result == "limited":
+                                continue
                             if result == "failed":
                                 tts_failed = True
                                 pending = ""
@@ -414,7 +423,10 @@ class SpeechOutputService:
                                 return
                             if result == "failed":
                                 tts_failed = True
-                        emit("speech.completed", text_fallback=tts_failed)
+                        emit(
+                            "speech.completed",
+                            text_fallback=failure_seen and not audio_emitted,
+                        )
                         return
                 if len(batch) < 100:
                     await asyncio.sleep(0.05)
