@@ -148,3 +148,9 @@ Event envelope:
 텍스트 턴 speech ephemeral 오디오는 인메모리 follower가 생성하며, API 재시작 시 진행 중 턴의 잔여 오디오는 생성되지 않는다(비영속 트레이드오프).
 ## 5. 인덱스/마이그레이션
 FK 및 unique constraints, message(conversation,seq), memory(persona,area,status), incident(fingerprint,status), job(status,priority,due_at), outbox(created_at,published_at), usage(provider,period), notification(owner,read_at,created_at) 등. vector index는 embedding_space/model/dimension별. Migration version 명시, forward/backward compatibility window, SQLite migration 별도, backup before destructive change. 필요 데이터·검색·큐 상태의 schema validation이 실패하면 fail safely.
+
+## Personality 베이스 구현 확장 (#56)
+
+0013은 persona_traits에 base_system_prompt_cipher와 key version을 nullable로 추가한다. 원문은 persona ID에 결합한 기존 ChatCipher envelope로 암호화하며 로그/감사에는 기록하지 않는다. 기존 행의 null은 미설정으로 조회하고 배경스토리를 자동 생성하지 않는다. CharacterCreate.system_prompt와 PersonalityProfile.system_prompt는 최대 16000자로 제한한다. 초기 생성/명시적 기존 persona 매핑과 사용자 편집 시 저장하며 expected bundle version으로 경합을 거부한다. 편집은 tone/암호화 베이스와 persona_traits·묶음 버전을 같은 트랜잭션으로 갱신하고 감사 메타데이터만 남긴다. 대기/실행 중 대화는 편집 저장을 거부하여 현재 요청과 새 설정이 섞이지 않게 한다. 비어 있는 베이스는 기존 등록 요청 해시 계산에서 제외해 v12 요청 키 재시도를 보존한다.
+
+대화 워커 Claim은 persona의 베이스를 읽어 요청 스냅샷으로 전달한다. 사용자 편집의 raw/보정안/적용 버전 및 감정/성격 반영 데이터 구조는 #10·#12에서 정하며 이번 스키마가 그 이력이나 엔진을 구현했다고 간주하지 않는다.

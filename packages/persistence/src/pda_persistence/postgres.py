@@ -35,6 +35,7 @@ class Claim:
     input_sequence: int
     core_version: int
     tone: str
+    system_prompt: str = ""
 
 
 _CONVERSATION_SELECT = """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
@@ -50,6 +51,41 @@ class PostgresChat:
     def __init__(self, pool: asyncpg.Pool, cipher: ChatCipher) -> None:
         self._pool = pool
         self._cipher = cipher
+
+    def personality_base(self, row: asyncpg.Record, persona_id: UUID) -> str:
+        content = row["base_system_prompt_cipher"]
+        if content is None:
+            return ""
+        return self._cipher.decrypt(
+            content,
+            row["base_system_prompt_key_version"],
+            b"persona-system-prompt:" + persona_id.bytes,
+        )
+
+    async def write_personality_base(
+        self,
+        connection: asyncpg.Connection,
+        persona_id: UUID,
+        system_prompt: str,
+        *,
+        initial_only: bool = False,
+    ) -> None:
+        if not system_prompt and initial_only:
+            return
+        content, key_version = (
+            self._cipher.encrypt(
+                system_prompt, b"persona-system-prompt:" + persona_id.bytes
+            )
+            if system_prompt
+            else (None, None)
+        )
+        await connection.execute(
+            "UPDATE persona_traits SET base_system_prompt_cipher=$2, base_system_prompt_key_version=$3 WHERE persona_id=$1 AND (NOT $4 OR base_system_prompt_cipher IS NULL)",
+            persona_id,
+            content,
+            key_version,
+            initial_only,
+        )
 
     @asynccontextmanager
     async def _connection(self) -> AsyncGenerator[asyncpg.Connection]:
@@ -87,11 +123,14 @@ class PostgresChat:
             from pda_persistence.characters import bundle_from_row
 
             bundle = await connection.fetchrow(
-                """SELECT b.*, p.core_version, t.tone FROM character_bundle b
+                """SELECT b.*, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version FROM character_bundle b
                 JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id WHERE b.id=$1""",
                 character_id,
             )
-            value = bundle_from_row(dict(bundle))
+            value = bundle_from_row(
+                dict(bundle),
+                system_prompt=self.personality_base(bundle, bundle["persona_id"]),
+            )
             data.update(
                 character_id=character_id,
                 bundle_version=value.version,
@@ -496,7 +535,7 @@ class PostgresChat:
                 # Release the conversation row before claiming any other job.
                 return None
             row = await connection.fetchrow(
-                """SELECT j.*, p.core_version, t.tone FROM chat_job j
+                """SELECT j.*, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version, c.persona_id FROM chat_job j
                    JOIN conversation c ON c.id = j.conversation_id
                    JOIN persona p ON p.id = c.persona_id
                    JOIN persona_traits t ON t.persona_id = p.id
@@ -529,6 +568,7 @@ class PostgresChat:
                 row["input_sequence"],
                 row["core_version"],
                 row["tone"],
+                self.personality_base(row, row["persona_id"]),
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:

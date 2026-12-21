@@ -65,7 +65,7 @@ PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 �
 ## 4. 관리 화면 요구사항
 | 기능 | 입력 및 행동 | 검증/피드백 |
 |---|---|---|
-| Character | 캐릭터 목록·생성·상세, Live2D·성격·음성 1:1:1 구성·버전, 기존 persona 명시적 매핑, 모션 감소. 전환·복제·패키지는 별도 이슈 | 원작자·라이선스/형식/preview, 핵심 인격 변경은 사용자 명시 편집 |
+| Character | 캐릭터 목록·생성·상세, Live2D·성격·음성 1:1:1 구성·버전, 성격 말투 및 배경스토리·초기 설정의 System prompt 입력/조회/편집/저장, 기존 persona 명시적 매핑, 모션 감소. 전환·복제·패키지는 별도 이슈 | 모델명·원작자·라이선스 함께 표시. System prompt는 Personality 베이스. 편집 저장은 다음 대화부터 적용. 중립 보정·감정/성격 엔진 연동은 #10·#12의 미구현 요구 |
 | Providers | OpenAI-compatible 소스(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 env 분리) |
 | Integrations | STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, tools | discovery→검토→권한 부여; 미승인 도구 기본 DENY |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |

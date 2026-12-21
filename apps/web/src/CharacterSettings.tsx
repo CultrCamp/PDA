@@ -23,6 +23,7 @@ export function CharacterSettings() {
   const [name, setName] = useState("");
   const [modelId, setModelId] = useState("hanaka-haru");
   const [tone, setTone] = useState("concise and kind");
+  const [systemPrompt, setSystemPrompt] = useState("");
   const [providerId, setProviderId] = useState("");
   const [voice, setVoice] = useState("");
   const [mapLegacy, setMapLegacy] = useState(false);
@@ -30,6 +31,9 @@ export function CharacterSettings() {
   const [busy, setBusy] = useState(false);
   const [updatePath, setUpdatePath] = useState("");
   const [updateModel, setUpdateModel] = useState("hanaka-haru");
+  const [editTone, setEditTone] = useState("");
+  const [editSystemPrompt, setEditSystemPrompt] = useState("");
+  const [feedback, setFeedback] = useState("");
   const registration = useRef<{ body: string; key: string } | null>(null);
 
   const failure = (reason: unknown) => setError(reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.");
@@ -43,19 +47,26 @@ export function CharacterSettings() {
     setLegacy(conversation.character_id ? undefined : conversation);
     setActiveId(conversation.character_id ?? undefined);
     setSources(providers.items.filter((p) => p.enabled && p.capabilities.includes("tts")));
+    if (!detail) {
+      const initial = characters.find((item) => item.id === conversation.character_id) ?? characters[0];
+      if (initial) {
+        setDetail(initial); setEditTone(initial.personality.tone); setEditSystemPrompt(initial.personality.system_prompt ?? "");
+        setUpdatePath(initial.live2d.rig_path); setUpdateModel(initial.live2d.model_id);
+      }
+    }
   }
   useEffect(() => { void refresh().catch(failure); }, []);
   async function select(id: string) {
     try {
       const item = await chatRequest<CharacterBundle>(`/characters/${id}`);
-      setDetail(item); setUpdatePath(item.live2d.rig_path); setUpdateModel(item.live2d.model_id); setError("");
+      setDetail(item); setEditTone(item.personality.tone); setEditSystemPrompt(item.personality.system_prompt ?? ""); setFeedback(""); setUpdatePath(item.live2d.rig_path); setUpdateModel(item.live2d.model_id); setError("");
     } catch (reason) { failure(reason); }
   }
   async function create(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
     try {
       const body = JSON.stringify({
-        name, model_id: modelId, tone, provider_id: providerId || null, voice: providerId && voice ? voice : null,
+        name, model_id: modelId, tone, system_prompt: systemPrompt, provider_id: providerId || null, voice: providerId && voice ? voice : null,
         legacy_persona_id: mapLegacy ? legacy?.persona_id : null,
       });
       if (registration.current?.body !== body) registration.current = { body, key: crypto.randomUUID() };
@@ -71,16 +82,33 @@ export function CharacterSettings() {
       await refresh(); await select(detail.id);
     } catch (reason) { failure(reason); } finally { setBusy(false); }
   }
+  async function updatePersonality(event: FormEvent) {
+    event.preventDefault(); if (!detail) return; setBusy(true); setError(""); setFeedback("");
+    try {
+      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/personality`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, tone: editTone, system_prompt: editSystemPrompt }) });
+      setDetail(item); setEditTone(item.personality.tone); setEditSystemPrompt(item.personality.system_prompt ?? "");
+      setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
+      setFeedback("성격 설정을 저장했습니다.");
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
   return <div className="character-settings">
     <section className="provider-section" aria-label="등록된 캐릭터">
       <h2>캐릭터</h2>
       <p>캐릭터마다 외형·성격·음성을 함께 보관합니다. 활성 캐릭터는 하나이며, 새 등록은 활성 구성을 전환하지 않습니다.</p>
       {error && <p role="alert">{error}</p>}
       <button type="button" disabled={busy} onClick={() => void refresh().catch(failure)}>새로고침</button>
-      <ul>{items.map((item) => <li key={item.id}><button type="button" onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button></li>)}</ul>
+      <ul>{items.map((item) => <li key={item.id}><button type="button" onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button><button type="button" disabled={busy} aria-label={`${item.name} 성격 설정 수정`} onClick={() => void select(item.id)}>수정</button></li>)}</ul>
       {detail && <article aria-label="캐릭터 상세" data-character-id={detail.id} data-bundle-version={detail.version}>
         <h3>{detail.name} · v{detail.version}</h3>
-        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>음성 소스 참조</dt><dd>{detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
+        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>System prompt</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성 소스 참조</dt><dd>{detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
+        <form className="character-create-form" aria-label="성격 설정 수정" onSubmit={(event) => void updatePersonality(event)}>
+          <h4>성격 설정 수정</h4>
+          <label>성격 말투 수정<input required maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
+          <label>System prompt 수정<textarea rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
+          <button disabled={busy}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
+          <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요.</p>
+          {feedback && <p role="status">{feedback}</p>}
+        </form>
         <form onSubmit={(event) => void update(event)}>
           <label>업데이트 모델<select value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
           <label>모델 경로<input required value={updatePath} onChange={(e) => setUpdatePath(e.target.value)} /></label>
@@ -94,6 +122,8 @@ export function CharacterSettings() {
         <label>이름<input required maxLength={128} value={name} onChange={(e) => setName(e.target.value)} /></label>
         <label>Live2D 모델<select aria-label="Live2D 모델" value={modelId} onChange={(e) => setModelId(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
         <label>성격 말투<input required maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
+        <label>System prompt<textarea rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
+        <p className="provider-meta">System prompt는 이 캐릭터 Personality의 베이스로 저장됩니다.</p>
         <label>음성 소스<select value={providerId} onChange={(e) => setProviderId(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
         <label>음성 ID<input disabled={!providerId} maxLength={128} value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
         {legacy && <label><input type="checkbox" checked={mapLegacy} onChange={(e) => setMapLegacy(e.target.checked)} />기존 대화의 인격 {legacy.persona_id}를 이 캐릭터에 연결합니다. 기존 말투와 일치해야 하며, 대화·경험은 그대로 유지됩니다.</label>}

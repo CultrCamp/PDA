@@ -97,3 +97,9 @@ P0 긴급 인시던트 분석; P1 실시간 대화; P2 사용자 업무; P3 예�
 ## 6. 컨텍스트/출력 검증
 System/instructions와 retrieved data는 분리. scope-filter before search, token clipping with source ids. LLM structured output은 JSON schema(strict enums, fields, length), 날짜와 confidence range, tool registry schema 확인. 사용자용 답변에는 근거와 불확실성 표시, 도구 결과 failure 표기. Prompt version 변경은 regression test. raw chain-of-thought는 UI/persistence/audit 요구 사항이 아님.
 Evaluation includes: persona consistency, retrieval accuracy, fabricated facts, read-only and policy invariants, timezones, prompt injection, stale input handling, role dispatch accuracy, tool retries, reminder quiet caps, model response fallback.
+
+## Personality 베이스와 후속 중립 보정 (#56, #10, #12)
+
+Main의 현재 대화 요청은 저장된 성격 말투와 System prompt(캐릭터 배경스토리·초기 설정)를 persona 베이스로 받는다. 이 베이스는 표현/설정 데이터이며 서버의 권한 정책을 변경할 수 없다.
+
+사용자 편집·저장한 베이스와 말투는 다음 대화 요청에 사용한다. 중립 모델의 편집 보정과 감정/성격 엔진 연동은 아직 구현하지 않는다. #12의 중립 보정 역할은 동일 등록 LLM을 기존 Gateway로 호출하되 현재 캐릭터 페르소나·대화 이력·감정/성격 엔진을 컨텍스트에 넣지 않아야 한다. 사용자 입력 원문과 보정안, 적용 버전을 구분하고 검증된 결과만 성격/감정에 반영한다. 감정 적용의 검증/단일 writer 계약은 #10을 따른다. 실패나 불명확한 종료 시 기존 베이스/상태를 유지하며 중복 실행/무보정 적용/가짜 성공을 허용하지 않는다.

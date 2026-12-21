@@ -63,3 +63,12 @@ def test_registration_never_accepts_provider_secrets():
         CharacterCreate.model_validate(
             {"name": "Synthetic", "model_id": "iruka", "api_key": "secret"}
         )
+
+
+def test_character_registration_accepts_a_bounded_personality_base():
+    prompt = "도서관에서 태어난 기록관.\n차분하고 호기심이 많다."
+    character = CharacterCreate(name="기록관", model_id="iruka", system_prompt=prompt)
+    assert character.system_prompt == prompt
+    assert CharacterCreate(name="기존", model_id="iruka").system_prompt == ""
+    with pytest.raises(ValidationError):
+        CharacterCreate(name="초과", model_id="iruka", system_prompt="x" * 16001)

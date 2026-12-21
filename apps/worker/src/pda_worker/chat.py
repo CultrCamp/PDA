@@ -125,7 +125,12 @@ class ChatWorker:
         async def reply() -> str | None:
             history = await self._store.context(claim)
             return await self._main.reply(
-                claim.request_id, claim.core_version, claim.tone, history, publish_delta
+                claim.request_id,
+                claim.core_version,
+                claim.tone,
+                history,
+                publish_delta,
+                system_prompt=claim.system_prompt,
             )
 
         async def renew() -> None:

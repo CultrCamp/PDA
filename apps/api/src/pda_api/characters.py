@@ -10,6 +10,7 @@ from pda_persistence.characters import (
     CharacterConflict,
     CharacterCreate,
     ModelUpdate,
+    PersonalityUpdate,
 )
 from pda_persistence.chat import ChatUnavailable
 
@@ -67,6 +68,17 @@ def install_characters(
         owner: Annotated[UUID, Depends(authorize)],
     ) -> CharacterBundle:
         return await store(request).update_model(
+            owner, character_id, body, trace_id=request.state.trace_id
+        )
+
+    @app.patch("/api/v1/characters/{character_id}/personality")
+    async def personality(
+        request: Request,
+        character_id: UUID,
+        body: PersonalityUpdate,
+        owner: Annotated[UUID, Depends(authorize)],
+    ) -> CharacterBundle:
+        return await store(request).update_personality(
             owner, character_id, body, trace_id=request.state.trace_id
         )
 
