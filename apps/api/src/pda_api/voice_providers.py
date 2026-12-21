@@ -45,11 +45,22 @@ async def speech_preferences(app: FastAPI, owner_id: UUID) -> SpeechPreferences:
     tts = await _selected(app, owner_id, "tts")
     stt_options = _capability_options(stt, "stt")
     tts_options = _capability_options(tts, "tts")
-    return {
+    preferences: SpeechPreferences = {
         "voice": tts_options.voice if tts_options is not None else None,
         "language": stt_options.language if stt_options is not None else "ko",
         "style": tts_options.style if tts_options is not None else None,
     }
+    characters = getattr(app.state, "characters", None)
+    if characters is not None:
+        from pda_persistence.chat import ChatConflict
+
+        try:
+            character = await characters.active(owner_id)
+        except ChatConflict:
+            pass  # Legacy installation has no explicit mapping yet.
+        else:
+            preferences["voice"] = character.voice.voice
+    return preferences
 
 
 async def _selected(app: FastAPI, owner_id: UUID, capability: str):
@@ -64,6 +75,16 @@ async def _selected(app: FastAPI, owner_id: UUID, capability: str):
         and p.capability_models.get(capability)
     ]
     items.sort(key=lambda p: (not p.is_default, p.fallback_order, str(p.id)))
+    characters = getattr(app.state, "characters", None)
+    if characters is not None and capability == "tts":
+        from pda_persistence.chat import ChatConflict
+
+        try:
+            character = await characters.active(owner_id)
+        except ChatConflict:
+            pass
+        else:
+            return next((p for p in items if p.id == character.voice.provider_id), None)
     return items[0] if items else None
 
 
@@ -126,11 +147,7 @@ async def resolve_speech_provider(
     transport = getattr(app.state, "providers_transport", None)
     model = item.capability_models[capability]
     capability_options = _capability_options(item, capability)
-    voice = (
-        getattr(capability_options, "voice", None)
-        if capability == "tts"
-        else None
-    )
+    voice = getattr(capability_options, "voice", None) if capability == "tts" else None
     adapter = (
         OpenAICompatibleSTTProvider
         if capability == "stt"

@@ -38,7 +38,7 @@ def test_registered_owner_can_chat_with_preview_mock():
         )
         active = client.get("/api/v1/conversations/active")
         assert active.status_code == 200
-        assert active.json()["mock_preview"]
+        assert active.json()["id"]
         headers.update(
             {
                 "X-CSRF-Token": client.cookies.get("__Host-pda-csrf", "") or "",

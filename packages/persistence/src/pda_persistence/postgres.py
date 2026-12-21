@@ -80,6 +80,44 @@ class PostgresChat:
         if preview_row is not None:
             preview = self._read_text(preview_row, preview_row["id"])[:120]
         data["preview"] = preview
+        character_id = await connection.fetchval(
+            "SELECT character_id FROM conversation WHERE id=$1", row["id"]
+        )
+        if character_id is not None:
+            from pda_persistence.characters import CharacterBundle
+
+            bundle = await connection.fetchrow(
+                """SELECT b.*, p.core_version, t.tone FROM character_bundle b
+                JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id WHERE b.id=$1""",
+                character_id,
+            )
+            value = CharacterBundle(
+                id=bundle["id"],
+                name=bundle["name"],
+                version=bundle["version"],
+                persona_id=bundle["persona_id"],
+                live2d={
+                    "character_id": character_id,
+                    "model_id": bundle["model_id"],
+                    "rig_path": bundle["rig_path"],
+                },
+                personality={
+                    "character_id": character_id,
+                    "core_version": bundle["core_version"],
+                    "tone": bundle["tone"],
+                },
+                voice={
+                    "character_id": character_id,
+                    "provider_id": bundle["provider_id"],
+                    "voice": bundle["voice"],
+                },
+            )
+            data.update(
+                character_id=character_id,
+                bundle_version=value.version,
+                character=value.model_dump(mode="json"),
+                persona_name=value.name,
+            )
         return Conversation.model_validate(data)
 
     async def _active(
@@ -139,7 +177,7 @@ class PostgresChat:
                 owner_id,
             )
             if existing is not None:
-                return Conversation.model_validate(dict(existing))
+                return await self._active(connection, owner_id)
             persona_id = await connection.fetchval(
                 "SELECT id FROM persona WHERE owner_id = $1", owner_id
             )

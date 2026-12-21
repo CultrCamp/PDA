@@ -28,7 +28,7 @@ erDiagram
   TOOL_CALL ||--o| APPROVAL : requires
   NOTIFICATION ||--o{ DELIVERY : routes
 ```
-Owner와 활성 persona는 초기 DB/서비스에서 각각 1개(invariant unique singleton), 향후 migration으로 제한 해제 가능. avatar는 복수. persona별 기억/관계/대화를 scope한다. 별도 persona 기능/UI는 초기 구현하지 않음.
+Owner와 활성 대화/실행은 각각 하나다. ADR-013에 따라 character_bundle은 고정 ID 및 독점 persona·Live2D binding·음성 configuration을 1:1:1로 결합하고 버전을 저장한다. persona별 기억/관계/대화를 scope하고 conversation.character_id + persona_id 복합 FK로 다른 캐릭터 결합을 거부한다. 기존 데이터는 nullable 미매핑 상태로 보존하며 명시적으로 연결한다. Provider source는 owner 범위 FK로만 참조한다.
 
 ## 2. 스키마 명세
 핵심 테이블의 PK는 id(명시 예외 제외); FK 참조 무결성, 삭제 범위를 per table 정의. 아래는 논리 필드이며 공개 API response와 저장소를 분리한다.

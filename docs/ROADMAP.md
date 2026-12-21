@@ -24,10 +24,10 @@ v1.0 / 2026-12-19 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 **Exit:** 세 음성 입력 모드, 발화 중단, late chunk 차단, mic denied, 모바일 활성 상태 및 bg 제한 명시, 감정 delta/범위/재시작 테스트.
 
 ## Phase 3 — 기억 및 지식
-- 5 기억 계층/6 유형, 단일 인격·다중 avatar, core/persona versions, 원문 TTL/임시, 사용자 CRUD/export/delete, provenance.
+- 5 기억 계층/6 유형, 캐릭터 1:1:1 묶음 및 단일 활성 실행 (ADR-013), core/persona versions, 원문 TTL/임시, 사용자 CRUD/export/delete, provenance.
 - pgvector+FTS hybrid, 영역 ACL, Embedding adapter local/API, 인덱스 버전·증분·충돌.
 - 캐릭터 패키지 검증·매핑, 상세 설정, 기억·지식 화면.
-**Exit:** TTL 삭제 후 추출 기억 유지, 임시 대화 비지속, cross-area 접근 차단, 동일 인격 외형 전환, memory gold-set 조회·충돌·삭제 검증.
+**Exit:** TTL 삭제 후 추출 기억 유지, 임시 대화 비지속, cross-area 접근 차단, 캐릭터 고정 ID·기존 경험 보존, memory gold-set 조회·충돌·삭제 검증.
 
 ## Phase 4 — 모니터링 및 알림
 - Prometheus/Alertmanager, SSH template restricted, Docker/Podman reader, HTTP(S)/TLS/DNS/TCP/ICMP/MQTT, inventory/deps.
@@ -71,3 +71,6 @@ v1.0 / 2026-12-19 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 | 개인 비서, MCP, approval | 5 | 02,11,16 |
 | 능동, 화면, 멀티모달 | 6 | 05,13,17 |
 | local failover, observability, launch | 7 | 19,20,23,24,25,26 |
+
+## #11 선행 구현 범위
+Phase 2/3의 감정·기억 구현과 독립적으로 캐릭터 구성 등록을 제공한다. FR-03/13/21·NFR-12·ADR-013을 따르며 전환·복제·패키지는 별도다. Phase 전체 완료를 의미하지 않는다. 검증/rollback: issue-11-handoff.md.

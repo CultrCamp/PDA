@@ -24,11 +24,13 @@ class Conversation(BaseModel):
     persona_name: str
     created_at: datetime
     version: int
-    mock_preview: bool = False
     active: bool = True
     last_activity: datetime | None = None
     message_count: int = 0
     preview: str | None = None
+    character_id: UUID | None = None
+    bundle_version: int | None = None
+    character: dict | None = None
 
 
 class Message(BaseModel):

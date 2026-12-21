@@ -62,7 +62,7 @@ Job state: QUEUED → RUNNING → SUCCEEDED/FAILED; 중간 PAUSED/WAIT_APPROVAL/
 APScheduler는 단일 활성 scheduler로 due job을 durable store에 enqueue. scheduler event ID와 idempotency key로 중복 방지. Redis는 wake-up/cache/ephemeral coordination, PG가 정상 모드의 커밋 근거. outbox로 WS/MQTT/Push 이벤트 처리. 장애 시 로컬 emergency store를 사용. 자세한 상태·이력은 DATA_MODEL.
 
 ## ADR-005: 메모리·인격·감정 (FR-03/04/10/15/21/22)
-persona와 avatar 분리, 현재 persona 1개. immutable core version + mutable traits + memory store + emotion snapshot. 추론을 사실로 승격하지 않는다. 신규 기억 추출은 스키마·중복/충돌 검사; 신뢰도, 근거, 유효 시점 보존. 검색은 영역별 filtering prior to retrieval → keyword/vector rank fusion → rerank/clip → provenance. 임베딩 space/model/version 차원 분리, 새 버전은 재색인 후 전환. 암호화 원문과 searchable derived index의 보안 경계를 분리(SECURITY).
+캐릭터별 persona와 Live2D binding·음성 구성을 ADR-013에 따라 결합하고 활성 실행은 하나로 유지한다. immutable core version + mutable traits + memory store + emotion snapshot. 추론을 사실로 승격하지 않는다. 신규 기억 추출은 스키마·중복/충돌 검사; 신뢰도, 근거, 유효 시점 보존. 검색은 영역별 filtering prior to retrieval → keyword/vector rank fusion → rerank/clip → provenance. 임베딩 space/model/version 차원 분리, 새 버전은 재색인 후 전환. 암호화 원문과 searchable derived index의 보안 경계를 분리(SECURITY).
 감정 제안 = 제한된 delta+표현 힌트. 적용은 엔진만, 시간 경과 감쇠 및 사용자 강도 설정. 친밀도·애정 표현 성향은 별도 장기 상태, 사용자 방문/부재만으로 의존적 패널티 금지. 임시 모드는 성장/장기 업데이트를 차단. 실제 감정/의식 주장 금지.
 원문 TTL, 기억 별도 보존; 삭제 요청은 제어 가능한 파생 인덱스, 캐시, 동기화 저널에 propagate. 별도 백업은 만료 후 삭제된 자료 복원되지 않도록 tombstone replay.
 
@@ -120,3 +120,12 @@ Passkey + OIDC RP 옵션; enforce 기본, configured disabled만 허용. 외부 
 **검수 기준**
 
 단일 소스 등록으로 다중 AI 기능과 기능별 모델이 저장·조회되고, `search`/`weather`/`notification`이 Provider API에서 거부(422)되며, 실제 OpenAI-compatible 엔드포인트에서 서버 경유 `/v1/models` 조회 및 `/v1/chat/completions` 스트리밍이 동작함을 확인한다.
+
+
+## ADR-013: 고정 ID의 캐릭터 묶음과 초기 단일 활성 구성 (FR-03/13/21, NFR-12)
+
+**승인:** 2026-12-21 사용자 직접 승인: #11을 최신 요구사항으로 문서 정합화 및 구현.
+
+캐릭터마다 고정 character_id와 1:1:1 Live2D binding·성격 profile·음성 configuration 및 결합 버전을 저장한다. Provider source는 같은 참조를 재사용하고 비밀을 복제하지 않는다. 캐릭터별 persona를 보관할 수 있지만 단일 활성 대화/실행기/Gateway 슬롯을 유지한다. 등록만으로 실행하거나 전환하지 않는다. 기존 자유 외형 교체 요구는 이 결정으로 대체한다.
+
+파일명·경로·모델 업데이트에도 ID와 기존 경험을 보존한다. 다른 캐릭터의 구성 소유권을 서버 및 저장 경계에서 거부하고 기존 데이터는 사용자의 명시적 persona 매핑으로만 연결한다. 불명확한 기존 데이터를 자동 공유·복제·삭제하지 않는다. 감정 엔진·기억 검색/TTL·전환·복제·패키지는 별도 이슈다. 호환 확장 및 rollback은 issue-11-handoff.md를 따른다.

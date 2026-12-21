@@ -24,6 +24,7 @@ def test_discover_migrations_orders_repository_sql_files() -> None:
         8,
         9,
         10,
+        11,
     ]
     assert [migration.path.name for migration in migrations] == [
         "0001_chat.sql",
@@ -36,6 +37,7 @@ def test_discover_migrations_orders_repository_sql_files() -> None:
         "0008_provider_speech_options.sql",
         "0009_provider_speech_optional_voice.sql",
         "0010_provider_capability_speech_options.sql",
+        "0011_character_bundles.sql",
     ]
 
 

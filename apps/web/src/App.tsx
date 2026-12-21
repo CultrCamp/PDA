@@ -56,8 +56,6 @@ export function App() {
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [authDenied, setAuthDenied] = useState(false);
-  const [mockLoginAvailable, setMockLoginAvailable] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
   const [online, setOnline] = useState(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
   );
@@ -136,7 +134,7 @@ export function App() {
     let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined;
     let generation = 0;
 
-    const handleUnauthorized = (message: string, mockLogin: boolean) => {
+    const handleUnauthorized = (message: string) => {
       streamHandle?.close();
       trackerRef.current.reset();
       setLastEventSeq(0);
@@ -146,10 +144,9 @@ export function App() {
       setActiveTransport(null);
       setLoadError(true);
       setAuthDenied(true);
-      setMockLoginAvailable(mockLogin);
       setConnection("인증 필요");
       setNotice(message);
-      if (!mockLogin) notifyAuthDenied();
+      notifyAuthDenied();
     };
 
     const scheduleReconnect = () => {
@@ -186,7 +183,7 @@ export function App() {
           (error: unknown) => {
             if (controller.signal.aborted) return;
             if (error instanceof ChatRequestError && error.status === 401) {
-              handleUnauthorized(error.message, error.mockLoginAvailable);
+              handleUnauthorized(error.message);
               return;
             }
             setNotice("대화 이력을 불러올 수 없습니다.");
@@ -219,7 +216,7 @@ export function App() {
       } catch (error: unknown) {
         if (controller.signal.aborted) return;
         if (error instanceof ChatRequestError && error.status === 401) {
-          handleUnauthorized(error.message, error.mockLoginAvailable);
+          handleUnauthorized(error.message);
         }
       }
     };
@@ -303,7 +300,7 @@ export function App() {
                 (error: unknown) => {
                   if (controller.signal.aborted) return;
                   if (error instanceof ChatRequestError && error.status === 401) {
-                    handleUnauthorized(error.message, error.mockLoginAvailable);
+                    handleUnauthorized(error.message);
                     return;
                   }
                   setConversation(undefined);
@@ -321,13 +318,12 @@ export function App() {
         if (controller.signal.aborted) return;
         const isAuthRequired = error instanceof ChatRequestError && error.status === 401;
         if (isAuthRequired) {
-          handleUnauthorized(error.message, error.mockLoginAvailable);
+          handleUnauthorized(error.message);
           return;
         }
         setConversation(undefined);
         setActiveTransport(null);
         setLoadError(true);
-        setMockLoginAvailable(error instanceof ChatRequestError && error.mockLoginAvailable);
         setConnection(!navigator.onLine ? "오프라인" : "연결 끊김");
         setNotice(
           !navigator.onLine
@@ -396,20 +392,6 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: false }),
       }).catch(() => {});
-    }
-  }
-
-  async function mockLogin() {
-    setSigningIn(true);
-    setNotice("");
-    try {
-      await chatRequest("/mock-login", { method: "POST" });
-      setMockLoginAvailable(false);
-      reconnect();
-    } catch (error) {
-      setNotice(error instanceof ChatRequestError ? error.message : "Mock 로그인에 실패했습니다.");
-    } finally {
-      setSigningIn(false);
     }
   }
 
@@ -639,7 +621,7 @@ export function App() {
             )}
 
             <div className="companion-workspace">
-              <AvatarStage overlayControls={
+              <AvatarStage character={conversation?.character} overlayControls={
                 <VoiceControls
                   disabled={!online || authDenied || !conversation}
                   cancelSignal={voiceCancel}
@@ -688,20 +670,7 @@ export function App() {
                                   ? "어떤 이야기를 나눌까요?"
                                   : "대화를 불러오는 중"}
                           </h2>
-                          {loadError &&
-                            (mockLoginAvailable ? (
-                              <button
-                                type="button"
-                                onClick={() => void mockLogin()}
-                                disabled={signingIn}
-                              >
-                                {signingIn ? "로그인 중" : "Mock 로그인"}
-                              </button>
-                            ) : (
-                              <button type="button" onClick={reconnect}>
-                                다시 연결
-                              </button>
-                            ))}
+                          {loadError && <button type="button" onClick={reconnect}>다시 연결</button>}
                         </div>
                       )}
                       {reply && <MathText text={reply.text} className="caption-text" />}
@@ -728,11 +697,6 @@ export function App() {
                       </section>
                     )}
                     <footer className="composer">
-                      {conversation?.mock_preview && (
-                        <p className="preview-note">
-                          로컬 Mock 검수 · 서버가 다시 로드되면 대화가 삭제됩니다.
-                        </p>
-                      )}
                       {notice && (
                         <p className="notice" role="alert">
                           {notice}
