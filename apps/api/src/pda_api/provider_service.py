@@ -15,6 +15,7 @@ from pda_persistence.providers import (
     AICapability,
     ProviderAdapterType,
     ProviderAuditEvent,
+    ProviderCapabilitySettings,
     ProviderCapabilityView,
     ProviderCreateRecord,
     ProviderRepository,
@@ -27,12 +28,10 @@ from pda_persistence.providers import (
     UsageSummary,
     normalize_capabilities,
 )
+from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.llm import LLMProviderError, classify_llm_error
-from pda_providers.openai_compatible import (
-    OpenAICompatibleConfig,
-    OpenAICompatibleLLMProvider,
-    validate_provider_endpoint,
-)
+from pda_providers.openai_compatible import validate_provider_endpoint
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +171,7 @@ class ProviderService:
         allow_fallback: bool | None,
         fallback_order: int | None,
         usage_policy: UsagePolicyConfig | None,
+        capability_settings: ProviderCapabilitySettings | None = None,
         speech_options: ProviderSpeechOptions | None = None,
         trace_id: UUID,
     ) -> ProviderView:
@@ -215,6 +215,7 @@ class ProviderService:
             owner_id,
             provider_id,
             ProviderUpdateRecord(
+                capability_settings=capability_settings,
                 endpoint=normalized_endpoint if endpoint is not None else None,
                 capabilities=target_caps if capabilities is not None else None,
                 capability_models=capability_models,
@@ -243,6 +244,8 @@ class ProviderService:
                 trace_id=trace_id,
                 metadata={
                     "policy_version": updated.policy_version,
+                    "supports_streaming": updated.capability.settings.supports_streaming,
+                    "supports_usage_reporting": updated.capability.settings.supports_usage_reporting,
                     "capabilities": ",".join(updated.capabilities),
                     "secret_rotated": bool(api_key and api_key.strip()),
                     "secret_cleared": clear_secret,
@@ -290,15 +293,17 @@ class ProviderService:
         try:
             secret = await self._repo.read_secret(owner_id, provider_id)
             allowed = frozenset(self._settings.allowed_local_hosts)
-            adapter = OpenAICompatibleLLMProvider(
-                OpenAICompatibleConfig(
-                    base_url=item.endpoint,
-                    timeout_seconds=min(item.timeout_seconds, 15.0),
-                    connect_timeout_seconds=min(item.timeout_seconds, 10.0),
-                    allowed_local_hosts=allowed,
-                ),
-                api_key_supplier=lambda s=secret: s,
-                transport=self._transport,
+            adapter = get_adapter(item.adapter_type).create_llm(
+                AdapterContext(
+                    ProviderConnectionConfig(
+                        base_url=item.endpoint,
+                        timeout_seconds=min(item.timeout_seconds, 15.0),
+                        connect_timeout_seconds=min(item.timeout_seconds, 10.0),
+                        allowed_local_hosts=allowed,
+                    ),
+                    api_key_supplier=lambda s=secret: s,
+                    transport=self._transport,
+                )
             )
             caps = await adapter.capabilities()
             models = sorted(caps.text_models)

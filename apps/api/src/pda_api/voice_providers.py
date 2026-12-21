@@ -7,12 +7,9 @@ from uuid import UUID
 from fastapi import FastAPI
 
 from pda_persistence.characters import CharacterBundle, CharacterConflict
+from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.llm import LLMEndpointBlocked
-from pda_providers.openai_compatible import OpenAICompatibleConfig
-from pda_providers.openai_speech import (
-    OpenAICompatibleSTTProvider,
-    OpenAICompatibleTTSProvider,
-)
 from pda_providers.speech import (
     SpeechCapabilities,
     SpeechProviderError,
@@ -161,7 +158,7 @@ async def resolve_speech_provider(
         raise SpeechProviderError("quota_unavailable")
     settings = app.state.providers_settings
     secret = await app.state.providers_store.read_secret(owner_id, item.id)
-    config = OpenAICompatibleConfig(
+    config = ProviderConnectionConfig(
         base_url=item.endpoint,
         timeout_seconds=item.timeout_seconds,
         connect_timeout_seconds=min(item.timeout_seconds, 10.0),
@@ -169,18 +166,13 @@ async def resolve_speech_provider(
     )
     transport = getattr(app.state, "providers_transport", None)
     model = item.capability_models[capability]
-    adapter = (
-        OpenAICompatibleSTTProvider
-        if capability == "stt"
-        else OpenAICompatibleTTSProvider
-    )
+    adapter = get_adapter(item.adapter_type)
+    factory = adapter.create_stt if capability == "stt" else adapter.create_tts
     try:
-        provider = adapter(
-            config,
+        provider = factory(
+            AdapterContext(config, lambda: secret, transport),
             model,
-            api_key_supplier=lambda: secret,
-            transport=transport,
-            capabilities=_options(capability, voice=voice),
+            _options(capability, voice=voice),
         )
     except LLMEndpointBlocked:
         raise SpeechProviderError("endpoint_blocked") from None

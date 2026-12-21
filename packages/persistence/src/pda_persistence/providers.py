@@ -74,10 +74,23 @@ def normalize_capability_models(
     return cleaned
 
 
+class ProviderCapabilitySettings(BaseModel):
+    """Manual request settings, separate from connectivity test observations."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    supports_streaming: bool = True
+    supports_usage_reporting: bool = True
+    supports_remote_cancel: Literal[False] = False
+
+
 class ProviderCapabilityView(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal[1] = 1
+    settings: ProviderCapabilitySettings = Field(
+        default_factory=ProviderCapabilitySettings
+    )
     text_models: list[str] = Field(default_factory=list)
     supports_streaming: bool = False
     supports_remote_cancel: bool = False
@@ -266,6 +279,7 @@ class ProviderCreateRecord:
 
 @dataclass(frozen=True, slots=True)
 class ProviderUpdateRecord:
+    capability_settings: ProviderCapabilitySettings | None = None
     endpoint: str | None = None
     capabilities: list[AICapability] | None = None
     capability_models: dict[AICapability, str] | None = None
@@ -650,6 +664,11 @@ class InMemoryProviderStore:
                     else stored.view.endpoint
                 ),
                 "capabilities": new_caps,
+                "capability": stored.view.capability.model_copy(
+                    update={"settings": record.capability_settings}
+                )
+                if record.capability_settings is not None
+                else stored.view.capability,
                 "capability_models": new_models,
                 "secret_ref": secret.logical_ref if secret is not None else None,
                 "has_secret": secret is not None,
@@ -705,7 +724,12 @@ class InMemoryProviderStore:
         if stored is None:
             raise ProviderNotFound("Provider not found")
         stored.view = stored.view.model_copy(
-            update={"capability": capability, "updated_at": datetime.now(UTC)}
+            update={
+                "capability": capability.model_copy(
+                    update={"settings": stored.view.capability.settings}
+                ),
+                "updated_at": datetime.now(UTC),
+            }
         )
         return stored.view
 
@@ -1135,6 +1159,13 @@ class PostgresProviderStore:
                     owner_id,
                     provider_id,
                 )
+                if record.capability_settings is not None:
+                    await conn.execute(
+                        "UPDATE provider SET capability = jsonb_set(capability, '{settings}', $1::jsonb) WHERE id = $2 AND owner_id = $3",
+                        record.capability_settings.model_dump_json(),
+                        provider_id,
+                        owner_id,
+                    )
                 if record.speech_options is not None:
                     await conn.execute(
                         "UPDATE provider SET capability_speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
@@ -1204,11 +1235,11 @@ class PostgresProviderStore:
                 updated = await conn.fetchval(
                     """
                     UPDATE provider
-                       SET capability = $1::jsonb, updated_at = $2
+                       SET capability = capability || $1::jsonb, updated_at = $2
                      WHERE owner_id = $3 AND id = $4
                     RETURNING id
                     """,
-                    capability.model_dump_json(),
+                    capability.model_dump_json(exclude={"settings"}),
                     datetime.now(UTC),
                     owner_id,
                     provider_id,

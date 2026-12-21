@@ -10,6 +10,7 @@ import type {
   AICapability,
   LimitMode,
   ProviderItem,
+  ProviderCapabilitySettings,
   SlotStatus,
   SpeechOptions,
   STTSpeechOptions,
@@ -31,6 +32,7 @@ type ProviderCardProps = {
       endpoint: string;
       speech_options: SpeechOptions;
       capabilities: AICapability[];
+      capability_settings: ProviderCapabilitySettings;
       api_key?: string;
       timeout_seconds: number;
       is_default: boolean;
@@ -63,6 +65,7 @@ export function ProviderCard({
   onDelete,
 }: ProviderCardProps) {
   const [editing, setEditing] = useState(false);
+  const [capabilitySettings, setCapabilitySettings] = useState(item.capability.settings);
   const [speech, setSpeech] = useState<SpeechOptions>(item.speech_options);
   const [endpoint, setEndpoint] = useState(item.endpoint);
   const [capabilities, setCapabilities] = useState<AICapability[]>(item.capabilities);
@@ -85,6 +88,7 @@ export function ProviderCard({
   const [customMode, setCustomMode] = useState<Partial<Record<AICapability, boolean>>>({});
 
   function openEdit() {
+    setCapabilitySettings(item.capability.settings);
     setSpeech(item.speech_options);
     setEndpoint(item.endpoint);
     setCapabilities(item.capabilities);
@@ -136,31 +140,36 @@ export function ProviderCard({
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const keyClean = newApiKey.trim();
-    await onUpdate(item, {
-      endpoint: endpoint.trim(),
-      speech_options: {
-        schema_version: 1,
-        stt: capabilities.includes("stt")
-          ? { language: sttOptions.language }
-          : null,
-        tts: capabilities.includes("tts")
-          ? { voice: ttsOptions.voice?.trim() || null, style: ttsOptions.style }
-          : null,
-      },
-      capabilities,
-      ...(keyClean ? { api_key: keyClean } : {}),
-      timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
-      is_default: isDefault,
-      enabled,
-      allow_fallback: allowFallback,
-      fallback_order: Number(fallbackOrder) || 0,
-      usage_policy: {
-        mode: limitMode,
-        metric: limitMetric,
-        window: limitWindow,
-        threshold: limitMode === "unlimited" ? null : Number(limitThreshold),
-      },
-    });
+    try {
+      await onUpdate(item, {
+        capability_settings: capabilitySettings,
+        endpoint: endpoint.trim(),
+        speech_options: {
+          schema_version: 1,
+          stt: capabilities.includes("stt")
+            ? { language: sttOptions.language }
+            : null,
+          tts: capabilities.includes("tts")
+            ? { voice: ttsOptions.voice?.trim() || null, style: ttsOptions.style }
+            : null,
+        },
+        capabilities,
+        ...(keyClean ? { api_key: keyClean } : {}),
+        timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
+        is_default: isDefault,
+        enabled,
+        allow_fallback: allowFallback,
+        fallback_order: Number(fallbackOrder) || 0,
+        usage_policy: {
+          mode: limitMode,
+          metric: limitMetric,
+          window: limitWindow,
+          threshold: limitMode === "unlimited" ? null : Number(limitThreshold),
+        },
+      });
+    } catch {
+      return;
+    }
     setNewApiKey("");
     setEditing(false);
   }
@@ -192,6 +201,10 @@ export function ProviderCard({
       <p className="provider-meta">
         스트리밍 어댑터: {item.capability.supports_streaming ? "지원" : "미확인"} ·
         원격 취소 확인: {item.capability.supports_remote_cancel ? "지원" : "미지원"}
+      </p>
+      <p className="provider-meta">
+        LLM 스트리밍 설정: {item.capability.settings.supports_streaming ? "사용" : "사용 안 함"} ·
+        사용량 보고 요청: {item.capability.settings.supports_usage_reporting ? "사용" : "사용 안 함"}
       </p>
       {item.capability.last_test_error_code && (
         <p className="notice" role="alert">
@@ -367,6 +380,23 @@ export function ProviderCard({
                 </label>
               ))}
             </div>
+          </fieldset>
+          <fieldset className="provider-cap-fieldset" disabled={busy}>
+            <legend>세부 capability 설정</legend>
+            <div className="provider-checkboxes">
+              <label>
+                <input type="checkbox" checked={capabilitySettings.supports_streaming}
+                  onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_streaming: event.target.checked }))} />
+                LLM 스트리밍 사용
+              </label>
+              <label>
+                <input type="checkbox" checked={capabilitySettings.supports_usage_reporting}
+                  onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_usage_reporting: event.target.checked }))} />
+                LLM 스트리밍 사용량 보고 요청
+              </label>
+            </div>
+            <p className="provider-meta">저장 후 다음 요청부터 적용합니다. 스트리밍을 끄면 이 소스의 텍스트 대화를 사용할 수 없습니다. 원격 취소 확인은 현재 어댑터에서 지원하지 않습니다.</p>
+            <button type="button" onClick={() => setCapabilitySettings({ supports_streaming: true, supports_usage_reporting: true, supports_remote_cancel: false })}>capability 기본값 복원</button>
           </fieldset>
           <div className="provider-form-row">
             <label htmlFor={`edit-key-${item.id}`}>새 API Key (비워두면 기존 키 유지)</label>

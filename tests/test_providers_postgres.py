@@ -13,6 +13,7 @@ from pda_agent_runtime.provider_router import UsageRecord, compute_key_scope_has
 from pda_persistence.migrations import apply_migrations
 from pda_persistence.providers import (
     PostgresProviderStore,
+    ProviderCapabilitySettings,
     ProviderCapabilityView,
     ProviderConflict,
     ProviderCreateRecord,
@@ -98,10 +99,13 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
                 owner_id,
                 created.id,
                 ProviderUpdateRecord(
+                    capability_settings=ProviderCapabilitySettings(
+                        supports_usage_reporting=False
+                    ),
                     speech_options=ProviderSpeechOptions(
                         stt=STTSpeechOptions(language="zh-yue"),
                         tts=TTSSpeechOptions(voice="longanlingxin_v3.1"),
-                    )
+                    ),
                 ),
             )
             assert updated_speech.speech_options.tts == TTSSpeechOptions(
@@ -161,6 +165,10 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
                 ),
             )
             assert updated_cap.capability.text_models == ["compat-model-1"]
+            assert updated_cap.capability.settings.supports_usage_reporting is False
+            assert (
+                await store.get_provider(owner_id, created.id)
+            ).capability.settings.supports_usage_reporting is False
 
             await store.record_usage(
                 owner_id,

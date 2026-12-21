@@ -32,6 +32,182 @@ from pda_providers.mock_llm import MockLLMProvider
 ORIGIN = "https://companion.example.test"
 
 
+def test_adapter_registry_drives_discovery_and_worker(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from pda_providers import adapters
+    from pda_providers.llm import LLMTextDelta
+    from pda_worker.runtime import build_router_from_provider_store
+
+    contexts = []
+
+    class SyntheticAdapter(adapters.OpenAICompatibleAdapter):
+        def create_llm(self, context):
+            contexts.append(context)
+            return MockLLMProvider(model="synthetic", deltas=("adapter response",))
+
+    monkeypatch.setattr(adapters, "ADAPTERS", {"openai_compatible": SyntheticAdapter()})
+    with pytest.raises(ValueError, match="Unsupported provider adapter"):
+        adapters.get_adapter("arbitrary.module:factory")
+
+    async def run() -> None:
+        owner = uuid4()
+        app, store, slots = _make_app(tmp_path, owner_id=owner)
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            result = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "adapter",
+                    "endpoint": "https://unused.example.test/v1",
+                    "capability_models": {"llm": "synthetic"},
+                },
+            )
+            assert result.status_code == 201
+            tested = await client.post(
+                f"/api/v1/providers/{result.json()['id']}/test", headers=headers
+            )
+            assert tested.json()["models"] == ["synthetic"]
+            router = await build_router_from_provider_store(
+                store, owner, slot_root=slots, initialize_missing_slots=True
+            )
+            events = [
+                event
+                async for event in router.stream(
+                    LLMRequest(uuid4(), "synthetic", (LLMMessage("user", "fixture"),))
+                )
+            ]
+            assert isinstance(events[0], LLMTextDelta)
+            assert events[0].text == "adapter response"
+            assert len(contexts) == 2
+            assert contexts[0].config.base_url == "https://unused.example.test/v1"
+
+    asyncio.run(run())
+
+
+def test_live_capability_settings_apply_to_next_request_and_survive_probe(
+    tmp_path: Path,
+) -> None:
+    from pda_providers.llm import UnsupportedLLMModel
+    from pda_worker.runtime import build_router_from_provider_store
+
+    bodies: list[dict] = []
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, json={"data": [{"id": "model"}]})
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content='data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    async def run() -> None:
+        owner = uuid4()
+        transport = httpx2.MockTransport(upstream)
+        app, store, slots = _make_app(tmp_path, owner_id=owner, transport=transport)
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            headers = {"x-test-auth": "owner", "origin": ORIGIN}
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "live",
+                    "endpoint": "https://llm.example.test/v1",
+                    "capability_models": {"llm": "model"},
+                },
+            )
+            assert created.status_code == 201
+            provider_id = created.json()["id"]
+            path = f"/api/v1/providers/{provider_id}"
+
+            async def router():
+                return await build_router_from_provider_store(
+                    store,
+                    owner,
+                    slot_root=slots,
+                    transport=transport,
+                    initialize_missing_slots=True,
+                )
+
+            previous = await router()
+            settings = {
+                "supports_streaming": True,
+                "supports_usage_reporting": False,
+                "supports_remote_cancel": False,
+            }
+            assert (
+                await client.patch(path, json={"capability_settings": settings})
+            ).status_code == 401
+            assert (
+                await client.patch(
+                    path,
+                    headers={"x-test-auth": "owner"},
+                    json={"capability_settings": settings},
+                )
+            ).status_code == 403
+            for invalid in (
+                {"supports_remote_cancel": True},
+                {"supports_usage_reporting": "false"},
+                {"invented_capability": True},
+            ):
+                assert (
+                    await client.patch(
+                        path, headers=headers, json={"capability_settings": invalid}
+                    )
+                ).status_code == 422
+            changed = await client.patch(
+                path, headers=headers, json={"capability_settings": settings}
+            )
+            assert changed.status_code == 200
+            assert changed.json()["policy_version"] > created.json()["policy_version"]
+            assert changed.json()["capability"]["last_test_status"] == "untested"
+            assert (await client.post(path + "/test", headers=headers)).json()[
+                "status"
+            ] == "ok"
+            fetched = await client.get("/api/v1/providers", headers=headers)
+            item = fetched.json()["items"][0]
+            assert item["capability"]["settings"] == settings
+            assert item["capability"]["text_models"] == ["model"]
+            assert item["capability"]["last_test_status"] == "ok"
+
+            def request():
+                return LLMRequest(uuid4(), "model", (LLMMessage("user", "synthetic"),))
+
+            # An already constructed request keeps its snapshot; the next reads new settings.
+            _ = [event async for event in previous.stream(request())]
+            current = await router()
+            _ = [event async for event in current.stream(request())]
+            assert bodies[0]["stream_options"] == {"include_usage": True}
+            assert "stream_options" not in bodies[1]
+            settings["supports_streaming"] = False
+            assert (
+                await client.patch(
+                    path, headers=headers, json={"capability_settings": settings}
+                )
+            ).status_code == 200
+            disabled = await router()
+            with pytest.raises(UnsupportedLLMModel):
+                _ = [event async for event in disabled.stream(request())]
+            assert len(bodies) == 2
+            assert (await client.get(path + "/slot", headers=headers)).json()[
+                "lifecycle_state"
+            ] == "idle"
+            # Omitted settings on an unrelated edit retain manual choices.
+            assert (
+                await client.patch(path, headers=headers, json={"timeout_seconds": 20})
+            ).json()["capability"]["settings"] == settings
+            assert (await store.list_audit(owner))[0].action == "provider.updated"
+
+    asyncio.run(run())
+
+
 def _make_cipher() -> ChatCipher:
     return ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
 

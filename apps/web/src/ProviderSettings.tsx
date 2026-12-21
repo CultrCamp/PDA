@@ -9,6 +9,7 @@ import {
 } from "./providersApi";
 import type {
   AICapability,
+  AdapterType,
   LimitMode,
   ProviderCapability,
   ProviderItem,
@@ -29,6 +30,7 @@ export function ProviderSettings() {
   const [notice, setNotice] = useState("");
 
   // Form state (API key is strictly write-only and cleared immediately on submit).
+  const [adapterType, setAdapterType] = useState<AdapterType>("openai_compatible");
   const [providerKey, setProviderKey] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -99,7 +101,7 @@ export function ProviderSettings() {
         method: "POST",
         body: JSON.stringify({
           provider_key: providerKey.trim(),
-          adapter_type: "openai_compatible",
+          adapter_type: adapterType,
           endpoint: endpoint.trim(),
           capabilities,
           capability_models: cleanedModels,
@@ -122,7 +124,7 @@ export function ProviderSettings() {
       setProviderKey("");
       setEndpoint("");
       setCapabilityModels({});
-      setNotice("OpenAI-compatible 소스를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
+      setNotice("Provider를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
       await refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Provider 등록에 실패했습니다.");
@@ -204,6 +206,7 @@ export function ProviderSettings() {
       await refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Provider 수정에 실패했습니다.");
+      throw failure;
     } finally {
       setBusyId(null);
     }
@@ -270,7 +273,7 @@ export function ProviderSettings() {
   return (
     <div className="provider-settings">
       <p className="provider-policy-banner" role="note">
-        하나의 OpenAI-compatible 소스를 등록해 LLM·STT·TTS·Embedding·Vision 기능을 함께 연결할 수
+        Provider Type을 선택하고 LLM·STT·TTS·Embedding·Vision 기능을 함께 연결할 수
         있습니다. 모든 AI 요청은 서버 Gateway(동시 1요청 슬롯)에서 처리되며, API 키는 write-only로
         서버에만 암호화 저장됩니다.
       </p>
@@ -282,9 +285,19 @@ export function ProviderSettings() {
       {error && <p className="notice" role="alert">{error}</p>}
       {notice && <p className="provider-notice" role="status">{notice}</p>}
 
-      <section aria-label="새 AI 소스 등록" className="provider-section">
-        <h2>새 OpenAI-compatible 소스 등록</h2>
+      <section aria-label="새 Provider 등록" className="provider-section">
+        <h2>새 Provider 등록</h2>
         <form onSubmit={(event) => void handleCreate(event)} className="provider-form">
+          <div className="provider-form-row">
+            <label htmlFor="provider-type">Provider Type</label>
+            <select
+              id="provider-type"
+              value={adapterType}
+              onChange={(event) => setAdapterType(event.target.value as AdapterType)}
+            >
+              <option value="openai_compatible">OpenAI(호환)</option>
+            </select>
+          </div>
           <div className="provider-form-row">
             <label htmlFor="provider-key">식별자 (Provider Key)</label>
             <input
