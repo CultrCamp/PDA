@@ -22,6 +22,7 @@ from pda_providers.speech import (
     SpeechProviderError,
     SpeechRequest,
 )
+from pda_providers.speech_text import speech_text_diagnostics
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,10 @@ def _is_pcm_content_type(content_type: str) -> bool:
     )
 
 
+def _log_field(value: str) -> str:
+    return "".join(char if char.isprintable() else "?" for char in value)[:64]
+
+
 class _SpeechHTTP:
     def __init__(
         self,
@@ -129,6 +134,7 @@ class _SpeechHTTP:
         *,
         audio: bool = False,
         redact_terms: tuple[str, ...] = (),
+        request_context: str = "",
         **kwargs,
     ) -> AsyncGenerator[bytes]:
         transport = self.transport or _SSRFSafeTransport(
@@ -159,8 +165,9 @@ class _SpeechHTTP:
                         if response.status_code == 400:
                             message = _error_message(await _read_bounded(response))
                             logger.warning(
-                                "speech provider rejected request: status=400 request_id=%s message=%s",
+                                "speech provider rejected request: status=400 request_id=%s%s message=%s",
                                 request_id,
+                                f" {request_context}" if request_context else "",
                                 _redact(message, redact_terms)
                                 if message is not None
                                 else "[unavailable]",
@@ -188,8 +195,9 @@ class _SpeechHTTP:
                             message = _error_message(await _read_bounded(response))
                             if message is not None:
                                 logger.warning(
-                                    "speech provider returned JSON body: request_id=%s message=%s",
+                                    "speech provider returned JSON body: request_id=%s%s message=%s",
                                     request_id,
+                                    f" {request_context}" if request_context else "",
                                     _redact(message, redact_terms),
                                 )
                             raise SpeechProviderError("invalid_response")
@@ -255,6 +263,14 @@ class OpenAICompatibleTTSProvider(_SpeechHTTP):
             payload["voice"] = request.voice
         if request.style is not None:
             payload["instructions"] = request.style
+        voice_log = (
+            _log_field(request.voice) if request.voice is not None else "[unset]"
+        )
+        request_context = (
+            f"model={_log_field(self.model)} voice={voice_log} "
+            f"response_format=pcm sample_rate={self.options.sample_rate} "
+            f"{speech_text_diagnostics(request.text)}"
+        )
         pending = b""
         emitted = False
         async with aclosing(
@@ -263,6 +279,7 @@ class OpenAICompatibleTTSProvider(_SpeechHTTP):
                 request.request_id,
                 audio=True,
                 redact_terms=(request.text,),
+                request_context=request_context,
                 json=payload,
             )
         ) as stream:

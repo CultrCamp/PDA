@@ -247,6 +247,7 @@ class VoiceSession:
 
     async def follow_turn(self, generation: UUID, turn_id: UUID) -> None:
         cursor, pending, tts_failed = 0, "", False
+        sentence_index = 0
         try:
             while self.generation == generation:
                 await self.authorize()
@@ -262,7 +263,13 @@ class VoiceSession:
                         pending += event.payload.text
                         sentences, pending = split_sentences(pending)
                         for sentence in sentences:
-                            result = await self.speak(generation, sentence)
+                            result = await self.speak(
+                                generation,
+                                sentence,
+                                turn_id=turn_id,
+                                sentence_index=sentence_index,
+                            )
+                            sentence_index += 1
                             if result == "cancelled":
                                 pending = ""
                                 break
@@ -279,7 +286,12 @@ class VoiceSession:
                     elif event.type == "chat.completed":
                         skipped = not self.speech_enabled
                         if pending and not tts_failed and not skipped:
-                            result = await self.speak(generation, pending)
+                            result = await self.speak(
+                                generation,
+                                pending,
+                                turn_id=turn_id,
+                                sentence_index=sentence_index,
+                            )
                             if result == "failed":
                                 tts_failed = True
                             elif result == "cancelled":
@@ -304,7 +316,14 @@ class VoiceSession:
                 generation, "voice.failed", stage="chat", code="chat_unavailable"
             )
 
-    async def speak(self, generation: UUID, sentence: str) -> SynthesisResult:
+    async def speak(
+        self,
+        generation: UUID,
+        sentence: str,
+        *,
+        turn_id: UUID | None = None,
+        sentence_index: int = 0,
+    ) -> SynthesisResult:
         async def provider_getter():
             return await self.provider("tts")
 
@@ -334,6 +353,8 @@ class VoiceSession:
             cancelled=(
                 lambda: self.generation != generation or not self.speech_enabled
             ),
+            turn_id=turn_id,
+            sentence_index=sentence_index,
         )
 
 

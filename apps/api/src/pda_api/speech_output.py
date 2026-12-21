@@ -28,6 +28,9 @@ from pda_api.voice_providers import (
 from pda_persistence.chat import ChatMissing, ChatUnavailable
 from pda_persistence.providers import ProviderUnavailable
 from pda_providers.speech import SpeechProviderError, SpeechRequest, TTSProvider
+from pda_providers.speech_text import speech_text_diagnostics, strip_non_speech_text
+
+logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 24000
 MAX_CHUNK_BYTES = 8192
@@ -92,11 +95,25 @@ async def synthesize_sentence(
     emit_failure: Callable[[str], Awaitable[None]],
     authorize: Callable[[], Awaitable[None]] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    turn_id: UUID | None = None,
+    sentence_index: int = 0,
 ) -> SynthesisResult:
     """Synthesize one sentence and emit base64 PCM chunks with bounded size."""
     is_cancelled = cancelled or (lambda: False)
     if is_cancelled():
         return "cancelled"
+    spoken = strip_non_speech_text(sentence)
+    if spoken != sentence:
+        logger.debug(
+            "speech_text_filtered turn_id=%s sentence_index=%d removed=%d remaining=%d",
+            turn_id if turn_id is not None else "-",
+            sentence_index,
+            len(sentence) - len(spoken),
+            len(spoken),
+        )
+    if not spoken:
+        return "ok"
+    request_id: UUID | None = None
     try:
         provider = await provider_getter()
         if is_cancelled():
@@ -108,9 +125,10 @@ async def synthesize_sentence(
             style and not caps.supports_style
         ):
             raise SpeechProviderError("unsupported_option")
+        request_id = uuid4()
         request = SpeechRequest(
-            uuid4(),
-            sentence,
+            request_id,
+            spoken,
             voice,
             language if caps.supports_language else None,
             style,
@@ -143,7 +161,17 @@ async def synthesize_sentence(
     except (SpeechProviderError, TimeoutError, ProviderUnavailable) as exc:
         if is_cancelled():
             return "cancelled"
-        await emit_failure(error_code(exc))
+        code = error_code(exc)
+        logger.warning(
+            "speech_tts_failed turn_id=%s sentence_index=%d request_id=%s %s code=%s error=%s",
+            turn_id if turn_id is not None else "-",
+            sentence_index,
+            request_id if request_id is not None else "-",
+            speech_text_diagnostics(spoken),
+            code,
+            type(exc).__name__,
+        )
+        await emit_failure(code)
         return "failed"
 
 
@@ -267,6 +295,9 @@ class SpeechOutputService:
         emit_chunk: Callable[[str], Awaitable[None]],
         emit_failure: Callable[[str], Awaitable[None]],
         stop: asyncio.Event,
+        *,
+        turn_id: UUID,
+        sentence_index: int,
     ) -> SynthesisResult:
         app = self._app
 
@@ -284,6 +315,8 @@ class SpeechOutputService:
             emit_chunk=emit_chunk,
             emit_failure=emit_failure,
             cancelled=stop.is_set,
+            turn_id=turn_id,
+            sentence_index=sentence_index,
         )
 
     async def _follow(self, owner_id: UUID, turn_id: UUID, stop: asyncio.Event) -> None:
@@ -325,6 +358,7 @@ class SpeechOutputService:
                 prefs = SpeechPreferences(voice=None, language="ko", style=None)
             cursor = 0
             pending = ""
+            sentence_index = 0
             tts_failed = False
             while True:
                 if stop.is_set():
@@ -349,7 +383,10 @@ class SpeechOutputService:
                                 emit_chunk,
                                 emit_failure,
                                 stop,
+                                turn_id=turn_id,
+                                sentence_index=sentence_index,
                             )
+                            sentence_index += 1
                             if result == "cancelled":
                                 emit_stopped()
                                 return
@@ -363,7 +400,14 @@ class SpeechOutputService:
                     elif event.type == "chat.completed":
                         if pending and not tts_failed:
                             result = await self._synthesize(
-                                owner_id, pending, prefs, emit_chunk, emit_failure, stop
+                                owner_id,
+                                pending,
+                                prefs,
+                                emit_chunk,
+                                emit_failure,
+                                stop,
+                                turn_id=turn_id,
+                                sentence_index=sentence_index,
                             )
                             if result == "cancelled":
                                 emit_stopped()

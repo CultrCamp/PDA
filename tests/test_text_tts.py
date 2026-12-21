@@ -5,10 +5,20 @@ import base64
 import json
 import threading
 import time
-from uuid import uuid4
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 
+from chat_fixture import MODEL
+from pda_providers.llm import (
+    CancelResult,
+    LLMCapabilities,
+    LLMEvent,
+    LLMRequest,
+)
+from pda_providers.mock_llm import MockLLMProvider
 from pda_providers.speech import SpeechCapabilities, SpeechRequest
 from test_auth import ORIGIN
 from test_voice_api import _UnconfirmedSlowProvider, fixture, frame, record
@@ -34,6 +44,26 @@ class RecordingTTS:
             if self.delay_seconds:
                 await asyncio.sleep(self.delay_seconds)
             yield b"\x01\x00" * 100
+
+
+class _FixedReplyProvider:
+    """Synthetic LLM that always replays configured deltas."""
+
+    def __init__(self, deltas: tuple[str, ...]) -> None:
+        self._deltas = deltas
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({MODEL}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        provider = MockLLMProvider(model=MODEL, deltas=self._deltas)
+        async with aclosing(provider.stream(request)) as stream:
+            async for event in stream:
+                yield event
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.CONFIRMED
 
 
 def start_turn(client, text: str, *, speech: bool | None = None):
@@ -101,6 +131,84 @@ def test_text_turn_speech_streams_ephemerally_over_ws_and_never_persists(tmp_pat
                     break
                 received.append(event)
         assert received == durable
+
+
+def test_text_turn_strips_emoji_from_tts_but_keeps_chat_event_text(tmp_path):
+    tts = RecordingTTS()
+    reply = "잘 자요. 좋은 꿈 꾸세요. 🌙"
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider((reply,))
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "굿나잇", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+        durable = client.get("/api/v1/events?after=0").json()["items"]
+    assert tts.requests == ["잘 자요. ", "좋은 꿈 꾸세요. "]
+    assert all("🌙" not in text for text in tts.requests)
+    assert not any(event["type"] == "voice.failed" for event in events)
+    assert events[-1]["payload"] == {"text_fallback": False}
+    deltas = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
+    ]
+    assert "".join(deltas) == reply
+    assert any(event["type"] == "chat.completed" for event in durable)
+
+
+def test_emoji_only_text_reply_skips_tts_without_provider_call(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider(("🌙",))
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "불면증", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+        durable = client.get("/api/v1/events?after=0").json()["items"]
+    assert tts.requests == []
+    assert not any(
+        event["type"] in {"speech.chunk", "voice.failed"} for event in events
+    )
+    assert events[-1]["payload"] == {"text_fallback": False}
+    deltas = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
+    ]
+    assert "".join(deltas) == "🌙"
+
+
+def test_voice_turn_strips_emoji_from_tts_and_keeps_chat_event_text(tmp_path):
+    tts = RecordingTTS()
+    reply = "잘 자요. 좋은 꿈 꾸세요. 🌙"
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider((reply,))
+    )
+    generation = str(uuid4())
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, generation)
+        assert socket.receive_json()["type"] == "voice.transcript"
+        events = []
+        while not events or events[-1]["type"] != "speech.completed":
+            events.append(socket.receive_json())
+        durable = client.get("/api/v1/events?after=0").json()["items"]
+    assert tts.requests == ["잘 자요. ", "좋은 꿈 꾸세요. "]
+    assert all("🌙" not in text for text in tts.requests)
+    assert not any(event["type"] == "voice.failed" for event in events)
+    assert events[-1]["payload"] == {"text_fallback": False}
+    deltas = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
+    ]
+    assert "".join(deltas) == reply
 
 
 def test_text_turn_speech_false_skips_server_tts_and_keeps_text(tmp_path):

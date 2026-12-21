@@ -350,3 +350,49 @@ def test_backend_400_logs_redacted_error_message(caplog):
     assert secret not in logged
     assert "Bearer abcdef" not in logged
     assert "[redacted]" in logged
+
+
+def test_backend_400_logs_request_diagnostics_without_user_text(caplog):
+    import logging
+
+    from pda_providers.speech import SpeechCapabilities
+
+    user_text = "잘 자요. 좋은 꿈 꾸세요. 🌙"
+
+    def handler(_):
+        return httpx2.Response(
+            400,
+            json={"error": {"message": "Please ensure input text is valid"}},
+        )
+
+    provider = OpenAICompatibleTTSProvider(
+        OpenAICompatibleConfig("https://example.com/v1"),
+        "cosyvoice-v3",
+        api_key_supplier=lambda: None,
+        transport=httpx2.MockTransport(handler),
+        capabilities=SpeechCapabilities(voices=("xunanchuan_v3.1",)),
+    )
+    with (
+        caplog.at_level(logging.WARNING, logger="pda_providers.openai_speech"),
+        pytest.raises(SpeechProviderError, match="invalid_request"),
+    ):
+        asyncio.run(
+            collect(
+                provider,
+                SpeechRequest(
+                    uuid4(),
+                    user_text,
+                    voice="xunanchuan_v3.1",
+                ),
+            )
+        )
+    logged = caplog.text
+    assert "model=cosyvoice-v3" in logged
+    assert "voice=xunanchuan_v3.1" in logged
+    assert "response_format=pcm" in logged
+    assert "sample_rate=24000" in logged
+    assert f"text_len={len(user_text)}" in logged
+    assert "non_speech=[U+1F319]" in logged
+    assert user_text not in logged
+    assert "잘 자요" not in logged
+    assert "좋은 꿈" not in logged
