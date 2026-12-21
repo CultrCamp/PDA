@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { devices, expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { assertInputInsideScene, assertSubtitlePlacement, revealChrome, tapEdge } from "./helpers";
+import { assertInputInsideScene, assertSubtitlePlacement } from "./helpers";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SYNTHETIC_DIR = path.resolve(__dirname, "../../../packages/live2d-adapter/fixtures/synthetic");
@@ -163,6 +163,8 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
     const reducedPane = reducedPage.locator(".avatar-pane");
     await expect(reducedPane).toHaveAttribute("data-avatar-status", "ready", { timeout: 15_000 });
     await expect(reducedPane).toHaveAttribute("data-reduced-motion", "true");
+    await reducedPage.getByRole("button", { name: "설정", exact: true }).click();
+    await expect(reducedPage.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
     await expect(reducedPage.getByRole("button", { name: "모션 감소 켜짐" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -172,7 +174,7 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
   }
 });
 
-test("S4: real user-provided models (hanaka-haru and iruka) render on desktop and mobile with expressions", async ({
+test("S4: real user-provided models switch via settings with license info, no bottom bar/expressions, and sidebar status", async ({
   page,
   browser,
   baseURL,
@@ -185,19 +187,52 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
   await expect(pane).toHaveAttribute("data-avatar-model", "hanaka-haru");
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
   await assertInputInsideScene(page);
-  await expect(page.locator(".avatar-attribution")).toContainText("fregmented · CC-BY-NC-ND-4.0");
   await assertCanvasDrawsVisiblePixels(page);
 
-  await revealChrome(page, "bottom");
-  await page.getByRole("button", { name: "기쁨" }).click();
-  await expect(page.getByRole("button", { name: "기쁨" })).toHaveAttribute("aria-pressed", "true");
+  // Top bar, bottom bar, chat toggle, and emotion/expression selector are removed from main view.
+  await expect(page.locator('[data-chrome="top"]')).toHaveCount(0);
+  await expect(page.locator(".app-header")).toHaveCount(0);
+  await expect(page.locator(".reply-state-pill")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "대화 숨기기" })).toHaveCount(0);
+  await expect(page.locator('[data-chrome="bottom"]')).toHaveCount(0);
+  await expect(page.locator(".avatar-controls")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "기본 표정" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "기쁨" })).toHaveCount(0);
+
+  // Connection status lives in sidebar.
+  const nav = page.getByRole("navigation", { name: "주 메뉴" });
+  await expect(nav.getByRole("status")).toBeVisible();
 
   if (EVIDENCE_DIR) {
     mkdirSync(EVIDENCE_DIR, { recursive: true });
     writeFileSync(path.join(EVIDENCE_DIR, "desktop-hanaka-haru.png"), await page.screenshot());
   }
 
+  // Character selection and license live in settings.
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await expect(page.locator(".avatar-attribution")).toContainText(
+    "하나카 하루 · fregmented · CC-BY-NC-ND-4.0",
+  );
+  await expect(page.getByRole("group", { name: "기본 표정" })).toHaveCount(0);
+
   await page.getByRole("button", { name: "iRUKA(이루카)" }).click();
+  await expect(page.getByRole("button", { name: "iRUKA(이루카)" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator(".avatar-attribution")).toContainText(
+    "iRUKA(이루카) · fregmented · CC-BY-NC-ND-4.0",
+  );
+
+  if (EVIDENCE_DIR) {
+    writeFileSync(
+      path.join(EVIDENCE_DIR, "desktop-character-settings.png"),
+      await page.screenshot({ fullPage: true }),
+    );
+  }
+
+  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
   await expect(pane).toHaveAttribute("data-avatar-model", "iruka");
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
   await assertCanvasDrawsVisiblePixels(page);
@@ -205,15 +240,6 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
   if (EVIDENCE_DIR) {
     writeFileSync(path.join(EVIDENCE_DIR, "desktop-iruka.png"), await page.screenshot());
   }
-
-  // Hide conversation without resizing the character canvas.
-  await revealChrome(page, "top");
-  const before = await page.locator(".avatar-canvas").boundingBox();
-  await page.getByRole("button", { name: "대화 숨기기" }).click();
-  await expect(page.getByRole("textbox", { name: "메시지" })).toBeHidden();
-  expect(await page.locator(".avatar-canvas").boundingBox()).toEqual(before);
-  await page.getByRole("button", { name: "대화 보기" }).click();
-  await expect(page.getByRole("textbox", { name: "메시지" })).toBeVisible();
 
   // Verify mobile viewport (Pixel 7)
   const phone = await browser.newContext({ ...devices["Pixel 7"], baseURL, httpCredentials });
@@ -227,9 +253,11 @@ test("S4: real user-provided models (hanaka-haru and iruka) render on desktop an
     await expect(mobilePane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
     await assertInputInsideScene(mobile);
     await assertCanvasDrawsVisiblePixels(mobile);
-    await tapEdge(mobile, "bottom");
-    await mobile.getByRole("button", { name: "기쁨" }).click();
-    await expect(mobile.getByRole("button", { name: "기쁨" })).toHaveAttribute("aria-pressed", "true");
+    await expect(mobile.locator('[data-chrome="top"]')).toHaveCount(0);
+    await expect(mobile.locator(".app-header")).toHaveCount(0);
+    await expect(mobile.locator('[data-chrome="bottom"]')).toHaveCount(0);
+    await expect(mobile.getByRole("group", { name: "기본 표정" })).toHaveCount(0);
+    await expect(mobile.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toBeVisible();
     if (EVIDENCE_DIR) {
       writeFileSync(path.join(EVIDENCE_DIR, "mobile-hanaka-haru.png"), await mobile.screenshot());
     }

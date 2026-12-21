@@ -23,18 +23,3 @@ export async function assertInputInsideScene(page: Page): Promise<void> {
   expect(input.x + input.width).toBeLessThanOrEqual(stage.x + stage.width + 1);
   expect(input.y + input.height).toBeLessThanOrEqual(stage.y + stage.height + 1);
 }
-
-export async function revealChrome(page: Page, edge: "top" | "bottom"): Promise<void> {
-  const vp = page.viewportSize()!;
-  if (edge === "top") await page.mouse.move(vp.width / 2, 4);
-  else await page.mouse.move(vp.width / 2, vp.height - 4);
-  await expect(page.locator(`[data-chrome="${edge}"]`)).toHaveAttribute("data-shown", "true");
-  await page.waitForTimeout(350); // 220ms 전환 + 여유
-}
-
-export async function tapEdge(page: Page, edge: "top" | "bottom"): Promise<void> {
-  const vp = page.viewportSize()!;
-  await page.touchscreen.tap(vp.width / 2, edge === "top" ? 4 : vp.height - 4);
-  await expect(page.locator(`[data-chrome="${edge}"]`)).toHaveAttribute("data-shown", "true");
-  await page.waitForTimeout(350); // 220ms 전환 + 여유
-}
