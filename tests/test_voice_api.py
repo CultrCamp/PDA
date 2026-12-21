@@ -182,6 +182,37 @@ def test_stt_failure_never_submits_a_turn_and_text_chat_remains_available(
         assert client.get("/api/v1/messages").json()["items"] == []
 
 
+@pytest.mark.parametrize("text", ["-", ".", "!!!", "   "])
+def test_punctuation_only_stt_transcript_is_rejected_as_empty(tmp_path, text):
+    app, _auth, _chat = fixture(tmp_path, stt=MockSTTProvider(text=text))
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, str(uuid4()))
+        event = socket.receive_json()
+        assert event["type"] == "voice.failed"
+        assert event["payload"] == {"stage": "stt", "code": "empty_transcript"}
+        assert client.get("/api/v1/messages").json()["items"] == []
+
+
+def test_numeric_only_stt_transcript_is_still_submitted(tmp_path):
+    app, _auth, _chat = fixture(tmp_path, stt=MockSTTProvider(text="123"))
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, str(uuid4()))
+        transcript = socket.receive_json()
+        assert transcript["type"] == "voice.transcript"
+        assert transcript["payload"]["text"] == "123"
+        assert client.get("/api/v1/messages").json()["items"][0]["text"] == "123"
+
+
 def test_tts_failure_keeps_the_completed_main_text(tmp_path):
     app, _auth, _chat = fixture(tmp_path, tts=MockTTSProvider(failure="timeout"))
     with (

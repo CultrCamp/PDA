@@ -18,6 +18,14 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   await expect(page.getByLabel('인식된 음성 (수정 후 전송)')).toHaveCount(0);
   await expect(page.getByLabel('음성 선택', {exact:true})).toHaveCount(0);
   const before = await composer.boundingBox();
+  await start.click();
+  await expect(page.getByText('녹음 중', { exact: true })).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.getByRole('button', { name: '마이크 음소거', exact: true }).click();
+  await expect(page.getByText('음소거됨', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '녹음 완료', exact: true }).click();
+  await expect(page.locator('.voice-dock [aria-live]')).toContainText('음소거된 녹음은 전송하지 않았습니다.');
+  await expect(page.getByRole('region', { name: '내 발화' })).toHaveCount(0);
   await start.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByText('녹음 중', {exact:true})).toBeVisible();
@@ -40,6 +48,7 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   await page.getByRole('button',{name:'음성 출력 중지',exact:true}).click();
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 중지됨');
 });
+
 
 
 

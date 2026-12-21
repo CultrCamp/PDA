@@ -97,6 +97,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
   function finish() {
     const active = current.current;
     if (!active?.node) return;
+    const wasMuted = mute.current;
     active.stream?.getTracks().forEach(track => track.stop());
     active.node.disconnect();
     active.sink?.disconnect();
@@ -104,7 +105,7 @@ export function VoiceControls({ disabled, cancelSignal = 0 }: { disabled: boolea
     clearTimeout(active.timer);
     mute.current = false;
     setMuted(false);
-    if (active.bytes === 0) {
+    if (wasMuted || active.bytes === 0) {
       stop();
       setStatus('음소거된 녹음은 전송하지 않았습니다.');
       return;

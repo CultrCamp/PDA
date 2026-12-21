@@ -181,7 +181,10 @@ class VoiceSession:
                 source = AudioSource(generation, buffer.getvalue(), self.language)
             # Each provider enforces its configured total request deadline.
             text = await provider.transcribe(source)
-            if not isinstance(text, str) or not 1 <= len(text.strip()) <= 4000:
+            stripped = text.strip() if isinstance(text, str) else ""
+            if not 1 <= len(stripped) <= 4000 or not any(
+                char.isalnum() for char in stripped
+            ):
                 raise SpeechProviderError("empty_transcript")
             if self.generation != generation:
                 return
