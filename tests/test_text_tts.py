@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 import threading
 import time
 from collections.abc import AsyncGenerator
@@ -237,6 +238,118 @@ def test_voice_turn_strips_emoji_from_tts_and_keeps_chat_event_text(tmp_path):
         event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
     ]
     assert "".join(deltas) == reply
+
+
+def test_text_turn_filters_math_and_code_fences_from_tts_only(
+    tmp_path, caplog
+):
+    tts = RecordingTTS()
+    deltas = (
+        "리만 제타 함수는 정수론의 핵심이에요.\n\n$$",
+        "\n\\zeta(s) = \\sum_{n=1}^{\\infty} \\frac{1}{n^s}\n$$\n\n",
+        "이 함수는 소수의 분포를 설명해요. 예를 들어 $s = 2",
+        "$일 때 값이 수렴해요.\n\n```python\n",
+        "def zeta(s: complex) -> complex:\n    return s\n```\n\n",
+        "정리하면 🌙 수식과 코드는 목소리로 읽지 않아요.",
+    )
+    reply = "".join(deltas)
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider(deltas)
+    )
+    with (
+        caplog.at_level(logging.DEBUG, logger="pda_api.speech_output"),
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "리만 제타 설명해줘", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+        durable = client.get("/api/v1/events?after=0").json()["items"]
+    assert tts.requests == [
+        "리만 제타 함수는 정수론의 핵심이에요.\n",
+        "\n\n\n이 함수는 소수의 분포를 설명해요. ",
+        "예를 들어 일 때 값이 수렴해요.\n",
+        "\n\n정리하면  수식과 코드는 목소리로 읽지 않아요.",
+    ]
+    assert not any(
+        token in text
+        for text in tts.requests
+        for token in ("$", "```", "\\zeta", "\\sum", "\\frac", "def zeta", "🌙")
+    )
+    assert not any(event["type"] == "voice.failed" for event in events)
+    assert events[-1]["payload"] == {"text_fallback": False}
+    deltas_out = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
+    ]
+    assert "".join(deltas_out) == reply
+    assert any(event["type"] == "chat.completed" for event in durable)
+    stream_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if "suppressed_bytes=" in record.getMessage()
+    ]
+    assert len(stream_logs) == 1
+    assert "speech_text_filtered" in stream_logs[0]
+    assert "않아요" not in stream_logs[0]
+
+
+def test_text_turn_unclosed_code_fence_is_suppressed_and_turn_completes(tmp_path):
+    tts = RecordingTTS()
+    deltas = ("먼저 읽어요.\n```py", "thon\nprint(1)\n")
+    reply = "".join(deltas)
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider(deltas)
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "코드 미종결", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+        durable = client.get("/api/v1/events?after=0").json()["items"]
+    assert tts.requests == ["먼저 읽어요.\n"]
+    assert all("print" not in text and "python" not in text for text in tts.requests)
+    assert not any(event["type"] == "voice.failed" for event in events)
+    assert events[-1]["payload"] == {"text_fallback": False}
+    deltas_out = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
+    ]
+    assert "".join(deltas_out) == reply
+    assert any(event["type"] == "chat.completed" for event in durable)
+
+
+def test_voice_turn_filters_math_and_code_fences_from_tts_only(tmp_path):
+    tts = RecordingTTS()
+    reply = "먼저 말해요. $x^2$은 수식이에요. 🌙\n```\n코드\n```\n마지막이에요."
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider((reply,))
+    )
+    generation = str(uuid4())
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, generation)
+        assert socket.receive_json()["type"] == "voice.transcript"
+        events = []
+        while not events or events[-1]["type"] != "speech.completed":
+            events.append(socket.receive_json())
+        durable = client.get("/api/v1/events?after=0").json()["items"]
+    assert tts.requests == [
+        "먼저 말해요. ",
+        "은 수식이에요. ",
+        "\n마지막이에요.",
+    ]
+    assert all("$" not in text and "```" not in text for text in tts.requests)
+    assert not any(event["type"] == "voice.failed" for event in events)
+    assert events[-1]["payload"] == {"text_fallback": False}
+    deltas_out = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
+    ]
+    assert "".join(deltas_out) == reply
 
 
 def test_text_turn_audio_limit_on_one_sentence_continues_remaining_sentences(tmp_path):

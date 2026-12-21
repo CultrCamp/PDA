@@ -28,7 +28,11 @@ from pda_api.voice_providers import (
 from pda_persistence.chat import ChatMissing, ChatUnavailable
 from pda_persistence.providers import ProviderUnavailable
 from pda_providers.speech import SpeechProviderError, SpeechRequest, TTSProvider
-from pda_providers.speech_text import speech_text_diagnostics, strip_non_speech_text
+from pda_providers.speech_text import (
+    SpeechTextFilter,
+    speech_text_diagnostics,
+    strip_non_speech_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -365,6 +369,7 @@ class SpeechOutputService:
                 prefs = SpeechPreferences(voice=None, language="ko", style=None)
             cursor = 0
             pending = ""
+            speech_filter = SpeechTextFilter()
             sentence_index = 0
             tts_failed = False
             while True:
@@ -380,7 +385,7 @@ class SpeechOutputService:
                         if stop.is_set():
                             emit_stopped()
                             return
-                        pending += event.payload.text
+                        pending += speech_filter.feed(event.payload.text)
                         sentences, pending = split_sentences(pending)
                         for sentence in sentences:
                             result = await self._synthesize(
@@ -407,6 +412,15 @@ class SpeechOutputService:
                         emit_stopped()
                         return
                     elif event.type == "chat.completed":
+                        tail = speech_filter.finish()
+                        if speech_filter.suppressed_bytes:
+                            logger.debug(
+                                "speech_text_filtered turn_id=%s suppressed_bytes=%d",
+                                turn_id,
+                                speech_filter.suppressed_bytes,
+                            )
+                        if not tts_failed:
+                            pending += tail
                         if pending and not tts_failed:
                             result = await self._synthesize(
                                 owner_id,

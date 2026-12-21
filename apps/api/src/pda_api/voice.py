@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import io
+import logging
 import wave
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -30,6 +31,9 @@ from pda_persistence.chat import (
 )
 from pda_persistence.providers import ProviderUnavailable
 from pda_providers.speech import AudioSource, SpeechProviderError
+from pda_providers.speech_text import SpeechTextFilter
+
+logger = logging.getLogger(__name__)
 
 MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 60
 MAX_CHUNK_BYTES = 32768
@@ -248,6 +252,7 @@ class VoiceSession:
 
     async def follow_turn(self, generation: UUID, turn_id: UUID) -> None:
         cursor, pending, tts_failed = 0, "", False
+        speech_filter = SpeechTextFilter()
         sentence_index = 0
         failure_seen = False
         self._turn_audio_emitted = False
@@ -260,10 +265,11 @@ class VoiceSession:
                     if event.stream_id != turn_id:
                         continue
                     if event.type == "chat.delta" and not tts_failed:
+                        filtered = speech_filter.feed(event.payload.text)
                         if not self.speech_enabled:
                             pending = ""
                             continue
-                        pending += event.payload.text
+                        pending += filtered
                         sentences, pending = split_sentences(pending)
                         for sentence in sentences:
                             result = await self.speak(
@@ -289,7 +295,16 @@ class VoiceSession:
                         self.turn_id = None
                         return
                     elif event.type == "chat.completed":
+                        tail = speech_filter.finish()
+                        if speech_filter.suppressed_bytes:
+                            logger.debug(
+                                "speech_text_filtered turn_id=%s suppressed_bytes=%d",
+                                turn_id,
+                                speech_filter.suppressed_bytes,
+                            )
                         skipped = not self.speech_enabled
+                        if not tts_failed and not skipped:
+                            pending += tail
                         if pending and not tts_failed and not skipped:
                             result = await self.speak(
                                 generation,
