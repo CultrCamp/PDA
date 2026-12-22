@@ -945,3 +945,73 @@ def test_worker_does_not_apply_memory_or_personality_after_failed_turn(tmp_path:
     assert (
         asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
     )
+
+
+def test_chat_logging_is_disabled_when_env_unset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv("PDA_CHAT_LOGGING", raising=False)
+    claim = _running_claim()
+    store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
+    owner = uuid4()
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("raw response",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "logging-off-slot", subscription_id=owner
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner,
+    )
+    with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+        assert asyncio.run(worker.tick()) is True
+    assert "chat_request" not in caplog.text
+    assert "chat_response" not in caplog.text
+
+
+def test_chat_logging_logs_raw_request_and_response_when_env_set(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("PDA_CHAT_LOGGING", "1")
+    claim = _running_claim()
+    store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
+    owner = uuid4()
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("raw response",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "logging-on-slot", subscription_id=owner
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner,
+    )
+    with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+        assert asyncio.run(worker.tick()) is True
+    request_records = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("chat_request")
+    ]
+    response_records = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("chat_response")
+    ]
+    assert len(request_records) == 1
+    assert len(response_records) == 1
+    assert "raw request" in request_records[0].getMessage()
+    assert "raw response" in response_records[0].getMessage()

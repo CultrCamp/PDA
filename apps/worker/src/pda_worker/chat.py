@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+import os
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
@@ -20,6 +21,15 @@ from pda_persistence.chat import ChatRole, ChatUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
 from pda_providers.llm import LLMProviderError
+
+logger = logging.getLogger(__name__)
+
+
+def _chat_logging_enabled() -> bool:
+    value = os.environ.get("PDA_CHAT_LOGGING")
+    if value is None:
+        return False
+    return value.strip().lower() not in {"", "0", "false", "no", "off"}
 
 
 class ChatWorker:
@@ -175,6 +185,18 @@ class ChatWorker:
         async def reply() -> str | None:
             history = await self._store.context(claim)
             captured.append(history)
+            log_chat = _chat_logging_enabled()
+            if log_chat:
+                request_text = next(
+                    (text for role, text in reversed(history) if role == "user"),
+                    "",
+                )
+                logger.info(
+                    "chat_request trace_id=%s job_id=%s text=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    request_text,
+                )
             raw = await self._main.reply(
                 claim.request_id,
                 claim.core_version,
@@ -186,6 +208,13 @@ class ChatWorker:
             )
             if raw is None:
                 return None
+            if log_chat:
+                logger.info(
+                    "chat_response trace_id=%s job_id=%s text=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    raw,
+                )
             finish = parser.finish()
             if not await emit(finish.deltas):
                 return None
