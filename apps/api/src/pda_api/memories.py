@@ -107,6 +107,17 @@ def install_memories(
             return None
         return bundle.id
 
+    async def store_character(
+        request: Request, owner_id: UUID, character_id: UUID
+    ) -> None:
+        characters = getattr(request.app.state, "characters", None)
+        if characters is None:
+            raise MemoryUnavailable
+        try:
+            await characters.get(owner_id, character_id)
+        except Exception as exc:  # noqa: BLE001 - unknown character is a 404
+            raise MemoryMissing from exc
+
     @app.get("/api/v1/memories")
     async def search(
         request: Request,
@@ -122,6 +133,7 @@ def install_memories(
         include_expired: bool = False,
         valid_at: datetime | None = None,
         limit: int = Query(default=50, ge=1, le=200),
+        character_id: UUID | None = None,
     ) -> MemoryPage:
         memory_query = MemoryQuery(
             query=query,
@@ -137,9 +149,19 @@ def install_memories(
             limit=limit,
         )
         allowed = await active_character(request, owner_id)
-        items = await engine(request).search(
-            owner_id, memory_query, allowed_character_id=allowed
-        )
+        if character_id is not None:
+            # Character-scoped view is limited to an existing character owned by the owner.
+            await store_character(request, owner_id, character_id)
+            items = await engine(request).search(
+                owner_id,
+                memory_query,
+                allowed_character_id=allowed,
+                character_id=character_id,
+            )
+        else:
+            items = await engine(request).search(
+                owner_id, memory_query, allowed_character_id=allowed
+            )
         return MemoryPage(items=items)
 
     @app.get("/api/v1/memories/export")

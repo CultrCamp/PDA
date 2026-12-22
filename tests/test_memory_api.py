@@ -17,6 +17,11 @@ class _Characters:
     async def active(self, owner_id: UUID):
         return SimpleNamespace(id=self.character_id)
 
+    async def get(self, owner_id: UUID, character_id: UUID):
+        if character_id != self.character_id:
+            raise LookupError("character_missing")
+        return SimpleNamespace(id=character_id)
+
 
 def _client():
     owner_id = uuid4()
@@ -146,6 +151,44 @@ def test_memory_crud_search_pin_delete_history_and_export() -> None:
 
         missing = client.get(f"/api/v1/memories/{uuid4()}")
         assert missing.status_code == 404
+
+
+def test_memory_list_filters_by_character_id_and_rejects_unknown_character() -> None:
+    client, _owner, character_id = _client()
+    headers = {"Origin": ORIGIN}
+    with client:
+        client.post(
+            "/api/v1/memories",
+            headers=headers,
+            json={
+                "type": "semantic",
+                "area": "personal",
+                "scope_kind": "owner_shared",
+                "content": "Shared note.",
+            },
+        )
+        client.post(
+            "/api/v1/memories",
+            headers=headers,
+            json={
+                "type": "relational",
+                "area": "self",
+                "scope_kind": "character",
+                "content": "Character note.",
+            },
+        )
+        character_only = client.get(f"/api/v1/memories?character_id={character_id}")
+        assert character_only.status_code == 200
+        assert [item["content"] for item in character_only.json()["items"]] == [
+            "Character note."
+        ]
+        shared_only = client.get("/api/v1/memories?scope=owner_shared")
+        assert [item["content"] for item in shared_only.json()["items"]] == [
+            "Shared note."
+        ]
+        unknown = client.get(f"/api/v1/memories?character_id={uuid4()}")
+        assert unknown.status_code == 404
+        assert unknown.json()["code"] == "memory_missing"
 
 
 def test_memory_create_rejects_invalid_scope_and_type() -> None:

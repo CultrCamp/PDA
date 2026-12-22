@@ -445,6 +445,7 @@ class MemoryEngine:
         *,
         allowed_character_id: UUID | None,
         now: datetime | None = None,
+        character_id: UUID | None = None,
     ) -> list[MemoryRecord]:
         at = now or self._clock()
         bounded = query.model_copy(
@@ -455,6 +456,7 @@ class MemoryEngine:
             bounded,
             allowed_character_id=allowed_character_id,
             now=at,
+            character_id=character_id,
         )
         if records:
             await self._store.touch(owner_id, [item.id for item in records], at)
