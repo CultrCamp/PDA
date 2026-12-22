@@ -11,6 +11,8 @@ import { effectiveExpressionIntensity, reduceExpressionPlan } from "./emotion.ts
 import type { ExpressionPlan } from "./emotion.ts";
 import { subscribeLipSync } from "./lipSync.ts";
 import { useAvatarPreferences } from "./useAvatarPreferences";
+import type { CharacterBundle } from "./characters";
+import { getAvatarModelById } from "./avatarPreferences";
 
 const ERROR_COPY: Record<AvatarErrorCode, string> = {
   WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
@@ -21,6 +23,7 @@ const ERROR_COPY: Record<AvatarErrorCode, string> = {
 };
 
 export interface AvatarStageProps {
+  readonly character?: CharacterBundle | null;
   readonly overlayControls?: ReactNode;
   readonly motionState: AvatarMotionState;
   readonly personaName: string;
@@ -32,6 +35,7 @@ export interface AvatarStageProps {
 }
 
 export function AvatarStage({
+  character,
   overlayControls,
   motionState,
   personaName,
@@ -41,7 +45,10 @@ export function AvatarStage({
   expressionIntensity = 1,
   voiceAvailable = true,
 }: AvatarStageProps) {
-  const { selectedModel, reducedMotion } = useAvatarPreferences();
+  const { selectedModel: legacyModel, reducedMotion } = useAvatarPreferences();
+  const model = character ? getAvatarModelById(character.live2d.model_id) : legacyModel;
+  const selectedModel = useMemo(() => character ? { ...model, rigUrl: character.live2d.rig_path } : model,
+    [model, character?.live2d.rig_path]);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [avatarState, setAvatarState] = useState<AvatarControllerState>({
     status: "idle",
@@ -187,6 +194,8 @@ export function AvatarStage({
       data-avatar-expression={avatarState.expression}
       data-expression-intensity={String(appliedIntensity)}
       data-voice-available={String(voiceAvailable)}
+      data-character-id={character?.id}
+      data-bundle-version={character?.version}
       data-reduced-motion={String(reducedMotion)}
     >
       <div

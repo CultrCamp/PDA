@@ -23,6 +23,7 @@ export const CAPABILITY_LABELS: Record<AICapability, string> = {
 };
 
 export type ProviderCapability = {
+  settings: ProviderCapabilitySettings;
   schema_version: 1;
   text_models: string[];
   voices?: string[];
@@ -33,6 +34,12 @@ export type ProviderCapability = {
   last_test_status: "untested" | "ok" | "error" | "unsupported";
   last_test_error_code: string | null;
   last_test_latency_ms: number | null;
+};
+
+export type ProviderCapabilitySettings = {
+  supports_streaming: boolean;
+  supports_usage_reporting: boolean;
+  supports_remote_cancel: false;
 };
 
 export type UsagePolicy = {

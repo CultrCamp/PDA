@@ -1,5 +1,6 @@
 import { csrfToken } from "./AuthGate";
 import type { OpsDiagnostics } from "./slotDiagnostics";
+import type { CharacterBundle } from "./characters";
 
 export type TurnState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
@@ -9,11 +10,13 @@ export type Conversation = {
   persona_name: string;
   created_at?: string;
   version?: number;
-  mock_preview: boolean;
   active?: boolean;
   last_activity?: string | null;
   message_count?: number;
   preview?: string | null;
+  character_id?: string | null;
+  bundle_version?: number | null;
+  character?: CharacterBundle | null;
 };
 
 export type Message = {
@@ -52,7 +55,6 @@ export class ChatRequestError extends Error {
   constructor(
     public readonly status: number,
     message: string,
-    public readonly mockLoginAvailable: boolean,
     public readonly code: string = "request_error",
   ) {
     super(message);
@@ -70,7 +72,6 @@ export async function chatRequest<T>(path: string, options?: RequestInit): Promi
     throw new ChatRequestError(
       response.status,
       error.message ?? "대화 서비스에 연결할 수 없습니다.",
-      response.headers.get("X-PDA-Mock-Login") === "1",
       error.code ?? "request_error",
     );
   }

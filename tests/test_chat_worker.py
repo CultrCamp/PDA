@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid4
@@ -186,6 +187,40 @@ def _running_claim() -> Claim:
         1,
         "concise",
     )
+
+
+def test_worker_passes_the_personality_base_to_the_gateway(tmp_path: Path) -> None:
+    class RecordingProvider(MockLLMProvider):
+        request: LLMRequest | None = None
+
+        async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+            self.request = request
+            async for event in super().stream(request):
+                yield event
+
+    async def exercise():
+        prompt = "A librarian from the moon. Background: collects stories."
+        claim = replace(_running_claim(), system_prompt=prompt)
+        store = _FakeStore(claim_result=claim, history=[("user", "Hello")])
+        provider = RecordingProvider(model="mock-text", deltas=("Hello.",))
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(
+            tmp_path / "personality-slot", subscription_id=owner
+        )
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        assert provider.request is not None
+        assert any(
+            message.role == "system" and prompt in message.text
+            for message in provider.request.messages
+        )
+        assert provider.request.messages[-1].text == "Hello"
+        assert store.finished == [("chat.completed", "Hello.", None)]
+
+    asyncio.run(exercise())
 
 
 def _fresh_slot_worker(

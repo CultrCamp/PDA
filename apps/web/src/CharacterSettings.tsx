@@ -1,92 +1,156 @@
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { USER_AVATAR_MODELS } from "./avatarModels";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import { useExpressionIntensity } from "./useExpressionIntensity";
+import { chatRequest, ChatRequestError } from "./chat";
+import type { Conversation } from "./chat";
+import type { CharacterBundle } from "./characters";
+import { characterDraft, reconcileCharacterDraft } from "./characterDraft";
+import type { CharacterDraft } from "./characterDraft";
+
+type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[] };
+
+function modelCredit(modelId: string): string {
+  const model = USER_AVATAR_MODELS.find((item) => item.id === modelId);
+  return model ? `${model.name} · ${model.attribution} · ${model.license}` : modelId;
+}
 
 export function CharacterSettings() {
-  const { selectedModel, setSelectedModelId, reducedMotion, setReducedMotion } =
-    useAvatarPreferences();
-  const { intensity, setIntensity, saving, error } = useExpressionIntensity();
+  const { reducedMotion, setReducedMotion } = useAvatarPreferences();
+  const { intensity, setIntensity, saving, error: expressionError } = useExpressionIntensity();
+  const [items, setItems] = useState<CharacterBundle[]>([]);
+  const [detail, setDetail] = useState<CharacterBundle>();
+  const [sources, setSources] = useState<Source[]>([]);
+  const [legacy, setLegacy] = useState<Conversation>();
+  const [activeId, setActiveId] = useState<string>();
+  const [name, setName] = useState("");
+  const [modelId, setModelId] = useState("hanaka-haru");
+  const [tone, setTone] = useState("concise and kind");
+  const [systemPrompt, setSystemPrompt] = useState("");
+  const [providerId, setProviderId] = useState("");
+  const [voice, setVoice] = useState("");
+  const [mapLegacy, setMapLegacy] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [updatePath, setUpdatePath] = useState("");
+  const [updateModel, setUpdateModel] = useState("hanaka-haru");
+  const [editTone, setEditTone] = useState("");
+  const [editSystemPrompt, setEditSystemPrompt] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const registration = useRef<{ body: string; key: string } | null>(null);
 
-  return (
-    <div className="character-settings">
-      <section className="provider-section" aria-label="캐릭터 선택">
-        <h2>캐릭터 선택</h2>
-        <div className="avatar-model-switcher" role="group" aria-label="허용된 아바타 모델">
-          {USER_AVATAR_MODELS.map((model) => (
-            <button
-              key={model.id}
-              type="button"
-              className="chip"
-              aria-pressed={selectedModel.id === model.id}
-              onClick={() => setSelectedModelId(model.id)}
-            >
-              {model.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="character-license-card">
-          {selectedModel.avatarUrl && (
-            <img
-              className="character-preview-portrait"
-              src={selectedModel.avatarUrl}
-              alt={`${selectedModel.name} 미리보기`}
-            />
-          )}
-          <div className="character-license-info">
-            <h3>라이선스 및 출처</h3>
-            <p className="avatar-attribution">
-              {selectedModel.name} · {selectedModel.attribution} · {selectedModel.license}
-            </p>
-            <dl className="character-meta">
-              <dt>원작자</dt>
-              <dd>{selectedModel.attribution}</dd>
-              <dt>라이선스</dt>
-              <dd>{selectedModel.license}</dd>
-            </dl>
-          </div>
-        </div>
-      </section>
-
-      <section className="provider-section" aria-label="모션 설정">
-        <h2>모션 설정</h2>
-        <div className="character-motion-row">
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={reducedMotion}
-            onClick={() => setReducedMotion(!reducedMotion)}
-          >
-            {reducedMotion ? "모션 감소 켜짐" : "모션 감소"}
-          </button>
-        </div>
-        <p className="provider-meta">
-          OS의 모션 감소 설정을 기본으로 따르며, 여기서 아바타 시선 추적과 애니메이션을 수동으로
-          전환할 수 있습니다.
-        </p>
-      </section>
-
-      <section className="provider-section" aria-label="표현 설정">
-        <h2>표현 설정</h2>
-        <label htmlFor="expression-intensity">표현 강도</label>
-        <div className="character-motion-row">
-          <input
-            id="expression-intensity"
-            type="range"
-            min={0}
-            max={100}
-            step={5}
-            value={Math.round(intensity * 100)}
-            aria-valuetext={`${Math.round(intensity * 100)}%`}
-            onChange={(event) => setIntensity(Number(event.target.value) / 100)}
-          />
-          <span>{Math.round(intensity * 100)}%</span>
-        </div>
-        <p className="provider-meta">
-          대화 맥락에 따른 아바타 표정과 음성 스타일의 강도를 조절합니다.
-          {saving ? " 저장 중…" : error ? " 서버에 저장하지 못했습니다. 로컬 설정을 유지합니다." : ""}
-        </p>
-      </section>
-    </div>
-  );
+  const failure = (reason: unknown) => setError(reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.");
+  const currentDraft = (): CharacterDraft => ({ tone: editTone, systemPrompt: editSystemPrompt, modelId: updateModel, rigPath: updatePath });
+  function loadBundle(item: CharacterBundle, draft = characterDraft(item)) {
+    setDetail(item); setEditTone(draft.tone); setEditSystemPrompt(draft.systemPrompt);
+    setUpdatePath(draft.rigPath); setUpdateModel(draft.modelId); setFeedback(""); setError("");
+  }
+  async function refresh() {
+    const [characters, conversation, providers] = await Promise.all([
+      chatRequest<CharacterBundle[]>("/characters"),
+      chatRequest<Conversation>("/conversations/active"),
+      chatRequest<{ items: Source[] }>("/providers"),
+    ]);
+    setItems(characters);
+    setLegacy(conversation.character_id ? undefined : conversation);
+    setActiveId(conversation.character_id ?? undefined);
+    setSources(providers.items.filter((p) => p.enabled && p.capabilities.includes("tts")));
+    const selected = characters.find((item) => item.id === detail?.id)
+      ?? characters.find((item) => item.id === conversation.character_id) ?? characters[0];
+    if (selected) {
+      const reconciled = reconcileCharacterDraft(detail, selected, currentDraft());
+      loadBundle(selected, reconciled);
+      const saved = characterDraft(selected);
+      if (Object.keys(saved).some((key) => reconciled[key as keyof CharacterDraft] !== saved[key as keyof CharacterDraft])) {
+        setFeedback("최신 설정을 불러왔습니다. 저장하지 않은 입력은 유지했습니다. 내용을 확인한 뒤 저장해 주세요.");
+      }
+    }
+  }
+  useEffect(() => { void refresh().catch(failure); }, []);
+  async function select(id: string) {
+    try {
+      const item = await chatRequest<CharacterBundle>(`/characters/${id}`);
+      loadBundle(item);
+    } catch (reason) { failure(reason); }
+  }
+  async function create(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      const body = JSON.stringify({
+        name, model_id: modelId, tone, system_prompt: systemPrompt, provider_id: providerId || null, voice: providerId && voice ? voice : null,
+        legacy_persona_id: mapLegacy ? legacy?.persona_id : null,
+      });
+      if (registration.current?.body !== body) registration.current = { body, key: crypto.randomUUID() };
+      const item = await chatRequest<CharacterBundle>("/characters", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": registration.current.key }, body });
+      setName(""); setMapLegacy(false); registration.current = null;
+      await refresh(); await select(item.id);
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  async function update(event: FormEvent) {
+    event.preventDefault(); if (!detail) return; setBusy(true); setError("");
+    try {
+      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/model`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, model_id: updateModel, rig_path: updatePath }) });
+      loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), modelId: item.live2d.model_id, rigPath: item.live2d.rig_path });
+      setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  async function updatePersonality(event: FormEvent) {
+    event.preventDefault(); if (!detail) return; setBusy(true); setError(""); setFeedback("");
+    try {
+      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/personality`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, tone: editTone, system_prompt: editSystemPrompt }) });
+      loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), tone: item.personality.tone, systemPrompt: item.personality.system_prompt ?? "" });
+      setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
+      setFeedback("성격 설정을 저장했습니다.");
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  return <div className="character-settings">
+    <section className="provider-section" aria-label="등록된 캐릭터">
+      <h2>캐릭터</h2>
+      <p>캐릭터마다 외형·성격·음성을 함께 보관합니다. 활성 캐릭터는 하나이며, 새 등록은 활성 구성을 전환하지 않습니다.</p>
+      {error && <p role="alert">{error}</p>}
+      <button type="button" disabled={busy} onClick={() => { setBusy(true); void refresh().catch(failure).finally(() => setBusy(false)); }}>새로고침</button>
+      <ul>{items.map((item) => <li key={item.id}><button type="button" disabled={busy} onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button><button type="button" disabled={busy} aria-label={`${item.name} 성격 설정 수정`} onClick={() => void select(item.id)}>수정</button></li>)}</ul>
+      {detail && <article aria-label="캐릭터 상세" data-character-id={detail.id} data-bundle-version={detail.version}>
+        <h3>{detail.name} · v{detail.version}</h3>
+        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>System prompt</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성 소스 참조</dt><dd>{detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
+        <form className="character-create-form" aria-label="성격 설정 수정" onSubmit={(event) => void updatePersonality(event)}>
+          <h4>성격 설정 수정</h4>
+          <label>성격 말투 수정<input required disabled={busy} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
+          <label>System prompt 수정<textarea disabled={busy} rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
+          <button disabled={busy}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
+          <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요.</p>
+          {feedback && <p role="status">{feedback}</p>}
+        </form>
+        <form onSubmit={(event) => void update(event)}>
+          <label>업데이트 모델<select disabled={busy} value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
+          <label>모델 경로<input required disabled={busy} value={updatePath} onChange={(e) => setUpdatePath(e.target.value)} /></label>
+          <button disabled={busy}>모델 업데이트</button>
+          <p>같은 캐릭터의 모델 업데이트는 ID와 대화를 보존합니다. 대기·실행 중 대화가 있으면 업데이트할 수 없습니다.</p>
+        </form>
+      </article>}
+    </section>
+    <section className="provider-section"><h2>캐릭터 등록</h2>
+      <form className="character-create-form" onSubmit={(event) => void create(event)}>
+        <label>이름<input required maxLength={128} value={name} onChange={(e) => setName(e.target.value)} /></label>
+        <label>Live2D 모델<select aria-label="Live2D 모델" value={modelId} onChange={(e) => setModelId(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
+        <label>성격 말투<input required maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
+        <label>System prompt<textarea rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
+        <p className="provider-meta">System prompt는 이 캐릭터 Personality의 베이스로 저장됩니다.</p>
+        <label>음성 소스<select value={providerId} onChange={(e) => setProviderId(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+        <label>음성 ID<input disabled={!providerId} maxLength={128} value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
+        {legacy && <label><input type="checkbox" checked={mapLegacy} onChange={(e) => setMapLegacy(e.target.checked)} />기존 대화의 인격 {legacy.persona_id}를 이 캐릭터에 연결합니다. 기존 말투와 일치해야 하며, 대화·경험은 그대로 유지됩니다.</label>}
+        <button disabled={busy}>{busy ? "저장 중…" : "캐릭터 저장"}</button>
+      </form>
+    </section>
+    <section className="provider-section"><h2>모션 설정</h2><button type="button" className="chip" aria-pressed={reducedMotion} onClick={() => setReducedMotion(!reducedMotion)}>{reducedMotion ? "모션 감소 켜짐" : "모션 감소"}</button><p>OS의 모션 감소 설정을 기본으로 따릅니다.</p></section>
+    <section className="provider-section" aria-label="표현 설정"><h2>표현 설정</h2>
+      <label htmlFor="expression-intensity">표현 강도</label>
+      <div className="character-motion-row">
+        <input id="expression-intensity" type="range" min={0} max={100} step={5} value={Math.round(intensity * 100)} aria-valuetext={`${Math.round(intensity * 100)}%`} onChange={(event) => setIntensity(Number(event.target.value) / 100)} />
+        <span>{Math.round(intensity * 100)}%</span>
+      </div>
+      <p className="provider-meta">대화 맥락에 따른 아바타 표정과 음성 스타일의 강도를 조절합니다.{saving ? " 저장 중…" : expressionError ? " 서버에 저장하지 못했습니다. 로컬 설정을 유지합니다." : ""}</p>
+    </section>
+  </div>;
 }

@@ -11,9 +11,9 @@
   - `store.py`: 저장소 프로토콜과 테스트·미리보기용 인메모리 저장소(소유권 epoch/lease, 이벤트 idempotency, 임시 모드 비영속).
 - `packages/persistence/src/pda_persistence/emotion.py`
   - `PostgresEmotionStore`: 감정/관계 상태·이력·표현 강도 설정 영속화, 단일 소유자 행 잠금/epoch/lease, 중복 이벤트 방지.
-- `migrations/0012_emotion.sql`
+- `migrations/0015_emotion.sql`
   - `emotion_state`, `relationship_state`, `emotion_event`, `emotion_engine_owner`, `settings` 추가.
-  - 다른 캐릭터 브랜치와 병합할 때 파일명/`schema_version`만 재번호하면 되도록 추가형으로 작성했고 `schema_version`은 `MAX(version)+1`로 삽입한다.
+  - `develop` 병합 시 캐릭터 migration(0011~0013)을 보존하고 중복이던 provider typecast migration을 `0014_provider_adapter_typecast.sql`로 재번호한 뒤 emotion migration을 `0015_emotion.sql`로 배치했다. `schema_version`은 `MAX(version)+1`로 삽입한다.
 - `apps/worker/src/pda_worker/chat.py`, `runtime.py`
   - 성공한 `chat.completed` 뒤에만 Emotion role proposal을 적용한다. 이벤트 ID는 turn ID 기반 UUID5라 재시도해도 중복 적용되지 않는다. 감정 갱신 실패는 대화 완료를 깨지 않는다.
 - `apps/api/src/pda_api/main.py`
@@ -31,8 +31,8 @@
 
 | 검증 | 결과 |
 |---|---|
-| Python 전체 | 343 passed, 6 skipped |
-| 웹 단위 | 42 passed |
+| Python 전체 | 358 passed, 8 skipped |
+| 웹 단위 | 45 passed |
 | Live2D adapter 단위 | 13 passed |
 | 웹 typecheck / lint / build | 통과 |
 | 아바타 E2E (`PDA_PLAYWRIGHT_CHANNEL=msedge`) | 3 passed |
@@ -43,7 +43,7 @@
 
 ## 미검증 및 남은 범위
 
-- PostgreSQL에서 `0012_emotion.sql`과 `PostgresEmotionStore`의 실제 실행 검증은 환경 미설정으로 pending이다.
+- PostgreSQL에서 `0015_emotion.sql`과 `PostgresEmotionStore`의 실제 실행 검증은 환경 미설정으로 pending이다.
 - 성격 말투·System prompt 수정의 **중립 보정 LLM 호출 경로**(#12 계약)는 아직 미구현이다. 이번 작업에서는 중립 보정 결과의 감정 typed proposal이 동일한 범위·변화폭·동시성·소유권 검증을 통과하는 엔진 경계를 구현·검증했다.
 - UI 변경에 대한 사용자 검수는 아직 완료되지 않았다.
 - 실제 TTS provider의 emotion style 적용 품질·청취 검증은 별도 실검증 범위다.
@@ -52,4 +52,4 @@
 
 - migration은 추가형이며 기존 테이블을 변경하지 않는다.
 - 자동 down migration은 없다. 롤백 시 새 테이블 5개와 schema_version 12 행을 제거해야 하며, 기존 대화/기억 데이터는 영향을 받지 않는다.
-- 다른 브랜치(`0011_character_bundles`, `0012_character_registration`, `0013_personality_base_prompt`)와 병합 시 현재 브랜치의 `0011_provider_adapter_typecast`와 함께 번호를 정리해야 한다.
+- `develop`의 캐릭터 migration(`0011_character_bundles`, `0012_character_registration`, `0013_personality_base_prompt`) 뒤에 provider typecast를 `0014`, emotion을 `0015`로 배치했다. 이미 다른 DB가 중복 `0011` 순서로 적용된 경우 schema_version 재정렬이 필요할 수 있다.

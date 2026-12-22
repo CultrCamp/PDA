@@ -13,11 +13,25 @@ const EVIDENCE_DIR = process.env.PDA_CAPTURE_EVIDENCE_DIR;
 
 async function stubStandaloneChatApi(page: Page) {
   await page.route("**/api/v1/auth/status", (route) => route.fulfill({ status: 404, json: {} }));
+  let bundle: Record<string, unknown> | null = null;
+  await page.route("**/api/v1/providers", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/v1/characters", async (route) => {
+    if (route.request().method() === "POST") {
+      const input = route.request().postDataJSON();
+      bundle = { id: "11111111-1111-4111-8111-111111111111", name: input.name, version: 1,
+        persona_id: "22222222-2222-4222-8222-222222222222",
+        live2d: { character_id: "11111111-1111-4111-8111-111111111111", model_id: input.model_id, rig_path: `/models/${input.model_id}/rig.json` },
+        personality: { character_id: "11111111-1111-4111-8111-111111111111", core_version: 1, tone: input.tone },
+        voice: { character_id: "11111111-1111-4111-8111-111111111111", provider_id: null, voice: null } };
+      await route.fulfill({ status: 201, json: bundle });
+    } else await route.fulfill({ json: bundle ? [bundle] : [] });
+  });
+  await page.route("**/api/v1/characters/*", (route) => route.fulfill({ json: bundle ?? {} }));
   await page.route("**/api/v1/conversations/active", (route) =>
     route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ id: "conv-avatar-e2e", persona_name: "Main", mock_preview: true }),
+      body: JSON.stringify({ id: "conv-avatar-e2e", persona_id: "22222222-2222-4222-8222-222222222222", persona_name: bundle?.name ?? "Main", character: bundle, character_id: bundle?.id, bundle_version: bundle?.version }),
     }),
   );
   await page.route("**/api/v1/messages**", (route) =>
@@ -174,7 +188,7 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
   }
 });
 
-test("S4: real user-provided models switch via settings with license info, no bottom bar/expressions, and sidebar status", async ({
+test("S4: character registration preserves its bundle across reconnect and renders the server model", async ({
   page,
   browser,
   baseURL,
@@ -208,23 +222,17 @@ test("S4: real user-provided models switch via settings with license info, no bo
     writeFileSync(path.join(EVIDENCE_DIR, "desktop-hanaka-haru.png"), await page.screenshot());
   }
 
-  // Character selection and license live in settings.
+  // Character registration replaces the old device-local appearance switch (#11).
   await page.getByRole("button", { name: "설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
-  await expect(page.locator(".avatar-attribution")).toContainText(
-    "하나카 하루 · fregmented · CC-BY-NC-ND-4.0",
-  );
-  await expect(page.getByRole("group", { name: "기본 표정" })).toHaveCount(0);
-
-  await page.getByRole("button", { name: "iRUKA(이루카)" }).click();
-  await expect(page.getByRole("button", { name: "iRUKA(이루카)" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(page.locator(".avatar-attribution")).toContainText(
-    "iRUKA(이루카) · fregmented · CC-BY-NC-ND-4.0",
-  );
-
+  await page.getByLabel("이름", { exact: true }).fill("Synthetic iRUKA");
+  await page.getByLabel("Live2D 모델", { exact: true }).selectOption("iruka");
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+  const detail = page.getByRole("article", { name: "캐릭터 상세" });
+  await expect(detail).toHaveAttribute("data-bundle-version", "1");
+  await expect(detail).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-111111111111");
+  await expect(page.getByRole("button", { name: "Synthetic iRUKA · v1 · 활성" })).toBeVisible();
   if (EVIDENCE_DIR) {
     writeFileSync(
       path.join(EVIDENCE_DIR, "desktop-character-settings.png"),
@@ -234,6 +242,11 @@ test("S4: real user-provided models switch via settings with license info, no bo
 
   await page.getByRole("button", { name: "대화로 돌아가기" }).click();
   await expect(pane).toHaveAttribute("data-avatar-model", "iruka");
+  await expect(pane).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-111111111111");
+  await expect(pane).toHaveAttribute("data-bundle-version", "1");
+  await page.reload();
+  await expect(pane).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-111111111111");
+  await expect(pane).toHaveAttribute("data-bundle-version", "1");
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
   await assertCanvasDrawsVisiblePixels(page);
 

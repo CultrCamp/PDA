@@ -5,12 +5,11 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import math
 import socket
 import ssl
 from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -18,6 +17,7 @@ from uuid import UUID
 import httpcore2
 import httpx2
 
+from pda_providers.connection import ProviderConnectionConfig as OpenAICompatibleConfig
 from pda_providers.llm import (
     CancelResult,
     LLMAuthenticationError,
@@ -250,24 +250,6 @@ def validate_provider_endpoint(
     return f"{parsed.scheme}://{netloc}{path}"
 
 
-@dataclass(frozen=True, slots=True)
-class OpenAICompatibleConfig:
-    base_url: str
-    timeout_seconds: float = 60.0
-    connect_timeout_seconds: float = 10.0
-    allowed_local_hosts: frozenset[str] = field(default_factory=frozenset)
-    include_stream_usage: bool = True
-
-    def __post_init__(self) -> None:
-        if not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be finite and positive")
-        if (
-            not math.isfinite(self.connect_timeout_seconds)
-            or self.connect_timeout_seconds <= 0
-        ):
-            raise ValueError("connect_timeout_seconds must be finite and positive")
-
-
 @dataclass(slots=True)
 class _ActiveStream:
     cancelled: bool = False
@@ -423,12 +405,14 @@ class OpenAICompatibleLLMProvider:
         )
         return LLMCapabilities(
             text_models=models,
-            supports_streaming=True,
+            supports_streaming=self._config.supports_streaming,
             supports_remote_cancel=False,
             supports_usage_reporting=self._config.include_stream_usage,
         )
 
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        if not self._config.supports_streaming:
+            raise UnsupportedLLMModel("Streaming is disabled for this provider")
         request_id = request.request_id
         if request_id in self._active:
             raise LLMRequestActive("A stream with this request ID is already active")

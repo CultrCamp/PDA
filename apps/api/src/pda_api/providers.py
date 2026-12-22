@@ -17,6 +17,7 @@ from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
     ProviderAdapterType,
+    ProviderCapabilitySettings,
     ProviderConflict,
     ProviderNotFound,
     ProviderRepository,
@@ -73,6 +74,8 @@ class ProviderCreateRequest(BaseModel):
 
 class ProviderUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    capability_settings: ProviderCapabilitySettings | None = None
 
     endpoint: (
         Annotated[
@@ -304,6 +307,7 @@ def install_providers(
         updated = await _service(request).update_provider(
             owner_id,
             provider_id,
+            capability_settings=body.capability_settings,
             endpoint=body.endpoint,
             capabilities=body.capabilities,
             capability_models=body.capability_models,

@@ -181,8 +181,10 @@ Event envelope:
 
 payload는 typed/auth-scoped이며 character 변경 같은 영속 상태 이벤트는 cursor/catch-up으로 복구한다. 일시 mic/audio chunk·오디오 결합 timing/표정 연출은 durable outbox/REST 이력/로그/백업에 넣지 않고 재연결·재시작 시 재생하지 않는다. 텍스트 턴 speech ephemeral 오디오는 인메모리 follower가 생성하며, API 재시작 시 진행 중 턴의 잔여 오디오는 생성되지 않는다(비영속 트레이드오프). 필요한 사용량/terminal metadata만 원문·오디오 없이 기록한다. 실제 오디오 재생 클록으로 Live2D를 동기화하며 이전 generation이나 버전의 연출을 폐기한다. 비상 mode/state freshness와 불러올 수 없는 자산·기능은 명시한다.
 ## 5. 인덱스/마이그레이션
+
 FK 및 unique constraints, character(owner,id), active_character(owner unique), character_version(character,version), 1:1 구성 소유권, message(conversation,seq), memory(owner,scope_kind,character,area,status), incident(fingerprint,status), job(status,priority,due_at), outbox(created_at,published_at), usage(provider,period), notification(owner,read_at,created_at) 등. vector index는 embedding_space/model/dimension별이며 원문과 같은 scope 경계를 적용한다. Migration version 명시, forward/backward compatibility window, SQLite migration 별도, backup before destructive change. 필요 데이터·검색·큐 상태의 schema validation이 실패하면 fail safely.
 
 이번 동기화는 DDL/config migration을 실행하지 않는다. 기존 persona/avatar/voice·memory 데이터가 있으면 실제 구현 브랜치에서 소유권과 참조를 조사하고 expand → 명시적 backfill/검증 → caller 전환 → contract 순서와 롤백을 설계한다. 확인된 기존 persona의 경험은 지정 캐릭터에 보존하며 불명확한 기억을 임의 공유·복제·삭제하지 않는다. 새 저장 형태로 작성된 데이터가 있다면 구버전으로의 무손실 롤백 가능 여부를 별도 검증한다. 최소 비상 저장소/저널·tombstone·검색 인덱스도 scope와 version을 함께 이행한다.
 
 설정 패키지는 character/bundle 구성과 허용 자산/참조만 포함한다. 기억·경험·자격 증명·사용자 identity 데이터는 기본 패키지에서 제외하며 개인 데이터 백업과 구분한다. asset 경로가 ID를 바꾸거나 가져온 코드/플러그인을 실행하지 못하도록 검증한다.
+
