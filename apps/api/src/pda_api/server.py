@@ -26,6 +26,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from pda_api.auth import AuthSettings, install_auth
+from pda_api.character_card import CharacterCardService
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
@@ -246,6 +247,12 @@ def create_env_app(
                 app.state.emotion = emotion_engine
                 app.state.wakeup = wakeup
                 app.state.providers_store = provider_store
+                app.state.character_card_service = CharacterCardService(
+                    provider_store,
+                    slot_root=config.provider_slot_root,
+                    connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                    include_stream_usage=config.llm_include_stream_usage,
+                )
                 app.state.tools.repository = tool_store
                 app.state.tools.signer = ApprovalSigner(approval_key)
                 app.state.tools.ttl = config.tool_call_ttl
@@ -309,6 +316,7 @@ def create_env_app(
                     app.state.emotion = None
                     app.state.wakeup = None
                     app.state.providers_store = None
+                    app.state.character_card_service = None
                     app.state.tools.repository = None
                     app.state.tools.signer = None
             finally:
