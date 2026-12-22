@@ -45,7 +45,7 @@
 
 - PostgreSQL에서 `0015_emotion.sql`과 `PostgresEmotionStore`의 실제 실행 검증은 환경 미설정으로 pending이다.
 - 성격 말투·System prompt 수정의 **중립 보정 LLM 호출 경로**(#12 계약)는 아직 미구현이다. 이번 작업에서는 중립 보정 결과의 감정 typed proposal이 동일한 범위·변화폭·동시성·소유권 검증을 통과하는 엔진 경계를 구현·검증했다.
-- UI 변경에 대한 사용자 검수는 아직 완료되지 않았다.
+- UI 변경에 대한 사용자 검증은 아직 완료되지 않았다.
 - 실제 TTS provider의 emotion style 적용 품질·청취 검증은 별도 실검증 범위다.
 
 ## migration과 되돌리기

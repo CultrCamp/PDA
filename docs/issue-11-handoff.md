@@ -1,4 +1,4 @@
-# #11 캐릭터 묶음 — 검수 기록
+# #11 캐릭터 묶음 — 검증 기록
 
 FR-03/13/21, NFR-12, ADR-013. 사용자는 #11을 최신 요구사항으로 승인하고 문서 정합화 및 구현을 허용했다.
 
@@ -10,13 +10,13 @@ FR-03/13/21, NFR-12, ADR-013. 사용자는 #11을 최신 요구사항으로 승�
 
 ## Migration / rollback
 
-운영 migration은 실행하지 않는다. 승인된 배포에서 백업과 writer 정지 후 0011을 적용한다. 기존 데이터의 매핑 대상은 사용자 확인 후 등록 요청으로 지정한다. 모델 업데이트는 expected_version으로 경합을 거부하며 대기/실행 중 대화는 변경하지 않는다. ID/persona/대화는 유지하고 묶음 버전만 증가한다.
+운영 migration은 실행하지 않는다. 배포 시 백업과 writer 정지 후 0011을 적용한다. 기존 데이터의 매핑 대상은 등록 요청에서 사용자가 지정한다. 모델 업데이트는 expected_version으로 경합을 거부하며 대기/실행 중 대화는 변경하지 않는다. ID/persona/대화는 유지하고 묶음 버전만 증가한다.
 
-rollback 기본은 확장 스키마와 데이터를 보존한 채 기능을 비활성화하는 것이다. 이전 바이너리는 schema guard가 v11을 거부하므로 무조건 재배포하지 않는다. v10 복귀가 꼭 필요하면 모든 writer를 정지하고 신규 캐릭터 데이터를 별도 보존한 뒤 매핑·대화·persona 목록을 대조한다. 복수 persona가 생긴 DB에는 persona_singleton을 재생성할 수 없으므로 자동 down migration을 제공하지 않는다. 백업 복원은 신규 대화 손실 가능성을 검토한 별도 승인 절차로만 수행한다. schema_version만 삭제하는 rollback은 금지한다.
+rollback 기본은 확장 스키마와 데이터를 보존한 채 기능을 비활성화하는 것이다. 이전 바이너리는 schema guard가 v11을 거부하므로 무조건 재배포하지 않는다. v10 복귀가 꼭 필요하면 모든 writer를 정지하고 신규 캐릭터 데이터를 별도 보존한 뒤 매핑·대화·persona 목록을 대조한다. 복수 persona가 생긴 DB에는 persona_singleton을 재생성할 수 없으므로 자동 down migration을 제공하지 않는다. 백업 복원 전 신규 대화 손실 가능성을 확인하고 필요한 데이터를 보존한다. schema_version만 삭제하는 rollback은 금지한다.
 
 ## 검증
 
-테스트 명령·결과 및 미검증 항목은 구현 검증 후 아래에 기록한다. 실제 Provider·운영 DB·실기기·ARM64는 이번 검증 범위에 포함하지 않는다. UI는 사람의 명시적인 검수 승인이 필요하다.
+테스트 명령·결과 및 미검증 항목은 구현 검증 후 아래에 기록한다. 실제 Provider·운영 DB·실기기·ARM64는 이번 검증 범위에 포함하지 않는다. UI 검증은 화면 증거와 테스트 결과로 기록한다.
 
 ### 자동 검증 결과
 
@@ -28,9 +28,9 @@ rollback 기본은 확장 스키마와 데이터를 보존한 채 기능을 비�
 - 웹 `npm run build`: 통과 (기존 500 kB 번들 경고 유지).
 - `PDA_PLAYWRIGHT_CHANNEL=msedge npm run test:e2e:avatar`: 3 passed (10.2s). synthetic HTTP fixture + 허용된 기존 모델 렌더. 등록·재접속 ID/버전 일치와 모바일 렌더 검증. 실제 Provider 호출 없음. 미사용 API/WS에 대한 preview proxy ECONNREFUSED 로그가 있으나 테스트는 통과했다.
 
-### 남은 검수
+### 남은 검증
 
-사용자가 모델명·원작자·라이선스를 같은 선택 항목에 표시한 결과를 확인하고 “좋아 넘어가”로 UI 검수를 승인했다. implement 스킬에 따른 첫 커밋 후 code-review의 Standards/Spec 병렬 검토와 수정 커밋, 최종 이슈 체크박스 갱신/완료 처리를 진행한다. 컴퓨터 사용 도구는 호출하지 않는다. 실제 Provider·실기기·ARM64·실 운영 migration은 미실행이다. 이번 이슈는 Phase 2/3 전체 exit를 충족했다고 주장하지 않는다.
+사용자가 모델명·원작자·라이선스를 같은 선택 항목에 표시한 결과를 확인하고 “좋아 넘어가”로 UI 검증을 승인했다. implement 스킬에 따른 첫 커밋 후 code-review의 Standards/Spec 병렬 검토와 수정 커밋, 최종 이슈 체크박스 갱신/완료 처리를 진행한다. 컴퓨터 사용 도구는 호출하지 않는다. 실제 Provider·실기기·ARM64·실 운영 migration은 미실행이다. 이번 이슈는 Phase 2/3 전체 exit를 충족했다고 주장하지 않는다.
 
 ### 사용자 후속 지시 — 실제 워크트리 서버 (2026-12-21)
 
@@ -38,11 +38,11 @@ rollback 기본은 확장 스키마와 데이터를 보존한 채 기능을 비�
 
 사용자가 워크트리 서버 실행을 지시하여 기존 개발용 .env의 pda_test DB·기존 키 참조·인증 enforce 설정으로 `python -m pda_api.server`를 실행했다. 개발 DB에 호환 확장 0011을 적용했고, https://localhost:9444 에서 live/ready/root/auth status 200을 확인했다. Redis와 PostgreSQL 정상, worker ready다. 기존 데이터의 캐릭터 매핑이나 AI 메시지 요청은 수행하지 않았다. 이전의 'migration 미실행'은 synthetic 자동 검증 단계의 기록이며, 이번 후속 실행은 사용자의 개발 서버 기동 지시에 따른 것이다. 운영 환경 배포는 수행하지 않았다.
 
-새 런타임 회귀 테스트는 marker가 있어도 fixture 서버를 읽지 않는지, 대화 응답에 테스트 모드 필드가 없는지 검증한다. 관련 15개 테스트 및 웹 typecheck/lint/build, Python lint/typecheck 통과. 브라우저 소스·생성된 JS에서 제거 대상 문자열이 없음을 확인했다. UI 검수는 현재 실행 중인 실제 서버에서 이어간다.
+새 런타임 회귀 테스트는 marker가 있어도 fixture 서버를 읽지 않는지, 대화 응답에 테스트 모드 필드가 없는지 검증한다. 관련 15개 테스트 및 웹 typecheck/lint/build, Python lint/typecheck 통과. 브라우저 소스·생성된 JS에서 제거 대상 문자열이 없음을 확인했다. UI 검증은 현재 실행 중인 실제 서버에서 이어간다.
 
 ### UI 최종 수정과 승인
 
-등록·모델 업데이트의 드롭다운 항목 자체에 모델명 · 원작자 · 라이선스를 함께 표시하고, 별도 중복 설명 행을 제거했다. 상세 정보에도 같은 표기를 사용한다. 웹 lint/typecheck/build 통과. 사용자 승인 이후 커밋과 코드 리뷰로 진행한다. 후속 전체 Python 검사: 261 passed, 6 skipped (전용 PG/Redis 환경 미지정). 웹 단위 테스트 35 passed.
+등록·모델 업데이트의 드롭다운 항목 자체에 모델명 · 원작자 · 라이선스를 함께 표시하고, 별도 중복 설명 행을 제거했다. 상세 정보에도 같은 표기를 사용한다. 웹 lint/typecheck/build 통과. 변경 결과를 기록하고 커밋과 코드 리뷰로 진행한다. 후속 전체 Python 검사: 261 passed, 6 skipped (전용 PG/Redis 환경 미지정). 웹 단위 테스트 35 passed.
 
 ### 코드 리뷰 후 보완
 
