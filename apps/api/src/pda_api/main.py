@@ -1,12 +1,10 @@
 import asyncio
 import json
 import os
-import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
-from runpy import run_path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
@@ -273,6 +271,10 @@ def create_app(
         if store is None:
             raise ChatUnavailable
         return store
+
+    from pda_api.characters import install_characters
+
+    install_characters(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
@@ -665,14 +667,6 @@ def _app_for_process() -> FastAPI:
         from pda_api.auth_process import configured_app
 
         return configured_app(Path(config))
-    # This opt-in is for the repository's local Uvicorn reloader. Test code
-    # and the marker are absent from the installed application and its image.
-    if "pda_api.main:app" in sys.argv and "--reload" in sys.argv:
-        workspace = Path(__file__).resolve().parents[4]
-        marker = workspace / "deploy" / ".smoke-preview.local"
-        if marker.is_file():
-            fixture = run_path(str(workspace / "tests" / "local_chat_preview.py"))
-            return fixture["create_preview_app"](create_app)
     return create_app()
 
 

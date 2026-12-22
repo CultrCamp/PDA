@@ -22,11 +22,13 @@ from pda_agent_runtime.provider_router import (
     compute_key_scope_hash,
 )
 from pda_persistence.postgres import PostgresChat
-from pda_persistence.providers import ProviderRepository, UsagePolicyConfig
-from pda_providers.openai_compatible import (
-    OpenAICompatibleConfig,
-    OpenAICompatibleLLMProvider,
+from pda_persistence.providers import (
+    ProviderAdapterType,
+    ProviderRepository,
+    UsagePolicyConfig,
 )
+from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.connection import ProviderConnectionConfig
 from pda_worker.chat import ChatWorker
 
 
@@ -35,6 +37,7 @@ class ProviderRuntimeConfig(BaseModel):
 
     provider_id: UUID
     provider_key: str
+    adapter_type: ProviderAdapterType = "openai_compatible"
     base_url: str
     model: str
     api_key_ref: Path | None = None
@@ -95,16 +98,18 @@ def build_worker_router(
     routes: list[ProviderRoute] = []
     for item in (config.primary, *config.fallback):
         secret_path = item.api_key_ref
-        provider = OpenAICompatibleLLMProvider(
-            OpenAICompatibleConfig(
-                base_url=item.base_url,
-                timeout_seconds=item.timeout_seconds,
-                connect_timeout_seconds=item.connect_timeout_seconds,
-                allowed_local_hosts=allowed_hosts,
-                include_stream_usage=item.include_stream_usage,
-            ),
-            api_key_supplier=lambda p=secret_path: _read_secret(p),
-            transport=transport,
+        provider = get_adapter(item.adapter_type).create_llm(
+            AdapterContext(
+                ProviderConnectionConfig(
+                    base_url=item.base_url,
+                    timeout_seconds=item.timeout_seconds,
+                    connect_timeout_seconds=item.connect_timeout_seconds,
+                    allowed_local_hosts=allowed_hosts,
+                    include_stream_usage=item.include_stream_usage,
+                ),
+                api_key_supplier=lambda p=secret_path: _read_secret(p),
+                transport=transport,
+            )
         )
         slot_store = LLMSlotStore(item.slot_directory, subscription_id=item.provider_id)
         gateway = LLMGateway(
@@ -169,7 +174,6 @@ async def build_router_from_provider_store(
         for item in items
         if "llm" in item.capabilities
         and item.enabled
-        and item.adapter_type == "openai_compatible"
         and item.capability_models.get("llm")
     ]
     if not llm_items:
@@ -187,16 +191,20 @@ async def build_router_from_provider_store(
             slot_store = LLMSlotStore.initialize(slot_dir, subscription_id=item.id)
         else:
             slot_store = LLMSlotStore(slot_dir, subscription_id=item.id)
-        provider = OpenAICompatibleLLMProvider(
-            OpenAICompatibleConfig(
-                base_url=item.endpoint,
-                timeout_seconds=item.timeout_seconds,
-                connect_timeout_seconds=connect_timeout_seconds,
-                allowed_local_hosts=allowed_hosts,
-                include_stream_usage=include_stream_usage,
-            ),
-            api_key_supplier=lambda s=secret: s,
-            transport=transport,
+        provider = get_adapter(item.adapter_type).create_llm(
+            AdapterContext(
+                ProviderConnectionConfig(
+                    base_url=item.endpoint,
+                    timeout_seconds=item.timeout_seconds,
+                    connect_timeout_seconds=connect_timeout_seconds,
+                    allowed_local_hosts=allowed_hosts,
+                    include_stream_usage=include_stream_usage
+                    and item.capability.settings.supports_usage_reporting,
+                    supports_streaming=item.capability.settings.supports_streaming,
+                ),
+                api_key_supplier=lambda s=secret: s,
+                transport=transport,
+            )
         )
         gateway = LLMGateway(
             provider, slot_store=slot_store, timeout_seconds=item.timeout_seconds

@@ -70,6 +70,7 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await editCard.getByLabel("새 API Key (비워두면 기존 키 유지)").fill(rotatedSecret);
   await editCard.getByLabel("사용량 정책").selectOption("soft");
   await editCard.getByLabel("임계치").fill("50");
+  await editCard.getByLabel("LLM 스트리밍 사용량 보고 요청", { exact: true }).uncheck();
   await editCard.getByRole("button", { name: "변경 저장" }).click();
   await expect(page.getByText("정책: soft (50 requests/day)")).toBeVisible();
   await expect(page.locator("body")).not.toContainText(rotatedSecret);
@@ -78,6 +79,22 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await page.getByRole("button", { name: "설정·키 편집" }).click();
   await expect(card.getByLabel("STT 인식 언어")).toHaveValue("en");
   await expect(card.getByLabel("TTS 음성", { exact: true })).toHaveValue("nova");
+  await expect(editCard.getByLabel("LLM 스트리밍 사용량 보고 요청", { exact: true })).not.toBeChecked();
+  await card.getByRole("button", { name: "연결·모델 검사" }).click();
+  await expect(card.getByRole("button", { name: "연결·모델 검사" })).toBeEnabled();
+  await card.getByRole("button", { name: "설정·키 편집" }).click();
+  await expect(editCard.getByLabel("LLM 스트리밍 사용량 보고 요청", { exact: true })).not.toBeChecked();
+  await editCard.getByLabel("LLM 스트리밍 사용", { exact: true }).uncheck();
+  await editCard.getByRole("button", { name: "변경 저장" }).click();
+  await expect(card.getByText("LLM 스트리밍 설정: 사용 안 함", { exact: false })).toBeVisible();
+  await page.reload();
+  await card.getByRole("button", { name: "설정·키 편집" }).click();
+  await expect(editCard.getByLabel("LLM 스트리밍 사용", { exact: true })).not.toBeChecked();
+  await editCard.getByRole("button", { name: "capability 기본값 복원" }).click();
+  await editCard.getByRole("button", { name: "변경 저장" }).click();
+  await card.getByRole("button", { name: "설정·키 편집" }).click();
+  await expect(editCard.getByLabel("LLM 스트리밍 사용량 보고 요청", { exact: true })).toBeChecked();
+  await editCard.screenshot({ path: "test-results/provider-capability-settings.png" });
   await page.screenshot({ path: "test-results/voice-provider-settings.png", fullPage: true });
   await page.getByRole("button", { name: "편집 닫기" }).click();
 

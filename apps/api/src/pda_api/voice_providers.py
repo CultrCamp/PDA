@@ -6,19 +6,16 @@ from uuid import UUID
 
 from fastapi import FastAPI
 
+from pda_persistence.characters import CharacterBundle, CharacterConflict
+from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.llm import LLMEndpointBlocked
-from pda_providers.openai_compatible import OpenAICompatibleConfig
-from pda_providers.openai_speech import (
-    OpenAICompatibleSTTProvider,
-    OpenAICompatibleTTSProvider,
-)
 from pda_providers.speech import (
     SpeechCapabilities,
     SpeechProviderError,
     STTProvider,
     TTSProvider,
 )
-from pda_providers.typecast_speech import TypeCastTTSProvider
 
 
 def _options(capability: str, *, voice: str | None = None) -> SpeechCapabilities:
@@ -52,19 +49,45 @@ def _capability_options(item, capability: Literal["stt", "tts"]):
     return getattr(speech_options, capability, None)
 
 
+async def _active_character(app: FastAPI, owner_id: UUID) -> CharacterBundle | None:
+    characters = getattr(app.state, "characters", None)
+    if characters is None:
+        return None
+    try:
+        return await characters.active(owner_id)
+    except CharacterConflict as exc:
+        if str(exc) != "character_mapping_required":
+            raise
+        return None
+
+
+def _effective_voice(item, character: CharacterBundle | None) -> str | None:
+    if character is not None and character.voice.voice is not None:
+        return character.voice.voice
+    options = _capability_options(item, "tts")
+    return options.voice if options is not None else None
+
+
 async def speech_preferences(app: FastAPI, owner_id: UUID) -> SpeechPreferences:
-    stt = await _selected(app, owner_id, "stt")
-    tts = await _selected(app, owner_id, "tts")
+    character = await _active_character(app, owner_id)
+    stt = await _selected(app, owner_id, "stt", character=character)
+    tts = await _selected(app, owner_id, "tts", character=character)
     stt_options = _capability_options(stt, "stt")
     tts_options = _capability_options(tts, "tts")
     return {
-        "voice": tts_options.voice if tts_options is not None else None,
+        "voice": _effective_voice(tts, character),
         "language": stt_options.language if stt_options is not None else "ko",
         "style": tts_options.style if tts_options is not None else None,
     }
 
 
-async def _selected(app: FastAPI, owner_id: UUID, capability: str):
+async def _selected(
+    app: FastAPI,
+    owner_id: UUID,
+    capability: str,
+    *,
+    character: CharacterBundle | None = None,
+):
     store = getattr(app.state, "providers_store", None)
     if store is None:
         return None
@@ -76,6 +99,8 @@ async def _selected(app: FastAPI, owner_id: UUID, capability: str):
         and p.capability_models.get(capability)
     ]
     items.sort(key=lambda p: (not p.is_default, p.fallback_order, str(p.id)))
+    if character is not None and capability == "tts":
+        return next((p for p in items if p.id == character.voice.provider_id), None)
     return items[0] if items else None
 
 
@@ -98,7 +123,7 @@ def invalidate_speech_providers(app: FastAPI) -> None:
 
 def _cache(
     app: FastAPI,
-) -> dict[tuple[UUID, str], tuple[float, object, STTProvider | TTSProvider]]:
+) -> dict[tuple[UUID, str], tuple[float, object, object, STTProvider | TTSProvider]]:
     cache = getattr(app.state, _CACHE_ATTR, None)
     if cache is None:
         cache = {}
@@ -115,21 +140,36 @@ async def resolve_speech_provider(
     store = getattr(app.state, "providers_store", None)
     if store is None:
         raise SpeechProviderError("not_configured")
+    character = await _active_character(app, owner_id)
+    item = await _selected(app, owner_id, capability, character=character)
+    if item is None:
+        raise SpeechProviderError("not_configured")
+    voice = _effective_voice(item, character) if capability == "tts" else None
+    selection = (
+        item.id,
+        item.updated_at,
+        item.capability_models[capability],
+        voice,
+        character.id if character is not None else None,
+        character.version if character is not None else None,
+    )
     cache = _cache(app)
     key = (owner_id, capability)
     cached = cache.get(key)
-    if cached is not None and cached[0] > monotonic() and cached[1] is store:
-        return cached[2]
+    if (
+        cached is not None
+        and cached[0] > monotonic()
+        and cached[1] is store
+        and cached[2] == selection
+    ):
+        return cached[3]
     generation = getattr(app.state, _CACHE_GENERATION_ATTR, 0)
-    item = await _selected(app, owner_id, capability)
-    if item is None:
-        raise SpeechProviderError("not_configured")
     # Without atomic reservations, even request-count limits cannot be enforced safely.
     if item.usage_policy.mode == "hard":
         raise SpeechProviderError("quota_unavailable")
     settings = app.state.providers_settings
     secret = await app.state.providers_store.read_secret(owner_id, item.id)
-    config = OpenAICompatibleConfig(
+    config = ProviderConnectionConfig(
         base_url=item.endpoint,
         timeout_seconds=item.timeout_seconds,
         connect_timeout_seconds=min(item.timeout_seconds, 10.0),
@@ -137,31 +177,18 @@ async def resolve_speech_provider(
     )
     transport = getattr(app.state, "providers_transport", None)
     model = item.capability_models[capability]
-    capability_options = _capability_options(item, capability)
-    voice = (
-        getattr(capability_options, "voice", None)
-        if capability == "tts"
-        else None
+    adapter = get_adapter(item.adapter_type)
+    factory = adapter.create_stt if capability == "stt" else adapter.create_tts
+    capabilities = (
+        _typecast_tts_capabilities(item)
+        if item.adapter_type == "typecast"
+        else _options(capability, voice=voice)
     )
-    if item.adapter_type == "typecast":
-        if capability != "tts":
-            raise SpeechProviderError("not_configured")
-        adapter = TypeCastTTSProvider
-        capabilities = _typecast_tts_capabilities(item)
-    else:
-        adapter = (
-            OpenAICompatibleSTTProvider
-            if capability == "stt"
-            else OpenAICompatibleTTSProvider
-        )
-        capabilities = _options(capability, voice=voice)
     try:
-        provider = adapter(
-            config,
+        provider = factory(
+            AdapterContext(config, lambda: secret, transport),
             model,
-            api_key_supplier=lambda: secret,
-            transport=transport,
-            capabilities=capabilities,
+            capabilities,
         )
     except LLMEndpointBlocked:
         raise SpeechProviderError("endpoint_blocked") from None
@@ -169,6 +196,7 @@ async def resolve_speech_provider(
         cache[key] = (
             monotonic() + SPEECH_PROVIDER_CACHE_TTL_SECONDS,
             store,
+            selection,
             provider,
         )
     return provider
@@ -176,10 +204,13 @@ async def resolve_speech_provider(
 
 async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
     result = {}
+    character = await _active_character(app, owner_id)
     for capability in ("stt", "tts"):
         injected = getattr(app.state, f"voice_{capability}", None)
         item = (
-            None if injected is not None else await _selected(app, owner_id, capability)
+            None
+            if injected is not None
+            else await _selected(app, owner_id, capability, character=character)
         )
         available = injected is not None or (
             item is not None and item.usage_policy.mode != "hard"
@@ -196,12 +227,7 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         elif item is not None and item.adapter_type == "typecast":
             options = _typecast_tts_capabilities(item)
         else:
-            capability_options = _capability_options(item, capability)
-            voice = (
-                getattr(capability_options, "voice", None)
-                if capability == "tts"
-                else None
-            )
+            voice = _effective_voice(item, character) if capability == "tts" else None
             options = _options(capability, voice=voice)
         result[capability] = {"available": available}
         if capability == "stt":

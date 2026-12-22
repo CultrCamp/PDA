@@ -31,6 +31,7 @@ from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
 from pda_api.tools import install_tools
 from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
 from pda_persistence.env_config import (
     ServerEnvConfig,
@@ -228,6 +229,8 @@ def create_env_app(
                 auth_store = PostgresAuthStore(pool)
                 chat_store = _AutoProvisionPostgresChat(pool, chat_cipher)
                 provider_store = PostgresProviderStore(pool, provider_cipher)
+                repaired = await provider_store.migrate_capability_settings()
+                logger.info("provider_capability_config_ready repaired=%s", repaired)
                 tool_store = PostgresToolStore(pool)
                 wakeup = _DynamicWakeup(
                     redis_client, pool, key_prefix=config.redis_key_prefix
@@ -235,6 +238,7 @@ def create_env_app(
 
                 app.state.auth.store = auth_store
                 app.state.chat = chat_store
+                app.state.characters = PostgresCharacters(chat_store)
                 app.state.diagnostics = chat_store
                 app.state.wakeup = wakeup
                 app.state.providers_store = provider_store
@@ -297,6 +301,7 @@ def create_env_app(
                         await worker_task
                     app.state.auth.store = None
                     app.state.chat = None
+                    app.state.characters = None
                     app.state.diagnostics = None
                     app.state.wakeup = None
                     app.state.providers_store = None
