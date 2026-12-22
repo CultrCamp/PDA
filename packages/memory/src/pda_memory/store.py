@@ -10,6 +10,7 @@ from pda_memory.model import (
     BaseEditor,
     BasePersonalityVersion,
     MemoryConflict,
+    MemoryDeletionEvent,
     MemoryExport,
     MemoryLink,
     MemoryMissing,
@@ -205,6 +206,7 @@ class InMemoryMemoryStore:
         self._revisions: dict[UUID, list[MemoryRevision]] = {}
         self._links: list[MemoryLink] = []
         self._tombstones: dict[UUID, MemoryTombstone] = {}
+        self.outbox: list[MemoryDeletionEvent] = []
         self._lock = asyncio.Lock()
 
     async def get(self, owner_id: UUID, memory_id: UUID) -> MemoryRecord | None:
@@ -274,7 +276,11 @@ class InMemoryMemoryStore:
             if record.version != expected_version:
                 raise MemoryConflict("memory_version_conflict")
             updated = record.model_copy(
-                update={**dict(fields), "version": record.version + 1, "updated_at": now}
+                update={
+                    **dict(fields),
+                    "version": record.version + 1,
+                    "updated_at": now,
+                }
             )
             self._memories[memory_id] = updated
             if revision is not None:
@@ -296,14 +302,39 @@ class InMemoryMemoryStore:
             if record.version != expected_version:
                 raise MemoryConflict("memory_version_conflict")
             updated = record.model_copy(
-                update={"status": "deleted", "version": record.version + 1, "updated_at": now}
+                update={
+                    "status": "deleted",
+                    "version": record.version + 1,
+                    "updated_at": now,
+                }
             )
             self._memories[memory_id] = updated
+            # Deletion propagates to revisions, provenance and links before the
+            # tombstone is marked propagated. Derived index/cache consumers read
+            # the outbox event.
+            self._revisions.pop(memory_id, None)
+            self._links = [
+                link
+                for link in self._links
+                if link.from_memory_id != memory_id and link.to_memory_id != memory_id
+            ]
             self._tombstones[memory_id] = MemoryTombstone(
                 entity_id=memory_id,
                 deleted_at=now,
                 scope=record.scope_kind,
                 version=updated.version,
+                propagation_state="propagated",
+            )
+            self.outbox.append(
+                MemoryDeletionEvent(
+                    event_id=uuid4(),
+                    owner_id=owner_id,
+                    entity_id=memory_id,
+                    version=updated.version,
+                    scope_kind=record.scope_kind,
+                    character_id=record.character_id,
+                    created_at=now,
+                )
             )
             return updated
 
@@ -330,9 +361,7 @@ class InMemoryMemoryStore:
             if link.from_memory_id == memory_id or link.to_memory_id == memory_id
         ]
 
-    async def revisions(
-        self, owner_id: UUID, memory_id: UUID
-    ) -> list[MemoryRevision]:
+    async def revisions(self, owner_id: UUID, memory_id: UUID) -> list[MemoryRevision]:
         record = await self.get(owner_id, memory_id)
         if record is None:
             raise MemoryMissing

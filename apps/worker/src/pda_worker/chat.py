@@ -11,6 +11,7 @@ from pda_agent_runtime.reply_format import ReplyDelta, ReplyStreamParser
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
 from pda_memory import (
     MemoryEngine,
+    MemoryQuery,
     MemoryRole,
     MemoryTurnContext,
     PersonalityEngine,
@@ -185,6 +186,7 @@ class ChatWorker:
         async def reply() -> str | None:
             history = await self._store.context(claim)
             captured.append(history)
+            memory_context = await self._memory_context(claim)
             log_chat = _chat_logging_enabled()
             if log_chat:
                 request_text = next(
@@ -205,6 +207,7 @@ class ChatWorker:
                 publish_delta,
                 system_prompt=claim.system_prompt,
                 personality_expression=claim.personality_expression,
+                memory_context=memory_context,
             )
             if raw is None:
                 return None
@@ -245,6 +248,29 @@ class ChatWorker:
             # records its termination/unknown state; this never frees its slot.
             await asyncio.gather(work, renewal, return_exceptions=True)
 
+    async def _memory_context(self, claim: Claim) -> str:
+        """Recall existing memories only when temporary mode allows it."""
+        if (
+            self._memory is None
+            or not claim.temporary
+            or not claim.recall_existing_memories
+        ):
+            return ""
+        try:
+            records = await self._memory.search(
+                self._owner_id,
+                MemoryQuery(limit=5),
+                allowed_character_id=claim.character_id,
+            )
+        except Exception:  # noqa: BLE001 - recall failure must not break chat.
+            logging.getLogger(__name__).warning(
+                "memory_recall_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return ""
+        return "\n".join(f"- {record.content}" for record in records)
+
     async def _apply_emotion(
         self,
         claim: Claim,
@@ -267,6 +293,7 @@ class ChatWorker:
                 proposal,
                 source="emotion_role",
                 context_ref=claim.turn.id,
+                temporary=claim.temporary,
             )
         except Exception:  # noqa: BLE001 - emotion failure must not break chat completion.
             logging.getLogger(__name__).warning(
@@ -275,6 +302,21 @@ class ChatWorker:
                 claim.turn.id,
             )
             return
+        if claim.temporary:
+            # Temporary mode keeps only session-local expression, never durable emotion.
+            store_expression = getattr(self._store, "ephemeral_expression", None)
+            if callable(store_expression):
+                try:
+                    await store_expression(
+                        claim,
+                        outcome.snapshot.expression.model_dump(mode="json"),
+                    )
+                except Exception:  # noqa: BLE001 - expression is best effort.
+                    logging.getLogger(__name__).warning(
+                        "temporary_expression_failed trace_id=%s job_id=%s",
+                        claim.turn.trace_id,
+                        claim.turn.id,
+                    )
         if not outcome.applied:
             logging.getLogger(__name__).info(
                 "emotion_update_skipped reason=%s trace_id=%s job_id=%s",
@@ -310,6 +352,7 @@ class ChatWorker:
                     self._owner_id,
                     proposal,
                     actor="memory_role",
+                    temporary=claim.temporary,
                 )
         except Exception:  # noqa: BLE001 - memory failure must not break chat completion.
             logging.getLogger(__name__).warning(
@@ -341,7 +384,7 @@ class ChatWorker:
             user_text=user_text,
             assistant_text=reply,
             status="completed",
-            temporary=False,
+            temporary=claim.temporary,
             context="general",
         )
         proposal = self._personality_role.propose(user_text, reply)

@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { chatRequest, ChatRequestError } from "./chat";
+import {
+  chatRequest,
+  ChatRequestError,
+  readEphemeralStatus,
+  readRetention,
+  saveRetention,
+  setEphemeralRecall,
+} from "./chat";
+import type { EphemeralStatus, RetentionSetting } from "./chat";
 
 type MemorySource = {
   source_kind: string;
@@ -343,9 +351,141 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
   );
 }
 
+export function RetentionSettings() {
+  const [retention, setRetention] = useState<RetentionSetting | null>(null);
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [archiveDays, setArchiveDays] = useState("");
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const [retentionError, setRetentionError] = useState("");
+  const [retentionFeedback, setRetentionFeedback] = useState("");
+  const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
+  const [ephemeralBusy, setEphemeralBusy] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void readRetention(controller.signal)
+      .then((setting) => {
+        if (controller.signal.aborted) return;
+        setRetention(setting);
+        setRetentionDays(setting.retention_days);
+        setArchiveDays(setting.archive_days === null ? "" : String(setting.archive_days));
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted) setRetentionError(errorText(reason));
+      });
+    void readEphemeralStatus(controller.signal)
+      .then((status) => {
+        if (!controller.signal.aborted) setEphemeral(status);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  async function submitRetention(event: FormEvent) {
+    event.preventDefault();
+    if (!retention) return;
+    setRetentionBusy(true);
+    setRetentionError("");
+    setRetentionFeedback("");
+    try {
+      const saved = await saveRetention({
+        expected_version: retention.version,
+        retention_days: retentionDays,
+        archive_days: archiveDays.trim() ? Number(archiveDays) : null,
+      });
+      setRetention(saved);
+      setRetentionDays(saved.retention_days);
+      setArchiveDays(saved.archive_days === null ? "" : String(saved.archive_days));
+      setRetentionFeedback("보존 설정을 저장했습니다. 다음 원문부터 적용되며 기존 원문 만료 시각도 다시 계산합니다.");
+    } catch (reason) {
+      setRetentionError(errorText(reason));
+    } finally {
+      setRetentionBusy(false);
+    }
+  }
+
+  async function toggleRecall(recall: boolean) {
+    setEphemeralBusy(true);
+    setRetentionError("");
+    try {
+      setEphemeral(await setEphemeralRecall(recall));
+    } catch (reason) {
+      setRetentionError(errorText(reason));
+    } finally {
+      setEphemeralBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <section className="provider-section" aria-label="원문 보존 기간">
+        <h2>원문 보존 기간</h2>
+        <p>
+          대화 원문은 선택한 기간이 지나면 삭제되고, 추출된 기억은 별도로 보존됩니다.
+          원문이 만료되면 기억의 출처는 비식별 포인터와 시각만 남습니다.
+        </p>
+        {retentionError && <p role="alert">{retentionError}</p>}
+        {retentionFeedback && <p role="status">{retentionFeedback}</p>}
+        {retention && (
+          <form className="character-create-form" onSubmit={(event) => void submitRetention(event)}>
+            <label>
+              원문 보존 기간(일)
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={retentionDays}
+                onChange={(event) => setRetentionDays(Number(event.target.value))}
+              />
+            </label>
+            <label>
+              대화 아카이브 기간(일, 비우면 자동 아카이브 안 함)
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={archiveDays}
+                onChange={(event) => setArchiveDays(event.target.value)}
+              />
+            </label>
+            <button disabled={retentionBusy}>{retentionBusy ? "저장 중…" : "보존 설정 저장"}</button>
+            <p>
+              제어 가능한 삭제 범위: {retention.controllable_deletion_scope.join(", ")} (v{retention.version})
+            </p>
+            <p>{retention.external_retention_note}</p>
+            <p>{retention.backup_delay_note}</p>
+          </form>
+        )}
+      </section>
+
+      <section className="provider-section" aria-label="임시 모드 설정">
+        <h2>임시 대화 설정</h2>
+        <p>
+          임시 대화는 저장·학습하지 않으며 재시작하면 복구되지 않습니다. 임시 모드에서도
+          기존 기억 조회 여부를 선택할 수 있습니다.
+        </p>
+        {ephemeral?.active ? (
+          <label className="ephemeral-recall">
+            <input
+              type="checkbox"
+              checked={ephemeral.recall_existing_memories}
+              disabled={ephemeralBusy}
+              onChange={(event) => void toggleRecall(event.target.checked)}
+            />
+            임시 대화에서 기존 기억 조회
+          </label>
+        ) : (
+          <p>현재 임시 대화가 아닙니다.</p>
+        )}
+      </section>
+    </>
+  );
+}
+
 export function MemoryView() {
   return (
     <div className="memory-view">
+      <RetentionSettings />
       <section className="provider-section" aria-label="기억 검색">
         <h2>기억</h2>
         <MemoryPanel />

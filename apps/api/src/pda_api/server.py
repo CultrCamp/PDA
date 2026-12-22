@@ -42,12 +42,14 @@ from pda_persistence.env_config import (
     build_redis_client,
     ensure_key_ring,
 )
+from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.migrations import apply_migrations
 from pda_persistence.personality import PostgresPersonalityStore
-from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import PostgresProviderStore
 from pda_persistence.resources import Wakeup
+from pda_persistence.retention import PostgresRetentionStore
+from pda_persistence.routing import RoutingChat
 from pda_persistence.tools import PostgresToolStore
 from pda_worker.runtime import DynamicProviderChatWorker
 
@@ -55,10 +57,12 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
 
 
-class _AutoProvisionPostgresChat(PostgresChat):
-    """Ensure the single owner has a default Main persona and active conversation on first access."""
+class _AutoProvisionRoutingChat(RoutingChat):
+    """Ensure the owner has a default persona/active conversation unless temporary mode is on."""
 
     async def active(self, owner_id: UUID) -> Conversation:
+        if await self.ephemeral.has_active(owner_id):
+            return await super().active(owner_id)
         return await self.ensure_owner_conversation(owner_id)
 
 
@@ -230,7 +234,12 @@ def create_env_app(
         ) as pool:
             try:
                 auth_store = PostgresAuthStore(pool)
-                chat_store = _AutoProvisionPostgresChat(pool, chat_cipher)
+                ephemeral_store = EphemeralConversationStore(
+                    ttl_seconds=config.ephemeral_ttl_seconds
+                )
+                chat_store = _AutoProvisionRoutingChat(
+                    pool, chat_cipher, ephemeral_store
+                )
                 provider_store = PostgresProviderStore(pool, provider_cipher)
                 repaired = await provider_store.migrate_capability_settings()
                 logger.info("provider_capability_config_ready repaired=%s", repaired)
@@ -246,6 +255,7 @@ def create_env_app(
 
                 app.state.auth.store = auth_store
                 app.state.chat = chat_store
+                app.state.retention = PostgresRetentionStore(pool)
                 app.state.characters = PostgresCharacters(chat_store)
                 app.state.diagnostics = chat_store
                 app.state.emotion = emotion_engine
@@ -293,7 +303,10 @@ def create_env_app(
                     personality=personality_engine,
                 )
 
+                last_cleanup = 0.0
+
                 async def worker_loop() -> None:
+                    nonlocal last_cleanup
                     while True:
                         try:
                             owner_id = await pool.fetchval(
@@ -303,6 +316,18 @@ def create_env_app(
                                 owner_id
                             ):
                                 continue
+                            if (
+                                owner_id is not None
+                                and time.monotonic() - last_cleanup >= 60.0
+                            ):
+                                last_cleanup = time.monotonic()
+                                try:
+                                    await chat_store.cleanup_expired(
+                                        owner_id,
+                                        datetime.datetime.now(datetime.UTC),
+                                    )
+                                except Exception:
+                                    logger.exception("chat_cleanup_error")
                         except ChatUnavailable:
                             logger.warning("chat_worker_storage_unavailable")
                         except Exception:
@@ -318,6 +343,7 @@ def create_env_app(
                         await worker_task
                     app.state.auth.store = None
                     app.state.chat = None
+                    app.state.retention = None
                     app.state.characters = None
                     app.state.diagnostics = None
                     app.state.emotion = None

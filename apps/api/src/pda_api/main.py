@@ -4,7 +4,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
@@ -51,7 +51,18 @@ from pda_persistence.chat import (
     WorkerStatus,
 )
 from pda_persistence.emotion import EmotionUnavailable
+from pda_persistence.ephemeral import EphemeralStatus
 from pda_persistence.providers import ProviderUnavailable
+from pda_persistence.retention import (
+    BACKUP_DELAY_NOTE,
+    CONTROLLABLE_DELETION_SCOPE,
+    EXTERNAL_RETENTION_NOTE,
+    InMemoryRetentionStore,
+    RetentionConflict,
+    RetentionPolicy,
+    RetentionStore,
+    RetentionUnavailable,
+)
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
 type ReadinessWorker = WorkerReadiness | Literal["unknown"]
@@ -134,6 +145,31 @@ class MessagePage(BaseModel):
 class EventPage(BaseModel):
     items: list[ChatEvent]
     next_cursor: int | None
+
+
+class EphemeralStartInput(BaseModel):
+    recall_existing_memories: bool = True
+
+
+class EphemeralRecallInput(BaseModel):
+    recall_existing_memories: bool
+
+
+class RetentionInput(BaseModel):
+    expected_version: int = Field(ge=0)
+    retention_days: int = Field(ge=1, le=3650)
+    archive_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class RetentionView(BaseModel):
+    owner_id: UUID
+    retention_days: int
+    archive_days: int | None
+    version: int
+    updated_at: datetime | None
+    controllable_deletion_scope: list[str]
+    external_retention_note: str
+    backup_delay_note: str
 
 
 class ExpressionSetting(BaseModel):
@@ -288,8 +324,39 @@ def create_app(
         return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
 
     @app.exception_handler(ChatConflict)
-    async def conflict(request: Request, _exc: ChatConflict) -> Response:
-        return error(request, 409, "idempotency_conflict", "이미 사용된 요청 ID입니다.")
+    async def conflict(request: Request, exc: ChatConflict) -> Response:
+        code = str(exc) or "idempotency_conflict"
+        message = (
+            "이미 사용된 요청 ID입니다."
+            if code == "idempotency_conflict"
+            else "대화 상태가 변경되어 처리할 수 없습니다."
+        )
+        return error(request, 409, code, message)
+
+    @app.exception_handler(RetentionConflict)
+    async def retention_conflict(request: Request, _exc: RetentionConflict) -> Response:
+        return error(
+            request,
+            409,
+            "retention_version_conflict",
+            "보존 설정 버전을 확인해 주세요.",
+        )
+
+    @app.exception_handler(RetentionUnavailable)
+    async def retention_unavailable(
+        request: Request, exc: RetentionUnavailable
+    ) -> Response:
+        logger.error(
+            "retention_storage_unavailable trace_id=%s",
+            request.state.trace_id,
+            exc_info=exc,
+        )
+        return error(
+            request,
+            503,
+            "storage_unavailable",
+            "보존 설정 저장소에 연결할 수 없습니다.",
+        )
 
     @app.exception_handler(ChatCapacity)
     async def capacity(request: Request, _exc: ChatCapacity) -> Response:
@@ -309,7 +376,9 @@ def create_app(
         )
 
     @app.exception_handler(EmotionUnavailable)
-    async def emotion_unavailable(request: Request, exc: EmotionUnavailable) -> Response:
+    async def emotion_unavailable(
+        request: Request, exc: EmotionUnavailable
+    ) -> Response:
         logger.error(
             "emotion_storage_unavailable trace_id=%s",
             request.state.trace_id,
@@ -340,6 +409,31 @@ def create_app(
         if store is None:
             raise ChatUnavailable
         return store
+
+    def ephemeral_store(request: Request) -> Any:
+        store = repository(request)
+        if not hasattr(store, "ephemeral_status"):
+            return None
+        return store
+
+    def retention_store(request: Request) -> RetentionStore:
+        store = getattr(request.app.state, "retention", None)
+        if store is None:
+            store = InMemoryRetentionStore()
+            request.app.state.retention = store
+        return store
+
+    def retention_view(policy: RetentionPolicy) -> RetentionView:
+        return RetentionView(
+            owner_id=policy.owner_id,
+            retention_days=policy.retention_days,
+            archive_days=policy.archive_days,
+            version=policy.version,
+            updated_at=policy.updated_at,
+            controllable_deletion_scope=list(CONTROLLABLE_DELETION_SCOPE),
+            external_retention_note=EXTERNAL_RETENTION_NOTE,
+            backup_delay_note=BACKUP_DELAY_NOTE,
+        )
 
     from pda_api.characters import install_characters
     from pda_api.memories import install_memories
@@ -472,9 +566,7 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
     ) -> EmotionEventPage:
         service = emotion_service(request)
-        return EmotionEventPage(
-            items=await service.history_for_owner(owner_id, limit)
-        )
+        return EmotionEventPage(items=await service.history_for_owner(owner_id, limit))
 
     @app.get("/api/v1/settings/expression")
     async def expression_setting(
@@ -484,6 +576,61 @@ def create_app(
         return ExpressionSetting(
             expression_intensity=await service.get_expression_intensity(owner_id)
         )
+
+    @app.get("/api/v1/settings/retention")
+    async def retention_setting(request: Request, owner_id: Owner) -> RetentionView:
+        return retention_view(await retention_store(request).get(owner_id))
+
+    @app.put("/api/v1/settings/retention")
+    async def set_retention_setting(
+        request: Request, body: RetentionInput, owner_id: Owner
+    ) -> RetentionView:
+        now = datetime.now(UTC)
+        policy = await retention_store(request).set(
+            owner_id,
+            retention_days=body.retention_days,
+            archive_days=body.archive_days,
+            expected_version=body.expected_version,
+            now=now,
+        )
+        recalculate = getattr(repository(request), "recalculate_expiry", None)
+        if callable(recalculate):
+            await recalculate(owner_id, policy.retention_days, now)
+        return retention_view(policy)
+
+    @app.get("/api/v1/ephemeral")
+    async def ephemeral_status(request: Request, owner_id: Owner) -> EphemeralStatus:
+        store = ephemeral_store(request)
+        if store is None:
+            return EphemeralStatus(active=False)
+        return await store.ephemeral_status(owner_id)
+
+    @app.post("/api/v1/ephemeral/start")
+    async def ephemeral_start(
+        request: Request, body: EphemeralStartInput, owner_id: Owner
+    ) -> EphemeralStatus:
+        store = ephemeral_store(request)
+        if store is None:
+            raise HTTPException(503)
+        return await store.ephemeral_start(
+            owner_id, recall_existing_memories=body.recall_existing_memories
+        )
+
+    @app.put("/api/v1/ephemeral/recall")
+    async def ephemeral_recall(
+        request: Request, body: EphemeralRecallInput, owner_id: Owner
+    ) -> EphemeralStatus:
+        store = ephemeral_store(request)
+        if store is None:
+            raise HTTPException(503)
+        return await store.ephemeral_recall(owner_id, body.recall_existing_memories)
+
+    @app.post("/api/v1/ephemeral/stop")
+    async def ephemeral_stop(request: Request, owner_id: Owner) -> EphemeralStatus:
+        store = ephemeral_store(request)
+        if store is None:
+            return EphemeralStatus(active=False)
+        return await store.ephemeral_stop(owner_id)
 
     @app.put("/api/v1/settings/expression")
     async def set_expression_setting(
@@ -579,6 +726,25 @@ def create_app(
         owner_id: Owner,
     ) -> Conversation:
         return await repository(request).conversation(owner_id, conversation_id)
+
+    @app.post("/api/v1/conversations/{conversation_id}/archive")
+    async def archive_conversation(
+        request: Request, conversation_id: UUID, owner_id: Owner
+    ) -> Conversation:
+        archive = getattr(repository(request), "archive_conversation", None)
+        if not callable(archive):
+            raise HTTPException(404)
+        return await archive(owner_id, conversation_id, datetime.now(UTC))
+
+    @app.delete("/api/v1/conversations/{conversation_id}")
+    async def delete_conversation(
+        request: Request, conversation_id: UUID, owner_id: Owner
+    ) -> dict[str, bool]:
+        delete = getattr(repository(request), "delete_conversation", None)
+        if not callable(delete):
+            raise HTTPException(404)
+        await delete(owner_id, conversation_id, datetime.now(UTC))
+        return {"deleted": True}
 
     @app.get("/api/v1/conversations/{conversation_id}/messages")
     async def conversation_messages(

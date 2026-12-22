@@ -19,6 +19,9 @@ type EventType = Literal[
 ]
 
 
+type ConversationStatus = Literal["open", "archived"]
+
+
 class Conversation(BaseModel):
     id: UUID
     persona_id: UUID
@@ -32,6 +35,9 @@ class Conversation(BaseModel):
     character_id: UUID | None = None
     bundle_version: int | None = None
     character: dict | None = None
+    status: ConversationStatus = "open"
+    archived_at: datetime | None = None
+    ephemeral: bool = False
 
 
 class Message(BaseModel):
@@ -45,6 +51,8 @@ class Message(BaseModel):
     error_code: str | None
     created_at: datetime
     version: int
+    expires_at: datetime | None = None
+    expired: bool = False
 
 
 class Turn(BaseModel):
@@ -53,6 +61,28 @@ class Turn(BaseModel):
     state: TurnState
     trace_id: UUID
     version: int
+
+
+class ActiveSnapshot(BaseModel):
+    """Persona/character snapshot copied into a temporary conversation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    persona_id: UUID
+    persona_name: str
+    core_version: int = 1
+    tone: str = "concise and kind"
+    system_prompt: str = ""
+    personality_expression: str = ""
+    character_id: UUID | None = None
+    bundle_version: int | None = None
+    character: dict | None = None
+
+
+class CleanupResult(BaseModel):
+    messages_expired: int = 0
+    conversations_archived: int = 0
+    outbox_events_pruned: int = 0
 
 
 class WorkerHealth(BaseModel):

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
+  archiveConversation,
   ChatRequestError,
+  deleteConversation,
   readConversation,
   readConversationMessages,
   readConversations,
@@ -59,6 +61,43 @@ export function HistoryView({
   const [status, setStatus] = useState<AsyncUiState>("loading");
   const [errorMessage, setErrorMessage] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
+
+  async function archiveSelected() {
+    if (!selectedConversation) return;
+    setBusy(true);
+    setFeedback("");
+    setErrorMessage("");
+    try {
+      await archiveConversation(selectedConversation.id);
+      setFeedback("대화를 아카이브했습니다. 원문은 보존 기간에 따라 정리됩니다.");
+      setReloadNonce((n) => n + 1);
+    } catch (error: unknown) {
+      setErrorMessage(
+        error instanceof ChatRequestError ? error.message : "대화를 아카이브하지 못했습니다.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteSelected() {
+    if (!selectedConversation) return;
+    setBusy(true);
+    setFeedback("");
+    setErrorMessage("");
+    try {
+      await deleteConversation(selectedConversation.id);
+      navigateTo("/app/history");
+    } catch (error: unknown) {
+      setErrorMessage(
+        error instanceof ChatRequestError ? error.message : "대화를 삭제하지 못했습니다.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const loadData = useCallback(
     async (signal: AbortSignal) => {
@@ -196,6 +235,16 @@ export function HistoryView({
               전체 이력
             </button>
           )}
+          {conversationId && selectedConversation && (
+            <>
+              <button type="button" className="chip" disabled={busy} onClick={() => void archiveSelected()}>
+                아카이브
+              </button>
+              <button type="button" className="chip" disabled={busy} onClick={() => void deleteSelected()}>
+                삭제
+              </button>
+            </>
+          )}
           <button type="button" className="chip" onClick={onReturnToActive}>
             {selectedConversation?.active ? "실시간 대화로 이어가기" : "활성 대화로 이동"}
           </button>
@@ -205,6 +254,7 @@ export function HistoryView({
         </div>
       </header>
 
+      {feedback && <p role="status">{feedback}</p>}
       {backendMode === "degraded" && (
         <p className="state-banner state-banner-degraded" role="alert">
           제한 모드(Degraded): 백엔드 워커가 준비되지 않아 이력 조회만 가능하거나 응답이 지연될 수 있습니다.
@@ -281,7 +331,11 @@ export function HistoryView({
               <li key={conv.id} className="conversation-card">
                 <div className="conversation-card-meta">
                   <span className={`badge${conv.active ? " badge-primary" : ""}`}>
-                    {conv.active ? "활성 대화" : "보관된 영속 대화"}
+                    {conv.active
+                      ? "활성 대화"
+                      : conv.status === "archived"
+                        ? "아카이브됨"
+                        : "보관된 영속 대화"}
                   </span>
                   <span className="conversation-time">
                     {formatLocalTime(conv.last_activity ?? conv.created_at)}
@@ -346,6 +400,7 @@ export function HistoryView({
                     {STATE_LABELS[message.state]}
                   </span>
                   <time dateTime={message.created_at}>{formatLocalTime(message.created_at)}</time>
+                  {message.expired && <span className="badge">원문 만료</span>}
                   {!conversationId && message.conversation_id && (
                     <button
                       type="button"
@@ -358,7 +413,11 @@ export function HistoryView({
                     </button>
                   )}
                 </div>
-                <MathText text={message.text} className="history-message-text" />
+                {message.expired ? (
+                  <p className="history-message-text">보존 기간이 지나 원문이 삭제되었습니다.</p>
+                ) : (
+                  <MathText text={message.text} className="history-message-text" />
+                )}
               </li>
             ))}
           </ol>

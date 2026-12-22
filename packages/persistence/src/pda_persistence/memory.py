@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -38,7 +39,7 @@ class PostgresMemoryStore:
         try:
             async with self._pool.acquire(timeout=3) as connection:
                 yield connection
-        except (asyncpg.PostgresError, OSError, TimeoutError, ValueError):
+        except asyncpg.PostgresError, OSError, TimeoutError, ValueError:
             raise MemoryUnavailable from None
 
     def _source_from_row(self, row: asyncpg.Record) -> MemorySource:
@@ -306,9 +307,7 @@ class PostgresMemoryStore:
                 owner_id,
             )
             assert updated is not None
-            sources = await self._sources(
-                connection, [updated["current_revision_id"]]
-            )
+            sources = await self._sources(connection, [updated["current_revision_id"]])
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
@@ -340,23 +339,52 @@ class PostgresMemoryStore:
                 now,
             )
             assert updated is not None
+            # Propagate deletion to revisions (cascading provenance), links and
+            # the durable outbox before recording the tombstone as propagated.
+            await connection.execute(
+                "DELETE FROM memory_revision WHERE memory_id=$1", memory_id
+            )
+            await connection.execute(
+                """DELETE FROM memory_link
+                   WHERE from_memory_id=$1 OR to_memory_id=$1""",
+                memory_id,
+            )
+            await connection.execute(
+                """INSERT INTO outbox
+                       (event_id, owner_id, topic, entity_type, entity_id, payload,
+                        schema_version, created_at)
+                   VALUES ($1, $2, 'memory.deleted', 'memory', $3, $4::jsonb, 1, $5)""",
+                uuid4(),
+                owner_id,
+                memory_id,
+                json.dumps(
+                    {
+                        "version": int(updated["version"]),
+                        "scope_kind": updated["scope_kind"],
+                        "character_id": (
+                            str(updated["character_id"])
+                            if updated["character_id"] is not None
+                            else None
+                        ),
+                    }
+                ),
+                now,
+            )
             await connection.execute(
                 """INSERT INTO deletion_tombstone
                        (entity_type, entity_id, deleted_at, scope_kind, version,
                         propagation_state)
-                   VALUES ('memory', $1, $2, $3, $4, 'pending')
+                   VALUES ('memory', $1, $2, $3, $4, 'propagated')
                    ON CONFLICT (entity_type, entity_id) DO UPDATE
                    SET deleted_at = EXCLUDED.deleted_at,
                        version = EXCLUDED.version,
-                       propagation_state = 'pending'""",
+                       propagation_state = 'propagated'""",
                 memory_id,
                 now,
                 updated["scope_kind"],
                 int(updated["version"]),
             )
-            sources = await self._sources(
-                connection, [updated["current_revision_id"]]
-            )
+            sources = await self._sources(connection, [updated["current_revision_id"]])
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
@@ -418,9 +446,7 @@ class PostgresMemoryStore:
             for row in rows
         ]
 
-    async def revisions(
-        self, owner_id: UUID, memory_id: UUID
-    ) -> list[MemoryRevision]:
+    async def revisions(self, owner_id: UUID, memory_id: UUID) -> list[MemoryRevision]:
         async with self._connection() as connection:
             exists = await connection.fetchval(
                 "SELECT 1 FROM memory WHERE id=$1 AND owner_id=$2",
@@ -434,9 +460,7 @@ class PostgresMemoryStore:
                    ORDER BY created_at, id""",
                 memory_id,
             )
-            sources = await self._sources(
-                connection, [row["id"] for row in rows]
-            )
+            sources = await self._sources(connection, [row["id"] for row in rows])
         return [
             MemoryRevision(
                 id=row["id"],
@@ -498,15 +522,11 @@ class PostgresMemoryStore:
             )
         if not query.include_expired:
             values.append(now)
-            conditions.append(
-                f"(expires_at IS NULL OR expires_at > ${len(values)})"
-            )
+            conditions.append(f"(expires_at IS NULL OR expires_at > ${len(values)})")
         if query.valid_at is not None:
             values.append(query.valid_at)
             at_param = len(values)
-            conditions.append(
-                f"(valid_from IS NULL OR valid_from <= ${at_param})"
-            )
+            conditions.append(f"(valid_from IS NULL OR valid_from <= ${at_param})")
             conditions.append(f"(valid_to IS NULL OR valid_to >= ${at_param})")
         if query.query:
             values.append(f"%{query.query}%")
@@ -524,9 +544,7 @@ class PostgresMemoryStore:
                 connection, [row["current_revision_id"] for row in rows]
             )
         return [
-            self._record_from_row(
-                row, sources.get(row["current_revision_id"], ())
-            )
+            self._record_from_row(row, sources.get(row["current_revision_id"], ()))
             for row in rows
         ]
 

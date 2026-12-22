@@ -31,7 +31,7 @@ async def exercise(dsn: str) -> None:
     try:
         await admin.execute(f"CREATE DATABASE {database}")
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == list(range(1, 15))
+        assert await apply_migrations(url, Path("migrations")) == list(range(1, 17))
         owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
         now = datetime(2026, 12, 22, tzinfo=UTC)
         async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
@@ -231,15 +231,21 @@ async def exercise(dsn: str) -> None:
 
             exported = await engine.export(owner_id)
             assert len(exported.tombstones) == 1
+            assert exported.tombstones[0].propagation_state == "propagated"
             assert len(exported.memories) == 3
-            assert len(exported.links) == 1
+            assert exported.links == ()
+            async with pool.acquire() as connection:
+                outbox = await connection.fetchrow(
+                    "SELECT topic FROM outbox WHERE entity_id=$1", memory.id
+                )
+                assert outbox["topic"] == "memory.deleted"
 
         async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
             restarted = PostgresMemoryStore(pool)
             record = await restarted.get(owner_id, memory.id)
             assert record is not None and record.status == "deleted"
             revisions = await restarted.revisions(owner_id, memory.id)
-            assert len(revisions) == 3
+            assert revisions == []
     finally:
         await admin.execute(f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
         await admin.close()
@@ -258,7 +264,7 @@ async def exercise_personality(dsn: str) -> None:
     try:
         await admin.execute(f"CREATE DATABASE {database}")
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == list(range(1, 15))
+        assert await apply_migrations(url, Path("migrations")) == list(range(1, 17))
         owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
         now = datetime(2026, 12, 22, tzinfo=UTC)
         async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
@@ -307,7 +313,9 @@ async def exercise_personality(dsn: str) -> None:
             chat = PostgresChat(pool, cipher)
             store = PostgresPersonalityStore(pool, chat, clock=lambda: now)
             engine = PersonalityEngine(store, clock=lambda: now)
-            emotion_engine = EmotionEngine(PostgresEmotionStore(pool), clock=lambda: now)
+            emotion_engine = EmotionEngine(
+                PostgresEmotionStore(pool), clock=lambda: now
+            )
 
             current = await engine.current(owner_id, character_id)
             assert current.version == 1
@@ -361,9 +369,7 @@ async def exercise_personality(dsn: str) -> None:
             assert edited.version == 3
             history = await engine.history(owner_id, character_id)
             assert [item.version for item in history] == [3, 2, 1]
-            restored = await engine.restore(
-                owner_id, character_id, 1, 3, now=now
-            )
+            restored = await engine.restore(owner_id, character_id, 1, 3, now=now)
             assert restored.version == 4
             assert restored.traits.tone_tags == ()
 
