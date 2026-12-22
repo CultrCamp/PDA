@@ -1,5 +1,7 @@
 # Information Architecture — AI Companion
-버전 1.0 / 2026-12-19 KST | FR-04/06/10/13/17/18/21/26/27
+버전 1.2 / 2026-12-22 KST | FR-03/04/06/07/10/11/13/15/17/18/21/26/27
+
+캐릭터/CSI 화면은 [SRS](SRS.md), [ADR-013/014](ADR.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. Live2D·성격·음성 구성을 묶음으로 선택하며 서버 전체 활성 캐릭터 하나를 모든 기기에 표시한다. 아래 경로는 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
 
 ## 1. 화면 구성
 
@@ -23,13 +25,15 @@
 │  ├─ /knowledge
 │  └─ /approvals/:id
 └─ /settings
-   ├─ /character               [외형·음성·페르소나·감정]
-   ├─ /providers               [LLM / STT / TTS / Vision / Embedding / 기타]
+   ├─ /character               [캐릭터 목록·생성·전환·설정 복제·패키지]
+   │  ├─ /character/:id         [결합 버전·Live2D·성격·감정]
+   │  └─ /character/:id/speech  [음성 구성·표현·바인딩·미리 듣기]
+   ├─ /providers               [AI 소스(OpenAI-compatible · CSI TTS Adapter) · LLM / STT / TTS / Embedding / Vision]
    ├─ /integrations            [MCP / native adapters]
    ├─ /permissions             [도구·역할·리소스]
    ├─ /monitoring              [대상·룰·주기·의존성]
    ├─ /automation              [행동·반복·방해금지]
-   ├─ /notifications           [Push·SMTP·Webhook·MQTT]
+   ├─ /notifications           [Firebase·Push(서버 env)·SMTP·Webhook·MQTT]
    ├─ /memory                  [TTL/임시/검색·삭제]
    ├─ /security                [Passkey/OIDC/기기/세션]
    ├─ /operations              [메트릭·큐·비용·감사]
@@ -38,54 +42,66 @@
 경로는 권장 계약이며 SPA 라우터 기준, API 권한은 서버에도 동일하게 강제. 인박스와 승인/장애는 딥링크 지원, 인증 후 원래 목적지 복귀(allowlisted same-origin path only).
 
 ## 2. 일반 사용 화면
+
+데이터 화면(서버·인시던트·일정·할 일·인박스 등)과 대화 인라인은 MCP가 제공한 Jinja2 템플릿 또는 가이드라인 기반 위젯으로 표시한다(ADR-015/016). 위젯은 읽기 전용이며 상호작용이 필요한 모달은 별도 ADR로 결정한다. 위젯의 구체적 배치·디자인은 구현 시 정한다.
+
 | 화면 | 정보/주요 동작 | 필수 상태 |
 |---|---|---|
-| 메인 | 캐릭터, 대화 입력, 음성 모드, 첨부, 일시정지/취소, 모드 전환, 임시 대화 | 연결/마이크/카메라/공유/응답·TTS, 비상 모드 |
-| 대화 이력 | 검색/기간 필터, 이전 대화, 삭제 | 원문 TTL, 임시 대화 제외, 복구/미연결 |
+| 메인 | 활성 캐릭터·전환, 대화 입력, 음성 모드, 보이스 출력 토글(보이스 재생 ↔ 보이스 생성하지 않음), 첨부, 일시정지/취소, 모드 전환, 임시 대화 | 연결/마이크/카메라/공유/응답·TTS, 전환 대기/실패·최신 버전, 음성 중단/텍스트 폴백, 비상 모드 |
+| 대화 이력 | 검색/캐릭터/기간 필터, 이전 대화, 삭제 | 원래 캐릭터·출처, 원문 TTL, 임시 대화 제외, 복구/미연결; 이력 열람이 활성 캐릭터/자동 recall을 바꾸지 않음 |
 | 인박스 | 등급·읽음·확인·필터, 확인/관련 기록 | 미확인 CRITICAL, 이미 발송된 전달 이력 |
 | 일정 | 일/주/월, 외부 일정, 등록/변경/삭제 | 시간대, 순환/승인 대기, 동기화 실패 |
 | 할 일 | 목록, 완료, 마감, 우선순위, 승인/삭제 | 연동 출처 및 오류 |
 | 서버 | 대상 건강, 최신 지표, 의존성·인시던트 | 정상/주의/장애/알 수 없음·마지막 수집 시간 |
 | 인시던트 | 근거, 시간, 영향, AI 요약, 해결 제안 | 구분된 확인 사실/추론, 수동 확인·복구 |
-| 기억 | 영역/유형·검색, 상세 출처/신뢰도, 고정·수정·삭제 | 충돌/만료/인덱스 지연, 임시 모드 설정 |
+| 기억 | 공유/캐릭터·영역/유형별 검색, 상세 출처/신뢰도, 고정·수정·삭제 | 현재 조회 범위·원래 캐릭터, 충돌/만료/인덱스 지연, 임시 모드 설정; 다른 캐릭터 자동 조회 기본 차단 |
 | 지식 | 문서 등록/검색/출처, 색인 상태 | 보안·권한·최신성 |
 | 승인 | 실제 도구·대상·인수·예상 영향, 승인/거부 | 만료·거절·사용 완료·실행 결과 |
 
 ## 3. 모드별 표시 계약
 | 모드 | 데스크톱 | 모바일 |
 |---|---|---|
-| Companion | 모델 중심, 대화 패널 접기 | 모델 중심 + 하단 입력, 메시지 시트 |
+| Companion | 모델 중심, 캐릭터 위(응답)·아래(내 발화/입력) 오버레이. 상·하단 크롬 바와 수동 표정 선택은 두지 않고 메시지 입력줄을 항상 표시한다. 접속 상태는 좌측 사이드바 하단에 표시하며, 우상단 고정 `설정` 오버레이 버튼으로 설정 화면(보안·Provider·캐릭터)에 진입한다. | 모델 중심 + 하단 입력, 동일 오버레이(상·하단 크롬 바 없음). 접속 상태는 하단 네비게이션 바에 표시한다. |
 | Assistant | 캐릭터/결과/출처 분할 | 결과와 아바타 간 탭/패널 |
 | Dashboard | 일정, 할 일, 최근 장애, 아바타, 알림 | 핵심 카드·상세 진입 |
 | Mini | 작은 아바타 및 빠른 입력 | 작은 인앱 패널, 터치 전환 |
 | Ambient | 전체 화면, 유휴 모션/필요시 브리핑 | 화면 활성 중 전용 태블릿 모드 |
 Mini는 OS 전역 always-on-top 창을 보장하지 않는다. Ambient의 화면 켜기 정책은 브라우저 제공 기능과 사용자 선택에 따름. 실제 아바타 상태와 음성/모션은 서버 event 또는 로컬 idle animation으로 동기화.
-PC는 좌측 네비게이션 + 주 패널, 모바일은 주요 화면 하단 네비게이션 및 더보기. 레이아웃 설정과 캐릭터 위치/줌을 기기별 저장.
+PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 주요 화면 하단 네비게이션(접속 상태 포함) 및 더보기. 레이아웃 설정과 모션 감소·캐릭터 위치/줌은 기기별 저장하지만 활성 캐릭터 선택은 서버 전체에 적용한다. 음성과 표정·동작·립싱크는 같은 검증된 발화 계획과 기능 손실 정보를 사용하고 실제 오디오 재생 클록에 맞춘다.
 
 ## 4. 관리 화면 요구사항
 | 기능 | 입력 및 행동 | 검증/피드백 |
 |---|---|---|
-| Character | 패키지 import/export, 모델 선택, parameter mapping, persona version, voice, 표현 강도 | 라이선스/형식/preview, 핵심 인격 변경은 사용자 명시 편집 |
-| Providers | 종류, endpoint/model/credential ref, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 표시 및 제한 준수 |
-| Integrations | STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, tools | discovery→검토→권한 부여; 미승인 도구 기본 DENY |
+| Character | 고정 ID의 캐릭터 생성/전환/설정 복제, Live2D·성격·음성 1:1:1 결합/버전, 모션 감소, 패키지 import/export | 원작자·라이선스/형식/preview·필수 자산, 현재 전역 활성·충돌/실패, 핵심 인격 편집은 사용자만; 복제에 경험 미포함 |
+| Character Speech | 표현력·따뜻함·장난기·절제·속도·비언어 발성 빈도/종류별 OFF, 감정별 보정, 주/승인 대체 바인딩, 고급 매핑 | 모델 독립 항목과 검증된 선언형 매핑, 원문 보존·DSP 기본 OFF·손실/필수 조건, 미리 듣기 후 적용, 일반 수정은 다음 발화 |
+| Speech Evaluation | 같은 음성/문장의 기본 TTS·캐릭터 기본·캐릭터+감정/의도 블라인드 비교, 한국어/한영 혼용·숫자·약어 | 사용자 캐릭터성 판단·자연스러움/의미 보존, 지연 구간별 p50/p95·실험 버전·비용, 미검증 표시; 파일럿 후 합격 수치 확정 |
+| Providers | OpenAI-compatible 소스 및 독립 CSI TTS 소스(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 env 분리) |
+| Integrations | 데이터소스별 MCP, STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, widget_enabled, tools·위젯 템플릿/가이드라인 | discovery→검토→권한 부여; 미승인 도구 기본 DENY; widget ON/OFF와 자동 반영된 템플릿/가이드라인 표시 |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |
 | Monitoring | target, type, labels, interval, threshold, deps, SSH 제한 template | 연결 검사 결과·마지막 시각, 상태 변경 도구 제공 금지 |
 | Automation | schedule/timezone, events, quiet hours, priorities, caps | 다음 실행 시간, 반복/중지, 재알림 |
 | Notification | 구독 등록/삭제, channel routing/fallback/등급별 정책 | 테스트 발송, 실패 상태, 민감내용 옵션 |
-| Memory | TTL, 임시 mode recall, retention, search/reindex, export/delete | 삭제 범위·원문/기억 분리, 충돌 확인 |
+| Memory | 공유/캐릭터 범위, TTL, 임시 mode recall, retention, search/reindex, export/delete | 삭제 범위·원문/기억·설정 패키지/개인 백업 분리, 출처 접근권·충돌 확인 |
 | Security | Passkey 등록/철회, OIDC IdP Discovery/JWKS 및 연결, session revoke, recovery | 신규 계정 생성 없음, 인증 mode read-only 표시, disabled 경고 |
 | Operations | provider latency/errors, job queue, incident, worker, usage, quota, audit | 정량 데이터와 estimated cost 구분, 비밀/원문 미표시 |
 | Backup | backup job, snapshot age, emergency state, restore/export, conflict view | 위험 작업 확인, 최신성/RPO 표시, 복구 검증 및 실패 유지 |
 
 ## 5. 주요 흐름
-1. 배포→Setup Token→Passkey 등록 및 필요 시 OIDC 등록/계정 연결→Provider 테스트→아바타→모니터링/MCP→Push 테스트→setup 폐기.
+1. 배포→Setup Token→Passkey 등록 및 필요 시 OIDC 등록/계정 연결→Provider 테스트→초기 캐릭터 묶음/승인된 음성 구성→모니터링/MCP→Push 테스트→setup 폐기.
 2. 로그인: Passkey 또는 선택 OIDC redirect→callback 검증→기존 계정 연결 확인→세션 생성→목적지. 실패 시 복구 링크·다른 등록 인증 방식. CF Access는 외부 진입 계층으로 별도 처리.
-3. 대화: 입력 모드 선택→메시지 생성→stream→표정/음성→취소 또는 완료→일반 대화 이력/기억 정책. 임시 모드는 헤더에 지속 표시, 장기 학습 금지.
+3. 대화: 활성 캐릭터/설정 버전 고정→입력 모드 선택→메시지 생성→검증된 문장/자연스러운 구절→감정 엔진 상태와 Director 계획→stream/표정/음성→취소 또는 완료→원래 캐릭터의 일반 대화 이력/기억 정책. 임시 모드는 헤더에 지속 표시, 공유/캐릭터 영역 모두 장기 학습 금지.
 4. 도구: 메시지→명령 제안→policy→CONFIRM이면 승인 화면/Push→사용자가 정확한 실행내용 확인→실행 결과/거부.
 5. 장애: sensor rule→인시던트→즉시 기본 알림→AI 분석 예약→관련 화면 업데이트→확인/복구.
 6. 장애 모드: 배너와 제한 목록, 마지막 동기화 및 복구 단계, 기존 대화/기기에서 가능한 기능만. 인증 자동 해제 없음.
 7. 데이터 관리: 검색→기억 상세→수정/삭제/고정→저장 성공/실패→색인 상태. 원문 삭제와 별개 기억 삭제 범위를 안내.
+8. 캐릭터 전환: 대상 묶음 선택→사전 검증/로딩→서버 전역 활성화를 원자적 적용→기존 답변·음성·연출 중단/지연 이벤트 폐기→모든 기기 resync→새 캐릭터 다음 발화. 실패하면 기존 묶음 유지·이유 표시. 기존 경험을 삭제/덮어쓰거나 외부 업무를 자동 재실행하지 않는다.
+9. 설정 수정/복제: 대상 캐릭터 확인→표현/바인딩/매핑 검증 및 미리 듣기→저장→다음 발화부터 새 버전. 설정 복제는 새 ID와 초기 경험을 만들고, 기존 경험 복제를 제공하지 않는다. 모델 파일만 업데이트할 때는 같은 ID/기억을 유지한다.
+10. 패키지: 기억·경험·자격 증명 없는 설정과 권한 확인 자산/참조만 내보내기→가져오기 검사/preview→명시 적용. 기본 패키지를 개인 데이터 백업/복원으로 표시하지 않는다.
 
 ## 6. UI 상태 및 접근성
-모든 비동기 기능은 loading/success/empty/error/permission denied/stale/degraded 상태를 제공. 마이크·카메라·화면 공유는 활성 표시+중지 버튼, 음성 없이 모든 기능 접근 가능. 키보드 탐색, focus, 명도 대비, 버튼 레이블, 모션 감소와 음소거 지원. 스트리밍 partial과 최종을 명확히 구분, 연결 끊김 시 재접속·재생/재실행 중복 방지.
+모든 비동기 기능은 loading/success/empty/error/permission denied/stale/degraded 상태를 제공. 위젯 part는 렌더 완료 전까지 로딩 상태를 표시하고 렌더 실패·타임아웃 시 위젯을 생략한 텍스트만 표시한다. 마이크·카메라·화면 공유는 활성 표시+중지 버튼, 음성 없이 모든 기능 접근 가능. 키보드 탐색, focus, 명도 대비, 버튼 레이블, 모션 감소와 음소거 지원. 스트리밍 partial과 최종을 명확히 구분, 연결 끊김 시 재접속·재생/재실행 중복 방지.
+보이스 출력 토글은 "보이스 재생" ↔ "보이스 생성하지 않음" 두 상태를 표시하며, 텍스트 입력 턴과 음성 턴에 동일하게 적용한다. 토글 상태는 세션 범위로 유지하고 새로고침 시 기본 "보이스 재생"으로 돌아간다. "보이스 생성하지 않음"으로 끄면 진행 중인 재생과 현재 턴의 남은 음성 합성을 즉시 중지하고, 이후 턴은 서버가 TTS 생성을 건너뛴다. 텍스트 턴의 음성은 해당 응답의 실시간 이벤트 스트림으로 임시 전달되며 대화 이력·커서 재생·백업에 포함하지 않는다(오디오 비영속).
+응답 텍스트의 LaTeX 수식($...$, $$...$$)은 KaTeX로 렌더링하고, 잘못된 수식은 원문을 표시한다.
 PWA service worker는 민감 API 응답과 비밀을 캐시하지 않음, 신규 버전 stale cache 파기, 알림 거부 시 인박스 사용. 설치/Push 기능이 브라우저 환경에서 지원되지 않으면 제한 표시.
+
+표현 손실/미지원 상세는 설정·미리 듣기에서 확인하고 필수 조건 미충족이나 음성 중단은 대화 화면에도 표시한다. 승인된 대체 음성이 없으면 텍스트를 제공한다. 일부 재생 실패 후 전체 문장을 자동 반복하지 않는다. 재접속/재시작 시 일시 음성·연출을 이력에서 재생하지 않는다. 캐릭터 선택/전환/종류별 발성 OFF/평가도 키보드로 조작 가능해야 한다. 실제 합성·미리 듣기에는 사용자 허용 범위와 Provider 예산을 적용한다.

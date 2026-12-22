@@ -1,0 +1,773 @@
+import asyncio
+import json
+import os
+import sys
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from datetime import datetime
+from pathlib import Path
+from runpy import run_path
+from typing import Annotated, Any, Literal, TypedDict
+from uuid import UUID, uuid4
+
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field, StringConstraints
+from starlette.exceptions import HTTPException
+
+from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.speech_output import SpeechOutputService, SpeechSubscription
+from pda_emotion import (
+    EmotionEngine,
+    EmotionEventRecord,
+    EmotionSnapshot,
+    EmotionState,
+    ExpressionPlan,
+    InMemoryEmotionStore,
+    RelationshipState,
+)
+from pda_persistence.auth import AuthUnavailable
+from pda_persistence.chat import (
+    ChatCapacity,
+    ChatConflict,
+    ChatDiagnostics,
+    ChatEvent,
+    ChatMissing,
+    ChatRepository,
+    ChatUnavailable,
+    Conversation,
+    Message,
+    Turn,
+    WorkerReadiness,
+    WorkerStatus,
+)
+from pda_persistence.emotion import EmotionUnavailable
+from pda_persistence.providers import ProviderUnavailable
+
+type Authorize = Callable[[Request], Awaitable[UUID]]
+type ReadinessWorker = WorkerReadiness | Literal["unknown"]
+type ReadinessMode = Literal["normal", "degraded", "unavailable"]
+type DependencyStatus = Literal["ok", "unavailable"]
+type WakeupStatus = Literal["ok", "unavailable", "unconfigured"]
+
+
+class Liveness(TypedDict):
+    status: Literal["ok"]
+
+
+class Readiness(BaseModel):
+    status: Literal["ok", "not_ready"]
+    mode: ReadinessMode
+    database: DependencyStatus
+    worker: ReadinessWorker
+
+
+class WorkerDiagnostics(BaseModel):
+    status: WorkerStatus | None
+    ready: bool
+    heartbeat_age_seconds: float | None
+
+
+class SlotDiagnostics(BaseModel):
+    provider_id: UUID
+    lifecycle_state: Literal["idle", "active", "unknown", "uninitialized"]
+    request_id: UUID | None
+    owner_epoch: int
+    unknown_reason: str | None
+
+
+class JobCounts(BaseModel):
+    queued: int = 0
+    running: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    cancelled: int = 0
+
+
+class OpsDiagnostics(BaseModel):
+    mode: Literal["normal", "degraded"]
+    database: Literal["ok"]
+    redis_wakeup: WakeupStatus
+    worker: WorkerDiagnostics
+    jobs: JobCounts
+    slots: list[SlotDiagnostics]
+
+
+class Error(BaseModel):
+    code: str
+    message: str
+    trace_id: UUID
+
+
+class TurnInput(BaseModel):
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+    speech: bool = True
+
+
+class SpeechOutputInput(BaseModel):
+    enabled: bool = True
+
+
+class ConversationPage(BaseModel):
+    items: list[Conversation]
+    next_cursor: int | None = None
+
+
+class MessagePage(BaseModel):
+    items: list[Message]
+    next_cursor: int | None
+
+
+class EventPage(BaseModel):
+    items: list[ChatEvent]
+    next_cursor: int | None
+
+
+class ExpressionSetting(BaseModel):
+    expression_intensity: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+
+
+class EmotionStateView(BaseModel):
+    persona_id: UUID
+    emotion: EmotionState
+    relationship: RelationshipState
+    expression: ExpressionPlan
+    expression_intensity: float
+    version: int
+    updated_at: datetime
+
+
+class EmotionEventPage(BaseModel):
+    items: list[EmotionEventRecord]
+
+
+def _emotion_state_view(
+    snapshot: EmotionSnapshot, expression_intensity: float
+) -> EmotionStateView:
+    return EmotionStateView(
+        persona_id=snapshot.persona_id,
+        emotion=snapshot.emotion,
+        relationship=snapshot.relationship,
+        expression=snapshot.expression,
+        expression_intensity=expression_intensity,
+        version=snapshot.version,
+        updated_at=snapshot.updated_at,
+    )
+
+
+async def _deny(_request: Request) -> UUID:
+    raise HTTPException(401)
+
+
+def _format_metrics(snapshot: OpsDiagnostics) -> str:
+    lines = [
+        "# HELP pda_worker_ready Whether the agent worker heartbeat is ready and fresh.",
+        "# TYPE pda_worker_ready gauge",
+        f"pda_worker_ready {1 if snapshot.worker.ready else 0}",
+    ]
+    if snapshot.worker.heartbeat_age_seconds is not None:
+        lines.extend(
+            [
+                "# HELP pda_worker_heartbeat_age_seconds Age of the latest agent worker heartbeat in seconds.",
+                "# TYPE pda_worker_heartbeat_age_seconds gauge",
+                f"pda_worker_heartbeat_age_seconds {snapshot.worker.heartbeat_age_seconds}",
+            ]
+        )
+    lines.extend(
+        [
+            "# HELP pda_redis_wakeup_reachable Whether Redis wakeup coordination is reachable.",
+            "# TYPE pda_redis_wakeup_reachable gauge",
+            f"pda_redis_wakeup_reachable {1 if snapshot.redis_wakeup == 'ok' else 0}",
+            "# HELP pda_chat_jobs Current chat jobs by state.",
+            "# TYPE pda_chat_jobs gauge",
+            f'pda_chat_jobs{{state="queued"}} {snapshot.jobs.queued}',
+            f'pda_chat_jobs{{state="running"}} {snapshot.jobs.running}',
+            f'pda_chat_jobs{{state="succeeded"}} {snapshot.jobs.succeeded}',
+            f'pda_chat_jobs{{state="failed"}} {snapshot.jobs.failed}',
+            f'pda_chat_jobs{{state="cancelled"}} {snapshot.jobs.cancelled}',
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def create_app(
+    *,
+    authorize: Authorize | None = None,
+    origin: str | None = None,
+    lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan_with_speech(target: FastAPI) -> AsyncGenerator[None]:
+        try:
+            if lifespan is None:
+                yield
+            else:
+                async with lifespan(target):
+                    yield
+        finally:
+            service = getattr(target.state, "speech_output", None)
+            if isinstance(service, SpeechOutputService):
+                await service.shutdown()
+
+    app = FastAPI(
+        title="AI Companion API",
+        version="1.0.0",
+        openapi_url="/api/v1/openapi.json",
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan_with_speech,
+        responses={
+            status: {"model": Error} for status in (401, 403, 404, 409, 422, 429, 503)
+        },
+    )
+    speech_output = SpeechOutputService(app)
+    app.state.speech_output = speech_output
+
+    @app.middleware("http")
+    async def request_context(request: Request, call_next: Any) -> Response:
+        request.state.trace_id = uuid4()
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith(("/api/", "/health/")) or path == "/sw.js":
+            response.headers["Cache-Control"] = "no-store"
+        elif path.startswith("/assets/") and response.status_code == 200:
+            response.headers.setdefault(
+                "Cache-Control", "public, max-age=31536000, immutable"
+            )
+        elif path.startswith("/icons/") and response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "no-cache")
+        elif "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Trace-Id"] = str(request.state.trace_id)
+        return response
+
+    def error(request: Request, status: int, code: str, message: str) -> Response:
+        body = Error(code=code, message=message, trace_id=request.state.trace_id)
+        return JSONResponse(body.model_dump(mode="json"), status_code=status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, _exc: RequestValidationError) -> Response:
+        return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException) -> Response:
+        code, message = {
+            401: ("auth_required", "인증된 소유자 세션이 필요합니다."),
+            403: ("origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."),
+            404: ("not_found", "요청한 항목을 찾을 수 없습니다."),
+            422: ("invalid_request", "입력값을 확인해 주세요."),
+        }.get(exc.status_code, ("request_error", "요청을 처리할 수 없습니다."))
+        response = error(request, exc.status_code, code, message)
+        if exc.headers:
+            response.headers.update(exc.headers)
+        return response
+
+    @app.exception_handler(ChatMissing)
+    async def missing(request: Request, _exc: ChatMissing) -> Response:
+        return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+
+    @app.exception_handler(ChatConflict)
+    async def conflict(request: Request, _exc: ChatConflict) -> Response:
+        return error(request, 409, "idempotency_conflict", "이미 사용된 요청 ID입니다.")
+
+    @app.exception_handler(ChatCapacity)
+    async def capacity(request: Request, _exc: ChatCapacity) -> Response:
+        return error(
+            request, 429, "queue_full", "대기 중인 메시지를 처리하고 있습니다."
+        )
+
+    @app.exception_handler(ChatUnavailable)
+    async def unavailable(request: Request, _exc: ChatUnavailable) -> Response:
+        return error(
+            request, 503, "storage_unavailable", "대화 저장소에 연결할 수 없습니다."
+        )
+
+    @app.exception_handler(EmotionUnavailable)
+    async def emotion_unavailable(request: Request, _exc: EmotionUnavailable) -> Response:
+        return error(
+            request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."
+        )
+
+    async def owner(request: Request) -> UUID:
+        owner_id = await authenticate(request)
+        if request.method != "GET" and (
+            origin is None or request.headers.get("origin") != origin
+        ):
+            raise HTTPException(403)
+        return owner_id
+
+    async def authenticate(request: Request, *, revalidate: bool = False) -> UUID:
+        if authorize is not None:
+            return await authorize(request)
+        auth = getattr(app.state, "auth", None)
+        if auth is None:
+            return await _deny(request)
+        return await auth.authorize(request, revalidate=revalidate)
+
+    def repository(request: Request) -> ChatRepository:
+        store = getattr(request.app.state, "chat", None)
+        if store is None:
+            raise ChatUnavailable
+        return store
+
+    def diagnostics_store(request: Request) -> ChatDiagnostics:
+        store = getattr(request.app.state, "diagnostics", None)
+        if store is None:
+            raise ChatUnavailable
+        return store
+
+    def emotion_service(request: Request) -> EmotionEngine:
+        service = getattr(request.app.state, "emotion", None)
+        if service is None:
+            service = EmotionEngine(InMemoryEmotionStore())
+            request.app.state.emotion = service
+        return service
+
+    async def collect_slot_diagnostics(
+        request: Request, owner_id: UUID
+    ) -> list[SlotDiagnostics]:
+        store = getattr(request.app.state, "providers_store", None)
+        settings = getattr(request.app.state, "providers_settings", None)
+        if store is None or not isinstance(settings, ProviderAPISettings):
+            return []
+        service = ProviderService(store, settings=settings)
+        try:
+            slots = await service.inspect_llm_slots(owner_id)
+        except ProviderUnavailable:
+            return []
+        return [
+            SlotDiagnostics(
+                provider_id=slot.provider_id,
+                lifecycle_state=slot.lifecycle_state,
+                request_id=slot.request_id,
+                owner_epoch=slot.owner_epoch,
+                unknown_reason=slot.unknown_reason,
+            )
+            for slot in slots
+        ]
+
+    async def collect_diagnostics(request: Request, owner_id: UUID) -> OpsDiagnostics:
+        store = diagnostics_store(request)
+        health = await store.worker_health()
+        counts = await store.job_counts(owner_id)
+        slots = await collect_slot_diagnostics(request, owner_id)
+        wakeup = getattr(request.app.state, "wakeup", None)
+        redis_wakeup: WakeupStatus = (
+            "unconfigured"
+            if wakeup is None
+            else "ok"
+            if await wakeup.reachable()
+            else "unavailable"
+        )
+        return OpsDiagnostics(
+            mode="normal" if health.ready else "degraded",
+            database="ok",
+            redis_wakeup=redis_wakeup,
+            worker=WorkerDiagnostics(
+                status=health.status,
+                ready=health.ready,
+                heartbeat_age_seconds=health.heartbeat_age_seconds,
+            ),
+            jobs=JobCounts(**counts),
+            slots=slots,
+        )
+
+    Owner = Annotated[UUID, Depends(owner)]
+
+    @app.get("/api/v1/voice/capabilities")
+    async def voice_capabilities(owner_id: Owner) -> dict[str, Any]:
+        from pda_api.voice_providers import speech_capabilities
+
+        try:
+            return await speech_capabilities(app, owner_id)
+        except ProviderUnavailable:
+            raise HTTPException(503) from None
+
+    @app.get("/health/live")
+    async def liveness() -> Liveness:
+        return {"status": "ok"}
+
+    @app.get(
+        "/health/ready",
+        response_model=Readiness,
+        responses={200: {"model": Readiness}, 503: {"model": Readiness}},
+    )
+    async def readiness(request: Request) -> Response:
+        try:
+            health = await diagnostics_store(request).worker_health()
+        except ChatUnavailable:
+            body = Readiness(
+                status="not_ready",
+                mode="unavailable",
+                database="unavailable",
+                worker="unknown",
+            )
+            return JSONResponse(body.model_dump(mode="json"), status_code=503)
+        worker_state = health.readiness_state
+        if health.ready:
+            body = Readiness(status="ok", mode="normal", database="ok", worker="ready")
+            return JSONResponse(body.model_dump(mode="json"), status_code=200)
+        body = Readiness(
+            status="not_ready",
+            mode="degraded",
+            database="ok",
+            worker=worker_state,
+        )
+        return JSONResponse(body.model_dump(mode="json"), status_code=503)
+
+    @app.get("/api/v1/ops/diagnostics")
+    async def ops_diagnostics(request: Request, owner_id: Owner) -> OpsDiagnostics:
+        return await collect_diagnostics(request, owner_id)
+
+    @app.get("/api/v1/emotion/state")
+    async def emotion_state(request: Request, owner_id: Owner) -> EmotionStateView:
+        service = emotion_service(request)
+        snapshot = await service.snapshot_for_owner(owner_id)
+        intensity = await service.get_expression_intensity(owner_id)
+        return _emotion_state_view(snapshot, intensity)
+
+    @app.get("/api/v1/emotion/events")
+    async def emotion_events(
+        request: Request,
+        owner_id: Owner,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> EmotionEventPage:
+        service = emotion_service(request)
+        return EmotionEventPage(
+            items=await service.history_for_owner(owner_id, limit)
+        )
+
+    @app.get("/api/v1/settings/expression")
+    async def expression_setting(
+        request: Request, owner_id: Owner
+    ) -> ExpressionSetting:
+        service = emotion_service(request)
+        return ExpressionSetting(
+            expression_intensity=await service.get_expression_intensity(owner_id)
+        )
+
+    @app.put("/api/v1/settings/expression")
+    async def set_expression_setting(
+        request: Request,
+        body: ExpressionSetting,
+        owner_id: Owner,
+    ) -> ExpressionSetting:
+        service = emotion_service(request)
+        saved = await service.set_expression_intensity(
+            owner_id, body.expression_intensity
+        )
+        return ExpressionSetting(expression_intensity=saved)
+
+    @app.get(
+        "/api/v1/ops/metrics",
+        response_class=PlainTextResponse,
+        responses={
+            200: {
+                "content": {
+                    "text/plain; version=0.0.4; charset=utf-8": {
+                        "schema": {"type": "string"}
+                    }
+                }
+            }
+        },
+    )
+    async def ops_metrics(request: Request, owner_id: Owner) -> PlainTextResponse:
+        snapshot = await collect_diagnostics(request, owner_id)
+        return PlainTextResponse(
+            _format_metrics(snapshot),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    async def query_message_page(
+        request: Request,
+        owner_id: UUID,
+        *,
+        after: int,
+        limit: int,
+        conversation_id: UUID | None,
+        all_conversations: bool,
+        q: str | None,
+        from_at: datetime | None,
+        to_at: datetime | None,
+    ) -> MessagePage:
+        if from_at is not None and to_at is not None and from_at > to_at:
+            raise HTTPException(422)
+        query_text = q.strip() if q and q.strip() else None
+        items = await repository(request).messages(
+            owner_id,
+            after,
+            limit + 1,
+            conversation_id=conversation_id,
+            all_conversations=all_conversations,
+            query=query_text,
+            from_at=from_at,
+            to_at=to_at,
+        )
+        has_more = len(items) > limit
+        page_items = items[:limit]
+        next_cursor = (
+            after + limit
+            if all_conversations and has_more
+            else page_items[-1].sequence
+            if has_more
+            else None
+        )
+        return MessagePage(items=page_items, next_cursor=next_cursor)
+
+    @app.get("/api/v1/conversations")
+    async def conversations(
+        request: Request,
+        owner_id: Owner,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ) -> ConversationPage:
+        items = await repository(request).conversations(
+            owner_id, limit + 1, after=after
+        )
+        return ConversationPage(
+            items=items[:limit],
+            next_cursor=after + limit if len(items) > limit else None,
+        )
+
+    @app.get("/api/v1/conversations/active")
+    async def active(request: Request, owner_id: Owner) -> Conversation:
+        return await repository(request).active(owner_id)
+
+    @app.get("/api/v1/conversations/{conversation_id}")
+    async def conversation_detail(
+        request: Request,
+        conversation_id: UUID,
+        owner_id: Owner,
+    ) -> Conversation:
+        return await repository(request).conversation(owner_id, conversation_id)
+
+    @app.get("/api/v1/conversations/{conversation_id}/messages")
+    async def conversation_messages(
+        request: Request,
+        conversation_id: UUID,
+        owner_id: Owner,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        q: Annotated[str | None, Query(max_length=200)] = None,
+        from_at: Annotated[datetime | None, Query(alias="from")] = None,
+        to_at: Annotated[datetime | None, Query(alias="to")] = None,
+    ) -> MessagePage:
+        return await query_message_page(
+            request,
+            owner_id,
+            after=after,
+            limit=limit,
+            conversation_id=conversation_id,
+            all_conversations=False,
+            q=q,
+            from_at=from_at,
+            to_at=to_at,
+        )
+
+    @app.get("/api/v1/messages")
+    async def messages(
+        request: Request,
+        owner_id: Owner,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        conversation_id: UUID | None = None,
+        scope: Literal["active", "all"] = "active",
+        q: Annotated[str | None, Query(max_length=200)] = None,
+        from_at: Annotated[datetime | None, Query(alias="from")] = None,
+        to_at: Annotated[datetime | None, Query(alias="to")] = None,
+    ) -> MessagePage:
+        return await query_message_page(
+            request,
+            owner_id,
+            after=after,
+            limit=limit,
+            conversation_id=conversation_id,
+            all_conversations=scope == "all" and conversation_id is None,
+            q=q,
+            from_at=from_at,
+            to_at=to_at,
+        )
+
+    @app.post("/api/v1/turns", status_code=202)
+    async def submit(
+        request: Request,
+        body: TurnInput,
+        idempotency_key: Annotated[UUID, Header()],
+        owner_id: Owner,
+    ) -> Turn:
+        turn = await repository(request).submit(
+            owner_id, idempotency_key, body.text, request.state.trace_id
+        )
+        speech_output.start_turn(owner_id, turn.id, enabled=body.speech)
+        wakeup = getattr(request.app.state, "wakeup", None)
+        if wakeup is not None:
+            await wakeup.signal()
+        return turn
+
+    @app.put("/api/v1/turns/{turn_id}/cancellation")
+    async def cancel(request: Request, turn_id: UUID, owner_id: Owner) -> Turn:
+        turn = await repository(request).cancel(owner_id, turn_id)
+        await speech_output.stop_turn(owner_id, turn_id)
+        return turn
+
+    @app.put("/api/v1/speech/output")
+    async def set_speech_output(
+        request: Request, body: SpeechOutputInput, owner_id: Owner
+    ) -> dict[str, bool]:
+        del request
+        if not body.enabled:
+            await speech_output.disable_owner(owner_id)
+        return {"enabled": body.enabled}
+
+    @app.get("/api/v1/events")
+    async def events(
+        request: Request,
+        owner_id: Owner,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ) -> EventPage:
+        items = await repository(request).events(owner_id, after, limit + 1)
+        return EventPage(
+            items=items[:limit],
+            next_cursor=items[limit - 1].seq if len(items) > limit else None,
+        )
+
+    @app.get(
+        "/api/v1/events/stream",
+        response_class=StreamingResponse,
+        responses={
+            200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}
+        },
+    )
+    async def stream(
+        request: Request,
+        owner_id: Owner,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        last_event_id: Annotated[int | None, Header(ge=0, le=2**63 - 1)] = None,
+    ) -> StreamingResponse:
+        store = repository(request)
+        cursor = max(after, last_event_id or 0)
+        initial = await store.events(owner_id, cursor, 100)
+
+        async def frames() -> AsyncIterator[str]:
+            nonlocal cursor
+            subscription = speech_output.hub.subscribe(owner_id)
+            try:
+                batch = initial
+                deadline = asyncio.get_running_loop().time() + 30.0
+                # Reconnect periodically to revalidate the authenticated session.
+                while asyncio.get_running_loop().time() < deadline:
+                    try:
+                        authenticated_owner = await authenticate(
+                            request, revalidate=True
+                        )
+                    except HTTPException, AuthUnavailable:
+                        return
+                    if authenticated_owner != owner_id:
+                        return
+                    had_events = bool(batch)
+                    for event in batch:
+                        cursor = event.seq
+                        yield f"id: {cursor}\ndata: {event.model_dump_json()}\n\n"
+                    for item in subscription.drain():
+                        had_events = True
+                        yield (
+                            f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
+                            "\n\n"
+                        )
+                    if not had_events:
+                        yield ": keepalive\n\n"
+                    if len(batch) < 100:
+                        await subscription.wait(0.25)
+                    try:
+                        batch = await store.events(owner_id, cursor, 100)
+                    except ChatUnavailable:
+                        return
+            finally:
+                speech_output.hub.unsubscribe(owner_id, subscription)
+
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
+        )
+
+    @app.websocket("/api/v1/events/ws")
+    async def websocket_events(
+        socket: WebSocket,
+        after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    ) -> None:
+        auth = getattr(app.state, "auth", None)
+        if auth is None:
+            await socket.close(code=1008)
+            return
+        owner_id: UUID | None = None
+        subscription: SpeechSubscription | None = None
+        try:
+            owner_id = await auth.authorize(socket)
+            await socket.accept()
+            cursor = after
+            subscription = speech_output.hub.subscribe(owner_id)
+            while True:
+                if await auth.authorize(socket, revalidate=True) != owner_id:
+                    await socket.close(code=1008)
+                    return
+                store = getattr(app.state, "chat", None)
+                if store is None:
+                    raise ChatUnavailable
+                batch = await store.events(owner_id, cursor, 100)
+                for event in batch:
+                    cursor = event.seq
+                    await socket.send_json(event.model_dump(mode="json"))
+                ephemeral = subscription.drain()
+                for item in ephemeral:
+                    await socket.send_json(item)
+                if not batch and not ephemeral:
+                    await socket.send_json({"type": "keepalive"})
+                if len(batch) < 100:
+                    await subscription.wait(0.25)
+        except HTTPException, AuthUnavailable, ChatUnavailable, ChatMissing:
+            with suppress(WebSocketDisconnect, RuntimeError):
+                await socket.close(code=1008)
+        except WebSocketDisconnect:
+            return
+        finally:
+            if owner_id is not None and subscription is not None:
+                speech_output.hub.unsubscribe(owner_id, subscription)
+
+    from pda_api.voice import install_voice
+
+    install_voice(app)
+    return app
+
+
+def _app_for_process() -> FastAPI:
+    config = os.environ.get("PDA_AUTH_CONFIG")
+    if config:
+        from pda_api.auth_process import configured_app
+
+        return configured_app(Path(config))
+    # This opt-in is for the repository's local Uvicorn reloader. Test code
+    # and the marker are absent from the installed application and its image.
+    if "pda_api.main:app" in sys.argv and "--reload" in sys.argv:
+        workspace = Path(__file__).resolve().parents[4]
+        marker = workspace / "deploy" / ".smoke-preview.local"
+        if marker.is_file():
+            fixture = run_path(str(workspace / "tests" / "local_chat_preview.py"))
+            return fixture["create_preview_app"](create_app)
+    return create_app()
+
+
+app = _app_for_process()
