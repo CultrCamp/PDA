@@ -360,7 +360,7 @@ def install_auth(
     app.state.auth = service
     if settings.mode == "disabled":
         logger.warning(
-            "Application authentication explicitly DISABLED; protect ingress. Tool DENY and approvals remain enforced."
+            "Application authentication explicitly DISABLED; protect ingress. Tool DENY, scope and activation policies remain enforced."
         )
 
     @app.exception_handler(AuthUnavailable)

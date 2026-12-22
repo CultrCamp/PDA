@@ -321,7 +321,7 @@ class PersonalityVersion(_Model):
 
 
 class PersonalityProposal(_Model):
-    """Bounded mutable-trait proposal derived from an approved conversation."""
+    """Bounded mutable-trait proposal derived from a completed non-temporary conversation."""
 
     tone_tags_add: tuple[ToneTag, ...] = Field(default=(), max_length=1)
     tone_tags_remove: tuple[ToneTag, ...] = Field(default=(), max_length=1)
@@ -381,7 +381,6 @@ class PersonalityExperienceContext(_Model):
     status: Literal["completed", "failed", "cancelled"] = "completed"
     temporary: bool = False
     context: Literal["general", "work"] = "general"
-    approved: bool = True
 
 
 class PersonalityOutcome(_Model):

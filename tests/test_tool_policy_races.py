@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from pda_security.tools import Effect, ToolRegistry
 from test_auth import ORIGIN, Authenticator, setup
-from test_tool_policy import approved, tool_fixture, tool_post
+from test_tool_policy import prepared, tool_fixture, tool_post
 
 
 @pytest.mark.parametrize("change", ["expiry", "definition"])
@@ -17,7 +17,7 @@ def test_authority_changes_during_auth_revalidation_prevent_dispatch(
     app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
-        call_id, body = approved(client)
+        call_id, body = prepared(client)
         original = app.state.auth.authorize
         now = time.time()
         clock = [now]
@@ -50,14 +50,12 @@ def test_authority_changes_during_auth_revalidation_prevent_dispatch(
         assert calls == []
 
 
-@pytest.mark.parametrize("change", ["expiry", "definition", "key"])
+@pytest.mark.parametrize("change", ["expiry", "definition", "disabled"])
 def test_authority_changes_while_claim_commits_block_dispatch(change, monkeypatch):
-    from pda_security.tools import ApprovalSigner
-
     app, _, token, service, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
-        call_id, body = approved(client)
+        call_id, body = prepared(client)
         transaction = store.transaction
         now = time.time()
         clock = [now]
@@ -70,8 +68,18 @@ def test_authority_changes_while_claim_commits_block_dispatch(change, monkeypatc
             if tx.call.status == "running":
                 if change == "expiry":
                     clock[0] = now + 301
-                elif change == "key":
-                    service.signer = ApprovalSigner(b"t" * 32)
+                elif change == "disabled":
+                    tool = service.registry.tools["fixture"]
+                    service.registry = ToolRegistry(
+                        [
+                            replace(
+                                tool,
+                                definition=tool.definition.model_copy(
+                                    update={"enabled": False}
+                                ),
+                            )
+                        ]
+                    )
                 else:
                     tool = service.registry.tools["fixture"]
                     service.registry = ToolRegistry(

@@ -130,6 +130,22 @@ async def exercise(dsn):
                     inactive.id,
                     legacy.id,
                 )
+            custom = await store.create(
+                owner_id,
+                CharacterCreate(
+                    name="Custom pack",
+                    model_id="custom-pack-01",
+                    rig_path="/models/custom-pack-01/rig.json",
+                ),
+            )
+            assert custom.live2d.model_id == "custom-pack-01"
+            assert custom.live2d.rig_path == "/models/custom-pack-01/rig.json"
+            baek = await store.create(
+                owner_id,
+                CharacterCreate(name="Baek Sundeok", model_id="baek-sundeok"),
+            )
+            assert baek.live2d.model_id == "baek-sundeok"
+            assert baek.live2d.rig_path == "/models/baek-sundeok/rig.json"
             updated = await store.update_model(
                 owner_id,
                 active.id,
@@ -189,7 +205,7 @@ async def exercise(dsn):
                 conversation.character["live2d"]["rig_path"]
                 == "/models/iruka/renamed.json"
             )
-            assert len(await store.list(owner_id)) == 2
+            assert len(await store.list(owner_id)) == 4
 
             async def authorize(request):
                 return owner_id
@@ -204,7 +220,7 @@ async def exercise(dsn):
                 assert (await client.get("/api/v1/characters/active")).json()[
                     "version"
                 ] == 2
-                assert len((await client.get("/api/v1/characters")).json()) == 2
+                assert len((await client.get("/api/v1/characters")).json()) == 4
                 assert (await client.get(f"/api/v1/characters/{active.id}")).json()[
                     "id"
                 ] == str(active.id)
@@ -232,7 +248,7 @@ async def exercise(dsn):
                     mismatch.status_code == 409
                     and mismatch.json()["code"] == "character_request_conflict"
                 )
-                assert len((await client.get("/api/v1/characters")).json()) == 3
+                assert len((await client.get("/api/v1/characters")).json()) == 5
                 assert result.status_code == 201
                 assert "secret" not in result.text
                 assert result.json()["personality"]["system_prompt"] == ""

@@ -20,13 +20,11 @@ from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.providers import PostgresProviderStore
 from pda_persistence.settings import ChatCipher
 from pda_persistence.tools import PostgresToolStore
-from pda_security.tools import ApprovalSigner
 
 
 class ProcessSettings(AuthSettings):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
     postgres_ref: Path
-    tool_approval_key_ref: Path | None = None
     tool_call_ttl: PositiveInt = 300
     tool_timeout_seconds: PositiveFloat = 10
     provider_keys_ref: Path | None = None
@@ -53,10 +51,6 @@ def configured_app(path: Path) -> FastAPI:
             app.state.tools.repository = PostgresToolStore(pool)
             app.state.tools.ttl = settings.tool_call_ttl
             app.state.tools.timeout = settings.tool_timeout_seconds
-            if settings.tool_approval_key_ref is not None:
-                app.state.tools.signer = ApprovalSigner(
-                    settings.tool_approval_key_ref.read_bytes()
-                )
             if settings.provider_keys_ref is not None:
                 cipher = ChatCipher.read(
                     settings.provider_keys_ref, settings.provider_active_key_version
@@ -68,7 +62,6 @@ def configured_app(path: Path) -> FastAPI:
                 app.state.auth.store = None
                 app.state.emotion = None
                 app.state.tools.repository = None
-                app.state.tools.signer = None
                 app.state.providers_store = None
 
     app = create_app(origin=settings.origin, lifespan=lifespan)

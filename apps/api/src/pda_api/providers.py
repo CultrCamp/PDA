@@ -210,11 +210,12 @@ def install_providers(
 
     @app.exception_handler(ProviderConflict)
     async def handle_conflict(request: Request, exc: ProviderConflict) -> JSONResponse:
-        message = (
-            "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다."
-            if exc.code == "duplicate_key_scope"
-            else "이미 등록된 Provider 식별자입니다."
-        )
+        if exc.code == "duplicate_key_scope":
+            message = "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다."
+        elif exc.code == "provider_disabled":
+            message = "비활성화된 Provider는 테스트할 수 없습니다. Provider를 활성화한 뒤 다시 테스트해 주세요."
+        else:
+            message = "이미 등록된 Provider 식별자입니다."
         return _error_response(request, 409, exc.code, message)
 
     @app.exception_handler(ProviderUnavailable)

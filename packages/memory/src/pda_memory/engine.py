@@ -637,8 +637,7 @@ class PersonalityEngine:
 
     def _eligible(self, context: PersonalityExperienceContext) -> bool:
         return (
-            context.approved
-            and context.status == "completed"
+            context.status == "completed"
             and not context.temporary
             and context.context == "general"
             and bool(context.user_text.strip())

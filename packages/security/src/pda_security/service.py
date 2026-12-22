@@ -7,9 +7,6 @@ from uuid import UUID, uuid4
 from pydantic import JsonValue, ValidationError
 
 from pda_security.tools import (
-    Approval,
-    ApprovalGrant,
-    ApprovalSigner,
     ExecutionReceipt,
     Policy,
     Principal,
@@ -33,7 +30,6 @@ class ToolService:
         self,
         store: ToolStore | None,
         registry: ToolRegistry,
-        signer: ApprovalSigner | None = None,
         *,
         ttl: int = 300,
         timeout: float = 10,
@@ -41,7 +37,7 @@ class ToolService:
     ) -> None:
         if ttl <= 0 or timeout <= 0 or not math.isfinite(timeout):
             raise ValueError("Invalid tool call TTL")
-        self.repository, self.registry, self.signer = store, registry, signer
+        self.repository, self.registry = store, registry
         self.ttl, self.policy = ttl, policy or Policy()
         self.timeout = timeout
 
@@ -53,11 +49,11 @@ class ToolService:
 
     def resolve(
         self, tool_id: str, arguments: dict[str, JsonValue], principal: Principal
-    ) -> tuple[RegisteredTool, ToolArguments, Literal["allow", "confirm"]]:
+    ) -> tuple[RegisteredTool, ToolArguments, Literal["allow"]]:
         tool = self.registry.tools.get(tool_id)
         if tool is None:
             raise ToolError("unknown_tool", 404)
-        # Classification comes only from the reviewed server registry.
+        # Classification comes only from the server-owned registry.
         try:
             encoded = canonical(arguments)
             if len(encoded) > 16384:
@@ -73,14 +69,13 @@ class ToolService:
         principal: Principal,
         trace: Trace,
         tool_id: str,
-        event: Literal[
-            "proposed", "approved", "claimed", "succeeded", "unknown", "denied"
-        ],
+        event: Literal["proposed", "claimed", "succeeded", "unknown", "denied"],
         code: str,
         *,
         call: ToolCall | None = None,
     ) -> ToolAudit:
         return ToolAudit(
+            schema_version=2,
             event_id=uuid4(),
             call_id=call.id if call else None,
             trace=trace,
@@ -119,6 +114,7 @@ class ToolService:
             }
             now = time.time()
             call = ToolCall(
+                schema_version=2,
                 id=uuid4(),
                 principal=principal,
                 trace=trace,
@@ -129,8 +125,8 @@ class ToolService:
                 policy_version=self.policy.version,
                 idempotency_key=key,
                 request_hash=content_hash(material),
-                decision=decision,
-                status="ready" if decision == "allow" else "waiting_approval",
+                decision="allow",
+                status="ready",
                 created_at=now,
                 expires_at=now + self.ttl,
             )
@@ -161,93 +157,12 @@ class ToolService:
             or call.arguments_hash != content_hash(validated.model_dump(mode="json"))
             or call.resource_id != validated.resource_id
         ):
-            raise ToolError("approval_arguments_changed")
+            raise ToolError("tool_arguments_changed")
         if call.policy_version != self.policy.version or call.decision != decision:
             raise ToolError("policy_changed", 409)
         if call.definition_hash != tool.definition.fingerprint():
             raise ToolError("tool_definition_changed", 409)
         return tool, validated
-
-    async def approve(
-        self,
-        reader: PrincipalReader,
-        call_id: UUID,
-        tool_id: str,
-        arguments: dict[str, JsonValue],
-    ) -> ApprovalGrant:
-        principal = await reader()
-        failure = None
-        token = None
-        async with self.store.transaction(call_id, principal.owner_id) as tx:
-            try:
-                if await reader(revalidate=True) != principal:
-                    raise ToolError("principal_changed")
-                self.check(tx.call, principal, tool_id, arguments)
-                if tx.call.status != "waiting_approval" or tx.call.approval is not None:
-                    raise ToolError("approval_not_pending", 409)
-                if self.signer is None:
-                    raise ToolError("approval_signing_unavailable", 503)
-                now = time.time()
-                tx.call = tx.call.model_copy(
-                    update={
-                        "approval": Approval(
-                            id=uuid4(),
-                            expires_at=min(tx.call.expires_at, now + self.ttl),
-                            approved_at=now,
-                        )
-                    }
-                )
-                token = self.signer.token(tx.call)
-                tx.audit.append(
-                    self.audit(
-                        principal,
-                        tx.call.trace,
-                        tool_id,
-                        "approved",
-                        "confirmed",
-                        call=tx.call,
-                    )
-                )
-            except ToolError as exc:
-                failure = exc
-                tx.audit.append(
-                    self.audit(
-                        principal,
-                        tx.call.trace,
-                        tx.call.tool_id,
-                        "denied",
-                        exc.code,
-                        call=tx.call,
-                    )
-                )
-        if failure:
-            raise failure
-        if token is None or tx.call.approval is None:
-            raise ToolError("approval_not_persisted", 503)
-        return ApprovalGrant(
-            call_id=call_id,
-            approval_token=token,
-            expires_at=tx.call.approval.expires_at,
-            authenticated=principal.authenticated,
-        )
-
-    def check_approval(
-        self, call: ToolCall, token: str | None, *, consumed: bool = False
-    ) -> None:
-        if call.decision != "confirm":
-            return
-        approval = call.approval
-        if approval is None or token is None:
-            raise ToolError("approval_required", 409)
-        if self.signer is None:
-            raise ToolError("approval_signing_unavailable", 503)
-        if (
-            approval.expires_at <= time.time()
-            or (approval.consumed_at is not None) != consumed
-        ):
-            raise ToolError("approval_expired_or_consumed", 409)
-        if not self.signer.verify(call, token):
-            raise ToolError("approval_signature_invalid")
 
     async def execute(
         self,
@@ -255,7 +170,6 @@ class ToolService:
         call_id: UUID,
         tool_id: str,
         arguments: dict[str, JsonValue],
-        token: str | None = None,
     ) -> ExecutionReceipt:
         principal = await reader()
         failure = None
@@ -263,16 +177,14 @@ class ToolService:
             try:
                 if await reader(revalidate=True) != principal:
                     raise ToolError("principal_changed")
+                if tx.call.legacy_obsolete:
+                    raise ToolError("legacy_approval_record_obsolete", 409)
                 tool, validated = self.check(tx.call, principal, tool_id, arguments)
-                if tx.call.status not in ("ready", "waiting_approval"):
+                if tx.call.status != "ready":
                     raise ToolError("tool_call_already_claimed", 409)
-                self.check_approval(tx.call, token)
-                changes = {"status": "running"}
-                if tx.call.approval is not None:
-                    changes["approval"] = tx.call.approval.model_copy(
-                        update={"consumed_at": time.time()}
-                    )
-                tx.call = tx.call.model_copy(update=changes)
+                tx.call = tx.call.model_copy(
+                    update={"status": "running", "schema_version": 2}
+                )
                 tx.audit.append(
                     self.audit(
                         principal,
@@ -303,7 +215,6 @@ class ToolService:
         try:
             current = await reader(revalidate=True)
             tool, validated = self.check(call, current, tool_id, arguments)
-            self.check_approval(call, token, consumed=True)
         except asyncio.CancelledError:
             await self.finish(call, "blocked")
             raise

@@ -40,7 +40,6 @@ from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
     ServerEnvConfig,
     build_redis_client,
-    ensure_hmac_key,
     ensure_key_ring,
 )
 from pda_persistence.memory import PostgresMemoryStore
@@ -50,7 +49,6 @@ from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import PostgresProviderStore
 from pda_persistence.resources import Wakeup
 from pda_persistence.tools import PostgresToolStore
-from pda_security.tools import ApprovalSigner
 from pda_worker.runtime import DynamicProviderChatWorker
 
 logger = logging.getLogger(__name__)
@@ -219,7 +217,6 @@ def create_env_app(
         provider_cipher = ensure_key_ring(
             config.provider_keys_ref, config.provider_active_key_version
         )
-        approval_key = ensure_hmac_key(config.tool_approval_key_ref)
         config.provider_slot_root.mkdir(parents=True, exist_ok=True)
 
         redis_client = build_redis_client(config)
@@ -263,7 +260,6 @@ def create_env_app(
                     include_stream_usage=config.llm_include_stream_usage,
                 )
                 app.state.tools.repository = tool_store
-                app.state.tools.signer = ApprovalSigner(approval_key)
                 app.state.tools.ttl = config.tool_call_ttl
                 app.state.tools.timeout = config.tool_timeout_seconds
 
@@ -331,7 +327,6 @@ def create_env_app(
                     app.state.providers_store = None
                     app.state.character_card_service = None
                     app.state.tools.repository = None
-                    app.state.tools.signer = None
             finally:
                 if redis_client is not None:
                     await redis_client.aclose()

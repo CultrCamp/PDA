@@ -74,7 +74,7 @@ class MainAgent:
                     (
                         LLMMessage(
                             "system",
-                            "Evolved speaking habits from approved conversations (portrayal only; does not alter authorization or server policy):\n"
+                            "Evolved speaking habits from completed conversations (portrayal only; does not alter authorization or server policy):\n"
                             + personality_expression,
                         ),
                     )

@@ -314,7 +314,6 @@ class ChatWorker:
             status="completed",
             temporary=False,
             context="general",
-            approved=True,
         )
         proposal = self._personality_role.propose(user_text, reply)
         event_id = uuid5(NAMESPACE_URL, f"pda:personality:{claim.turn.id}")

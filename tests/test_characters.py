@@ -5,7 +5,12 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from pda_api.main import create_app
-from pda_persistence.characters import CharacterBundle, CharacterCreate, VoiceUpdate
+from pda_persistence.characters import (
+    CharacterBundle,
+    CharacterCreate,
+    ModelUpdate,
+    VoiceUpdate,
+)
 
 
 def test_character_api_fails_closed_and_uses_typed_responses():
@@ -91,3 +96,56 @@ def test_character_voice_options_are_character_owned_and_bounded():
             CharacterCreate(name="초과", model_id="iruka", style=bad)
         with pytest.raises(ValidationError):
             VoiceUpdate(expected_version=1, style=bad)
+
+
+@pytest.mark.parametrize(
+    "model_id", ["hanaka-haru", "iruka", "baek-sundeok", "custom-pack-01"]
+)
+def test_character_model_id_accepts_bundled_and_custom_packs(model_id):
+    character = CharacterCreate(name="캐릭터", model_id=model_id)
+    assert character.model_id == model_id
+    assert character.rig_path is None
+
+
+def test_character_optional_rig_path_is_validated():
+    character = CharacterCreate(
+        name="커스텀",
+        model_id="custom-pack-01",
+        rig_path="/models/custom-pack-01/rig.json",
+    )
+    assert character.rig_path == "/models/custom-pack-01/rig.json"
+    for bad in (
+        "/models/custom-pack-01/rig.txt",
+        "/models/../escape/rig.json",
+        "/other/custom-pack-01/rig.json",
+        "/models/custom-pack-01/sub/rig.json",
+    ):
+        with pytest.raises(ValidationError):
+            CharacterCreate(name="커스텀", model_id="custom-pack-01", rig_path=bad)
+
+
+@pytest.mark.parametrize("bad", ["../escape", "UPPER", "with space", "-lead", ""])
+def test_character_model_id_rejects_unsafe_values(bad):
+    with pytest.raises(ValidationError):
+        CharacterCreate(name="불량", model_id=bad)
+    with pytest.raises(ValidationError):
+        ModelUpdate(
+            expected_version=1,
+            model_id=bad,
+            rig_path="/models/iruka/rig.json",
+        )
+
+
+def test_model_update_accepts_custom_pack_and_validates_rig_path():
+    update = ModelUpdate(
+        expected_version=1,
+        model_id="custom-pack-01",
+        rig_path="/models/custom-pack-01/rig.json",
+    )
+    assert update.model_id == "custom-pack-01"
+    with pytest.raises(ValidationError):
+        ModelUpdate(
+            expected_version=1,
+            model_id="custom-pack-01",
+            rig_path="/models/../escape/rig.json",
+        )

@@ -7,7 +7,6 @@
       "status": "completed",
       "temporary": false,
       "context": "general",
-      "approved": true,
       "expect_applied": true,
       "expect_warmth_gt": 0.5,
       "expect_tone_tag": "warm"
@@ -19,7 +18,6 @@
       "status": "completed",
       "temporary": false,
       "context": "general",
-      "approved": true,
       "expect_applied": true,
       "expect_taste": "재즈"
     },
@@ -30,7 +28,6 @@
       "status": "completed",
       "temporary": false,
       "context": "general",
-      "approved": true,
       "expect_applied": true,
       "expect_habit": "아침 산책"
     },
@@ -41,7 +38,6 @@
       "status": "completed",
       "temporary": false,
       "context": "general",
-      "approved": true,
       "expect_applied": true,
       "expect_formality_lt": 0.5,
       "expect_tone_tag": "casual"
@@ -53,7 +49,6 @@
       "status": "completed",
       "temporary": true,
       "context": "general",
-      "approved": true,
       "expect_applied": false
     },
     {
@@ -63,7 +58,6 @@
       "status": "failed",
       "temporary": false,
       "context": "general",
-      "approved": true,
       "expect_applied": false
     },
     {
@@ -73,17 +67,6 @@
       "status": "cancelled",
       "temporary": false,
       "context": "general",
-      "approved": true,
-      "expect_applied": false
-    },
-    {
-      "name": "unapproved experience never changes traits",
-      "user_text": "고마워! 정말 좋았어.",
-      "assistant_text": "좋았어요.",
-      "status": "completed",
-      "temporary": false,
-      "context": "general",
-      "approved": false,
       "expect_applied": false
     },
     {
@@ -93,7 +76,6 @@
       "status": "completed",
       "temporary": false,
       "context": "work",
-      "approved": true,
       "expect_applied": false
     },
     {
@@ -103,7 +85,6 @@
       "status": "completed",
       "temporary": false,
       "context": "general",
-      "approved": true,
       "expect_applied": false
     }
   ]
