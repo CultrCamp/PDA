@@ -55,11 +55,11 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
         settings_path = tmp_path / "chat.json"
         settings_path.write_text(settings.model_dump_json())
 
-        # Verify v1 fails schema guard and forward migration upgrades cleanly to v2.
+        # Verify a partial schema fails the guard and forward migration completes it.
         connection = await asyncpg.connect(database_dsn)
         try:
             await connection.execute(
-                (MIGRATIONS_DIR / "0001_chat.sql").read_text(encoding="utf-8")
+                (MIGRATIONS_DIR / "0001_base.sql").read_text(encoding="utf-8")
             )
             assert (
                 await connection.fetchval(
@@ -82,13 +82,6 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             6,
             7,
             8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
-            15,
         ]
         assert await apply_migrations(database_dsn, MIGRATIONS_DIR) == []
         await seed(settings, migrations_dir=MIGRATIONS_DIR)

@@ -17,5 +17,5 @@ CREATE TABLE tool_audit (
     record jsonb NOT NULL CHECK(record->>'schema_version' = '1')
 );
 REVOKE UPDATE, DELETE, TRUNCATE ON tool_audit FROM PUBLIC;
-INSERT INTO schema_version(version) VALUES(5);
+INSERT INTO schema_version(version) VALUES(7);
 COMMIT;

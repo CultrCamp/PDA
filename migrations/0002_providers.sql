@@ -14,11 +14,11 @@ CREATE TABLE provider (
     id uuid PRIMARY KEY,
     owner_id uuid NOT NULL REFERENCES owner(id),
     kind text NOT NULL CHECK (kind IN (
-        'llm', 'stt', 'tts', 'embedding', 'vision', 'search', 'weather', 'notification'
+        'llm', 'stt', 'tts', 'embedding', 'vision'
     )),
     provider_key text NOT NULL,
     adapter_type text NOT NULL CHECK (adapter_type IN (
-        'openai_compatible', 'unimplemented'
+        'openai_compatible', 'typecast'
     )),
     endpoint text NOT NULL,
     model_or_voice text,
@@ -27,6 +27,24 @@ CREATE TABLE provider (
     max_concurrent_requests integer NOT NULL DEFAULT 1 CHECK (max_concurrent_requests = 1),
     capability jsonb NOT NULL DEFAULT '{"schema_version": 1}'::jsonb
         CHECK (capability ? 'schema_version' AND capability->>'schema_version' = '1'),
+    capabilities text[] NOT NULL DEFAULT ARRAY['llm']::text[]
+        CHECK (
+            cardinality(capabilities) >= 1
+            AND capabilities <@ ARRAY['llm', 'stt', 'tts', 'embedding', 'vision']::text[]
+        ),
+    capability_models jsonb NOT NULL DEFAULT '{"schema_version": 1, "models": {}}'::jsonb
+        CHECK (
+            capability_models ? 'schema_version'
+            AND capability_models->>'schema_version' = '1'
+            AND jsonb_typeof(capability_models->'models') = 'object'
+        ),
+    capability_speech_options jsonb NOT NULL
+        DEFAULT '{"schema_version":1,"stt":null,"tts":null}'::jsonb
+        CHECK (
+            jsonb_typeof(capability_speech_options) = 'object'
+            AND capability_speech_options ? 'schema_version'
+            AND capability_speech_options->>'schema_version' = '1'
+        ),
     timeout_seconds double precision NOT NULL DEFAULT 60.0 CHECK (timeout_seconds > 0),
     is_default boolean NOT NULL DEFAULT false,
     enabled boolean NOT NULL DEFAULT true,
@@ -35,16 +53,17 @@ CREATE TABLE provider (
     policy_version integer NOT NULL DEFAULT 1 CHECK (policy_version > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (owner_id, kind, provider_key)
+    CONSTRAINT provider_owner_key_unique UNIQUE (owner_id, provider_key),
+    CONSTRAINT provider_id_owner_unique UNIQUE (id, owner_id)
 );
 
 CREATE UNIQUE INDEX provider_llm_key_scope_unique
     ON provider (owner_id, key_scope_hash)
-    WHERE kind = 'llm' AND key_scope_hash IS NOT NULL;
+    WHERE 'llm' = ANY(capabilities) AND key_scope_hash IS NOT NULL;
 
-CREATE UNIQUE INDEX provider_default_per_kind
-    ON provider (owner_id, kind)
-    WHERE is_default;
+CREATE UNIQUE INDEX provider_default_llm_unique
+    ON provider (owner_id)
+    WHERE 'llm' = ANY(capabilities) AND is_default;
 
 CREATE TABLE usage_policy (
     provider_id uuid PRIMARY KEY REFERENCES provider(id) ON DELETE CASCADE,
@@ -113,6 +132,6 @@ CREATE INDEX provider_audit_owner_time
 
 REVOKE UPDATE, DELETE, TRUNCATE ON provider_audit FROM PUBLIC;
 
-INSERT INTO schema_version (version) VALUES (6);
+INSERT INTO schema_version (version) VALUES (2);
 
 COMMIT;
