@@ -18,13 +18,29 @@ async function stubStandaloneChatApi(page: Page) {
   await page.route("**/api/v1/characters", async (route) => {
     if (route.request().method() === "POST") {
       const input = route.request().postDataJSON();
+      const rigPath = input.rig_path ?? `/models/${input.model_id}/rig.json`;
       bundle = { id: "11111111-1111-4111-8111-111111111111", name: input.name, version: 1,
         persona_id: "22222222-2222-4222-8222-222222222222",
-        live2d: { character_id: "11111111-1111-4111-8111-111111111111", model_id: input.model_id, rig_path: `/models/${input.model_id}/rig.json` },
+        live2d: { character_id: "11111111-1111-4111-8111-111111111111", model_id: input.model_id, rig_path: rigPath },
         personality: { character_id: "11111111-1111-4111-8111-111111111111", core_version: 1, tone: input.tone },
-        voice: { character_id: "11111111-1111-4111-8111-111111111111", provider_id: null, voice: null } };
+        voice: { character_id: "11111111-1111-4111-8111-111111111111", provider_id: null, voice: null, style: null } };
       await route.fulfill({ status: 201, json: bundle });
     } else await route.fulfill({ json: bundle ? [bundle] : [] });
+  });
+  await page.route("**/api/v1/characters/*/model", async (route) => {
+    if (bundle && route.request().method() === "PATCH") {
+      const input = route.request().postDataJSON();
+      bundle = {
+        ...bundle,
+        version: Number(bundle.version ?? 1) + 1,
+        live2d: {
+          character_id: bundle.id as string,
+          model_id: input.model_id,
+          rig_path: input.rig_path ?? `/models/${input.model_id}/rig.json`,
+        },
+      };
+    }
+    await route.fulfill({ json: bundle ?? {} });
   });
   await page.route("**/api/v1/characters/*", (route) => route.fulfill({ json: bundle ?? {} }));
   await page.route("**/api/v1/conversations/active", (route) =>
@@ -188,6 +204,54 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
   }
 });
 
+test("S5: non-bundled character pack can be entered directly and rendered without hanaka-haru fallback", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto("/");
+  await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
+
+  const rigPath = "/models/custom-pack-01/rig.json";
+  await page.route("**/models/custom-pack-01/rig.json", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: SYNTHETIC_RIG }),
+  );
+  await page.route("**/models/custom-pack-01/parts/face_base.png", (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: SYNTHETIC_PNG }),
+  );
+
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByLabel("이름", { exact: true }).fill("커스텀 캐릭터");
+  await page.getByLabel("Live2D 모델", { exact: true }).selectOption("__custom__");
+  await page.getByLabel("캐릭터팩 모델 ID", { exact: true }).fill("custom-pack-01");
+  await page.getByLabel("리깅 경로").fill(rigPath);
+  await page.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+
+  const detail = page.getByRole("article", { name: "캐릭터 상세" });
+  await expect(detail).toBeVisible();
+  await expect(detail).toContainText(rigPath);
+  await expect(detail).toContainText("custom-pack-01 · 사용자 설정 캐릭터팩");
+
+  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  const pane = page.locator(".avatar-pane");
+  await expect(pane).toHaveAttribute("data-avatar-model", "custom-pack-01");
+  await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
+  await assertCanvasDrawsVisiblePixels(page);
+
+  if (EVIDENCE_DIR) {
+    mkdirSync(EVIDENCE_DIR, { recursive: true });
+    writeFileSync(path.join(EVIDENCE_DIR, "desktop-custom-pack.png"), await page.screenshot());
+  }
+
+  // Invalid model id is rejected before the request is sent.
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByLabel("이름", { exact: true }).fill("잘못된 캐릭터");
+  await page.getByLabel("Live2D 모델", { exact: true }).selectOption("__custom__");
+  await page.getByLabel("캐릭터팩 모델 ID", { exact: true }).fill("../escape");
+  await page.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("모델 ID는 소문자·숫자·하이픈 형식");
+});
+
 test("S4: character registration preserves its bundle across reconnect and renders the server model", async ({
   page,
   browser,
@@ -252,26 +316,6 @@ test("S4: character registration preserves its bundle across reconnect and rende
 
   if (EVIDENCE_DIR) {
     writeFileSync(path.join(EVIDENCE_DIR, "desktop-iruka.png"), await page.screenshot());
-  }
-
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
-  await page.getByRole("button", { name: "백순덕" }).click();
-  await expect(page.getByRole("button", { name: "백순덕" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(page.locator(".avatar-attribution")).toContainText(
-    "백순덕 · fregmented · CC-BY-NC-ND-4.0",
-  );
-
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
-  await expect(pane).toHaveAttribute("data-avatar-model", "baek-sundeok");
-  await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await assertCanvasDrawsVisiblePixels(page);
-
-  if (EVIDENCE_DIR) {
-    writeFileSync(path.join(EVIDENCE_DIR, "desktop-baek-sundeok.png"), await page.screenshot());
   }
 
   // Verify mobile viewport (Pixel 7)

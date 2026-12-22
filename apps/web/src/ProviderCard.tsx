@@ -180,7 +180,7 @@ export function ProviderCard({
   const hasLlm = item.capabilities.includes("llm");
 
   return (
-    <li className="provider-card">
+    <li className="provider-card" data-provider-id={item.id}>
       <div className="provider-card-header">
         <strong>{item.provider_key}</strong>
         <div className="provider-badges">
@@ -336,8 +336,18 @@ export function ProviderCard({
         })}
       </div>
 
+      {!item.enabled && (
+        <p className="provider-meta" role="note">
+          비활성화된 Provider는 테스트 및 실행되지 않습니다. 활성화 후 즉시 테스트·사용할 수 있습니다.
+        </p>
+      )}
+
       <div className="provider-actions">
-        <button type="button" disabled={busy} onClick={() => void onTest(item)}>
+        <button
+          type="button"
+          disabled={busy || !item.enabled}
+          onClick={() => void onTest(item)}
+        >
           {busy ? "처리 중" : "연결·모델 검사"}
         </button>
         <button

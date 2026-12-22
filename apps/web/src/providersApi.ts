@@ -141,7 +141,20 @@ export const ERROR_LABELS: Record<string, string> = {
   endpoint_blocked: "보안 정책상 허용되지 않는 엔드포인트입니다.",
   provider_error: "엔드포인트에 연결할 수 없습니다.",
   duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
+  provider_disabled:
+    "비활성화된 Provider는 테스트할 수 없습니다. Provider를 활성화한 뒤 다시 테스트해 주세요.",
 };
+
+export class ProviderRequestError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = "ProviderRequestError";
+  }
+}
 
 export async function providerApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -158,13 +171,15 @@ export async function providerApiFetch<T>(path: string, init: RequestInit = {}):
   });
   if (!response.ok) {
     let message = "Provider 요청을 처리할 수 없습니다.";
+    let code = "provider_request_failed";
     try {
       const payload = (await response.json()) as { code?: string; message?: string };
-      message = (payload.code && ERROR_LABELS[payload.code]) || payload.message || message;
+      if (payload.code) code = payload.code;
+      message = payload.message || (payload.code && ERROR_LABELS[payload.code]) || message;
     } catch {
       // ignore non-JSON error body
     }
-    throw new Error(message);
+    throw new ProviderRequestError(code, message, response.status);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;

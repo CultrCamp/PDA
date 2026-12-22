@@ -22,9 +22,22 @@ type BasePersonalityVersion = { version: number; parent_version: number | null; 
 type CalibrationRecord = { id: string; status: string; expected_version: number; input_tone: string; input_system_prompt: string; proposed_tone: string | null; proposed_system_prompt: string | null; applied_character_version: number | null; applied_base_version: number | null; error_code: string | null; created_at: string };
 const splitItems = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
 
+const CUSTOM_MODEL = "__custom__";
+const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const RIG_PATH_PATTERN = /^\/models\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.json$/;
+const BUNDLED_MODEL_IDS = USER_AVATAR_MODELS.map((model) => model.id);
+
+function isBundledModelId(modelId: string): boolean {
+  return BUNDLED_MODEL_IDS.includes(modelId);
+}
+
+function defaultRigPath(modelId: string): string {
+  return `/models/${modelId}/rig.json`;
+}
+
 function modelCredit(modelId: string): string {
   const model = USER_AVATAR_MODELS.find((item) => item.id === modelId);
-  return model ? `${model.name} · ${model.attribution} · ${model.license}` : modelId;
+  return model ? `${model.name} · ${model.attribution} · ${model.license}` : `${modelId} · 사용자 설정 캐릭터팩`;
 }
 
 export function CharacterSettings() {
@@ -37,6 +50,8 @@ export function CharacterSettings() {
   const [activeId, setActiveId] = useState<string>();
   const [name, setName] = useState("");
   const [modelId, setModelId] = useState("hanaka-haru");
+  const [customModelId, setCustomModelId] = useState("");
+  const [createRigPath, setCreateRigPath] = useState("");
   const [tone, setTone] = useState("concise and kind");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [providerId, setProviderId] = useState("");
@@ -49,6 +64,8 @@ export function CharacterSettings() {
   const [createFeedback, setCreateFeedback] = useState("");
   const [updatePath, setUpdatePath] = useState("");
   const [updateModel, setUpdateModel] = useState("hanaka-haru");
+  const [customUpdateModel, setCustomUpdateModel] = useState("");
+  const [pathTouched, setPathTouched] = useState(false);
   const [editTone, setEditTone] = useState("");
   const [editSystemPrompt, setEditSystemPrompt] = useState("");
   const [editProviderId, setEditProviderId] = useState("");
@@ -72,14 +89,50 @@ export function CharacterSettings() {
   const locked = busy || filling !== null;
   const failure = (reason: unknown) => setError(reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.");
   const currentDraft = (): CharacterDraft => ({
-    tone: editTone, systemPrompt: editSystemPrompt, modelId: updateModel, rigPath: updatePath,
+    tone: editTone, systemPrompt: editSystemPrompt, modelId: resolvedUpdateModel(), rigPath: updatePath,
     providerId: editProviderId, voice: editVoice, style: editVoiceStyle,
   });
+  const updateUsesCustom = !isBundledModelId(updateModel);
+  const createUsesCustom = modelId === CUSTOM_MODEL;
   function loadBundle(item: CharacterBundle, draft = characterDraft(item)) {
     setDetail(item); setEditTone(draft.tone); setEditSystemPrompt(draft.systemPrompt);
-    setUpdatePath(draft.rigPath); setUpdateModel(draft.modelId);
+    setUpdatePath(draft.rigPath);
+    if (isBundledModelId(draft.modelId)) {
+      setUpdateModel(draft.modelId);
+      setCustomUpdateModel("");
+    } else {
+      setUpdateModel(CUSTOM_MODEL);
+      setCustomUpdateModel(draft.modelId);
+    }
+    setPathTouched(false);
     setEditProviderId(draft.providerId); setEditVoice(draft.voice); setEditVoiceStyle(draft.style);
     setFeedback(""); setError("");
+  }
+  function changeUpdateModel(next: string) {
+    setUpdateModel(next);
+    if (next !== CUSTOM_MODEL && !pathTouched) setUpdatePath(defaultRigPath(next));
+  }
+  function changeUpdatePath(next: string) {
+    setUpdatePath(next);
+    setPathTouched(true);
+  }
+  function resolvedUpdateModel(): string {
+    return updateUsesCustom ? customUpdateModel.trim() : updateModel;
+  }
+  function resolvedCreateModel(): string {
+    return createUsesCustom ? customModelId.trim() : modelId;
+  }
+  function validateModelInput(modelIdValue: string, rigPathValue: string, requirePath: boolean): string {
+    if (!MODEL_ID_PATTERN.test(modelIdValue)) {
+      return "모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]{0,63}$, 최대 64자)으로 입력해 주세요.";
+    }
+    if (requirePath && !RIG_PATH_PATTERN.test(rigPathValue)) {
+      return "리깅 경로는 /models/<모델>/<파일>.json 형식이어야 합니다.";
+    }
+    if (!requirePath && rigPathValue && !RIG_PATH_PATTERN.test(rigPathValue)) {
+      return "리깅 경로는 /models/<모델>/<파일>.json 형식이어야 합니다.";
+    }
+    return "";
   }
   async function loadPersonality(id: string) {
     const [state, traitsPage, basePage, calibrationPage] = await Promise.all([
@@ -135,10 +188,16 @@ export function CharacterSettings() {
     } catch (reason) { failure(reason); }
   }
   async function create(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault();
+    const createModel = resolvedCreateModel();
+    const createRig = createRigPath.trim();
+    const validation = validateModelInput(createModel, createRig, false);
+    if (validation) { setError(validation); return; }
+    setBusy(true); setError("");
     try {
       const body = JSON.stringify({
-        name, model_id: modelId, tone, system_prompt: systemPrompt,
+        name, model_id: createModel, tone, system_prompt: systemPrompt,
+        ...(createRig ? { rig_path: createRig } : {}),
         provider_id: providerId || null,
         voice: providerId && voice.trim() ? voice.trim() : null,
         style: providerId && voiceStyle.trim() ? voiceStyle.trim() : null,
@@ -147,13 +206,19 @@ export function CharacterSettings() {
       if (registration.current?.body !== body) registration.current = { body, key: crypto.randomUUID() };
       const item = await chatRequest<CharacterBundle>("/characters", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": registration.current.key }, body });
       setName(""); setMapLegacy(false); setCreateFeedback(""); registration.current = null;
+      setCustomModelId(""); setCreateRigPath("");
       await refresh(); await select(item.id);
     } catch (reason) { failure(reason); } finally { setBusy(false); }
   }
   async function update(event: FormEvent) {
-    event.preventDefault(); if (!detail) return; setBusy(true); setError("");
+    event.preventDefault(); if (!detail) return;
+    const nextModel = resolvedUpdateModel();
+    const nextPath = updatePath.trim() || defaultRigPath(nextModel);
+    const validation = validateModelInput(nextModel, nextPath, true);
+    if (validation) { setError(validation); return; }
+    setBusy(true); setError("");
     try {
-      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/model`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, model_id: updateModel, rig_path: updatePath }) });
+      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/model`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, model_id: nextModel, rig_path: nextPath }) });
       loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), modelId: item.live2d.model_id, rigPath: item.live2d.rig_path });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
     } catch (reason) { failure(reason); } finally { setBusy(false); }
@@ -329,18 +394,30 @@ export function CharacterSettings() {
           <p className="provider-meta">음성과 말하기 스타일은 이 캐릭터에 저장됩니다. 말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.{editSource ? ` 캐시된 보이스 ${editSource.voices.length}개.` : ""}</p>
           <button disabled={locked}>{busy ? "저장 중…" : "음성 설정 저장"}</button>
         </form>
-        <form onSubmit={(event) => void update(event)}>
-          <label>업데이트 모델<select disabled={locked} value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
-          <label>모델 경로<input required disabled={locked} value={updatePath} onChange={(e) => setUpdatePath(e.target.value)} /></label>
+        <form aria-label="모델 업데이트" onSubmit={(event) => void update(event)}>
+          <label>업데이트 모델<select aria-label="업데이트 모델" disabled={locked} value={updateModel} onChange={(e) => changeUpdateModel(e.target.value)}>
+            {USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}
+            <option value={CUSTOM_MODEL}>-- 직접 입력 (신규 캐릭터팩) --</option>
+          </select></label>
+          {updateUsesCustom && <label>캐릭터팩 모델 ID<input aria-label="업데이트 캐릭터팩 모델 ID" disabled={locked} value={customUpdateModel} onChange={(e) => setCustomUpdateModel(e.target.value)} placeholder="예: custom-pack-01" maxLength={64} /></label>}
+          {updateUsesCustom && <p className="provider-meta">모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]&#123;0,63&#125;$, 최대 64자)입니다.</p>}
+          <label>모델 경로<input aria-label="모델 경로" disabled={locked} value={updatePath} onChange={(e) => changeUpdatePath(e.target.value)} placeholder={defaultRigPath(resolvedUpdateModel() || "model-id")} /></label>
           <button disabled={locked}>모델 업데이트</button>
-          <p>같은 캐릭터의 모델 업데이트는 ID와 대화를 보존합니다. 대기·실행 중 대화가 있으면 업데이트할 수 없습니다.</p>
+          <p className="provider-meta">리깅 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 /models/&lt;모델 ID&gt;/rig.json을 사용합니다.</p>
+          <p>같은 캐릭터의 모델 업데이트는 ID와 대화를 보존합니다. 번들 외 캐릭터팩도 등록·설정 후 즉시 사용할 수 있습니다. 대기·실행 중 대화가 있으면 업데이트할 수 없습니다.</p>
         </form>
       </article>}
     </section>
     <section className="provider-section"><h2>캐릭터 등록</h2>
       <form className="character-create-form" onSubmit={(event) => void create(event)}>
         <label>이름<input required maxLength={128} value={name} onChange={(e) => setName(e.target.value)} /></label>
-        <label>Live2D 모델<select aria-label="Live2D 모델" value={modelId} onChange={(e) => setModelId(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
+        <label>Live2D 모델<select aria-label="Live2D 모델" value={modelId} onChange={(e) => setModelId(e.target.value)}>
+          {USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}
+          <option value={CUSTOM_MODEL}>-- 직접 입력 (신규 캐릭터팩) --</option>
+        </select></label>
+        {createUsesCustom && <label>캐릭터팩 모델 ID<input aria-label="캐릭터팩 모델 ID" disabled={locked} value={customModelId} onChange={(e) => setCustomModelId(e.target.value)} placeholder="예: custom-pack-01" maxLength={64} /></label>}
+        <label>리깅 경로 (선택)<input aria-label="리깅 경로" disabled={locked} value={createRigPath} onChange={(e) => setCreateRigPath(e.target.value)} placeholder={defaultRigPath(resolvedCreateModel() || "model-id")} /></label>
+        <p className="provider-meta">모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]&#123;0,63&#125;$, 최대 64자)입니다. 리깅 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 /models/&lt;모델 ID&gt;/rig.json을 사용합니다. 번들 외 캐릭터팩도 등록·설정 후 즉시 사용할 수 있습니다.</p>
         <label>성격 말투<input required disabled={locked} maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
         <label>캐릭터 카드<textarea disabled={locked} rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
         <button type="button" disabled={locked || !systemPrompt.trim()} onClick={() => void fillFromCard("create")}>{filling === "create" ? "채우는 중…" : "캐릭터 카드로 채우기"}</button>

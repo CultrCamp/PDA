@@ -12,13 +12,13 @@ import type { ExpressionPlan } from "./emotion.ts";
 import { subscribeLipSync } from "./lipSync.ts";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import type { CharacterBundle } from "./characters";
-import { getAvatarModelById } from "./avatarPreferences";
+import { resolveCharacterAvatarModel } from "./avatarPreferences";
 
 const ERROR_COPY: Record<AvatarErrorCode, string> = {
   WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
   MANIFEST_INVALID: "아바타 리깅 파일 형식을 확인할 수 없습니다.",
   ASSET_LOAD_FAILED: "아바타 모델 파일을 불러오지 못했습니다.",
-  LICENSE_NOT_PERMITTED: "허용되지 않은 아바타 모델은 불러올 수 없습니다.",
+  LICENSE_NOT_PERMITTED: "모델 경로 또는 라이선스·출처 정보가 올바르지 않아 아바타를 불러올 수 없습니다. 모델 경로와 라이선스·출처를 확인해 주세요.",
   RENDER_FAILED: "아바타 화면을 그리는 중 오류가 발생했습니다.",
 };
 
@@ -46,9 +46,10 @@ export function AvatarStage({
   voiceAvailable = true,
 }: AvatarStageProps) {
   const { selectedModel: legacyModel, reducedMotion } = useAvatarPreferences();
-  const model = character ? getAvatarModelById(character.live2d.model_id) : legacyModel;
-  const selectedModel = useMemo(() => character ? { ...model, rigUrl: character.live2d.rig_path } : model,
-    [model, character?.live2d.rig_path]);
+  const selectedModel = useMemo(
+    () => (character ? resolveCharacterAvatarModel(character) : legacyModel),
+    [character, legacyModel],
+  );
   const [reloadNonce, setReloadNonce] = useState(0);
   const [avatarState, setAvatarState] = useState<AvatarControllerState>({
     status: "idle",
