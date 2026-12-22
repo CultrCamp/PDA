@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validato
 from pda_persistence.settings import ChatCipher
 
 type AICapability = Literal["llm", "stt", "tts", "embedding", "vision"]
-type ProviderAdapterType = Literal["openai_compatible"]
+type ProviderAdapterType = Literal["openai_compatible", "typecast"]
 type LimitMode = Literal["unlimited", "soft", "hard"]
 type UsageMetric = Literal["requests", "tokens", "cost"]
 type UsageWindow = Literal["day", "month"]
@@ -96,6 +96,7 @@ class ProviderCapabilityView(BaseModel):
         default_factory=ProviderCapabilitySettings
     )
     text_models: list[str] = Field(default_factory=list)
+    voices: list[str] = Field(default_factory=list)
     supports_streaming: bool = False
     supports_remote_cancel: bool = False
     supports_usage_reporting: bool = False

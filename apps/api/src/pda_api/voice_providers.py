@@ -27,6 +27,17 @@ def _options(capability: str, *, voice: str | None = None) -> SpeechCapabilities
     return SpeechCapabilities(supports_language=True)
 
 
+def _typecast_tts_capabilities(item) -> SpeechCapabilities:
+    return SpeechCapabilities(
+        voices=tuple(item.capability.voices),
+        supports_language=True,
+        supports_style=True,
+        supports_timing=False,
+        sample_rate=32_000,
+        audio_format="pcm_s16le",
+    )
+
+
 class SpeechPreferences(TypedDict):
     voice: str | None
     language: str | None
@@ -168,11 +179,16 @@ async def resolve_speech_provider(
     model = item.capability_models[capability]
     adapter = get_adapter(item.adapter_type)
     factory = adapter.create_stt if capability == "stt" else adapter.create_tts
+    capabilities = (
+        _typecast_tts_capabilities(item)
+        if item.adapter_type == "typecast"
+        else _options(capability, voice=voice)
+    )
     try:
         provider = factory(
             AdapterContext(config, lambda: secret, transport),
             model,
-            _options(capability, voice=voice),
+            capabilities,
         )
     except LLMEndpointBlocked:
         raise SpeechProviderError("endpoint_blocked") from None
@@ -199,8 +215,17 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         available = injected is not None or (
             item is not None and item.usage_policy.mode != "hard"
         )
+        if (
+            injected is None
+            and item is not None
+            and item.adapter_type == "typecast"
+            and capability != "tts"
+        ):
+            available = False
         if injected is not None:
             options = await injected.capabilities()
+        elif item is not None and item.adapter_type == "typecast":
+            options = _typecast_tts_capabilities(item)
         else:
             voice = _effective_voice(item, character) if capability == "tts" else None
             options = _options(capability, voice=voice)

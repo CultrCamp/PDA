@@ -1,7 +1,7 @@
 import { csrfToken } from "./AuthGate";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
-export type AdapterType = "openai_compatible";
+export type AdapterType = "openai_compatible" | "typecast";
 export type LimitMode = "unlimited" | "soft" | "hard";
 export type UsageMetric = "requests" | "tokens" | "cost";
 export type UsageWindow = "day" | "month";
@@ -26,6 +26,7 @@ export type ProviderCapability = {
   settings: ProviderCapabilitySettings;
   schema_version: 1;
   text_models: string[];
+  voices?: string[];
   supports_streaming: boolean;
   supports_remote_cancel: boolean;
   supports_usage_reporting: boolean;

@@ -8,13 +8,19 @@ from typing import Protocol
 import httpx2
 
 from pda_providers.connection import ProviderConnectionConfig
-from pda_providers.llm import LLMProvider
+from pda_providers.llm import LLMProvider, UnsupportedLLMModel
 from pda_providers.openai_compatible import OpenAICompatibleLLMProvider
 from pda_providers.openai_speech import (
     OpenAICompatibleSTTProvider,
     OpenAICompatibleTTSProvider,
 )
-from pda_providers.speech import SpeechCapabilities, STTProvider, TTSProvider
+from pda_providers.speech import (
+    SpeechCapabilities,
+    SpeechProviderError,
+    STTProvider,
+    TTSProvider,
+)
+from pda_providers.typecast_speech import TypeCastTTSProvider
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +73,29 @@ class OpenAICompatibleAdapter:
         )
 
 
+class TypecastAdapter:
+    def create_llm(self, context: AdapterContext) -> LLMProvider:
+        raise UnsupportedLLMModel("TypeCast provides TTS only")
+
+    def create_stt(
+        self, context: AdapterContext, model: str, capabilities: SpeechCapabilities
+    ) -> STTProvider:
+        raise SpeechProviderError("not_configured")
+
+    def create_tts(
+        self, context: AdapterContext, model: str, capabilities: SpeechCapabilities
+    ) -> TTSProvider:
+        return TypeCastTTSProvider(
+            context.config,
+            model,
+            api_key_supplier=context.api_key_supplier,
+            transport=context.transport,
+            capabilities=capabilities,
+        )
+
+
 ADAPTERS: MappingProxyType[str, ProviderAdapter] = MappingProxyType(
-    {"openai_compatible": OpenAICompatibleAdapter()}
+    {"openai_compatible": OpenAICompatibleAdapter(), "typecast": TypecastAdapter()}
 )
 
 

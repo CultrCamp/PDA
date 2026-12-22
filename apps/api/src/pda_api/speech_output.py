@@ -28,11 +28,18 @@ from pda_api.voice_providers import (
 from pda_persistence.chat import ChatMissing, ChatUnavailable
 from pda_persistence.providers import ProviderUnavailable
 from pda_providers.speech import SpeechProviderError, SpeechRequest, TTSProvider
-from pda_providers.speech_text import speech_text_diagnostics, strip_non_speech_text
+from pda_providers.speech_text import (
+    SpeechTextFilter,
+    speech_text_diagnostics,
+    strip_non_speech_text,
+)
 
 logger = logging.getLogger(__name__)
 
+# Realtime microphone input validation only (voice.py voice.start); TTS output
+# sample rates are validated against SUPPORTED_TTS_SAMPLE_RATES below.
 SAMPLE_RATE = 24000
+SUPPORTED_TTS_SAMPLE_RATES = frozenset({24000, 32000})
 MAX_CHUNK_BYTES = 8192
 MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 60
 MAX_SENTENCE_CHARS = 300
@@ -91,7 +98,7 @@ async def synthesize_sentence(
     voice: str | None,
     language: str | None,
     style: str | None,
-    emit_chunk: Callable[[str], Awaitable[None]],
+    emit_chunk: Callable[[str, int], Awaitable[None]],
     emit_failure: Callable[[str], Awaitable[None]],
     authorize: Callable[[], Awaitable[None]] | None = None,
     cancelled: Callable[[], bool] | None = None,
@@ -119,7 +126,10 @@ async def synthesize_sentence(
         if is_cancelled():
             return "cancelled"
         caps = await provider.capabilities()
-        if caps.sample_rate != SAMPLE_RATE or caps.audio_format != "pcm_s16le":
+        if (
+            caps.audio_format != "pcm_s16le"
+            or caps.sample_rate not in SUPPORTED_TTS_SAMPLE_RATES
+        ):
             raise SpeechProviderError("unsupported_format")
         if (voice is not None and voice not in caps.voices) or (
             style and not caps.supports_style
@@ -134,6 +144,7 @@ async def synthesize_sentence(
             style,
         )
         emitted = 0
+        max_audio_bytes = caps.sample_rate * 2 * 60
         async with aclosing(provider.synthesize(request)) as stream:
             async for audio in stream:
                 if is_cancelled():
@@ -141,7 +152,7 @@ async def synthesize_sentence(
                 if not audio or len(audio) % 2:
                     raise SpeechProviderError("invalid_audio")
                 emitted += len(audio)
-                if emitted > MAX_AUDIO_BYTES:
+                if emitted > max_audio_bytes:
                     raise SpeechProviderError("audio_limit")
                 if authorize is not None:
                     await authorize()
@@ -151,7 +162,8 @@ async def synthesize_sentence(
                     await emit_chunk(
                         base64.b64encode(
                             audio[start : start + MAX_CHUNK_BYTES]
-                        ).decode()
+                        ).decode(),
+                        caps.sample_rate,
                     )
         if is_cancelled():
             return "cancelled"
@@ -292,7 +304,7 @@ class SpeechOutputService:
         owner_id: UUID,
         sentence: str,
         prefs: SpeechPreferences,
-        emit_chunk: Callable[[str], Awaitable[None]],
+        emit_chunk: Callable[[str, int], Awaitable[None]],
         emit_failure: Callable[[str], Awaitable[None]],
         stop: asyncio.Event,
         *,
@@ -341,7 +353,7 @@ class SpeechOutputService:
         audio_emitted = False
         failure_seen = False
 
-        async def emit_chunk(audio: str) -> None:
+        async def emit_chunk(audio: str, sample_rate: int) -> None:
             nonlocal audio_emitted
             if stop.is_set():
                 raise asyncio.CancelledError
@@ -349,7 +361,7 @@ class SpeechOutputService:
             emit(
                 "speech.chunk",
                 audio=audio,
-                sample_rate=SAMPLE_RATE,
+                sample_rate=sample_rate,
                 format="pcm_s16le",
             )
 
@@ -365,6 +377,7 @@ class SpeechOutputService:
                 prefs = SpeechPreferences(voice=None, language="ko", style=None)
             cursor = 0
             pending = ""
+            speech_filter = SpeechTextFilter()
             sentence_index = 0
             tts_failed = False
             while True:
@@ -380,7 +393,7 @@ class SpeechOutputService:
                         if stop.is_set():
                             emit_stopped()
                             return
-                        pending += event.payload.text
+                        pending += speech_filter.feed(event.payload.text)
                         sentences, pending = split_sentences(pending)
                         for sentence in sentences:
                             result = await self._synthesize(
@@ -407,6 +420,15 @@ class SpeechOutputService:
                         emit_stopped()
                         return
                     elif event.type == "chat.completed":
+                        tail = speech_filter.finish()
+                        if speech_filter.suppressed_bytes:
+                            logger.debug(
+                                "speech_text_filtered turn_id=%s suppressed_bytes=%d",
+                                turn_id,
+                                speech_filter.suppressed_bytes,
+                            )
+                        if not tts_failed:
+                            pending += tail
                         if pending and not tts_failed:
                             result = await self._synthesize(
                                 owner_id,

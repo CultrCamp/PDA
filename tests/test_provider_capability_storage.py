@@ -23,6 +23,7 @@ class LegacyProbe(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: Literal[1] = 1
     text_models: list[str] = []
+    voices: list[str] = []
     supports_streaming: bool = False
     supports_remote_cancel: bool = False
     supports_usage_reporting: bool = False

@@ -20,6 +20,8 @@ import type {
   UsageWindow,
 } from "./providersApi";
 
+const TYPECAST_TTS_MODELS = ["ssfm-v31", "ssfm-v30", "ssfm-v21"] as const;
+
 export function ProviderSettings() {
   const [list, setList] = useState<ProviderList | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
@@ -30,8 +32,8 @@ export function ProviderSettings() {
   const [notice, setNotice] = useState("");
 
   // Form state (API key is strictly write-only and cleared immediately on submit).
-  const [adapterType, setAdapterType] = useState<AdapterType>("openai_compatible");
   const [providerKey, setProviderKey] = useState("");
+  const [adapterType, setAdapterType] = useState<AdapterType>("openai_compatible");
   const [endpoint, setEndpoint] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [capabilities, setCapabilities] = useState<AICapability[]>([
@@ -75,7 +77,26 @@ export function ProviderSettings() {
     void refresh();
   }, [refresh]);
 
+  const isTypecast = adapterType === "typecast";
+  const effectiveCapabilities: AICapability[] = isTypecast ? ["tts"] : capabilities;
+
+  function changeAdapterType(next: AdapterType) {
+    setAdapterType(next);
+    if (next === "typecast") {
+      setCapabilities(["tts"]);
+      setCapabilityModels((prev) => {
+        const current = prev.tts ?? "";
+        return {
+          tts: (TYPECAST_TTS_MODELS as readonly string[]).includes(current)
+            ? current
+            : TYPECAST_TTS_MODELS[0],
+        };
+      });
+    }
+  }
+
   function toggleCapability(cap: AICapability) {
+    if (isTypecast) return;
     setCapabilities((prev) => {
       if (prev.includes(cap)) {
         return prev.length > 1 ? prev.filter((item) => item !== cap) : prev;
@@ -92,7 +113,7 @@ export function ProviderSettings() {
     const parsedThreshold = limitMode === "unlimited" ? null : Number(limitThreshold);
     const keyToSend = apiKey.trim() || null;
     const cleanedModels: Partial<Record<AICapability, string>> = {};
-    for (const cap of capabilities) {
+    for (const cap of effectiveCapabilities) {
       const val = (capabilityModels[cap] ?? "").trim();
       if (val) cleanedModels[cap] = val;
     }
@@ -103,7 +124,7 @@ export function ProviderSettings() {
           provider_key: providerKey.trim(),
           adapter_type: adapterType,
           endpoint: endpoint.trim(),
-          capabilities,
+          capabilities: effectiveCapabilities,
           capability_models: cleanedModels,
           api_key: keyToSend,
           max_concurrent_requests: 1,
@@ -141,12 +162,17 @@ export function ProviderSettings() {
       const result = await providerApiFetch<{
         status: ProviderCapability["last_test_status"];
         models: string[];
+        voices?: string[];
         latency_ms: number;
         error_code: string | null;
       }>(`/${provider.id}/test`, { method: "POST" });
       if (result.status === "ok") {
+        const countLabel =
+          provider.adapter_type === "typecast"
+            ? `${result.voices?.length ?? 0}개 보이스`
+            : `${result.models.length}개 활성 모델`;
         setNotice(
-          `${provider.provider_key}: 연결 확인 완료 (${result.models.length}개 활성 모델, ${result.latency_ms}ms)`,
+          `${provider.provider_key}: 연결 확인 완료 (${countLabel}, ${result.latency_ms}ms)`,
         );
       } else {
         setError(
@@ -293,9 +319,10 @@ export function ProviderSettings() {
             <select
               id="provider-type"
               value={adapterType}
-              onChange={(event) => setAdapterType(event.target.value as AdapterType)}
+              onChange={(event) => changeAdapterType(event.target.value as AdapterType)}
             >
               <option value="openai_compatible">OpenAI(호환)</option>
+              <option value="typecast">TypeCast TTS</option>
             </select>
           </div>
           <div className="provider-form-row">
@@ -317,10 +344,15 @@ export function ProviderSettings() {
               type="url"
               value={endpoint}
               onChange={(event) => setEndpoint(event.target.value)}
-              placeholder="https://api.example.test/v1"
+              placeholder={isTypecast ? "https://api.typecast.ai" : "https://api.example.test/v1"}
               required
               maxLength={512}
             />
+            {isTypecast && (
+              <p className="provider-meta">
+                TypeCast는 경로를 포함하지 않은 호스트 URL만 입력하세요 (예: https://api.typecast.ai).
+              </p>
+            )}
           </div>
           <div className="provider-form-row">
             <label htmlFor="provider-api-key">API Key (Write-only)</label>
@@ -341,7 +373,8 @@ export function ProviderSettings() {
                 <label key={cap}>
                   <input
                     type="checkbox"
-                    checked={capabilities.includes(cap)}
+                    checked={effectiveCapabilities.includes(cap)}
+                    disabled={isTypecast}
                     onChange={() => toggleCapability(cap)}
                   />
                   {CAPABILITY_LABELS[cap]}
@@ -352,18 +385,32 @@ export function ProviderSettings() {
           <fieldset className="provider-cap-fieldset">
             <legend>기능별 모델 ID (비워두고 등록 후 연결·모델 검사에서 선택 가능)</legend>
             <div className="provider-form-grid">
-              {capabilities.map((cap) => (
+              {effectiveCapabilities.map((cap) => (
                 <div key={cap} className="provider-form-row">
                   <label htmlFor={`create-model-${cap}`}>{CAPABILITY_LABELS[cap]} 모델</label>
-                  <input
-                    id={`create-model-${cap}`}
-                    value={capabilityModels[cap] ?? ""}
-                    onChange={(event) =>
-                      setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
-                    }
-                    placeholder="등록 후 연결 검사로 조회 또는 직접 입력"
-                    maxLength={128}
-                  />
+                  {isTypecast && cap === "tts" ? (
+                    <select
+                      id={`create-model-${cap}`}
+                      value={capabilityModels[cap] ?? ""}
+                      onChange={(event) =>
+                        setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
+                      }
+                    >
+                      {TYPECAST_TTS_MODELS.map((model) => (
+                        <option key={model} value={model}>{model}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      id={`create-model-${cap}`}
+                      value={capabilityModels[cap] ?? ""}
+                      onChange={(event) =>
+                        setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
+                      }
+                      placeholder="등록 후 연결 검사로 조회 또는 직접 입력"
+                      maxLength={128}
+                    />
+                  )}
                 </div>
               ))}
             </div>

@@ -40,3 +40,11 @@ uv run --locked pytest tests/test_chat_worker.py::test_worker_passes_the_persona
 - [ ] 준비 상태·로그인·Personality 전달·capability 설정 유지·동시 1요청을 검수하고, 실제 AI 호출은 승인된 자격 증명·비용 범위에서만 수행한다.
 
 이 목록은 후속 통합 작업이며 이번 Provider PR의 완료된 검증으로 체크하지 않는다.
+
+## develop 충돌 해소 시 추가 확인
+
+최신 develop의 TypeCast 기능과 Provider registry·capability 부분 수정을 함께 보존했다. TypeCast TTS를 registry에 연결하고 기존 캐릭터별 음성 선택을 유지했다. Provider Type 선택란은 하나로 합쳤으며 develop에 존재하는 TypeCast 옵션도 보존했다.
+
+양쪽 브랜치에 각각 `0011_character_bundles.sql`, `0011_provider_adapter_typecast.sql`이 있어 번호 11이 중복된다. 실제 DB의 적용 이력과 대조하지 않고 번호나 이력을 바꾸지 않았다. migration discovery/기동 및 migration 목록 검사는 이 중복이 통합될 때까지 실패할 수 있다. 이 항목도 사용자 결정에 따라 머지 후 통합 범위로 남긴다. 이번 충돌 해소에서 실제 DB를 변경하거나 검수 서버를 재시작하지 않는다.
+
+충돌 해소 후 검증: Python lint/type 통과, 웹 lint/type/단위 테스트/build 통과. 전체 Python은 **340 passed, 7 skipped, 1 failed**이며 실패는 위 번호 11 중복을 감지한 migration 목록 검사다. TypeCast·Provider·캐릭터 음성 및 단일 슬롯 회귀는 통과했다.

@@ -11,6 +11,7 @@ import { USER_AVATAR_MODELS } from "../src/avatarModels.ts";
 test("resolveAvatarModelId accepts registered models and falls back to the default model", () => {
   assert.equal(resolveAvatarModelId("hanaka-haru"), "hanaka-haru");
   assert.equal(resolveAvatarModelId("iruka"), "iruka");
+  assert.equal(resolveAvatarModelId("baek-sundeok"), "baek-sundeok");
   assert.equal(resolveAvatarModelId("unknown-model"), USER_AVATAR_MODELS[0].id);
   assert.equal(resolveAvatarModelId(null), USER_AVATAR_MODELS[0].id);
   assert.equal(resolveAvatarModelId(undefined), USER_AVATAR_MODELS[0].id);
@@ -22,6 +23,12 @@ test("getAvatarModelById returns matching model metadata including attribution a
   assert.equal(iruka.name, "iRUKA(이루카)");
   assert.equal(iruka.attribution, "fregmented");
   assert.equal(iruka.license, "CC-BY-NC-ND-4.0");
+
+  const baekSundeok = getAvatarModelById("baek-sundeok");
+  assert.equal(baekSundeok.id, "baek-sundeok");
+  assert.equal(baekSundeok.name, "백순덕");
+  assert.equal(baekSundeok.attribution, "fregmented");
+  assert.equal(baekSundeok.license, "CC-BY-NC-ND-4.0");
 
   const fallback = getAvatarModelById("missing");
   assert.equal(fallback.id, USER_AVATAR_MODELS[0].id);

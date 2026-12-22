@@ -1,16 +1,21 @@
 export type VoiceOptions = { sample_rate: 24000; speech?: boolean };
 type Payload = Record<string, unknown>;
 
-export function speechChunkAudio(payload: Payload): string | null {
-  if (payload.format !== 'pcm_s16le' || payload.sample_rate !== 24000
+export function speechChunkAudio(
+  payload: Payload,
+): { audio: string; sampleRate: 24000 | 32000 } | null {
+  const sampleRate = payload.sample_rate;
+  if (payload.format !== 'pcm_s16le'
+    || (sampleRate !== 24000 && sampleRate !== 32000)
     || typeof payload.audio !== 'string' || payload.audio.length > 43692
     || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload.audio)) return null;
-  return payload.audio;
+  return { audio: payload.audio, sampleRate };
 }
 
 const TTS_FAILURE_REASONS: Record<string, string> = {
   not_configured: 'TTS Provider가 설정되지 않았습니다',
   quota_unavailable: '사용량 정책으로 TTS를 사용할 수 없습니다',
+  quota_exhausted: 'TTS Provider 크레딧이 소진되었습니다',
   unsupported_model: '설정된 TTS 모델을 사용할 수 없습니다',
   unsupported_option: '설정된 TTS 옵션(보이스/스타일)을 사용할 수 없습니다',
   unsupported_format: 'TTS 응답 오디오 형식이 지원되지 않습니다',
