@@ -26,13 +26,13 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.characters import CharacterBundle
 from pda_persistence.providers import (
     AICapability,
     InMemoryProviderStore,
     ProviderCreateRecord,
     ProviderSpeechOptions,
     STTSpeechOptions,
-    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -193,8 +193,8 @@ def register_speech_provider(
     capabilities: list[AICapability] | None = None,
     models: dict[AICapability, str] | None = None,
     speech_options: ProviderSpeechOptions | None = None,
-) -> None:
-    asyncio.run(
+) -> UUID:
+    return asyncio.run(
         store.create_provider(
             owner,
             ProviderCreateRecord(
@@ -202,8 +202,7 @@ def register_speech_provider(
                 adapter_type="openai_compatible",
                 endpoint="https://speech.example.test/v1",
                 capabilities=capabilities or ["stt", "tts"],
-                capability_models=models
-                or {"stt": "custom-stt", "tts": "custom-tts"},
+                capability_models=models or {"stt": "custom-stt", "tts": "custom-tts"},
                 api_key="secret-speech",
                 key_scope_hash=None,
                 timeout_seconds=5,
@@ -215,7 +214,43 @@ def register_speech_provider(
                 speech_options=speech_options or ProviderSpeechOptions(),
             ),
         )
+    ).id
+
+
+def attach_character(
+    app,
+    owner: UUID,
+    provider_id: UUID | None,
+    *,
+    voice: str | None = None,
+    style: str | None = None,
+) -> None:
+    character_id = uuid4()
+    character = CharacterBundle(
+        id=character_id,
+        name="Synthetic",
+        version=1,
+        persona_id=uuid4(),
+        live2d={
+            "character_id": character_id,
+            "model_id": "iruka",
+            "rig_path": "/models/iruka/rig.json",
+        },
+        personality={"character_id": character_id, "tone": "kind"},
+        voice={
+            "character_id": character_id,
+            "provider_id": provider_id,
+            "voice": voice,
+            "style": style,
+        },
     )
+
+    class CharacterStorage:
+        async def active(self, owner_id):
+            assert owner_id == owner
+            return character
+
+    app.state.characters = CharacterStorage()
 
 
 def collect_voice_events(socket):
@@ -298,9 +333,7 @@ def test_registry_tts_ignores_models_listing_and_omits_unset_voice(tmp_path):
     assert not any(e["type"] == "voice.failed" for e in events)
     assert events[-1]["payload"]["text_fallback"] is False
     speech_requests = [
-        request
-        for request in requests
-        if request.url.path.endswith("/audio/speech")
+        request for request in requests if request.url.path.endswith("/audio/speech")
     ]
     assert speech_requests
     payloads = [json.loads(request.content) for request in speech_requests]
@@ -309,16 +342,17 @@ def test_registry_tts_ignores_models_listing_and_omits_unset_voice(tmp_path):
     assert all(not request.url.path.endswith("/models") for request in requests)
 
 
-def test_registry_tts_uses_configured_voice_binding(tmp_path):
+def test_registry_tts_uses_configured_character_voice_binding(tmp_path):
     app, auth, store, requests = speech_registry(
         tmp_path, speech_handler(speech_response=pcm_audio_response)
     )
-    register_speech_provider(
-        store,
+    provider_id = register_speech_provider(store, auth.state.owner_id)
+    attach_character(
+        app,
         auth.state.owner_id,
-        speech_options=ProviderSpeechOptions(
-            tts=TTSSpeechOptions(voice="custom-voice")
-        ),
+        provider_id,
+        voice="custom-voice",
+        style="warm",
     )
     with (
         TestClient(app, base_url=ORIGIN) as client,
@@ -338,15 +372,14 @@ def test_registry_tts_uses_configured_voice_binding(tmp_path):
     ]
     assert payloads
     assert all(payload["voice"] == "custom-voice" for payload in payloads)
+    assert all(payload["instructions"] == "warm" for payload in payloads)
 
 
 @pytest.mark.parametrize(
     ("status", "code"),
     [(400, "invalid_request"), (404, "unsupported_model")],
 )
-def test_registry_tts_http_error_codes_surface_as_voice_failed(
-    tmp_path, status, code
-):
+def test_registry_tts_http_error_codes_surface_as_voice_failed(tmp_path, status, code):
     def failed_response(request):
         del request
         return httpx2.Response(
@@ -799,7 +832,9 @@ def test_cancel_during_admission_waits_for_receipt_and_cancels_that_turn(tmp_pat
         assert len([message for message in messages if message["role"] == "user"]) == 1
 
 
-def test_saved_provider_speech_options_drive_recognition_and_playback(tmp_path):
+def test_saved_provider_stt_language_and_character_voice_drive_recognition_and_playback(
+    tmp_path,
+):
     observed = []
 
     class Transcriber(MockSTTProvider):
@@ -820,7 +855,7 @@ def test_saved_provider_speech_options_drive_recognition_and_playback(tmp_path):
         ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     )
     app.state.providers_store = store
-    asyncio.run(
+    provider_id = asyncio.run(
         store.create_provider(
             auth.state.owner_id,
             ProviderCreateRecord(
@@ -839,11 +874,11 @@ def test_saved_provider_speech_options_drive_recognition_and_playback(tmp_path):
                 usage_policy=UsagePolicyConfig(),
                 speech_options=ProviderSpeechOptions(
                     stt=STTSpeechOptions(language="en"),
-                    tts=TTSSpeechOptions(voice="echo"),
                 ),
             ),
         )
-    )
+    ).id
+    attach_character(app, auth.state.owner_id, provider_id, voice="echo")
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(

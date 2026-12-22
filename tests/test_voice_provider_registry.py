@@ -19,7 +19,6 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderCreateRecord,
     ProviderSpeechOptions,
-    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -56,23 +55,9 @@ async def _character_voice():
         )
 
     app.state.providers_transport = httpx2.MockTransport(respond)
-    await _add(
-        store,
-        owner,
-        "old",
-        "tts",
-        "tts-1",
-        speech_options=ProviderSpeechOptions(tts=TTSSpeechOptions(voice="alloy")),
-    )
+    await _add(store, owner, "old", "tts", "tts-1")
     old = await resolve_speech_provider(app, owner, "tts")
-    source = await _add(
-        store,
-        owner,
-        "shared",
-        "tts",
-        "tts-1",
-        speech_options=ProviderSpeechOptions(tts=TTSSpeechOptions(voice="alloy")),
-    )
+    source = await _add(store, owner, "shared", "tts", "tts-1")
     character_id = uuid4()
     character = CharacterBundle(
         id=character_id,
@@ -85,7 +70,12 @@ async def _character_voice():
             "rig_path": "/models/iruka/rig.json",
         },
         personality={"character_id": character_id, "tone": "kind"},
-        voice={"character_id": character_id, "provider_id": source.id, "voice": "nova"},
+        voice={
+            "character_id": character_id,
+            "provider_id": source.id,
+            "voice": "nova",
+            "style": "warm",
+        },
     )
 
     class CharacterStorage:
@@ -96,6 +86,7 @@ async def _character_voice():
     app.state.characters = CharacterStorage()
     preferences = await speech_preferences(app, owner)
     assert preferences["voice"] == "nova"
+    assert preferences["style"] == "warm"
     assert (await speech_capabilities(app, owner))["tts"]["voices"] == ["nova"]
     selected = await resolve_speech_provider(app, owner, "tts")
     assert selected is not old
@@ -115,16 +106,19 @@ async def _character_voice():
         provider_getter=getter,
         voice=preferences["voice"],
         language=None,
-        style=None,
+        style=preferences["style"],
         emit_chunk=emit_chunk,
         emit_failure=emit_failure,
     )
     assert result == "ok" and chunks and not failures
     assert requests[-1].url.path == "/shared/audio/speech"
     assert json.loads(requests[-1].content)["voice"] == "nova"
+    assert json.loads(requests[-1].content)["instructions"] == "warm"
     character.voice.voice = None
-    assert (await speech_preferences(app, owner))["voice"] == "alloy"
-    assert (await speech_capabilities(app, owner))["tts"]["voices"] == ["alloy"]
+    character.voice.style = None
+    assert (await speech_preferences(app, owner))["voice"] is None
+    assert (await speech_preferences(app, owner))["style"] is None
+    assert (await speech_capabilities(app, owner))["tts"]["voices"] == []
 
 
 async def _missing():
@@ -193,19 +187,12 @@ async def _registry():
     app.state.providers_transport = httpx2.MockTransport(respond)
     await _add(store, owner, "disabled", "stt", "bad", enabled=False)
     await _add(store, owner, "transcribe", "stt", "whisper-1")
-    await _add(
-        store,
-        owner,
-        "speak",
-        "tts",
-        "custom-tts",
-        speech_options=ProviderSpeechOptions(tts=TTSSpeechOptions(voice="echo")),
-    )
+    await _add(store, owner, "speak", "tts", "custom-tts")
     caps = await speech_capabilities(app, owner)
     assert not requests
     assert caps["tts"]["available"] is True
     assert caps["tts"]["supports_style"] is True
-    assert caps["tts"]["voices"] == ["echo"]
+    assert caps["tts"]["voices"] == []
     assert caps["stt"]["available"] is True
     stt = await resolve_speech_provider(app, owner, "stt")
     tts = await resolve_speech_provider(app, owner, "tts")
@@ -219,9 +206,7 @@ async def _registry():
     with pytest.raises(SpeechProviderError, match="authentication"):
         [
             chunk
-            async for chunk in tts_provider.synthesize(
-                SpeechRequest(uuid4(), "hello", "echo")
-            )
+            async for chunk in tts_provider.synthesize(SpeechRequest(uuid4(), "hello"))
         ]
     assert requests[-1].url.path == "/speak/audio/speech"
     assert all(request.url.path != "/speak/models" for request in requests)
@@ -299,9 +284,7 @@ async def _typecast_stt():
     store = _store()
     app.state.providers_store = store
     app.state.providers_settings = ProviderAPISettings()
-    app.state.providers_transport = httpx2.MockTransport(
-        lambda _: httpx2.Response(500)
-    )
+    app.state.providers_transport = httpx2.MockTransport(lambda _: httpx2.Response(500))
     await _add(
         store,
         owner,
@@ -344,9 +327,7 @@ async def _typecast_synthesis():
 
     def respond(request):
         paths.append(request.url.path)
-        return httpx2.Response(
-            200, content=wav, headers={"content-type": "audio/wav"}
-        )
+        return httpx2.Response(200, content=wav, headers={"content-type": "audio/wav"})
 
     app.state.providers_transport = httpx2.MockTransport(respond)
     created = await _add(
@@ -454,7 +435,7 @@ async def _provider_api_invalidation():
             },
         )
         assert created.status_code == 201, created.text
-        assert created.json()["speech_options"]["tts"] is None
+        assert created.json()["speech_options"] == {"schema_version": 1, "stt": None}
         provider_id = created.json()["id"]
 
         first = await resolve_speech_provider(app, owner, "tts")
@@ -464,7 +445,7 @@ async def _provider_api_invalidation():
         updated = await client.patch(
             f"/api/v1/providers/{provider_id}",
             headers=headers,
-            json={"speech_options": {"tts": {"voice": "nova"}}},
+            json={"speech_options": {"stt": {"language": "en"}}},
         )
         assert updated.status_code == 200, updated.text
         second = await resolve_speech_provider(app, owner, "tts")

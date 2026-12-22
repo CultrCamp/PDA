@@ -44,7 +44,7 @@ class SpeechPreferences(TypedDict):
     style: str | None
 
 
-def _capability_options(item, capability: Literal["stt", "tts"]):
+def _capability_options(item, capability: Literal["stt"]):
     speech_options = getattr(item, "speech_options", None)
     return getattr(speech_options, capability, None)
 
@@ -61,23 +61,22 @@ async def _active_character(app: FastAPI, owner_id: UUID) -> CharacterBundle | N
         return None
 
 
-def _effective_voice(item, character: CharacterBundle | None) -> str | None:
-    if character is not None and character.voice.voice is not None:
-        return character.voice.voice
-    options = _capability_options(item, "tts")
-    return options.voice if options is not None else None
+def _effective_voice(character: CharacterBundle | None) -> str | None:
+    return character.voice.voice if character is not None else None
+
+
+def _effective_style(character: CharacterBundle | None) -> str | None:
+    return character.voice.style if character is not None else None
 
 
 async def speech_preferences(app: FastAPI, owner_id: UUID) -> SpeechPreferences:
     character = await _active_character(app, owner_id)
     stt = await _selected(app, owner_id, "stt", character=character)
-    tts = await _selected(app, owner_id, "tts", character=character)
     stt_options = _capability_options(stt, "stt")
-    tts_options = _capability_options(tts, "tts")
     return {
-        "voice": _effective_voice(tts, character),
+        "voice": _effective_voice(character),
         "language": stt_options.language if stt_options is not None else "ko",
-        "style": tts_options.style if tts_options is not None else None,
+        "style": _effective_style(character),
     }
 
 
@@ -144,7 +143,7 @@ async def resolve_speech_provider(
     item = await _selected(app, owner_id, capability, character=character)
     if item is None:
         raise SpeechProviderError("not_configured")
-    voice = _effective_voice(item, character) if capability == "tts" else None
+    voice = _effective_voice(character) if capability == "tts" else None
     selection = (
         item.id,
         item.updated_at,
@@ -225,7 +224,7 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         elif item is not None and item.adapter_type == "typecast":
             options = _typecast_tts_capabilities(item)
         else:
-            voice = _effective_voice(item, character) if capability == "tts" else None
+            voice = _effective_voice(character) if capability == "tts" else None
             options = _options(capability, voice=voice)
         result[capability] = {"available": available}
         if capability == "stt":

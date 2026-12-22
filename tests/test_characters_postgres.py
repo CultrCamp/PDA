@@ -314,6 +314,46 @@ async def exercise(dsn):
                 assert all(
                     "archivist" not in str(dict(event)) for event in personality_audits
                 )
+                voice_body = {
+                    "expected_version": 4,
+                    "provider_id": str(source_id),
+                    "voice": "synthetic-next",
+                    "style": "warm",
+                }
+                changed_voice = await client.patch(
+                    f"/api/v1/characters/{active.id}/voice",
+                    headers={"Origin": "http://testserver"},
+                    json=voice_body,
+                )
+                assert changed_voice.status_code == 200
+                assert changed_voice.json()["version"] == 5
+                assert changed_voice.json()["voice"]["provider_id"] == str(source_id)
+                assert changed_voice.json()["voice"]["voice"] == "synthetic-next"
+                assert changed_voice.json()["voice"]["style"] == "warm"
+                repeated_voice = await client.patch(
+                    f"/api/v1/characters/{active.id}/voice",
+                    headers={"Origin": "http://testserver"},
+                    json=voice_body,
+                )
+                assert repeated_voice.json() == changed_voice.json()
+                await chat.submit(owner_id, uuid4(), "After voice edit", uuid4())
+                busy_voice = await client.patch(
+                    f"/api/v1/characters/{active.id}/voice",
+                    headers={"Origin": "http://testserver"},
+                    json={**voice_body, "expected_version": 5, "style": "calm"},
+                )
+                assert busy_voice.status_code == 409
+                assert busy_voice.json()["code"] == "conversation_busy"
+                voice_claim = await chat.claim(owner_id, uuid4())
+                assert voice_claim is not None
+                await chat.finish(voice_claim, "chat.failed", code="test_completed")
+                voice_audits = await pool.fetch(
+                    "SELECT * FROM auth_audit WHERE event='character.voice_updated'"
+                )
+                assert len(voice_audits) == 1
+                assert all(
+                    "synthetic-next" not in str(dict(event)) for event in voice_audits
+                )
     finally:
         await admin.execute(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1",

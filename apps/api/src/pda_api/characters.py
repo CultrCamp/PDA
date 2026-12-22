@@ -11,6 +11,7 @@ from pda_persistence.characters import (
     CharacterCreate,
     ModelUpdate,
     PersonalityUpdate,
+    VoiceUpdate,
 )
 from pda_persistence.chat import ChatUnavailable
 
@@ -81,6 +82,21 @@ def install_characters(
         return await store(request).update_personality(
             owner, character_id, body, trace_id=request.state.trace_id
         )
+
+    @app.patch("/api/v1/characters/{character_id}/voice")
+    async def voice(
+        request: Request,
+        character_id: UUID,
+        body: VoiceUpdate,
+        owner: Annotated[UUID, Depends(authorize)],
+    ) -> CharacterBundle:
+        result = await store(request).update_voice(
+            owner, character_id, body, trace_id=request.state.trace_id
+        )
+        from pda_api.voice_providers import invalidate_speech_providers
+
+        invalidate_speech_providers(app)
+        return result
 
     @app.exception_handler(CharacterConflict)
     async def conflict(request: Request, exc: CharacterConflict):

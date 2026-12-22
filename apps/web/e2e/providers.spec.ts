@@ -66,7 +66,6 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await page.getByRole("button", { name: "설정·키 편집" }).click();
   const editCard = page.locator(".provider-edit-form");
   await card.getByLabel("STT 인식 언어").selectOption("en");
-  await card.getByLabel("TTS 음성", { exact: true }).fill("nova");
   await editCard.getByLabel("새 API Key (비워두면 기존 키 유지)").fill(rotatedSecret);
   await editCard.getByLabel("사용량 정책").selectOption("soft");
   await editCard.getByLabel("임계치").fill("50");
@@ -78,7 +77,8 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await page.reload();
   await page.getByRole("button", { name: "설정·키 편집" }).click();
   await expect(card.getByLabel("STT 인식 언어")).toHaveValue("en");
-  await expect(card.getByLabel("TTS 음성", { exact: true })).toHaveValue("nova");
+  await expect(card.getByLabel("TTS 음성", { exact: true })).toHaveCount(0);
+  await expect(card.getByLabel("TTS 말하기 스타일", { exact: true })).toHaveCount(0);
   await expect(editCard.getByLabel("LLM 스트리밍 사용량 보고 요청", { exact: true })).not.toBeChecked();
   await card.getByRole("button", { name: "연결·모델 검사" }).click();
   await expect(card.getByRole("button", { name: "연결·모델 검사" })).toBeEnabled();
