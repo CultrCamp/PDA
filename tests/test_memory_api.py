@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from pda_api.main import create_app
 from pda_memory import InMemoryMemoryStore, MemoryEngine
+from pda_persistence.chat import ChatMissing
 
 ORIGIN = "http://testserver"
 
@@ -19,7 +20,7 @@ class _Characters:
 
     async def get(self, owner_id: UUID, character_id: UUID):
         if character_id != self.character_id:
-            raise LookupError("character_missing")
+            raise ChatMissing()
         return SimpleNamespace(id=character_id)
 
 

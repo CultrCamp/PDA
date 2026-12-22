@@ -29,6 +29,36 @@ const RIG_PATH_PATTERN = /^\/models\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.json$/;
 const BUNDLED_MODEL_IDS = USER_AVATAR_MODELS.map((model) => model.id);
 const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Modal focus management: focus the close button on open, trap Tab, close on Escape, restore focus on close. */
+function useModalDialog(
+  open: boolean,
+  containerRef: { current: HTMLElement | null },
+  closeButtonRef: { current: HTMLButtonElement | null },
+  onClose: () => void,
+) {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButtonRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); onCloseRef.current(); return; }
+      if (event.key !== "Tab") return;
+      const container = containerRef.current;
+      if (!container) return;
+      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => { window.removeEventListener("keydown", onKeyDown); opener?.focus(); };
+  }, [open, containerRef, closeButtonRef]);
+}
+
 function isBundledModelId(modelId: string): boolean {
   return BUNDLED_MODEL_IDS.includes(modelId);
 }
@@ -115,7 +145,7 @@ export function CharacterSettings() {
   const [editFormality, setEditFormality] = useState(0.5);
   const registration = useRef<{ body: string; key: string } | null>(null);
   const detailRef = useRef<CharacterBundle | undefined>(undefined);
-  detailRef.current = detail;
+  useEffect(() => { detailRef.current = detail; }, [detail]);
 
   const locked = busy || filling !== null;
   const failure = (reason: unknown) => setError(failureMessage(reason));
@@ -215,45 +245,8 @@ export function CharacterSettings() {
   }
   useEffect(() => { void refresh().catch(failure); }, []);
 
-  useEffect(() => {
-    if (!editOpen) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    editCloseButtonRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); closeEdit(); return; }
-      if (event.key !== "Tab") return;
-      const container = editDialogRef.current;
-      if (!container) return;
-      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => { window.removeEventListener("keydown", onKeyDown); opener?.focus(); };
-  }, [editOpen]);
-
-  useEffect(() => {
-    if (!createOpen) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    createCloseButtonRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); closeCreate(); return; }
-      if (event.key !== "Tab") return;
-      const container = createDialogRef.current;
-      if (!container) return;
-      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => { window.removeEventListener("keydown", onKeyDown); opener?.focus(); };
-  }, [createOpen]);
+  useModalDialog(editOpen, editDialogRef, editCloseButtonRef, closeEdit);
+  useModalDialog(createOpen, createDialogRef, createCloseButtonRef, closeCreate);
 
   function closeEdit() {
     setEditOpen(false);
@@ -327,6 +320,7 @@ export function CharacterSettings() {
     try {
       await chatRequest<CharacterBundle>(`/characters/${detail.id}/activate`, { method: "POST", headers: { "Content-Type": "application/json" } });
       setActiveId(detail.id);
+      await refresh();
       setFeedback("활성 캐릭터로 설정했습니다. 대화 화면에서 새 캐릭터가 표시됩니다.");
     } catch (reason) { setModalError(failureMessage(reason)); } finally { setBusy(false); }
   }

@@ -26,6 +26,7 @@ from pda_memory import (
     MemoryType,
     MemoryUnavailable,
 )
+from pda_persistence.chat import ChatMissing
 
 
 class _Input(BaseModel):
@@ -115,7 +116,7 @@ def install_memories(
             raise MemoryUnavailable
         try:
             await characters.get(owner_id, character_id)
-        except Exception as exc:  # noqa: BLE001 - unknown character is a 404
+        except ChatMissing as exc:
             raise MemoryMissing from exc
 
     @app.get("/api/v1/memories")

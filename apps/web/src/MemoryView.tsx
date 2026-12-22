@@ -11,7 +11,7 @@ type MemorySource = {
   source_deleted: boolean;
 };
 
-export type MemoryRecord = {
+type MemoryRecord = {
   id: string;
   scope_kind: "owner_shared" | "character";
   character_id: string | null;
@@ -73,6 +73,34 @@ export type MemoryPanelScope =
   | { kind: "shared" }
   | { kind: "character"; characterId: string; characterName?: string };
 
+type MemoryScopeConfig = {
+  heading: string;
+  description: string;
+  params: Record<string, string>;
+};
+
+function memoryScopeConfig(scope: MemoryPanelScope | undefined): MemoryScopeConfig {
+  if (scope?.kind === "character") {
+    return {
+      heading: `캐릭터 기억${scope.characterName ? ` · ${scope.characterName}` : ""}`,
+      description: "이 캐릭터의 경험·감정·관계·자기 기억만 조회합니다. 공통 기억과 다른 캐릭터의 기억은 보이지 않습니다.",
+      params: { character_id: scope.characterId },
+    };
+  }
+  if (scope?.kind === "shared") {
+    return {
+      heading: "공통 기억",
+      description: "모든 캐릭터가 공유하는 사용자 정보·업무·지식 기억만 조회합니다.",
+      params: { scope: "owner_shared", include_shared: "true" },
+    };
+  }
+  return {
+    heading: "기억",
+    description: "공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.",
+    params: {},
+  };
+}
+
 /**
  * Shared/character memory browser.
  * - `shared`: owner_shared memories only (global settings).
@@ -97,24 +125,17 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const characterId = scope?.kind === "character" ? scope.characterId : undefined;
-  const sharedOnly = scope?.kind === "shared";
-  const characterOnly = scope?.kind === "character";
+  const config = memoryScopeConfig(scope);
 
   const load = useCallback(async () => {
-    const params = new URLSearchParams({ limit: "50" });
+    const params = new URLSearchParams({ limit: "50", ...memoryScopeConfig(scope).params });
     if (query.trim()) params.set("query", query.trim());
     if (layer) params.set("layer", layer);
     if (type) params.set("type", type);
     if (area) params.set("area", area);
-    if (sharedOnly) {
-      params.set("scope", "owner_shared");
-      params.set("include_shared", "true");
-    }
-    if (characterId) params.set("character_id", characterId);
     const page = await chatRequest<{ items: MemoryRecord[] }>(`/memories?${params.toString()}`);
     setItems(page.items);
-  }, [query, layer, type, area, sharedOnly, characterId]);
+  }, [query, layer, type, area, scope]);
 
   useEffect(() => {
     void load().catch((reason) => setError(errorText(reason)));
@@ -254,22 +275,11 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
     }
   }
 
-  const heading = characterOnly
-    ? `캐릭터 기억${scope.characterName ? ` · ${scope.characterName}` : ""}`
-    : sharedOnly
-      ? "공통 기억"
-      : "기억";
-  const description = characterOnly
-    ? "이 캐릭터의 경험·감정·관계·자기 기억만 조회합니다. 공통 기억과 다른 캐릭터의 기억은 보이지 않습니다."
-    : sharedOnly
-      ? "모든 캐릭터가 공유하는 사용자 정보·업무·지식 기억만 조회합니다."
-      : "공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.";
-
   return (
     <div className="memory-panel">
       <div className="memory-panel-header">
-        <h3>{heading}</h3>
-        <p className="provider-meta">{description}</p>
+        <h3>{config.heading}</h3>
+        <p className="provider-meta">{config.description}</p>
       </div>
       {error && <p role="alert">{error}</p>}
       {feedback && <p role="status">{feedback}</p>}
