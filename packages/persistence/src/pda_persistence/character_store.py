@@ -444,3 +444,70 @@ class PostgresCharacters:
                 trace_id or uuid4(),
             )
             return await self._get(connection, owner_id, character_id)
+
+    async def activate(
+        self,
+        owner_id: UUID,
+        character_id: UUID,
+        *,
+        trace_id: UUID | None = None,
+    ) -> CharacterBundle:
+        """Make the given character the single active character.
+
+        Rebinds the single active conversation to the target character's
+        persona/character pair. The character's conversation is created when it
+        does not exist yet. Switching is rejected while either the current or
+        the target conversation has queued/running jobs.
+        """
+        async with self.chat._connection() as connection, connection.transaction():
+            await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
+            bundle = await self._get(connection, owner_id, character_id)
+            target = await connection.fetchrow(
+                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
+                character_id,
+                owner_id,
+            )
+            if target is None:
+                # Every character owns its conversation; create it inactive first.
+                target_id = uuid4()
+                await connection.execute(
+                    """INSERT INTO conversation(id,owner_id,persona_id,character_id,active)
+                    VALUES($1,$2,$3,$4,false)""",
+                    target_id,
+                    owner_id,
+                    bundle.persona_id,
+                    character_id,
+                )
+            else:
+                target_id = target["id"]
+            current_active = await connection.fetchrow(
+                "SELECT id FROM conversation WHERE owner_id=$1 AND active FOR UPDATE",
+                owner_id,
+            )
+            busy = await connection.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c ON c.id=j.conversation_id
+                WHERE c.owner_id=$1 AND c.id = ANY($2::uuid[]) AND j.state IN ('queued','running'))""",
+                owner_id,
+                [target_id] + ([current_active["id"]] if current_active else []),
+            )
+            if busy:
+                raise CharacterConflict("conversation_busy")
+            if current_active is not None and current_active["id"] == target_id:
+                return bundle
+            if current_active is not None:
+                await connection.execute(
+                    "UPDATE conversation SET active=false, version=version+1 WHERE id=$1",
+                    current_active["id"],
+                )
+            await connection.execute(
+                "UPDATE conversation SET active=true, version=version+1 WHERE id=$1",
+                target_id,
+            )
+            await self._audit(
+                connection,
+                owner_id,
+                character_id,
+                "character.activated",
+                trace_id or uuid4(),
+            )
+            return bundle
