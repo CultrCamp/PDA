@@ -1,0 +1,476 @@
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+import pytest
+
+from pda_memory import (
+    MEMORY_LAYERS,
+    MEMORY_TYPES,
+    InMemoryMemoryStore,
+    MemoryConflict,
+    MemoryEngine,
+    MemoryMissing,
+    MemoryProposal,
+    MemoryQuery,
+    MemoryRole,
+    MemorySource,
+    MemoryTurnContext,
+)
+
+
+def _source() -> tuple[MemorySource, ...]:
+    return (
+        MemorySource(
+            source_kind="conversation",
+            conversation_id=uuid4(),
+            turn_id=uuid4(),
+            source_time=datetime(2026, 12, 22, tzinfo=UTC),
+            citation_label="synthetic",
+        ),
+    )
+
+
+def _proposal(**overrides) -> MemoryProposal:
+    base: dict[str, Any] = {
+        "op": "create",
+        "type": "semantic",
+        "area": "personal",
+        "layer": "long_term",
+        "scope_kind": "owner_shared",
+        "content": "User prefers synthetic tea.",
+        "sources": _source(),
+        "fact_kind": "explicit",
+        "confidence": 0.9,
+        "importance": 0.6,
+        "reason": "synthetic",
+    }
+    base.update(overrides)
+    return MemoryProposal(**base)
+
+
+def test_memory_layers_types_and_provenance_round_trip() -> None:
+    owner_id = uuid4()
+    character_id = uuid4()
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    store = InMemoryMemoryStore()
+    engine = MemoryEngine(store, clock=lambda: now)
+
+    assert len(MEMORY_LAYERS) == 5
+    assert len(MEMORY_TYPES) == 6
+
+    async def run() -> None:
+        for layer in MEMORY_LAYERS:
+            outcome = await engine.apply(
+                owner_id,
+                _proposal(
+                    layer=layer,
+                    content=f"fact in {layer}",
+                    fact_kind="explicit",
+                ),
+                actor="user",
+            )
+            assert outcome.applied is True
+            assert outcome.memory is not None
+            assert outcome.memory.layer == layer
+            assert outcome.memory.sources[0].source_kind == "conversation"
+            assert outcome.memory.sources[0].source_time is not None
+            assert outcome.memory.importance == pytest.approx(0.6)
+            assert outcome.memory.confidence == pytest.approx(0.9)
+
+        episodic = await engine.apply(
+            owner_id,
+            _proposal(
+                type="episodic",
+                area="personal",
+                scope_kind="character",
+                character_id=character_id,
+                content="We visited the synthetic library yesterday.",
+                fact_kind="verified_external",
+            ),
+            actor="memory_role",
+        )
+        assert episodic.applied is True
+        assert episodic.memory is not None
+        assert episodic.memory.type == "episodic"
+        assert episodic.memory.fact_kind == "verified_external"
+
+        # Character scope is isolated from another character and from shared-only search.
+        shared = await engine.search(
+            owner_id,
+            MemoryQuery(query="fact in long_term", limit=20),
+            allowed_character_id=uuid4(),
+        )
+        assert len(shared) == 1
+        other_character = await engine.search(
+            owner_id,
+            MemoryQuery(limit=50),
+            allowed_character_id=uuid4(),
+        )
+        assert all(item.type != "episodic" for item in other_character)
+        visible = await engine.search(
+            owner_id,
+            MemoryQuery(types=("episodic",), limit=50),
+            allowed_character_id=character_id,
+        )
+        assert [item.content for item in visible] == [
+            "We visited the synthetic library yesterday."
+        ]
+
+    import asyncio
+
+    asyncio.run(run())
+
+
+def test_scope_invariants_validation_and_low_confidence() -> None:
+    owner_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    store = InMemoryMemoryStore()
+    engine = MemoryEngine(store, clock=lambda: now)
+
+    async def run() -> None:
+        invalid = await engine.apply(
+            owner_id,
+            _proposal(
+                scope_kind="owner_shared",
+                type="episodic",
+                content="shared episodic is not allowed",
+            ),
+            actor="memory_role",
+        )
+        assert invalid.applied is False
+        assert invalid.reason == "character_memory_required"
+
+        missing_character = await engine.apply(
+            owner_id,
+            _proposal(scope_kind="character", character_id=None, type="semantic"),
+            actor="memory_role",
+        )
+        assert missing_character.reason == "character_id_required"
+
+        low_skip = await engine.apply(
+            owner_id,
+            _proposal(content="very weak", confidence=0.2),
+            actor="memory_role",
+        )
+        assert low_skip.applied is False
+        assert low_skip.reason == "low_confidence_skip"
+
+        review = await engine.apply(
+            owner_id,
+            _proposal(content="needs review", confidence=0.45, fact_kind="inferred"),
+            actor="memory_role",
+        )
+        assert review.applied is True
+        assert review.memory is not None
+        assert review.memory.status == "pending_review"
+        assert review.memory.fact_kind == "inferred"
+
+        temporary = await engine.apply(
+            owner_id, _proposal(content="temporary"), actor="memory_role", temporary=True
+        )
+        assert temporary.applied is False
+        assert temporary.reason == "temporary_conversation"
+
+        # Automatic roles cannot create or mutate core memories, and inference cannot be promoted.
+        auto_core = await engine.apply(
+            owner_id, _proposal(layer="core", content="auto core"), actor="memory_role"
+        )
+        assert auto_core.applied is False
+        assert auto_core.reason == "core_memory_requires_user"
+        user_core = await engine.apply(
+            owner_id, _proposal(layer="core", content="user core"), actor="user"
+        )
+        assert user_core.applied is True
+        assert user_core.memory is not None
+        core_update = await engine.apply(
+            owner_id,
+            _proposal(
+                op="update",
+                layer="core",
+                content="auto core update",
+                existing_id=user_core.memory.id,
+                expected_version=1,
+            ),
+            actor="memory_role",
+        )
+        assert core_update.reason == "core_memory_requires_user"
+
+        inferred = review.memory
+        assert inferred is not None
+        promoted = await engine.apply(
+            owner_id,
+            _proposal(
+                op="update",
+                type=inferred.type,
+                area=inferred.area,
+                layer=inferred.layer,
+                scope_kind=inferred.scope_kind,
+                content="promoted inferred",
+                fact_kind="explicit",
+                existing_id=inferred.id,
+                expected_version=inferred.version,
+            ),
+            actor="memory_role",
+        )
+        assert promoted.applied is False
+        assert promoted.reason == "inferred_promotion_requires_user"
+
+    import asyncio
+
+    asyncio.run(run())
+
+
+def test_duplicate_merge_conflict_revision_version_and_tombstone() -> None:
+    owner_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    store = InMemoryMemoryStore()
+    engine = MemoryEngine(store, clock=lambda: now)
+
+    async def run() -> None:
+        first = await engine.apply(
+            owner_id, _proposal(content="User likes synthetic tea."), actor="memory_role"
+        )
+        assert first.applied is True and first.memory is not None
+        memory = first.memory
+        assert memory.version == 1
+
+        duplicate = await engine.apply(
+            owner_id,
+            _proposal(
+                content="  user   likes synthetic tea. ",
+                importance=0.9,
+                sources=(
+                    MemorySource(
+                        source_kind="conversation",
+                        turn_id=uuid4(),
+                        source_time=now,
+                        citation_label="duplicate",
+                    ),
+                ),
+            ),
+            actor="memory_role",
+        )
+        assert duplicate.applied is True
+        assert duplicate.kind == "merged"
+        assert duplicate.memory is not None
+        assert duplicate.memory.id == memory.id
+        assert duplicate.memory.version == 2
+        assert len(duplicate.memory.sources) == 2
+        assert duplicate.memory.importance == pytest.approx(0.9)
+
+        revision = await engine.apply(
+            owner_id,
+            _proposal(
+                op="update",
+                content="User likes synthetic green tea.",
+                existing_id=memory.id,
+                expected_version=2,
+                reason="refined",
+            ),
+            actor="user",
+        )
+        assert revision.applied is True and revision.memory is not None
+        assert revision.memory.version == 3
+        history = await engine.history(owner_id, memory.id)
+        assert [item.reason for item in history] == ["synthetic", "synthetic", "refined"]
+        assert history[1].parent_id == history[0].id
+        assert history[2].parent_id == history[1].id
+
+        with pytest.raises(MemoryConflict):
+            await engine.apply(
+                owner_id,
+                _proposal(
+                    op="update",
+                    content="stale",
+                    existing_id=memory.id,
+                    expected_version=2,
+                ),
+                actor="user",
+            )
+
+        conflict = await engine.apply(
+            owner_id,
+            _proposal(
+                op="contradict",
+                content="User dislikes synthetic green tea.",
+                existing_id=memory.id,
+                expected_version=3,
+            ),
+            actor="user",
+        )
+        assert conflict.applied is True
+        assert conflict.kind == "contradicts"
+        assert conflict.conflicts == (memory.id,)
+        assert len(conflict.links) == 1
+        assert conflict.links[0].kind == "contradicts"
+        assert conflict.memory is not None
+        links = await engine.links(owner_id, memory.id)
+        assert len(links) == 1
+
+        pinned = await engine.apply(
+            owner_id,
+            _proposal(
+                op="pin",
+                pinned=True,
+                existing_id=memory.id,
+                expected_version=3,
+            ),
+            actor="user",
+        )
+        assert pinned.applied is True and pinned.memory is not None
+        assert pinned.memory.pinned is True
+        assert pinned.memory.version == 4
+
+        deleted = await engine.apply(
+            owner_id,
+            _proposal(op="delete", existing_id=memory.id, expected_version=4),
+            actor="user",
+        )
+        assert deleted.applied is True and deleted.memory is not None
+        assert deleted.memory.status == "deleted"
+        assert deleted.memory.version == 5
+
+        tombstoned = await engine.apply(
+            owner_id,
+            _proposal(
+                op="update",
+                content="revive",
+                existing_id=memory.id,
+                expected_version=5,
+            ),
+            actor="user",
+        )
+        assert tombstoned.applied is False
+        assert tombstoned.reason == "tombstoned"
+
+        exported = await engine.export(owner_id)
+        assert len(exported.tombstones) == 1
+        assert exported.tombstones[0].entity_id == memory.id
+        assert len(exported.revisions) == 4
+        assert len(exported.links) == 1
+
+        with pytest.raises(MemoryMissing):
+            await engine.get(owner_id, uuid4())
+
+    import asyncio
+
+    asyncio.run(run())
+
+
+def test_validity_and_scope_filtering_before_retrieval() -> None:
+    owner_id = uuid4()
+    character_a, character_b = uuid4(), uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    store = InMemoryMemoryStore()
+    engine = MemoryEngine(store, clock=lambda: now)
+
+    async def run() -> None:
+        await engine.apply(
+            owner_id,
+            _proposal(
+                content="shared preference",
+                valid_from=now - timedelta(days=1),
+                valid_to=now + timedelta(days=1),
+            ),
+            actor="user",
+        )
+        await engine.apply(
+            owner_id,
+            _proposal(
+                content="expired preference",
+                valid_to=now - timedelta(days=1),
+            ),
+            actor="user",
+        )
+        await engine.apply(
+            owner_id,
+            _proposal(
+                content="character A secret",
+                type="relational",
+                area="self",
+                scope_kind="character",
+                character_id=character_a,
+            ),
+            actor="user",
+        )
+        await engine.apply(
+            owner_id,
+            _proposal(
+                content="character B secret",
+                type="relational",
+                area="self",
+                scope_kind="character",
+                character_id=character_b,
+            ),
+            actor="user",
+        )
+        visible_a = await engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=character_a
+        )
+        assert {item.content for item in visible_a} == {
+            "shared preference",
+            "expired preference",
+            "character A secret",
+        }
+        shared_only = await engine.search(
+            owner_id,
+            MemoryQuery(limit=20, include_shared=True),
+            allowed_character_id=None,
+        )
+        assert {item.content for item in shared_only} == {
+            "shared preference",
+            "expired preference",
+        }
+        expired = await engine.search(
+            owner_id,
+            MemoryQuery(limit=20, include_expired=True),
+            allowed_character_id=None,
+        )
+        assert "expired preference" in {item.content for item in expired}
+        mid = await engine.search(
+            owner_id,
+            MemoryQuery(limit=20, valid_at=now - timedelta(hours=12)),
+            allowed_character_id=None,
+        )
+        assert {item.content for item in mid} == {"shared preference"}
+        earlier = await engine.search(
+            owner_id,
+            MemoryQuery(limit=20, valid_at=now - timedelta(days=2)),
+            allowed_character_id=None,
+        )
+        assert {item.content for item in earlier} == {"expired preference"}
+
+    import asyncio
+
+    asyncio.run(run())
+
+
+def test_memory_role_extracts_evidence_backed_proposals() -> None:
+    character_id = uuid4()
+    turn_id = uuid4()
+    conversation_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    role = MemoryRole()
+    proposals = role.propose(
+        MemoryTurnContext(
+            character_id=character_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            user_text="저는 재즈를 좋아해요. 너를 좋아해. 어제 공원에 갔어요.",
+            source_time=now,
+        )
+    )
+    by_type = {proposal.type: proposal for proposal in proposals}
+    assert set(by_type) == {"semantic", "relational", "episodic"}
+    assert by_type["semantic"].scope_kind == "owner_shared"
+    assert by_type["semantic"].fact_kind == "explicit"
+    assert by_type["relational"].scope_kind == "character"
+    assert by_type["relational"].character_id == character_id
+    assert by_type["episodic"].type == "episodic"
+    assert all(proposal.sources[0].turn_id == turn_id for proposal in proposals)
+    assert all(
+        proposal.sources[0].conversation_id == conversation_id
+        for proposal in proposals
+    )
+    assert all(proposal.sources[0].source_character_id == character_id for proposal in proposals)

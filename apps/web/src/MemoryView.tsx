@@ -1,0 +1,304 @@
+import { useCallback, useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { chatRequest, ChatRequestError } from "./chat";
+
+type MemorySource = {
+  source_kind: string;
+  conversation_id?: string | null;
+  turn_id?: string | null;
+  source_time?: string | null;
+  citation_label: string;
+  source_deleted: boolean;
+};
+
+type MemoryRecord = {
+  id: string;
+  scope_kind: "owner_shared" | "character";
+  character_id: string | null;
+  area: string;
+  type: string;
+  layer: string;
+  content: string;
+  fact_kind: string;
+  confidence: number;
+  importance: number;
+  valid_from: string | null;
+  valid_to: string | null;
+  pinned: boolean;
+  status: string;
+  version: number;
+  sources: MemorySource[];
+  updated_at: string;
+};
+
+type MemoryRevision = {
+  id: string;
+  content: string;
+  fact_kind: string;
+  confidence: number;
+  reason: string;
+  actor: string;
+  created_at: string;
+  sources: MemorySource[];
+};
+
+type MemoryLink = {
+  id: string;
+  from_memory_id: string;
+  to_memory_id: string;
+  kind: string;
+  created_at: string;
+};
+
+type MemoryExport = {
+  exported_at: string;
+  memories: MemoryRecord[];
+  revisions: MemoryRevision[];
+  links: MemoryLink[];
+  tombstones: { entity_id: string; deleted_at: string; scope_kind: string; version: number }[];
+};
+
+const LAYERS = ["core", "working", "recent", "long_term", "archive"];
+const TYPES = ["short_term", "episodic", "semantic", "procedural", "relational", "self"];
+const AREAS = ["personal", "knowledge", "infrastructure", "external", "self"];
+const FACT_KINDS = ["explicit", "inferred", "verified_external"];
+
+function errorText(reason: unknown): string {
+  return reason instanceof ChatRequestError
+    ? `${reason.code}: ${reason.message}`
+    : "기억을 불러오지 못했습니다.";
+}
+
+export function MemoryView() {
+  const [items, setItems] = useState<MemoryRecord[]>([]);
+  const [query, setQuery] = useState("");
+  const [layer, setLayer] = useState("");
+  const [type, setType] = useState("");
+  const [area, setArea] = useState("");
+  const [selected, setSelected] = useState<MemoryRecord>();
+  const [history, setHistory] = useState<MemoryRevision[]>([]);
+  const [links, setLinks] = useState<MemoryLink[]>([]);
+  const [content, setContent] = useState("");
+  const [importance, setImportance] = useState(0.5);
+  const [confidence, setConfidence] = useState(0.8);
+  const [factKind, setFactKind] = useState("explicit");
+  const [editLayer, setEditLayer] = useState("long_term");
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const params = new URLSearchParams({ limit: "50" });
+    if (query.trim()) params.set("query", query.trim());
+    if (layer) params.set("layer", layer);
+    if (type) params.set("type", type);
+    if (area) params.set("area", area);
+    const page = await chatRequest<{ items: MemoryRecord[] }>(`/memories?${params.toString()}`);
+    setItems(page.items);
+  }, [query, layer, type, area]);
+
+  useEffect(() => {
+    void load().catch((reason) => setError(errorText(reason)));
+  }, [load]);
+
+  async function search(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    setFeedback("");
+    setBusy(true);
+    try {
+      await load();
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function select(item: MemoryRecord) {
+    setSelected(item);
+    setContent(item.content);
+    setImportance(item.importance);
+    setConfidence(item.confidence);
+    setFactKind(item.fact_kind);
+    setEditLayer(item.layer);
+    setError("");
+    setFeedback("");
+    try {
+      const [revisions, linked] = await Promise.all([
+        chatRequest<{ items: MemoryRevision[] }>(`/memories/${item.id}/history`),
+        chatRequest<{ items: MemoryLink[] }>(`/memories/${item.id}/links`),
+      ]);
+      setHistory(revisions.items);
+      setLinks(linked.items);
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      const updated = await chatRequest<MemoryRecord>(`/memories/${selected.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expected_version: selected.version,
+          content,
+          fact_kind: factKind,
+          confidence,
+          importance,
+          layer: editLayer,
+          valid_from: selected.valid_from,
+          valid_to: selected.valid_to,
+          pinned: selected.pinned,
+          reason: "user edit",
+        }),
+      });
+      await select(updated);
+      await load();
+      setFeedback("기억을 수정했습니다.");
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function togglePin() {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      const updated = await chatRequest<MemoryRecord>(`/memories/${selected.id}/pin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expected_version: selected.version,
+          pinned: !selected.pinned,
+        }),
+      });
+      await select(updated);
+      await load();
+      setFeedback(updated.pinned ? "기억을 고정했습니다." : "고정을 해제했습니다.");
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      await chatRequest<MemoryRecord>(
+        `/memories/${selected.id}?expected_version=${selected.version}`,
+        { method: "DELETE" },
+      );
+      setSelected(undefined);
+      setHistory([]);
+      setLinks([]);
+      await load();
+      setFeedback("기억을 삭제했습니다. tombstone이 전파됩니다.");
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportAll() {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await chatRequest<MemoryExport>("/memories/export");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `pda-memories-${data.exported_at.slice(0, 10)}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setFeedback("기억을 JSON으로 내보냈습니다.");
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="memory-view">
+      <section className="provider-section" aria-label="기억 검색">
+        <h2>기억</h2>
+        <p>공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.</p>
+        {error && <p role="alert">{error}</p>}
+        {feedback && <p role="status">{feedback}</p>}
+        <form className="memory-search" onSubmit={(event) => void search(event)}>
+          <label>검색<input maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+          <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+          <button disabled={busy}>{busy ? "조회 중…" : "검색"}</button>
+          <button type="button" disabled={busy} onClick={() => void exportAll()}>JSON 내보내기</button>
+        </form>
+        <ul className="memory-list">
+          {items.map((item) => (
+            <li key={item.id}>
+              <button type="button" disabled={busy} onClick={() => void select(item)}>
+                {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
+              </button>
+            </li>
+          ))}
+          {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
+        </ul>
+      </section>
+
+      {selected && (
+        <section className="provider-section" aria-label="기억 상세">
+          <h2>기억 상세</h2>
+          <dl className="character-meta">
+            <dt>범위</dt><dd>{selected.scope_kind === "owner_shared" ? "공유" : `캐릭터 ${selected.character_id}`}</dd>
+            <dt>분류</dt><dd>{selected.layer} / {selected.type} / {selected.area} / {selected.fact_kind}</dd>
+            <dt>중요도·신뢰도</dt><dd>{selected.importance} · {selected.confidence}</dd>
+            <dt>상태</dt><dd>{selected.status}{selected.pinned ? " · 고정" : ""} · v{selected.version}</dd>
+            <dt>출처</dt><dd>{selected.sources.map((source) => `${source.source_kind}${source.turn_id ? ` turn:${source.turn_id}` : ""}`).join(", ") || "없음"}</dd>
+          </dl>
+          <form className="character-create-form" onSubmit={(event) => void save(event)}>
+            <label>내용<textarea rows={4} maxLength={4000} value={content} onChange={(event) => setContent(event.target.value)} /></label>
+            <label>계층<select value={editLayer} onChange={(event) => setEditLayer(event.target.value)}>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>사실 종류<select value={factKind} onChange={(event) => setFactKind(event.target.value)}>{FACT_KINDS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>중요도<input type="number" min={0} max={1} step={0.05} value={importance} onChange={(event) => setImportance(Number(event.target.value))} /></label>
+            <label>신뢰도<input type="number" min={0} max={1} step={0.05} value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
+            <div className="character-motion-row">
+              <button disabled={busy}>기억 저장</button>
+              <button type="button" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</button>
+              <button type="button" disabled={busy} onClick={() => void remove()}>삭제</button>
+            </div>
+          </form>
+          <h3>수정 이력</h3>
+          <ul>
+            {history.map((revision) => (
+              <li key={revision.id}>{revision.created_at} · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
+            ))}
+          </ul>
+          <h3>링크</h3>
+          <ul>
+            {links.map((link) => (
+              <li key={link.id}>{link.kind} · {link.from_memory_id} → {link.to_memory_id}</li>
+            ))}
+            {links.length === 0 && <li>연결된 기억이 없습니다.</li>}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}

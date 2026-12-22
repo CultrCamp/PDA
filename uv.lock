@@ -8,6 +8,7 @@ members = [
     "pda-agent-runtime",
     "pda-api",
     "pda-emotion",
+    "pda-memory",
     "pda-persistence",
     "pda-providers",
     "pda-security",
@@ -284,6 +285,7 @@ dependencies = [
     { name = "pda-agent-runtime" },
     { name = "pda-api" },
     { name = "pda-emotion" },
+    { name = "pda-memory" },
     { name = "pda-providers" },
     { name = "pda-worker" },
 ]
@@ -301,6 +303,7 @@ requires-dist = [
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-api", editable = "apps/api" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-providers", editable = "packages/providers" },
     { name = "pda-worker", editable = "apps/worker" },
 ]
@@ -318,11 +321,15 @@ name = "pda-agent-runtime"
 version = "0.1.0"
 source = { editable = "packages/agent-runtime" }
 dependencies = [
+    { name = "pda-memory" },
     { name = "pda-providers" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pda-providers", editable = "packages/providers" }]
+requires-dist = [
+    { name = "pda-memory", editable = "packages/memory" },
+    { name = "pda-providers", editable = "packages/providers" },
+]
 
 [[package]]
 name = "pda-api"
@@ -333,6 +340,7 @@ dependencies = [
     { name = "fido2" },
     { name = "pda-agent-runtime" },
     { name = "pda-emotion" },
+    { name = "pda-memory" },
     { name = "pda-persistence" },
     { name = "pda-providers" },
     { name = "pda-security" },
@@ -347,6 +355,7 @@ requires-dist = [
     { name = "fido2", specifier = ">=2.3,<3" },
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-persistence", editable = "packages/persistence" },
     { name = "pda-providers", editable = "packages/providers" },
     { name = "pda-security", editable = "packages/security" },
@@ -367,6 +376,17 @@ dependencies = [
 requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
 
 [[package]]
+name = "pda-memory"
+version = "0.1.0"
+source = { editable = "packages/memory" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+
+[[package]]
 name = "pda-persistence"
 version = "0.1.0"
 source = { editable = "packages/persistence" }
@@ -374,6 +394,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "cryptography" },
     { name = "pda-emotion" },
+    { name = "pda-memory" },
     { name = "pda-security" },
     { name = "pydantic" },
     { name = "redis" },
@@ -384,6 +405,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.32,<1" },
     { name = "cryptography", specifier = ">=49,<50" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-security", editable = "packages/security" },
     { name = "pydantic", specifier = ">=2.13,<3" },
     { name = "redis", specifier = ">=8.2,<9" },
@@ -418,6 +440,7 @@ source = { editable = "apps/worker" }
 dependencies = [
     { name = "pda-agent-runtime" },
     { name = "pda-emotion" },
+    { name = "pda-memory" },
     { name = "pda-persistence" },
 ]
 
@@ -425,6 +448,7 @@ dependencies = [
 requires-dist = [
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-persistence", editable = "packages/persistence" },
 ]
 

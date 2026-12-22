@@ -8,6 +8,7 @@ dependencies = [
     "pydantic>=2.13,<3",
     "redis>=8.2,<9",
     "pda-emotion",
+    "pda-memory",
     "pda-security",
 ]
 
@@ -17,4 +18,5 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 pda-emotion = { workspace = true }
+pda-memory = { workspace = true }
 pda-security = { workspace = true }

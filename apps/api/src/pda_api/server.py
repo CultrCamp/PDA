@@ -26,11 +26,13 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from pda_api.auth import AuthSettings, install_auth
+from pda_api.character_card import CharacterCardService
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_memory import MemoryEngine, PersonalityEngine
 from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
@@ -41,7 +43,9 @@ from pda_persistence.env_config import (
     ensure_hmac_key,
     ensure_key_ring,
 )
+from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.migrations import apply_migrations
+from pda_persistence.personality import PostgresPersonalityStore
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import PostgresProviderStore
 from pda_persistence.resources import Wakeup
@@ -235,6 +239,10 @@ def create_env_app(
                 logger.info("provider_capability_config_ready repaired=%s", repaired)
                 tool_store = PostgresToolStore(pool)
                 emotion_engine = EmotionEngine(PostgresEmotionStore(pool))
+                memory_engine = MemoryEngine(PostgresMemoryStore(pool))
+                personality_engine = PersonalityEngine(
+                    PostgresPersonalityStore(pool, chat_store)
+                )
                 wakeup = _DynamicWakeup(
                     redis_client, pool, key_prefix=config.redis_key_prefix
                 )
@@ -244,8 +252,16 @@ def create_env_app(
                 app.state.characters = PostgresCharacters(chat_store)
                 app.state.diagnostics = chat_store
                 app.state.emotion = emotion_engine
+                app.state.memory = memory_engine
+                app.state.personality = personality_engine
                 app.state.wakeup = wakeup
                 app.state.providers_store = provider_store
+                app.state.character_card_service = CharacterCardService(
+                    provider_store,
+                    slot_root=config.provider_slot_root,
+                    connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                    include_stream_usage=config.llm_include_stream_usage,
+                )
                 app.state.tools.repository = tool_store
                 app.state.tools.signer = ApprovalSigner(approval_key)
                 app.state.tools.ttl = config.tool_call_ttl
@@ -277,6 +293,8 @@ def create_env_app(
                     connect_timeout_seconds=config.llm_connect_timeout_seconds,
                     include_stream_usage=config.llm_include_stream_usage,
                     emotion=emotion_engine,
+                    memory=memory_engine,
+                    personality=personality_engine,
                 )
 
                 async def worker_loop() -> None:
@@ -307,8 +325,11 @@ def create_env_app(
                     app.state.characters = None
                     app.state.diagnostics = None
                     app.state.emotion = None
+                    app.state.memory = None
+                    app.state.personality = None
                     app.state.wakeup = None
                     app.state.providers_store = None
+                    app.state.character_card_service = None
                     app.state.tools.repository = None
                     app.state.tools.signer = None
             finally:
@@ -422,6 +443,7 @@ def main() -> None:
                 str(ROOT / "apps/worker/src"),
                 str(ROOT / "packages/agent-runtime/src"),
                 str(ROOT / "packages/emotion/src"),
+                str(ROOT / "packages/memory/src"),
                 str(ROOT / "packages/persistence/src"),
                 str(ROOT / "packages/providers/src"),
                 str(ROOT / "packages/security/src"),

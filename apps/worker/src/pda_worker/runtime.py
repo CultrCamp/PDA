@@ -22,6 +22,7 @@ from pda_agent_runtime.provider_router import (
     compute_key_scope_hash,
 )
 from pda_emotion import EmotionEngine
+from pda_memory import MemoryEngine, PersonalityEngine
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import (
     ProviderAdapterType,
@@ -145,6 +146,8 @@ def build_chat_worker(
     usage_reader: UsageReader | None = None,
     usage_recorder: UsageRecorder | None = None,
     emotion: EmotionEngine | None = None,
+    memory: MemoryEngine | None = None,
+    personality: PersonalityEngine | None = None,
 ) -> ChatWorker:
     router = build_worker_router(
         config,
@@ -157,6 +160,8 @@ def build_chat_worker(
         MainAgent(router, config.primary.model),
         owner_id,
         emotion=emotion,
+        memory=memory,
+        personality=personality,
     )
 
 
@@ -250,6 +255,8 @@ async def build_worker_from_provider_store(
     transport: httpx2.AsyncBaseTransport | None = None,
     initialize_missing_slots: bool = False,
     emotion: EmotionEngine | None = None,
+    memory: MemoryEngine | None = None,
+    personality: PersonalityEngine | None = None,
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -263,6 +270,8 @@ async def build_worker_from_provider_store(
         MainAgent(router, router.primary.model),
         owner_id,
         emotion=emotion,
+        memory=memory,
+        personality=personality,
     )
 
 
@@ -279,6 +288,8 @@ class DynamicProviderChatWorker:
         include_stream_usage: bool = True,
         transport: httpx2.AsyncBaseTransport | None = None,
         emotion: EmotionEngine | None = None,
+        memory: MemoryEngine | None = None,
+        personality: PersonalityEngine | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -287,6 +298,8 @@ class DynamicProviderChatWorker:
         self._include_stream_usage = include_stream_usage
         self._transport = transport
         self._emotion = emotion
+        self._memory = memory
+        self._personality = personality
 
     async def tick_owner(self, owner_id: UUID) -> bool:
         import logging
@@ -326,5 +339,7 @@ class DynamicProviderChatWorker:
             MainAgent(router, router.primary.model),
             owner_id,
             emotion=self._emotion,
+            memory=self._memory,
+            personality=self._personality,
         )
         return await worker.tick()

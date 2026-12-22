@@ -7,3 +7,5 @@ export type CharacterBundle = {
   personality: { character_id: string; core_version: number; tone: string; system_prompt?: string };
   voice: { character_id: string; provider_id: string | null; voice: string | null; style: string | null };
 };
+
+export type CharacterCardFill = { tone: string; style: string };
