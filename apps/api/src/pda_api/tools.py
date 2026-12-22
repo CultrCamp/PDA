@@ -22,6 +22,9 @@ from pda_security.tools import (
     Trace,
 )
 
+# ADR-017: technical errors report cause and remedy instead of approval waits.
+# The work-order list is covered plus additional codes the ToolService can raise,
+# so every ToolError surfaces an actionable Korean message.
 TOOL_ERROR_MESSAGES: dict[str, str] = {
     "immutable_deny": "서버 변경, 이메일 변경, 결제, 셸, Docker 소켓 도구는 정책상 항상 거부됩니다.",
     "tool_disabled": "비활성화된 도구입니다. 도구를 활성화한 뒤 다시 시도해 주세요.",

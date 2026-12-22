@@ -562,5 +562,9 @@ def test_legacy_v1_audit_events_are_accepted_for_reads():
         ).schema_version
         == 2
     )
+    # v1 approve() logged "approved"; legacy reads keep it, v2 creation forbids it.
+    legacy_approved = ToolAudit.model_validate({**base, "event": "approved"})
+    assert legacy_approved.event == "approved"
+    assert legacy_approved.schema_version == 1
     with pytest.raises(ValueError):
-        ToolAudit.model_validate({**base, "event": "approved"})
+        ToolAudit.model_validate({**base, "schema_version": 2, "event": "approved"})

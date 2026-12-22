@@ -234,7 +234,7 @@ class ToolCall(Model):
         return data
 
     def binding(self) -> dict:
-        return self.model_dump(mode="json", exclude={"status"})
+        return self.model_dump(mode="json", exclude={"status", "legacy_obsolete"})
 
 
 class ToolAudit(Model):
@@ -250,9 +250,16 @@ class ToolAudit(Model):
     resource_hash: str | None
     arguments_hash: str | None
     policy_version: int
-    event: Literal["proposed", "claimed", "succeeded", "unknown", "denied"]
+    event: Literal["proposed", "claimed", "succeeded", "unknown", "denied", "approved"]
     code: str
     at: float
+
+    @model_validator(mode="after")
+    def _approved_only_in_legacy(self) -> ToolAudit:
+        # v1 approve() logged "approved"; v2 records must never use it.
+        if self.event == "approved" and self.schema_version != 1:
+            raise ValueError("approved event is only valid in schema_version 1")
+        return self
 
 
 class ToolTransaction(BaseModel):

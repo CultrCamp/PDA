@@ -23,9 +23,7 @@ MemoryScope = Literal["owner_shared", "character"]
 MemoryArea = Literal["personal", "knowledge", "infrastructure", "external", "self"]
 FactKind = Literal["explicit", "inferred", "verified_external"]
 MemoryStatus = Literal["active", "pending_review", "archived", "merged", "deleted"]
-MemoryActor = Literal[
-    "user", "memory_role", "experience", "neutral_calibration", "system"
-]
+MemoryActor = Literal["user", "memory_role", "experience", "neutral_calibration", "system"]
 SourceKind = Literal["conversation", "document", "external", "manual", "system"]
 LinkKind = Literal["contradicts", "merges", "supersedes", "related"]
 MemoryOp = Literal["create", "update", "merge", "contradict", "delete", "pin"]
@@ -159,9 +157,7 @@ class MemoryLimits:
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.skip_confidence <= self.review_confidence <= 1.0:
-            raise ValueError(
-                "confidence thresholds must satisfy 0 <= skip <= review <= 1"
-            )
+            raise ValueError("confidence thresholds must satisfy 0 <= skip <= review <= 1")
         if self.default_limit < 1 or self.max_limit < self.default_limit:
             raise ValueError("invalid memory list limits")
 
@@ -291,7 +287,9 @@ class PersonalityTraits(_Model):
     tone_tags: tuple[ToneTag, ...] = Field(default=(), max_length=6)
     tastes: tuple[ShortLabel, ...] = Field(default=(), max_length=12)
     habits: tuple[ShortLabel, ...] = Field(default=(), max_length=12)
-    relationship: RelationshipExpression = Field(default_factory=RelationshipExpression)
+    relationship: RelationshipExpression = Field(
+        default_factory=RelationshipExpression
+    )
 
     @model_validator(mode="after")
     def unique_items(self) -> Self:
