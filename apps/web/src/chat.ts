@@ -61,8 +61,8 @@ export class ChatRequestError extends Error {
   }
 }
 
-export async function chatRequest<T>(path: string, options?: RequestInit): Promise<T> {
-  const deadline = AbortSignal.timeout(7000);
+export async function chatRequest<T>(path: string, options?: RequestInit, timeoutMs = 7000): Promise<T> {
+  const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const headers = new Headers(options?.headers);
   headers.set("X-CSRF-Token", csrfToken());

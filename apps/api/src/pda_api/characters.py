@@ -4,7 +4,9 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from pda_api.character_card import CharacterCardService, CharacterCardServiceError
 from pda_persistence.characters import (
     CharacterBundle,
     CharacterConflict,
@@ -16,6 +18,22 @@ from pda_persistence.characters import (
 from pda_persistence.chat import ChatUnavailable
 
 
+class CharacterCardFillRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    character_card: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=16000),
+    ]
+
+
+class CharacterCardFillResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tone: str
+    style: str
+
+
 def install_characters(
     app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]
 ) -> None:
@@ -24,6 +42,12 @@ def install_characters(
         if repository is None:
             raise ChatUnavailable
         return repository
+
+    def card_service(request: Request) -> CharacterCardService:
+        service = getattr(request.app.state, "character_card_service", None)
+        if not isinstance(service, CharacterCardService):
+            raise ChatUnavailable
+        return service
 
     @app.get("/api/v1/characters")
     async def listing(
@@ -36,6 +60,19 @@ def install_characters(
         request: Request, owner: Annotated[UUID, Depends(authorize)]
     ) -> CharacterBundle:
         return await store(request).active(owner)
+
+    @app.post("/api/v1/characters/card-fill")
+    async def fill_character_card(
+        request: Request,
+        body: CharacterCardFillRequest,
+        owner: Annotated[UUID, Depends(authorize)],
+    ) -> CharacterCardFillResponse:
+        result = await card_service(request).fill(
+            owner,
+            body.character_card,
+            request_id=request.state.trace_id,
+        )
+        return CharacterCardFillResponse(tone=result.tone, style=result.style)
 
     @app.get("/api/v1/characters/{character_id}")
     async def detail(
@@ -106,6 +143,17 @@ def install_characters(
             content={
                 "code": code,
                 "message": "구성 연결·버전 또는 처리 중인 대화를 확인해 주세요.",
+                "trace_id": str(request.state.trace_id),
+            },
+        )
+
+    @app.exception_handler(CharacterCardServiceError)
+    async def card_fill_error(request: Request, exc: CharacterCardServiceError):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "code": exc.code,
+                "message": exc.message,
                 "trace_id": str(request.state.trace_id),
             },
         )
