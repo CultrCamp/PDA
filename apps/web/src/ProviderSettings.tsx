@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ProviderCard } from "./ProviderCard";
 import {
@@ -30,6 +30,9 @@ export function ProviderSettings() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const createDialogRef = useRef<HTMLElement>(null);
+  const createCloseButtonRef = useRef<HTMLButtonElement>(null);
 
   // Form state (API key is strictly write-only and cleared immediately on submit).
   const [providerKey, setProviderKey] = useState("");
@@ -76,6 +79,48 @@ export function ProviderSettings() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const closeCreate = useCallback(() => {
+    setCreateOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    createCloseButtonRef.current?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeCreate();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const container = createDialogRef.current;
+      if (!container) return;
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      opener?.focus();
+    };
+  }, [createOpen, closeCreate]);
 
   const isTypecast = adapterType === "typecast";
   const effectiveCapabilities: AICapability[] = isTypecast ? ["tts"] : capabilities;
@@ -146,6 +191,7 @@ export function ProviderSettings() {
       setEndpoint("");
       setCapabilityModels({});
       setNotice("Provider를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
+      setCreateOpen(false);
       await refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Provider 등록에 실패했습니다.");
@@ -303,12 +349,38 @@ export function ProviderSettings() {
         있습니다. 모든 AI 요청은 서버 Gateway(동시 1요청 슬롯)에서 처리되며, API 키는 write-only로
         서버에만 암호화 저장됩니다.
       </p>
-      {error && <p className="notice" role="alert">{error}</p>}
+      {error && !createOpen && <p className="notice" role="alert">{error}</p>}
       {notice && <p className="provider-notice" role="status">{notice}</p>}
 
-      <section aria-label="새 Provider 등록" className="provider-section">
-        <h2>새 Provider 등록</h2>
-        <form onSubmit={(event) => void handleCreate(event)} className="provider-form">
+      {createOpen && (
+        <div
+          className="provider-modal-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeCreate();
+          }}
+        >
+          <section
+            ref={createDialogRef}
+            className="provider-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="provider-create-title"
+          >
+            <div className="provider-modal-header">
+              <h2 id="provider-create-title">새 Provider 등록</h2>
+              <button
+                ref={createCloseButtonRef}
+                type="button"
+                className="chip"
+                onClick={closeCreate}
+                aria-label="새 Provider 등록 닫기"
+              >
+                닫기
+              </button>
+            </div>
+            {error && <p className="notice" role="alert">{error}</p>}
+            <form onSubmit={(event) => void handleCreate(event)} className="provider-form">
           <div className="provider-form-row">
             <label htmlFor="provider-type">Provider Type</label>
             <select
@@ -507,10 +579,27 @@ export function ProviderSettings() {
             {busyId === "create" ? "저장 중" : "Provider 저장"}
           </button>
         </form>
-      </section>
+          </section>
+        </div>
+      )}
 
       <section aria-label="등록된 AI 소스 목록" className="provider-section">
-        <h2>등록된 AI 소스</h2>
+        <div className="provider-section-header">
+          <h2>등록된 AI 소스</h2>
+          <button
+            type="button"
+            className="provider-add-button"
+            onClick={() => {
+              setError("");
+              setNotice("");
+              setCreateOpen(true);
+            }}
+            aria-label="새 Provider 등록"
+            title="새 Provider 등록"
+          >
+            +
+          </button>
+        </div>
         {loading ? (
           <p role="status">Provider 목록을 불러오는 중</p>
         ) : !list || list.items.length === 0 ? (
