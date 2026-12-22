@@ -291,60 +291,53 @@ def test_cancel_returns_unconfirmed_and_stops_local_stream() -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "allowed", "should_pass"),
+    ("url", "should_pass"),
     [
-        ("https://api.example.test/v1", frozenset(), True),
-        ("https://api.example.test:8443/openai/v1/", frozenset(), True),
-        ("http://api.example.test/v1", frozenset(), False),
-        ("https://user:pass@api.example.test/v1", frozenset(), False),
-        ("https://api.example.test/v1?foo=bar", frozenset(), False),
-        ("https://api.example.test/v1#frag", frozenset(), False),
-        ("https://127.0.0.1:11434/v1", frozenset(), False),
-        ("http://127.0.0.1:11434/v1", frozenset(), False),
-        ("http://localhost:11434/v1", frozenset(), False),
-        ("https://10.0.0.5/v1", frozenset(), False),
-        ("https://169.254.169.254/latest/meta-data", frozenset(), False),
-        (
-            "https://169.254.169.254/v1",
-            frozenset({"169.254.169.254"}),
-            False,
-        ),
-        (
-            "http://metadata.google.internal/v1",
-            frozenset({"metadata.google.internal"}),
-            False,
-        ),
-        (
-            "http://127.0.0.1:11434/v1",
-            frozenset({"127.0.0.1:11434"}),
-            True,
-        ),
-        (
-            "http://ollama.lan:11434/v1",
-            frozenset({"ollama.lan"}),
-            True,
-        ),
+        ("https://api.example.test/v1", True),
+        ("https://api.example.test:8443/openai/v1/", True),
+        ("http://api.example.test/v1", True),
+        ("https://user:pass@api.example.test/v1", False),
+        ("https://api.example.test/v1?foo=bar", False),
+        ("https://api.example.test/v1#frag", False),
+        ("https://127.0.0.1:11434/v1", True),
+        ("http://127.0.0.1:11434/v1", True),
+        ("http://localhost:11434/v1", True),
+        ("https://10.0.0.5/v1", True),
+        ("http://ollama.lan:11434/v1", True),
+        ("https://169.254.169.254/latest/meta-data", False),
+        ("https://169.254.169.254/v1", False),
+        ("http://metadata.google.internal/v1", False),
+        ("ftp://api.example.test/v1", False),
     ],
 )
-def test_endpoint_ssrf_and_allowlist_validation(
-    url: str, allowed: frozenset[str], should_pass: bool
-) -> None:
+def test_endpoint_ssrf_validation(url: str, should_pass: bool) -> None:
     if should_pass:
-        normalized = validate_provider_endpoint(url, allowed_local_hosts=allowed)
+        normalized = validate_provider_endpoint(url)
         assert not normalized.endswith("/")
     else:
         with pytest.raises(LLMEndpointBlocked):
-            validate_provider_endpoint(url, allowed_local_hosts=allowed)
+            validate_provider_endpoint(url)
 
 
-def test_dns_rebinding_to_private_ip_is_blocked() -> None:
-    def fake_resolver(_host: str) -> set[str]:
+def test_dns_resolution_to_private_ip_is_allowed_but_metadata_ip_is_blocked() -> None:
+    def private_resolver(_host: str) -> set[str]:
         return {"10.0.0.42"}
+
+    assert (
+        validate_provider_endpoint(
+            "https://ollama.lan/v1",
+            resolve_ips=private_resolver,
+        )
+        == "https://ollama.lan/v1"
+    )
+
+    def metadata_resolver(_host: str) -> set[str]:
+        return {"169.254.169.254"}
 
     with pytest.raises(LLMEndpointBlocked):
         validate_provider_endpoint(
             "https://rebind.example.test/v1",
-            resolve_ips=fake_resolver,
+            resolve_ips=metadata_resolver,
         )
 
 
@@ -378,18 +371,24 @@ def test_ssrf_network_backend_pins_validated_ip_and_blocks_rebind() -> None:
         await ok_backend.connect_tcp("api.example.test", 443)
         assert connected == [("93.184.216.34", 443)]
 
-        rebind_backend = SSRFSafeNetworkBackend(
+        local_backend = SSRFSafeNetworkBackend(
             inner=_FakeBackend(),
             resolve_ips=lambda _host: {"127.0.0.1"},
         )
+        await local_backend.connect_tcp("ollama.lan", 11434)
+        assert connected[-1] == ("127.0.0.1", 11434)
+
+        blocked_backend = SSRFSafeNetworkBackend(
+            inner=_FakeBackend(),
+            resolve_ips=lambda _host: {"169.254.169.254"},
+        )
         with pytest.raises(LLMEndpointBlocked):
-            await rebind_backend.connect_tcp("rebind.example.test", 443)
-        assert connected == [("93.184.216.34", 443)]
+            await blocked_backend.connect_tcp("rebind.example.test", 443)
 
     asyncio.run(run())
 
 
-def test_local_allowlisted_source_without_api_key_omits_auth_header() -> None:
+def test_local_source_without_api_key_omits_auth_header() -> None:
     seen_headers: dict[str, str] = {}
 
     async def handler(request: httpx2.Request) -> httpx2.Response:
@@ -403,7 +402,6 @@ def test_local_allowlisted_source_without_api_key_omits_auth_header() -> None:
         provider = OpenAICompatibleLLMProvider(
             OpenAICompatibleConfig(
                 base_url="http://127.0.0.1:11434/v1",
-                allowed_local_hosts=frozenset({"127.0.0.1:11434"}),
             ),
             api_key_supplier=lambda: None,
             transport=httpx2.MockTransport(handler),

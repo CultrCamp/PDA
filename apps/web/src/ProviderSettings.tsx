@@ -303,11 +303,6 @@ export function ProviderSettings() {
         있습니다. 모든 AI 요청은 서버 Gateway(동시 1요청 슬롯)에서 처리되며, API 키는 write-only로
         서버에만 암호화 저장됩니다.
       </p>
-      {list && list.allowed_local_hosts.length > 0 && (
-        <p className="provider-meta">
-          서버 허용 로컬 호스트: {list.allowed_local_hosts.join(", ")}
-        </p>
-      )}
       {error && <p className="notice" role="alert">{error}</p>}
       {notice && <p className="provider-notice" role="status">{notice}</p>}
 

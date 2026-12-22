@@ -46,9 +46,7 @@ async def _character_voice():
     app = FastAPI()
     store = _store()
     app.state.providers_store = store
-    app.state.providers_settings = ProviderAPISettings(
-        allowed_local_hosts=("localhost",)
-    )
+    app.state.providers_settings = ProviderAPISettings()
     requests = []
 
     def respond(request):
@@ -185,9 +183,7 @@ async def _registry():
     app = FastAPI()
     store = _store()
     app.state.providers_store = store
-    app.state.providers_settings = ProviderAPISettings(
-        allowed_local_hosts=("localhost",)
-    )
+    app.state.providers_settings = ProviderAPISettings()
     requests = []
 
     def respond(request):
@@ -256,9 +252,7 @@ async def _typecast_resolution():
     app = FastAPI()
     store = _store()
     app.state.providers_store = store
-    app.state.providers_settings = ProviderAPISettings(
-        allowed_local_hosts=("localhost",)
-    )
+    app.state.providers_settings = ProviderAPISettings()
     requests = []
 
     def respond(request):
@@ -304,9 +298,7 @@ async def _typecast_stt():
     app = FastAPI()
     store = _store()
     app.state.providers_store = store
-    app.state.providers_settings = ProviderAPISettings(
-        allowed_local_hosts=("localhost",)
-    )
+    app.state.providers_settings = ProviderAPISettings()
     app.state.providers_transport = httpx2.MockTransport(
         lambda _: httpx2.Response(500)
     )
@@ -347,9 +339,7 @@ async def _typecast_synthesis():
     app = FastAPI()
     store = _store()
     app.state.providers_store = store
-    app.state.providers_settings = ProviderAPISettings(
-        allowed_local_hosts=("localhost",)
-    )
+    app.state.providers_settings = ProviderAPISettings()
     paths = []
 
     def respond(request):
@@ -393,9 +383,7 @@ async def _cache_ttl(monkeypatch):
     app = FastAPI()
     store = _store()
     app.state.providers_store = store
-    app.state.providers_settings = ProviderAPISettings(
-        allowed_local_hosts=("localhost",)
-    )
+    app.state.providers_settings = ProviderAPISettings()
     requests = []
 
     def respond(request):
@@ -448,7 +436,7 @@ async def _provider_api_invalidation():
         authorize=authorize,
         origin=origin,
         store=store,
-        settings=ProviderAPISettings(allowed_local_hosts=("localhost",)),
+        settings=ProviderAPISettings(),
         transport=httpx2.MockTransport(respond),
     )
     headers = {"x-test-auth": "owner", "origin": origin}

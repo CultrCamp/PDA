@@ -1,7 +1,7 @@
 """Server-only TypeCast TTS adapter (WAV streaming over HTTPS).
 
 OpenAICompatibleConfig is reused as a generic HTTP client configuration
-(endpoint, timeouts, SSRF allowlist); no OpenAI API semantics are implied.
+(endpoint, timeouts, SSRF validation); no OpenAI API semantics are implied.
 
 TypeCast attribution header policy: the User-Agent below is a tool token, not
 personal data. If another agent or tool rewrites this integration, it MUST
@@ -211,7 +211,6 @@ class TypeCastTTSProvider:
         )
         self.url = validate_provider_endpoint(
             config.base_url,
-            allowed_local_hosts=config.allowed_local_hosts,
             resolve_ips=resolve_ips,
         )
 
@@ -298,7 +297,6 @@ class TypeCastTTSProvider:
         json: dict[str, object] | None = None,
     ) -> AsyncGenerator[bytes]:
         transport = self.transport or _SSRFSafeTransport(
-            allowed_local_hosts=self.config.allowed_local_hosts,
             resolve_ips=self.resolver,
         )
         key = self.key_supplier()
@@ -372,13 +370,11 @@ class TypeCastTTSProvider:
     async def list_voices(self, *, request_id: UUID | None = None) -> list[str]:
         url = validate_provider_endpoint(
             self.config.base_url,
-            allowed_local_hosts=self.config.allowed_local_hosts,
             resolve_ips=self.resolver,
         )
         self.url = url
         rid = request_id if request_id is not None else uuid4()
         transport = self.transport or _SSRFSafeTransport(
-            allowed_local_hosts=self.config.allowed_local_hosts,
             resolve_ips=self.resolver,
         )
         key = self.key_supplier()

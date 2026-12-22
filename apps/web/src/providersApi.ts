@@ -85,7 +85,6 @@ export type ProviderList = {
   items: ProviderItem[];
   personal_single_slot_enforced: true;
   implemented_capabilities: AICapability[];
-  allowed_local_hosts: string[];
 };
 
 export type SlotStatus = {

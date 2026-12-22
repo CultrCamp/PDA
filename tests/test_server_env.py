@@ -24,7 +24,6 @@ REDIS_KEY_PREFIX=app:
 REDIS_CHANNEL_PREFIX=app:ch:
 PDA_ORIGIN=https://localhost:9444
 PDA_AUTH_MODE=enforce
-PDA_PROVIDER_ALLOWED_LOCAL_HOSTS=127.0.0.1:11434, llm.lan:8086
 PDA_LLM_INCLUDE_STREAM_USAGE=0
 """,
         encoding="utf-8",
@@ -38,7 +37,6 @@ PDA_LLM_INCLUDE_STREAM_USAGE=0
     assert cfg.redis_password == "secret!with!bang"
     assert cfg.redis_db == 2
     assert cfg.redis_key_prefix == "app:"
-    assert cfg.provider_allowed_local_hosts == ("127.0.0.1:11434", "llm.lan:8086")
     assert cfg.llm_include_stream_usage is False
 
     client = build_redis_client(cfg)

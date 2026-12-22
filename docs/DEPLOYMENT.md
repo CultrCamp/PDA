@@ -83,7 +83,6 @@ storage:
     encryption_key_ref: secret://emergency/key
     snapshot_interval_seconds: 60 # proposed, configurable
 providers:
-  allowed_local_hosts: [] # explicit server-side allowlist for local/private OpenAI-compatible hosts
   sources:
     - provider_key: primary-openai-compatible
       adapter_type: openai_compatible

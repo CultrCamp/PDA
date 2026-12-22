@@ -32,7 +32,6 @@ class ProcessSettings(AuthSettings):
     provider_keys_ref: Path | None = None
     provider_active_key_version: PositiveInt = 1
     provider_slot_root: Path | None = None
-    provider_allowed_local_hosts: tuple[str, ...] = ()
 
 
 def configured_app(path: Path) -> FastAPI:
@@ -76,10 +75,7 @@ def configured_app(path: Path) -> FastAPI:
     install_auth(app, settings)
     install_providers(
         app,
-        settings=ProviderAPISettings(
-            allowed_local_hosts=settings.provider_allowed_local_hosts,
-            slot_root=settings.provider_slot_root,
-        ),
+        settings=ProviderAPISettings(slot_root=settings.provider_slot_root),
     )
     return app
 

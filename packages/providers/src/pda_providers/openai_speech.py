@@ -115,7 +115,6 @@ class _SpeechHTTP:
         )
         self.url = validate_provider_endpoint(
             config.base_url,
-            allowed_local_hosts=config.allowed_local_hosts,
             resolve_ips=resolve_ips,
         )
 
@@ -138,7 +137,6 @@ class _SpeechHTTP:
         **kwargs,
     ) -> AsyncGenerator[bytes]:
         transport = self.transport or _SSRFSafeTransport(
-            allowed_local_hosts=self.config.allowed_local_hosts,
             resolve_ips=self.resolver,
         )
         headers = {"X-Client-Request-Id": str(request_id)}

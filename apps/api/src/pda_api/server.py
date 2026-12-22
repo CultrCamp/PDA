@@ -266,16 +266,14 @@ def create_env_app(
 
                 redis_ok = await wakeup.reachable()
                 logger.info(
-                    "dependencies_connected postgres=ok redis=%s allowed_local_hosts=%s",
+                    "dependencies_connected postgres=ok redis=%s",
                     "ok" if redis_ok else "unavailable",
-                    list(config.provider_allowed_local_hosts),
                 )
 
                 worker = DynamicProviderChatWorker(
                     chat_store,
                     provider_store,
                     slot_root=config.provider_slot_root,
-                    allowed_local_hosts=config.provider_allowed_local_hosts,
                     connect_timeout_seconds=config.llm_connect_timeout_seconds,
                     include_stream_usage=config.llm_include_stream_usage,
                     emotion=emotion_engine,
@@ -323,10 +321,7 @@ def create_env_app(
     install_providers(
         app,
         store=None,
-        settings=ProviderAPISettings(
-            allowed_local_hosts=config.provider_allowed_local_hosts,
-            slot_root=config.provider_slot_root,
-        ),
+        settings=ProviderAPISettings(slot_root=config.provider_slot_root),
         transport=None,
     )
 

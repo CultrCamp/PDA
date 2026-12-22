@@ -167,13 +167,11 @@ async def resolve_speech_provider(
     # Without atomic reservations, even request-count limits cannot be enforced safely.
     if item.usage_policy.mode == "hard":
         raise SpeechProviderError("quota_unavailable")
-    settings = app.state.providers_settings
     secret = await app.state.providers_store.read_secret(owner_id, item.id)
     config = ProviderConnectionConfig(
         base_url=item.endpoint,
         timeout_seconds=item.timeout_seconds,
         connect_timeout_seconds=min(item.timeout_seconds, 10.0),
-        allowed_local_hosts=frozenset(settings.allowed_local_hosts),
     )
     transport = getattr(app.state, "providers_transport", None)
     model = item.capability_models[capability]

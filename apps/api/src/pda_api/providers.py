@@ -116,7 +116,6 @@ class ProviderListResponse(BaseModel):
     implemented_capabilities: list[AICapability] = Field(
         default_factory=lambda: list(IMPLEMENTED_CAPABILITIES)
     )
-    allowed_local_hosts: list[str]
 
 
 class ProviderTestResponse(BaseModel):
@@ -242,7 +241,7 @@ def install_providers(
             request,
             422,
             "endpoint_blocked",
-            "보안 정책상 허용되지 않는 엔드포인트 주소입니다. HTTPS 또는 서버 allowlist 호스트만 사용할 수 있습니다.",
+            "보안 정책상 허용되지 않는 엔드포인트 주소입니다.",
         )
 
     @app.exception_handler(LLMSlotUnavailable)
@@ -260,10 +259,7 @@ def install_providers(
     async def list_providers(request: Request, owner_id: Owner) -> ProviderListResponse:
         service = _service(request)
         items = await service.list_providers(owner_id)
-        return ProviderListResponse(
-            items=items,
-            allowed_local_hosts=service.allowed_local_hosts,
-        )
+        return ProviderListResponse(items=items)
 
     @app.get("/api/v1/providers/usage")
     async def get_usage(

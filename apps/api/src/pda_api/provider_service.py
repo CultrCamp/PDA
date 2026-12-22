@@ -52,7 +52,6 @@ _SPEECH_TEST_ERROR_CODES = {
 
 @dataclass(frozen=True, slots=True)
 class ProviderAPISettings:
-    allowed_local_hosts: tuple[str, ...] = ()
     slot_root: Path | None = None
 
 
@@ -84,10 +83,6 @@ class ProviderService:
         self._repo = repository
         self._settings = settings
         self._transport = transport
-
-    @property
-    def allowed_local_hosts(self) -> list[str]:
-        return list(self._settings.allowed_local_hosts)
 
     async def list_providers(self, owner_id: UUID) -> list[ProviderView]:
         return await self._repo.list_providers(owner_id)
@@ -124,10 +119,7 @@ class ProviderService:
         trace_id: UUID,
     ) -> ProviderView:
         caps = normalize_capabilities(capabilities)
-        allowed = frozenset(self._settings.allowed_local_hosts)
-        normalized_endpoint = validate_provider_endpoint(
-            endpoint, allowed_local_hosts=allowed
-        )
+        normalized_endpoint = validate_provider_endpoint(endpoint)
         secret_clean = api_key.strip() if api_key else None
         key_scope_hash = (
             compute_key_scope_hash(normalized_endpoint, secret_clean)
@@ -193,9 +185,8 @@ class ProviderService:
         trace_id: UUID,
     ) -> ProviderView:
         existing = await self._repo.get_provider(owner_id, provider_id)
-        allowed = frozenset(self._settings.allowed_local_hosts)
         normalized_endpoint = (
-            validate_provider_endpoint(endpoint, allowed_local_hosts=allowed)
+            validate_provider_endpoint(endpoint)
             if endpoint is not None
             else existing.endpoint
         )
@@ -313,14 +304,12 @@ class ProviderService:
 
         try:
             secret = await self._repo.read_secret(owner_id, provider_id)
-            allowed = frozenset(self._settings.allowed_local_hosts)
             adapter = get_adapter(item.adapter_type).create_llm(
                 AdapterContext(
                     ProviderConnectionConfig(
                         base_url=item.endpoint,
                         timeout_seconds=min(item.timeout_seconds, 15.0),
                         connect_timeout_seconds=min(item.timeout_seconds, 10.0),
-                        allowed_local_hosts=allowed,
                     ),
                     api_key_supplier=lambda s=secret: s,
                     transport=self._transport,
@@ -392,13 +381,11 @@ class ProviderService:
         voices: list[str] = []
         try:
             secret = await self._repo.read_secret(owner_id, provider_id)
-            allowed = frozenset(self._settings.allowed_local_hosts)
             adapter = TypeCastTTSProvider(
                 ProviderConnectionConfig(
                     base_url=item.endpoint,
                     timeout_seconds=min(item.timeout_seconds, 15.0),
                     connect_timeout_seconds=min(item.timeout_seconds, 10.0),
-                    allowed_local_hosts=allowed,
                 ),
                 item.capability_models.get("tts", ""),
                 api_key_supplier=lambda s=secret: s,

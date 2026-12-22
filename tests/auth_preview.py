@@ -37,21 +37,11 @@ from pda_persistence.providers import (
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
-from pda_worker.runtime import build_router_from_provider_store
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "synthetic-browser-setup-token-not-a-real-secret-123456"
 PORT = int(os.environ.get("PDA_AUTH_PREVIEW_PORT", "9443"))
 ORIGIN = f"https://localhost:{PORT}"
-
-
-def _allowed_local_hosts() -> tuple[str, ...]:
-    raw = os.environ.get("PDA_PREVIEW_ALLOWED_LOCAL_HOSTS", "127.0.0.1:11434")
-    return tuple(item.strip() for item in raw.split(",") if item.strip())
-
-
-def _live_provider_http() -> bool:
-    return os.environ.get("PDA_PREVIEW_LIVE_PROVIDER_HTTP", "0") == "1"
 
 
 def _voice_registry_enabled() -> bool:
@@ -93,48 +83,11 @@ def _synthetic_provider_transport() -> httpx2.MockTransport:
     return httpx2.MockTransport(handler)
 
 
-class _ProviderAwarePreviewChat(PreviewChat):
-    def __init__(
-        self,
-        fallback_agent: MainAgent,
-        *,
-        owner_id,
-        provider_store: InMemoryProviderStore,
-        slot_root: Path,
-        allowed_local_hosts: tuple[str, ...],
-        live_http: bool,
-    ) -> None:
-        super().__init__(fallback_agent, owner_id=owner_id)
-        self._fallback_agent = fallback_agent
-        self._provider_store = provider_store
-        self._slot_root = slot_root
-        self._allowed_local_hosts = allowed_local_hosts
-        self._live_http = live_http
-
-    async def _reply(self, turn) -> None:
-        self._agent = self._fallback_agent
-        if self._live_http:
-            try:
-                router = await build_router_from_provider_store(
-                    self._provider_store,
-                    self.owner_id,
-                    slot_root=self._slot_root,
-                    allowed_local_hosts=self._allowed_local_hosts,
-                    initialize_missing_slots=True,
-                )
-                self._agent = MainAgent(router, router.primary.model)
-            except ValueError:
-                self._agent = self._fallback_agent
-        await super()._reply(turn)
-
-
 def preview():
     auth_store = MemoryAuthStore()
     provider_store = InMemoryProviderStore(
         ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     )
-    allowed_hosts = _allowed_local_hosts()
-    live_http = _live_provider_http()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -142,10 +95,7 @@ def preview():
             owner_id = auth_store.state.owner_id or auth_store.state.pending_owner_id
             slot_root = Path(directory) / "provider-slots"
             slot_root.mkdir()
-            app.state.providers_settings = ProviderAPISettings(
-                allowed_local_hosts=allowed_hosts,
-                slot_root=slot_root,
-            )
+            app.state.providers_settings = ProviderAPISettings(slot_root=slot_root)
             gateway = LLMGateway(
                 SmokeProvider(),
                 slot_store=LLMSlotStore.initialize(
@@ -153,13 +103,9 @@ def preview():
                 ),
                 timeout_seconds=4,
             )
-            chat_store = _ProviderAwarePreviewChat(
+            chat_store = PreviewChat(
                 MainAgent(gateway, MODEL),
                 owner_id=owner_id,
-                provider_store=provider_store,
-                slot_root=slot_root,
-                allowed_local_hosts=allowed_hosts,
-                live_http=live_http,
             )
             if os.environ.get("PDA_PREVIEW_SEED_HISTORY", "1") == "1":
                 chat_store.seed_archived_conversation(
@@ -174,7 +120,7 @@ def preview():
                     ],
                 )
             app.state.chat = chat_store
-            if _voice_registry_enabled() and not live_http:
+            if _voice_registry_enabled():
                 await provider_store.create_provider(
                     owner_id,
                     ProviderCreateRecord(
@@ -217,8 +163,8 @@ def preview():
     install_providers(
         app,
         store=provider_store,
-        settings=ProviderAPISettings(allowed_local_hosts=allowed_hosts),
-        transport=None if live_http else _synthetic_provider_transport(),
+        settings=ProviderAPISettings(),
+        transport=_synthetic_provider_transport(),
     )
     asyncio.run(service.bootstrap(TOKEN, 4102444800))
     install_pwa_static_routes(

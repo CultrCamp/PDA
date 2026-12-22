@@ -1,7 +1,7 @@
 """Shared server-side connection and request settings for provider adapters."""
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
@@ -9,7 +9,6 @@ class ProviderConnectionConfig:
     base_url: str
     timeout_seconds: float = 60.0
     connect_timeout_seconds: float = 10.0
-    allowed_local_hosts: frozenset[str] = field(default_factory=frozenset)
     include_stream_usage: bool = True
     supports_streaming: bool = True
 

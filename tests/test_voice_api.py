@@ -175,7 +175,7 @@ def speech_registry(tmp_path, handler):
         ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     )
     app.state.providers_store = store
-    app.state.providers_settings = ProviderAPISettings(allowed_local_hosts=())
+    app.state.providers_settings = ProviderAPISettings()
     requests: list[httpx2.Request] = []
 
     def respond(request):

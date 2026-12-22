@@ -66,14 +66,6 @@ def _is_always_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     )
 
 
-def _is_non_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return _is_non_public_ip(ip.ipv4_mapped)
-    return (
-        _is_always_blocked_ip(ip) or ip.is_private or ip.is_loopback or ip.is_reserved
-    )
-
-
 def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         return ipaddress.ip_address(host)
@@ -81,24 +73,12 @@ def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None
         return None
 
 
-def _is_allowlisted_host(
-    hostname: str, port: int | None, allowed_local_hosts: frozenset[str]
-) -> bool:
-    normalized_allowlist = {
-        item.strip().lower() for item in allowed_local_hosts if item.strip()
-    }
-    host_with_port = f"{hostname}:{port}" if port is not None else hostname
-    return hostname in normalized_allowlist or host_with_port in normalized_allowlist
-
-
-def _validate_resolved_ips(resolved: Iterable[str], *, is_allowlisted: bool) -> str:
+def _validate_resolved_ips(resolved: Iterable[str]) -> str:
     validated: list[str] = []
     for addr in resolved:
         resolved_ip = _parse_ip(addr)
         if resolved_ip is None or _is_always_blocked_ip(resolved_ip):
             raise LLMEndpointBlocked("Resolved IP is blocked by SSRF policy")
-        if not is_allowlisted and _is_non_public_ip(resolved_ip):
-            raise LLMEndpointBlocked("External host resolved to private or loopback IP")
         validated.append(str(resolved_ip))
     if not validated:
         raise LLMEndpointBlocked("Provider host resolved to no addresses")
@@ -109,17 +89,15 @@ async def resolve_and_validate_host(
     host: str,
     port: int,
     *,
-    allowed_local_hosts: frozenset[str] = frozenset(),
     resolve_ips: IPResolver | None = None,
 ) -> str:
     """Resolve DNS asynchronously, validate all IPs against SSRF rules, and return one pinned IP."""
     hostname = host.strip().lower().rstrip(".")
     if not hostname or hostname in _ALWAYS_BLOCKED_HOSTS:
         raise LLMEndpointBlocked("Provider host is blocked by SSRF policy")
-    is_allowlisted = _is_allowlisted_host(hostname, port, allowed_local_hosts)
     ip_literal = _parse_ip(hostname)
     if ip_literal is not None:
-        return _validate_resolved_ips([str(ip_literal)], is_allowlisted=is_allowlisted)
+        return _validate_resolved_ips([str(ip_literal)])
 
     if resolve_ips is not None:
         resolved = resolve_ips(hostname)
@@ -130,7 +108,7 @@ async def resolve_and_validate_host(
         except OSError as exc:
             raise LLMEndpointBlocked("Provider host could not be resolved") from exc
         resolved = {str(info[4][0]) for info in infos}
-    return _validate_resolved_ips(resolved, is_allowlisted=is_allowlisted)
+    return _validate_resolved_ips(resolved)
 
 
 class SSRFSafeNetworkBackend(httpcore2.AsyncNetworkBackend):
@@ -139,11 +117,9 @@ class SSRFSafeNetworkBackend(httpcore2.AsyncNetworkBackend):
     def __init__(
         self,
         *,
-        allowed_local_hosts: frozenset[str] = frozenset(),
         inner: httpcore2.AsyncNetworkBackend | None = None,
         resolve_ips: IPResolver | None = None,
     ) -> None:
-        self._allowed_local_hosts = allowed_local_hosts
         self._inner = inner or httpcore2.AutoBackend()
         self._resolve_ips = resolve_ips
 
@@ -158,7 +134,6 @@ class SSRFSafeNetworkBackend(httpcore2.AsyncNetworkBackend):
         pinned_ip = await resolve_and_validate_host(
             host,
             port,
-            allowed_local_hosts=self._allowed_local_hosts,
             resolve_ips=self._resolve_ips,
         )
         return await self._inner.connect_tcp(
@@ -177,7 +152,6 @@ class _SSRFSafeTransport(httpx2.AsyncHTTPTransport):
     def __init__(
         self,
         *,
-        allowed_local_hosts: frozenset[str],
         resolve_ips: IPResolver | None = None,
     ) -> None:
         super().__init__(verify=True, trust_env=False)
@@ -186,7 +160,6 @@ class _SSRFSafeTransport(httpx2.AsyncHTTPTransport):
             http1=True,
             http2=False,
             network_backend=SSRFSafeNetworkBackend(
-                allowed_local_hosts=allowed_local_hosts,
                 resolve_ips=resolve_ips,
             ),
         )
@@ -195,10 +168,9 @@ class _SSRFSafeTransport(httpx2.AsyncHTTPTransport):
 def validate_provider_endpoint(
     base_url: str,
     *,
-    allowed_local_hosts: frozenset[str] = frozenset(),
     resolve_ips: IPResolver | None = None,
 ) -> str:
-    """Validate an OpenAI-compatible base URL against SSRF and scheme rules."""
+    """Validate an OpenAI-compatible base URL format and SSRF safety."""
     raw = base_url.strip()
     if not raw:
         raise LLMEndpointBlocked("Provider base URL is required")
@@ -212,7 +184,7 @@ def validate_provider_endpoint(
         raise LLMEndpointBlocked("Provider URL must include a hostname")
 
     try:
-        port = parsed.port
+        _ = parsed.port
     except ValueError as exc:
         raise LLMEndpointBlocked("Provider URL contains an invalid port") from exc
 
@@ -223,27 +195,11 @@ def validate_provider_endpoint(
     if ip_literal is not None and _is_always_blocked_ip(ip_literal):
         raise LLMEndpointBlocked("Provider IP is blocked by SSRF policy")
 
-    is_allowlisted = _is_allowlisted_host(hostname, port, allowed_local_hosts)
-
-    if is_allowlisted:
-        if parsed.scheme not in {"http", "https"}:
-            raise LLMEndpointBlocked("Allowlisted provider must use http or https")
-    else:
-        if parsed.scheme != "https":
-            raise LLMEndpointBlocked("External provider endpoints must use HTTPS")
-        if hostname == "localhost" or hostname.endswith(
-            (".localhost", ".local", ".internal")
-        ):
-            raise LLMEndpointBlocked(
-                "Local or internal host requires explicit allowlist"
-            )
-        if ip_literal is not None and _is_non_public_ip(ip_literal):
-            raise LLMEndpointBlocked(
-                "Private or loopback IP requires explicit allowlist"
-            )
+    if parsed.scheme not in {"http", "https"}:
+        raise LLMEndpointBlocked("Provider endpoint must use http or https")
 
     if resolve_ips is not None and ip_literal is None:
-        _validate_resolved_ips(resolve_ips(hostname), is_allowlisted=is_allowlisted)
+        _validate_resolved_ips(resolve_ips(hostname))
 
     path = parsed.path.rstrip("/")
     netloc = parsed.netloc.lower()
@@ -329,7 +285,6 @@ class OpenAICompatibleLLMProvider:
         self._resolve_ips = resolve_ips
         self._base_url = validate_provider_endpoint(
             config.base_url,
-            allowed_local_hosts=config.allowed_local_hosts,
             resolve_ips=resolve_ips,
         )
         self._active: dict[UUID, _ActiveStream] = {}
@@ -355,7 +310,6 @@ class OpenAICompatibleLLMProvider:
             connect=self._config.connect_timeout_seconds,
         )
         transport = self._transport or _SSRFSafeTransport(
-            allowed_local_hosts=self._config.allowed_local_hosts,
             resolve_ips=self._resolve_ips,
         )
         return httpx2.AsyncClient(
@@ -368,7 +322,6 @@ class OpenAICompatibleLLMProvider:
     async def capabilities(self) -> LLMCapabilities:
         base_url = validate_provider_endpoint(
             self._config.base_url,
-            allowed_local_hosts=self._config.allowed_local_hosts,
             resolve_ips=self._resolve_ips,
         )
         try:
@@ -419,7 +372,6 @@ class OpenAICompatibleLLMProvider:
 
         base_url = validate_provider_endpoint(
             self._config.base_url,
-            allowed_local_hosts=self._config.allowed_local_hosts,
             resolve_ips=self._resolve_ips,
         )
         body: dict[str, Any] = {

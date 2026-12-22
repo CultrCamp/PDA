@@ -217,7 +217,6 @@ def _make_app(
     *,
     owner_id: UUID,
     transport: httpx2.AsyncBaseTransport | None = None,
-    allowed_local_hosts: tuple[str, ...] = (),
 ) -> tuple[FastAPI, InMemoryProviderStore, Path]:
     async def authorize(request) -> UUID:
         if request.headers.get("x-test-auth") != "owner":
@@ -235,10 +234,7 @@ def _make_app(
         authorize=authorize,
         origin=ORIGIN,
         store=store,
-        settings=ProviderAPISettings(
-            allowed_local_hosts=allowed_local_hosts,
-            slot_root=slot_root,
-        ),
+        settings=ProviderAPISettings(slot_root=slot_root),
         transport=transport,
     )
     return app, store, slot_root

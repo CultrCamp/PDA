@@ -66,7 +66,6 @@ class ServerEnvConfig(BaseModel):
     tool_approval_key_ref: Path = Path("./deploy/.smoke-secrets/tool-approval.key")
 
     provider_slot_root: Path = Path("./deploy/.smoke-secrets/provider-slots")
-    provider_allowed_local_hosts: tuple[str, ...] = ()
     llm_timeout_seconds: PositiveFloat = 60.0
     llm_connect_timeout_seconds: PositiveFloat = 10.0
     llm_include_stream_usage: bool = True
@@ -93,10 +92,6 @@ class ServerEnvConfig(BaseModel):
                 return default
             return val.strip()
 
-        raw_hosts = get("PDA_PROVIDER_ALLOWED_LOCAL_HOSTS", "") or ""
-        allowed_hosts = tuple(
-            item.strip() for item in raw_hosts.split(",") if item.strip()
-        )
         include_usage_raw = (get("PDA_LLM_INCLUDE_STREAM_USAGE", "1") or "1").lower()
         include_usage = include_usage_raw not in ("0", "false", "no")
         auth_mode_raw = get("PDA_AUTH_MODE", "enforce") or "enforce"
@@ -162,7 +157,6 @@ class ServerEnvConfig(BaseModel):
                 )
                 or "./deploy/.smoke-secrets/provider-slots"
             ),
-            provider_allowed_local_hosts=allowed_hosts,
             llm_timeout_seconds=float(get("PDA_LLM_TIMEOUT_SECONDS", "60") or "60"),
             llm_connect_timeout_seconds=float(
                 get("PDA_LLM_CONNECT_TIMEOUT_SECONDS", "10") or "10"

@@ -66,7 +66,6 @@ class WorkerLLMConfig(BaseModel):
     primary: ProviderRuntimeConfig
     fallback: tuple[ProviderRuntimeConfig, ...] = ()
     allow_fallback: bool = False
-    allowed_local_hosts: tuple[str, ...] = ()
 
 
 def _read_secret(path: Path | None) -> str | None:
@@ -95,7 +94,6 @@ def build_worker_router(
     usage_reader: UsageReader | None = None,
     usage_recorder: UsageRecorder | None = None,
 ) -> PolicyLLMRouter:
-    allowed_hosts = frozenset(config.allowed_local_hosts)
     routes: list[ProviderRoute] = []
     for item in (config.primary, *config.fallback):
         secret_path = item.api_key_ref
@@ -105,7 +103,6 @@ def build_worker_router(
                     base_url=item.base_url,
                     timeout_seconds=item.timeout_seconds,
                     connect_timeout_seconds=item.connect_timeout_seconds,
-                    allowed_local_hosts=allowed_hosts,
                     include_stream_usage=item.include_stream_usage,
                 ),
                 api_key_supplier=lambda p=secret_path: _read_secret(p),
@@ -168,7 +165,6 @@ async def build_router_from_provider_store(
     owner_id: UUID,
     *,
     slot_root: Path,
-    allowed_local_hosts: tuple[str, ...] = (),
     transport: httpx2.AsyncBaseTransport | None = None,
     initialize_missing_slots: bool = False,
     connect_timeout_seconds: float = 10.0,
@@ -188,7 +184,6 @@ async def build_router_from_provider_store(
             "No enabled OpenAI-compatible LLM provider with a selected model is configured"
         )
 
-    allowed_hosts = frozenset(allowed_local_hosts)
     slot_root.mkdir(parents=True, exist_ok=True)
     routes: list[ProviderRoute] = []
     for item in llm_items:
@@ -204,7 +199,6 @@ async def build_router_from_provider_store(
                     base_url=item.endpoint,
                     timeout_seconds=item.timeout_seconds,
                     connect_timeout_seconds=connect_timeout_seconds,
-                    allowed_local_hosts=allowed_hosts,
                     include_stream_usage=include_stream_usage
                     and item.capability.settings.supports_usage_reporting,
                     supports_streaming=item.capability.settings.supports_streaming,
@@ -253,7 +247,6 @@ async def build_worker_from_provider_store(
     owner_id: UUID,
     *,
     slot_root: Path,
-    allowed_local_hosts: tuple[str, ...] = (),
     transport: httpx2.AsyncBaseTransport | None = None,
     initialize_missing_slots: bool = False,
     emotion: EmotionEngine | None = None,
@@ -262,7 +255,6 @@ async def build_worker_from_provider_store(
         provider_store,
         owner_id,
         slot_root=slot_root,
-        allowed_local_hosts=allowed_local_hosts,
         transport=transport,
         initialize_missing_slots=initialize_missing_slots,
     )
@@ -283,7 +275,6 @@ class DynamicProviderChatWorker:
         provider_store: ProviderRepository,
         *,
         slot_root: Path,
-        allowed_local_hosts: tuple[str, ...] = (),
         connect_timeout_seconds: float = 10.0,
         include_stream_usage: bool = True,
         transport: httpx2.AsyncBaseTransport | None = None,
@@ -292,7 +283,6 @@ class DynamicProviderChatWorker:
         self._chat_store = chat_store
         self._provider_store = provider_store
         self._slot_root = slot_root
-        self._allowed_local_hosts = allowed_local_hosts
         self._connect_timeout_seconds = connect_timeout_seconds
         self._include_stream_usage = include_stream_usage
         self._transport = transport
@@ -307,7 +297,6 @@ class DynamicProviderChatWorker:
                 self._provider_store,
                 owner_id,
                 slot_root=self._slot_root,
-                allowed_local_hosts=self._allowed_local_hosts,
                 transport=self._transport,
                 initialize_missing_slots=True,
                 connect_timeout_seconds=self._connect_timeout_seconds,
