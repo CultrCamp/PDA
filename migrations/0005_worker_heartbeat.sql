@@ -8,6 +8,6 @@ CREATE TABLE worker_heartbeat (
     schema_version integer NOT NULL DEFAULT 1 CHECK (schema_version = 1)
 );
 
-INSERT INTO schema_version (version) VALUES (2);
+INSERT INTO schema_version (version) VALUES (5);
 
 COMMIT;

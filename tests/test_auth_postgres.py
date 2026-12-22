@@ -30,7 +30,7 @@ async def exercise(dsn, directory):
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
         legacy = directory / "v3"
         legacy.mkdir()
-        for name in ("0001_chat.sql", "0002_worker_heartbeat.sql", "0003_auth.sql"):
+        for name in ("0001_base.sql", "0002_providers.sql", "0003_characters.sql"):
             (legacy / name).write_bytes((Path("migrations") / name).read_bytes())
         assert await apply_migrations(url, legacy) == [1, 2, 3]
         assert await apply_migrations(url, Path("migrations")) == [
@@ -39,13 +39,6 @@ async def exercise(dsn, directory):
             6,
             7,
             8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
-            15,
         ]
         assert await apply_migrations(url, Path("migrations")) == []
         async with asyncpg.create_pool(

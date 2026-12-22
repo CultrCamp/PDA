@@ -21,7 +21,7 @@
 - `packages/persistence`: PostgreSQL 저장소, AES-GCM envelope 암호화, Redis wakeup, 순방향 마이그레이션
 - `packages/providers`: LLM Provider 프로토콜 및 Mock 어댑터
 - `packages/security`: 서버 도구 정책, 서명된 일회용 승인, 실행 전 재검증 wrapper
-- `migrations/`: 순방향 SQL 마이그레이션 (대화/heartbeat, 인증 v3, 감사 v4, 도구 호출·승인 v5)
+- `migrations/`: 순방향 SQL 마이그레이션 (기반, Provider, 캐릭터·페르소나, 대화, heartbeat, 인증, 도구 정책, 감정)
 - `deploy/`: 격리된 Mock Compose 스택 및 임시 비밀 생성기
 - `tests/`: 단위, 계약, 프로세스 복구, 네이티브 PG/Redis 통합 테스트
 

@@ -1,8 +1,6 @@
 BEGIN;
 
 -- Emotion/relationship state is owned by the single active emotion engine.
--- Kept additive and independent from character-bundle migrations so only the
--- filename/version needs renumbering when concurrent migration branches merge.
 CREATE TABLE emotion_state (
     persona_id uuid PRIMARY KEY REFERENCES persona(id) ON DELETE CASCADE,
     valence double precision NOT NULL DEFAULT 0
@@ -67,7 +65,6 @@ CREATE TABLE settings (
     PRIMARY KEY (scope, key)
 );
 
-INSERT INTO schema_version (version)
-    SELECT COALESCE(MAX(version), 0) + 1 FROM schema_version;
+INSERT INTO schema_version (version) VALUES (8);
 
 COMMIT;

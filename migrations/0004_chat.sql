@@ -1,44 +1,17 @@
 BEGIN;
 
-CREATE EXTENSION IF NOT EXISTS vector;
-
-CREATE TABLE schema_version (
-    version integer PRIMARY KEY,
-    applied_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE owner (
-    id uuid PRIMARY KEY,
-    singleton boolean NOT NULL DEFAULT true UNIQUE CHECK (singleton),
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE TABLE persona (
-    id uuid PRIMARY KEY,
-    owner_id uuid NOT NULL REFERENCES owner(id),
-    name text NOT NULL,
-    core_version integer NOT NULL CHECK (core_version > 0),
-    UNIQUE (id, owner_id)
-);
-
-CREATE UNIQUE INDEX persona_singleton ON persona ((true));
-
-CREATE TABLE persona_traits (
-    persona_id uuid PRIMARY KEY REFERENCES persona(id),
-    tone text NOT NULL,
-    version integer NOT NULL DEFAULT 1 CHECK (version > 0)
-);
-
 CREATE TABLE conversation (
     id uuid PRIMARY KEY,
     owner_id uuid NOT NULL REFERENCES owner(id),
     persona_id uuid NOT NULL,
+    character_id uuid,
     active boolean NOT NULL DEFAULT true,
     created_at timestamptz NOT NULL DEFAULT now(),
     version bigint NOT NULL DEFAULT 1,
     message_sequence bigint NOT NULL DEFAULT 0,
     event_sequence bigint NOT NULL DEFAULT 0,
-    FOREIGN KEY (persona_id, owner_id) REFERENCES persona(id, owner_id)
+    FOREIGN KEY (persona_id, owner_id) REFERENCES persona(id, owner_id),
+    FOREIGN KEY (character_id, persona_id) REFERENCES character_bundle(id, persona_id)
 );
 
 CREATE UNIQUE INDEX conversation_active_singleton ON conversation ((true)) WHERE active;
@@ -113,6 +86,6 @@ CREATE TABLE chat_outbox (
     CHECK ((type = 'chat.failed') = (error_code IS NOT NULL))
 );
 
-INSERT INTO schema_version (version) VALUES (1);
+INSERT INTO schema_version (version) VALUES (4);
 
 COMMIT;
