@@ -6,6 +6,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseRigManifest } from "banana-live2d-player";
 import type { CharacterId } from "banana-live2d-player";
+import { assertPermittedModelSource } from "../src/policy.ts";
+import type { AvatarModelSource } from "../src/types.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -53,6 +55,49 @@ test("S3: upstream LangCore submodule is pinned cleanly and manifest/patches doc
     }).trim();
     assert.equal(status, "", "vendor/langcore-live2d-studio must remain unmodified (use vendor/patches/)");
   }
+});
+
+test("policy: non-bundled user character pack passes permitted-source validation while vendor upstream paths stay blocked", () => {
+  const customPack: AvatarModelSource = {
+    id: "custom-pack-01",
+    name: "Custom Pack 01",
+    rigUrl: "/models/custom-pack-01/rig.json",
+    origin: "user-provided",
+    license: "CC-BY-NC-ND-4.0",
+    attribution: "user",
+  };
+  assert.doesNotThrow(() => assertPermittedModelSource(customPack));
+
+  const bundledStyle = { ...customPack, id: "baek-sundeok", rigUrl: "/models/baek-sundeok/rig.json" };
+  assert.doesNotThrow(() => assertPermittedModelSource(bundledStyle));
+
+  for (const rigUrl of [
+    "/vendor/langcore-live2d-studio/models/foo/rig.json",
+    "/models/../vendor/langcore-live2d-studio/rig.json",
+  ]) {
+    assert.throws(
+      () => assertPermittedModelSource({ ...customPack, rigUrl }),
+      (error: unknown) =>
+        error instanceof Error &&
+        "code" in error &&
+        (error as { code?: string }).code === "LICENSE_NOT_PERMITTED",
+    );
+  }
+
+  assert.throws(
+    () => assertPermittedModelSource({ ...customPack, license: "" }),
+    (error: unknown) =>
+      error instanceof Error &&
+      "code" in error &&
+      (error as { code?: string }).code === "LICENSE_NOT_PERMITTED",
+  );
+  assert.throws(
+    () => assertPermittedModelSource({ ...customPack, origin: "bundled" as AvatarModelSource["origin"] }),
+    (error: unknown) =>
+      error instanceof Error &&
+      "code" in error &&
+      (error as { code?: string }).code === "LICENSE_NOT_PERMITTED",
+  );
 });
 
 test("S3: apps/web/public/models contains only user-provided permitted models with intact packs and rigs", () => {

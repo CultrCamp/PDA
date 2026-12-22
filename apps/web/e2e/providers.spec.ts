@@ -114,6 +114,35 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   ).toBeVisible();
   await page.getByRole("button", { name: "새 Provider 등록 닫기" }).click();
 
+  // Disabled provider: test button is blocked in UI, direct API returns 409 provider_disabled,
+  // and re-enabling allows immediate test without any separate approval step.
+  await page.getByRole("button", { name: "설정·키 편집" }).click();
+  await editCard.getByLabel("활성화").uncheck();
+  await editCard.getByRole("button", { name: "변경 저장" }).click();
+  await expect(card.getByRole("button", { name: "연결·모델 검사" })).toBeDisabled();
+  await expect(card.getByText("비활성화된 Provider는 테스트 및 실행되지 않습니다.")).toBeVisible();
+  const disabledResponse = await page.evaluate(async () => {
+    const csrf = document.cookie
+      .split("; ")
+      .find((part) => part.startsWith("__Host-pda-csrf="))
+      ?.split("=")[1] ?? "";
+    const providerId = document.querySelector<HTMLElement>(".provider-card")?.dataset.providerId ?? "";
+    const response = await fetch(`/api/v1/providers/${providerId}/test`, {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrf },
+    });
+    return { status: response.status, body: await response.json() };
+  });
+  expect(disabledResponse.status).toBe(409);
+  expect(disabledResponse.body.code).toBe("provider_disabled");
+
+  await page.getByRole("button", { name: "설정·키 편집" }).click();
+  await editCard.getByLabel("활성화").check();
+  await editCard.getByRole("button", { name: "변경 저장" }).click();
+  await expect(card.getByRole("button", { name: "연결·모델 검사" })).toBeEnabled();
+  await card.getByRole("button", { name: "연결·모델 검사" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "연결 확인 완료" })).toBeVisible();
+
   await page.getByRole("button", { name: "슬롯 상태 확인" }).click();
   await expect(page.getByText("슬롯 상태:")).toBeVisible();
 

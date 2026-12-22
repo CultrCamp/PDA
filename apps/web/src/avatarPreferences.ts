@@ -1,5 +1,6 @@
 import type { AvatarModelSource } from "@pda/live2d-adapter";
 import { USER_AVATAR_MODELS } from "./avatarModels.ts";
+import type { CharacterBundle } from "./characters.ts";
 
 export const AVATAR_MODEL_STORAGE_KEY = "pda:avatar-model-id";
 export const REDUCED_MOTION_STORAGE_KEY = "pda:reduced-motion";
@@ -18,6 +19,29 @@ export function resolveAvatarModelId(candidate: string | null | undefined): stri
 export function getAvatarModelById(id: string | null | undefined): AvatarModelSource {
   const resolved = resolveAvatarModelId(id);
   return USER_AVATAR_MODELS.find((model) => model.id === resolved) ?? USER_AVATAR_MODELS[0];
+}
+
+/**
+ * Resolve the avatar model for a server-configured character bundle.
+ * Bundled models keep their metadata (credits, license, renderConfig) but use
+ * the character's rig_path. Non-bundled character packs never fall back to
+ * hanaka-haru; they are described as user-configured sources and validated by
+ * the live2d-adapter policy at load time.
+ */
+export function resolveCharacterAvatarModel(character: CharacterBundle): AvatarModelSource {
+  const { model_id: modelId, rig_path: rigPath } = character.live2d;
+  const bundled = USER_AVATAR_MODELS.find((model) => model.id === modelId);
+  if (bundled) {
+    return { ...bundled, rigUrl: rigPath };
+  }
+  return {
+    id: modelId,
+    name: character.name,
+    rigUrl: rigPath,
+    license: "user-configured",
+    attribution: "user-configured",
+    origin: "user-provided",
+  };
 }
 
 export function parseReducedMotionOverride(raw: string | null | undefined): boolean | null {
