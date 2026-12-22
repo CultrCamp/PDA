@@ -5,6 +5,7 @@ import {
   ALL_AI_CAPABILITIES,
   CAPABILITY_LABELS,
   ERROR_LABELS,
+  TYPECAST_TTS_MODELS,
   providerApiFetch,
 } from "./providersApi";
 import type {
@@ -19,8 +20,6 @@ import type {
   UsageSummary,
   UsageWindow,
 } from "./providersApi";
-
-const TYPECAST_TTS_MODELS = ["ssfm-v31", "ssfm-v30", "ssfm-v21"] as const;
 
 export function ProviderSettings() {
   const [list, setList] = useState<ProviderList | null>(null);
