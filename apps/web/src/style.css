@@ -513,6 +513,53 @@ button:disabled { opacity: 0.55; cursor: default; }
   border-top: 1px solid var(--line);
 }
 .provider-section h2 { margin: 0; font-size: 1rem; }
+.provider-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.provider-add-button {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.provider-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(20, 30, 24, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+.provider-modal {
+  width: min(100%, 40rem);
+  max-height: min(90dvh, 46rem);
+  overflow-y: auto;
+  background: #fff;
+  color: #202822;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.provider-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.provider-modal-header h2 { margin: 0; font-size: 1.15rem; }
 .provider-form { display: flex; flex-direction: column; gap: 0.7rem; }
 .provider-form-row { display: flex; flex-direction: column; gap: 0.3rem; }
 .provider-form-row label { font-size: 0.85rem; color: var(--muted); }

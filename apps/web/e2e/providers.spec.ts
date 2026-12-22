@@ -39,14 +39,19 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
 
   // Register one unified OpenAI-compatible source serving LLM + STT + TTS + Embedding.
   const secretValue = "sk-e2e-write-only-secret-never-echo";
+  await page.getByRole("button", { name: "새 Provider 등록" }).click();
+  await expect(page.getByRole("dialog", { name: "새 Provider 등록" })).toBeVisible();
   await page.getByLabel("식별자 (Provider Key)").fill("homelab-ai");
   await page.getByLabel("Base URL (서버에서 호출)").fill("https://compat.example.test/v1");
   await page.getByLabel("API Key (Write-only)").fill(secretValue);
   await page.getByRole("button", { name: "Provider 저장" }).click();
 
+  await expect(page.getByRole("dialog", { name: "새 Provider 등록" })).toBeHidden();
   await expect(page.getByText("homelab-ai", { exact: true })).toBeVisible();
   await expect(page.getByText("secret://provider/homelab-ai (write-only 저장됨)")).toBeVisible();
+  await page.getByRole("button", { name: "새 Provider 등록" }).click();
   await expect(page.getByLabel("API Key (Write-only)")).toHaveValue("");
+  await page.getByRole("button", { name: "새 Provider 등록 닫기" }).click();
   await expect(page.locator("body")).not.toContainText(secretValue);
 
   // Discover models once on the server and assign LLM + Embedding models on the same source.
@@ -99,6 +104,7 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await page.getByRole("button", { name: "편집 닫기" }).click();
 
   // Duplicate same-key LLM source is rejected (409).
+  await page.getByRole("button", { name: "새 Provider 등록" }).click();
   await page.getByLabel("식별자 (Provider Key)").fill("homelab-ai-dup");
   await page.getByLabel("Base URL (서버에서 호출)").fill("https://compat.example.test/v1");
   await page.getByLabel("API Key (Write-only)").fill(rotatedSecret);
@@ -106,6 +112,7 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await expect(
     page.getByRole("alert").filter({ hasText: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다." }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "새 Provider 등록 닫기" }).click();
 
   await page.getByRole("button", { name: "슬롯 상태 확인" }).click();
   await expect(page.getByText("슬롯 상태:")).toBeVisible();
