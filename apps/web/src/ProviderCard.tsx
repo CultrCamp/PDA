@@ -14,7 +14,6 @@ import type {
   SlotStatus,
   SpeechOptions,
   STTSpeechOptions,
-  TTSSpeechOptions,
   UsageMetric,
   UsageWindow,
 } from "./providersApi";
@@ -123,19 +122,7 @@ export function ProviderCard({
     }));
   }
 
-  function updateTts(patch: Partial<TTSSpeechOptions>) {
-    setSpeech((prev) => ({
-      ...prev,
-      tts: {
-        voice: prev.tts?.voice ?? null,
-        style: prev.tts?.style ?? null,
-        ...patch,
-      },
-    }));
-  }
-
   const sttOptions: STTSpeechOptions = speech.stt ?? { language: "ko" };
-  const ttsOptions: TTSSpeechOptions = speech.tts ?? { voice: null, style: null };
 
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -148,9 +135,6 @@ export function ProviderCard({
           schema_version: 1,
           stt: capabilities.includes("stt")
             ? { language: sttOptions.language }
-            : null,
-          tts: capabilities.includes("tts")
-            ? { voice: ttsOptions.voice?.trim() || null, style: ttsOptions.style }
             : null,
         },
         capabilities,
@@ -175,7 +159,6 @@ export function ProviderCard({
   }
 
   const hasLlm = item.capabilities.includes("llm");
-  const cachedVoices = item.capability.voices ?? [];
 
   return (
     <li className="provider-card">
@@ -301,40 +284,6 @@ export function ProviderCard({
                     <option value="en">영어</option>
                   </select>
                 </div>
-              )}
-              {editing && cap === "tts" && (
-                <>
-                  <div className="provider-form-row">
-                    <label htmlFor={`speech-voice-${item.id}`}>TTS 음성</label>
-                    <input
-                      id={`speech-voice-${item.id}`}
-                      list={`speech-voices-${item.id}`}
-                      value={ttsOptions.voice ?? ""}
-                      placeholder="비워두면 백엔드 기본 보이스"
-                      maxLength={200}
-                      onChange={(event) => updateTts({ voice: event.target.value || null })}
-                    />
-                    <datalist id={`speech-voices-${item.id}`}>
-                      {cachedVoices.map((voice) => (
-                        <option key={voice} value={voice} />
-                      ))}
-                    </datalist>
-                    <p className="provider-meta">캐시된 보이스 {cachedVoices.length}개</p>
-                  </div>
-                  <div className="provider-form-row">
-                    <label htmlFor={`speech-style-${item.id}`}>TTS 말하기 스타일</label>
-                    <input
-                      id={`speech-style-${item.id}`}
-                      value={ttsOptions.style ?? ""}
-                      maxLength={200}
-                      onChange={(event) => updateTts({ style: event.target.value || null })}
-                    />
-                  </div>
-                  <p className="provider-meta">
-                    말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어
-                    타이밍은 현재 지원하지 않습니다.
-                  </p>
-                </>
               )}
             </Fragment>
           );

@@ -12,6 +12,7 @@ from pda_persistence.characters import (
     CharacterCreate,
     ModelUpdate,
     PersonalityUpdate,
+    VoiceUpdate,
     bundle_from_row,
 )
 from pda_persistence.chat import ChatMissing
@@ -123,7 +124,7 @@ class PostgresCharacters:
                     or "tts" not in provider["capabilities"]
                 ):
                     raise CharacterConflict("voice_source_unavailable")
-            elif body.voice is not None:
+            elif body.voice is not None or body.style is not None:
                 raise CharacterConflict("voice_source_required")
             persona_id = body.legacy_persona_id
             if persona_id is not None:
@@ -176,8 +177,8 @@ class PostgresCharacters:
                 connection, persona_id, body.system_prompt, initial_only=True
             )
             await connection.execute(
-                """INSERT INTO character_bundle(id,owner_id,persona_id,name,model_id,rig_path,provider_id,voice)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8)""",
+                """INSERT INTO character_bundle(id,owner_id,persona_id,name,model_id,rig_path,provider_id,voice,voice_style)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
                 character_id,
                 owner_id,
                 persona_id,
@@ -186,6 +187,7 @@ class PostgresCharacters:
                 f"/models/{body.model_id}/rig.json",
                 body.provider_id,
                 body.voice,
+                body.style,
             )
             if body.legacy_persona_id is not None:
                 await connection.execute(
@@ -322,6 +324,75 @@ class PostgresCharacters:
                 owner_id,
                 character_id,
                 "character.personality_updated",
+                trace_id or uuid4(),
+            )
+            return await self._get(connection, owner_id, character_id)
+
+    async def update_voice(
+        self,
+        owner_id: UUID,
+        character_id: UUID,
+        body: VoiceUpdate,
+        *,
+        trace_id: UUID | None = None,
+    ) -> CharacterBundle:
+        async with self.chat._connection() as connection, connection.transaction():
+            await connection.fetch(
+                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
+                character_id,
+                owner_id,
+            )
+            if await connection.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c ON c.id=j.conversation_id
+                WHERE c.character_id=$1 AND c.owner_id=$2 AND j.state IN ('queued','running'))""",
+                character_id,
+                owner_id,
+            ):
+                raise CharacterConflict("conversation_busy")
+            await connection.fetchval(
+                "SELECT id FROM character_bundle WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+                character_id,
+                owner_id,
+            )
+            current = await self._get(connection, owner_id, character_id)
+            if current.version != body.expected_version:
+                if (
+                    current.version == body.expected_version + 1
+                    and current.voice.provider_id == body.provider_id
+                    and current.voice.voice == body.voice
+                    and current.voice.style == body.style
+                ):
+                    return current
+                raise CharacterConflict("character_version_conflict")
+            if body.provider_id is not None:
+                provider = await connection.fetchrow(
+                    "SELECT enabled, capabilities FROM provider WHERE id=$1 AND owner_id=$2 FOR SHARE",
+                    body.provider_id,
+                    owner_id,
+                )
+                if (
+                    provider is None
+                    or not provider["enabled"]
+                    or "tts" not in provider["capabilities"]
+                ):
+                    raise CharacterConflict("voice_source_unavailable")
+            elif body.voice is not None or body.style is not None:
+                raise CharacterConflict("voice_source_required")
+            await connection.execute(
+                """UPDATE character_bundle
+                SET provider_id=$3, voice=$4, voice_style=$5, version=version+1
+                WHERE id=$1 AND owner_id=$2""",
+                character_id,
+                owner_id,
+                body.provider_id,
+                body.voice,
+                body.style,
+            )
+            await self._audit(
+                connection,
+                owner_id,
+                character_id,
+                "character.voice_updated",
                 trace_id or uuid4(),
             )
             return await self._get(connection, owner_id, character_id)

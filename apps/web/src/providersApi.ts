@@ -52,11 +52,9 @@ export type UsagePolicy = {
 };
 
 export type STTSpeechOptions = { language: string | null };
-export type TTSSpeechOptions = { voice: string | null; style: string | null };
 export type SpeechOptions = {
   schema_version: 1;
   stt: STTSpeechOptions | null;
-  tts: TTSSpeechOptions | null;
 };
 
 export type ProviderItem = {

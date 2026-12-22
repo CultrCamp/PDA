@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from pda_api.main import create_app
-from pda_persistence.characters import CharacterBundle, CharacterCreate
+from pda_persistence.characters import CharacterBundle, CharacterCreate, VoiceUpdate
 
 
 def test_character_api_fails_closed_and_uses_typed_responses():
@@ -72,3 +72,22 @@ def test_character_registration_accepts_a_bounded_personality_base():
     assert CharacterCreate(name="기존", model_id="iruka").system_prompt == ""
     with pytest.raises(ValidationError):
         CharacterCreate(name="초과", model_id="iruka", system_prompt="x" * 16001)
+
+
+def test_character_voice_options_are_character_owned_and_bounded():
+    character = CharacterCreate(
+        name="음성 캐릭터",
+        model_id="iruka",
+        voice="nova",
+        style="warm and calm",
+    )
+    assert character.voice == "nova"
+    assert character.style == "warm and calm"
+    assert CharacterCreate(name="기본", model_id="iruka").style is None
+    update = VoiceUpdate(expected_version=1, voice="a" * 200, style="b" * 200)
+    assert update.voice == "a" * 200 and update.style == "b" * 200
+    for bad in ("", "x" * 201):
+        with pytest.raises(ValidationError):
+            CharacterCreate(name="초과", model_id="iruka", style=bad)
+        with pytest.raises(ValidationError):
+            VoiceUpdate(expected_version=1, style=bad)
