@@ -329,6 +329,9 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
   await createDialog.getByLabel("캐릭터팩 모델 ID", { exact: true }).fill("custom-pack-01");
   await createDialog.getByLabel("리깅 경로").fill(rigPath);
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+  // Saving does not close the create modal; the close button does.
+  await expect(createDialog).toBeVisible();
+  await createDialog.getByRole("button", { name: "캐릭터 등록 닫기" }).click();
   await expect(createDialog).toBeHidden();
 
   // The created character is shown in the grid card; open it to verify details.
@@ -405,6 +408,8 @@ test("S4: character registration preserves its bundle across reconnect and rende
   await createDialog.getByLabel("Live2D 모델", { exact: true }).selectOption("iruka");
   await createDialog.getByRole("checkbox").check();
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+  await expect(createDialog).toBeVisible();
+  await createDialog.getByRole("button", { name: "캐릭터 등록 닫기" }).click();
   await expect(createDialog).toBeHidden();
   const card = page.getByRole("button", { name: "Synthetic iRUKA 수정" });
   await expect(card).toBeVisible();
@@ -413,7 +418,7 @@ test("S4: character registration preserves its bundle across reconnect and rende
   await expect(card.locator(".character-active-dot")).toBeVisible();
   const detailSummary = page.locator("[data-character-id][data-bundle-version]");
   await expect(detailSummary).toHaveAttribute("data-bundle-version", "1");
-  await expect(detailSummary).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-111111111111");
+  await expect(detailSummary).toHaveAttribute("data-character-id", STUB_CHARACTER_ID);
   if (EVIDENCE_DIR) {
     writeFileSync(
       path.join(EVIDENCE_DIR, "desktop-character-settings.png"),
@@ -423,10 +428,10 @@ test("S4: character registration preserves its bundle across reconnect and rende
 
   await page.getByRole("button", { name: "대화로 돌아가기" }).click();
   await expect(pane).toHaveAttribute("data-avatar-model", "iruka");
-  await expect(pane).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-111111111111");
+  await expect(pane).toHaveAttribute("data-character-id", STUB_CHARACTER_ID);
   await expect(pane).toHaveAttribute("data-bundle-version", "1");
   await page.reload();
-  await expect(pane).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-111111111111");
+  await expect(pane).toHaveAttribute("data-character-id", STUB_CHARACTER_ID);
   await expect(pane).toHaveAttribute("data-bundle-version", "1");
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
   await assertCanvasDrawsVisiblePixels(page);
@@ -473,6 +478,8 @@ test("character grid uses thumbnail cards with overlay and a green active dot", 
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await createDialog.getByLabel("이름", { exact: true }).fill("그리드 캐릭터");
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+  await expect(createDialog).toBeVisible();
+  await createDialog.getByRole("button", { name: "캐릭터 등록 닫기" }).click();
   await expect(createDialog).toBeHidden();
 
   const grid = page.locator(".character-grid");
@@ -508,6 +515,8 @@ test("character edit modal saves on button click without closing and closes via 
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await createDialog.getByLabel("이름", { exact: true }).fill("수정 캐릭터");
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+  await expect(createDialog).toBeVisible();
+  await createDialog.getByRole("button", { name: "캐릭터 등록 닫기" }).click();
   await expect(createDialog).toBeHidden();
 
   // Open the edit modal from the grid card.
@@ -539,6 +548,8 @@ test("the active character can be switched from the character edit modal", async
     const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
     await createDialog.getByLabel("이름", { exact: true }).fill(name);
     await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+    await expect(createDialog).toBeVisible();
+    await createDialog.getByRole("button", { name: "캐릭터 등록 닫기" }).click();
     await expect(createDialog).toBeHidden();
   }
   const firstCard = page.getByRole("button", { name: "첫 캐릭터 수정" });
@@ -598,6 +609,8 @@ test("memory is moved to settings: shared memory globally and character memory i
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await createDialog.getByLabel("이름", { exact: true }).fill("기억 캐릭터");
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
+  await expect(createDialog).toBeVisible();
+  await createDialog.getByRole("button", { name: "캐릭터 등록 닫기" }).click();
   await expect(createDialog).toBeHidden();
 
   // 1. Shared memory appears in the global settings page.
