@@ -1,1 +1,0 @@
-"""Versioned Main prompt resources."""

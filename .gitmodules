@@ -1,6 +1,3 @@
 [submodule "docs/agents/general"]
 	path = docs/agents/general
 	url = git@github.com:fregmented/general_instruction.git
-[submodule "vendor/langcore-live2d-studio"]
-	path = vendor/langcore-live2d-studio
-	url = https://github.com/Misakago/langcore-live2d-studio.git
