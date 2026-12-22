@@ -137,25 +137,12 @@ class STTSpeechOptions(BaseModel):
     )
 
 
-class TTSSpeechOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    voice: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=200,
-        pattern=r"^[A-Za-z0-9_.-]{1,200}$",
-    )
-    style: str | None = Field(default=None, max_length=200)
-
-
 class ProviderSpeechOptions(BaseModel):
-    """Speech options keyed by capability (each capability has one selected model)."""
+    """Provider-level speech options. TTS voice/style belong to the character."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[1] = 1
     stt: STTSpeechOptions | None = None
-    tts: TTSSpeechOptions | None = None
 
 
 def _validated_speech_options(value: ProviderSpeechOptions) -> ProviderSpeechOptions:

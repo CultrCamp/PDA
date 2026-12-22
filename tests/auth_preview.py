@@ -33,7 +33,6 @@ from pda_persistence.providers import (
     ProviderCreateRecord,
     ProviderSpeechOptions,
     STTSpeechOptions,
-    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -142,7 +141,6 @@ def preview():
                         usage_policy=UsagePolicyConfig(),
                         speech_options=ProviderSpeechOptions(
                             stt=STTSpeechOptions(language="ko"),
-                            tts=TTSSpeechOptions(),
                         ),
                     ),
                 )

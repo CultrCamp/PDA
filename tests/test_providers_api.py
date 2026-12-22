@@ -22,7 +22,6 @@ from pda_persistence.providers import (
     ProviderSpeechOptions,
     ProviderUpdateRecord,
     STTSpeechOptions,
-    TTSSpeechOptions,
     UsagePolicyConfig,
 )
 from pda_persistence.settings import ChatCipher
@@ -603,29 +602,31 @@ def test_provider_speech_options_persist_through_api(tmp_path: Path) -> None:
                     },
                     "speech_options": {
                         "stt": {"language": "en"},
-                        "tts": {"voice": "nova", "style": "calm"},
                     },
                 },
             )
             assert response.status_code == 201
             provider_id = response.json()["id"]
             created_options = response.json()["speech_options"]
-            assert created_options["stt"] == {"language": "en"}
-            assert created_options["tts"] == {"voice": "nova", "style": "calm"}
+            assert created_options == {
+                "schema_version": 1,
+                "stt": {"language": "en"},
+            }
             update = await client.patch(
                 f"/api/v1/providers/{provider_id}",
                 headers=headers,
                 json={
                     "speech_options": {
                         "stt": {"language": "ko"},
-                        "tts": {"voice": "echo"},
                     }
                 },
             )
             assert update.status_code == 200
             updated_options = update.json()["speech_options"]
-            assert updated_options["stt"] == {"language": "ko"}
-            assert updated_options["tts"] == {"voice": "echo", "style": None}
+            assert updated_options == {
+                "schema_version": 1,
+                "stt": {"language": "ko"},
+            }
             preserved = await client.patch(
                 f"/api/v1/providers/{provider_id}",
                 headers=headers,
@@ -640,39 +641,29 @@ def test_provider_speech_options_persist_through_api(tmp_path: Path) -> None:
                     "endpoint": "https://speech.example.test/v1",
                     "capabilities": ["tts"],
                     "capability_models": {"tts": "tts-1"},
-                    "speech_options": {"tts": {"voice": "narrator"}},
                 },
             )
             assert tts_only.status_code == 201
-            assert tts_only.json()["speech_options"]["stt"] is None
-            assert tts_only.json()["speech_options"]["tts"]["voice"] == "narrator"
+            assert tts_only.json()["speech_options"] == {
+                "schema_version": 1,
+                "stt": None,
+            }
 
     asyncio.run(run())
 
 
-def test_speech_option_models_accept_dotted_voice_and_language_subtags() -> None:
+def test_speech_option_models_accept_dotted_language_subtags_and_reject_tts() -> None:
     options = ProviderSpeechOptions.model_validate(
         {
             "schema_version": 1,
             "stt": {"language": "zh-yue"},
-            "tts": {"voice": "xunanchuan_v3.1", "style": "calm"},
         }
     )
     assert options.stt == STTSpeechOptions(language="zh-yue")
-    assert options.tts == TTSSpeechOptions(voice="xunanchuan_v3.1", style="calm")
-    for voice in (
-        "alloy",
-        "nova",
-        "longanlingxin_v3.1",
-        "123e4567-e89b-12d3-a456-426614174000",
-        "voice_ice-1.0",
-    ):
-        assert TTSSpeechOptions(voice=voice).voice == voice
-    assert TTSSpeechOptions(voice="a" * 200).voice == "a" * 200
-    assert TTSSpeechOptions().voice is None
-    for bad_voice in ("bad voice", "voice/name", "voice;drop", "", "a" * 201):
-        with pytest.raises(ValidationError):
-            TTSSpeechOptions(voice=bad_voice)
+    with pytest.raises(ValidationError):
+        ProviderSpeechOptions.model_validate(
+            {"schema_version": 1, "tts": {"voice": "nova", "style": "calm"}}
+        )
     for language in ("ko", "en", "yue", "zh-yue", "zh-CN", "cmn-Hans-CN"):
         assert STTSpeechOptions(language=language).language == language
     assert STTSpeechOptions().language == "ko"
@@ -681,7 +672,7 @@ def test_speech_option_models_accept_dotted_voice_and_language_subtags() -> None
             STTSpeechOptions(language=bad_language)
 
 
-def test_provider_dotted_voice_and_language_persist_through_api(tmp_path: Path) -> None:
+def test_provider_dotted_language_persists_through_api(tmp_path: Path) -> None:
     async def run() -> None:
         owner = uuid4()
         app, _, _ = _make_app(tmp_path, owner_id=owner)
@@ -699,13 +690,11 @@ def test_provider_dotted_voice_and_language_persist_through_api(tmp_path: Path) 
                     "capability_models": {"stt": "whisper-1", "tts": "cosyvoice-v3"},
                     "speech_options": {
                         "stt": {"language": "zh-yue"},
-                        "tts": {"voice": "xunanchuan_v3.1", "style": "calm"},
                     },
                 },
             )
             assert created.status_code == 201
             provider_id = created.json()["id"]
-            assert created.json()["speech_options"]["tts"]["voice"] == "xunanchuan_v3.1"
             assert created.json()["speech_options"]["stt"]["language"] == "zh-yue"
 
             listed = await client.get("/api/v1/providers", headers=headers)
@@ -713,7 +702,6 @@ def test_provider_dotted_voice_and_language_persist_through_api(tmp_path: Path) 
             stored = next(
                 item for item in listed.json()["items"] if item["id"] == provider_id
             )
-            assert stored["speech_options"]["tts"]["voice"] == "xunanchuan_v3.1"
             assert stored["speech_options"]["stt"]["language"] == "zh-yue"
 
             patched = await client.patch(
@@ -721,27 +709,24 @@ def test_provider_dotted_voice_and_language_persist_through_api(tmp_path: Path) 
                 headers=headers,
                 json={
                     "speech_options": {
-                        "stt": {"language": "zh-yue"},
-                        "tts": {"voice": "longanlingxin_v3.1", "style": "calm"},
+                        "stt": {"language": "cmn-Hans-CN"},
                     }
                 },
             )
             assert patched.status_code == 200
-            assert (
-                patched.json()["speech_options"]["tts"]["voice"] == "longanlingxin_v3.1"
-            )
+            assert patched.json()["speech_options"]["stt"]["language"] == "cmn-Hans-CN"
 
             rejected = await client.patch(
                 f"/api/v1/providers/{provider_id}",
                 headers=headers,
-                json={"speech_options": {"tts": {"voice": "bad voice"}}},
+                json={"speech_options": {"stt": {"language": "bad language"}}},
             )
             assert rejected.status_code == 422
             refreshed = await client.get("/api/v1/providers", headers=headers)
             stored = next(
                 item for item in refreshed.json()["items"] if item["id"] == provider_id
             )
-            assert stored["speech_options"]["tts"]["voice"] == "longanlingxin_v3.1"
+            assert stored["speech_options"]["stt"]["language"] == "cmn-Hans-CN"
 
     asyncio.run(run())
 
@@ -749,16 +734,15 @@ def test_provider_dotted_voice_and_language_persist_through_api(tmp_path: Path) 
 def test_provider_write_records_revalidate_speech_options() -> None:
     invalid = ProviderSpeechOptions.model_construct(
         schema_version=1,
-        stt=None,
-        tts=TTSSpeechOptions.model_construct(voice="bad voice", style=None),
+        stt=STTSpeechOptions.model_construct(language="bad language"),
     )
     with pytest.raises(ValidationError):
         ProviderCreateRecord(
-            provider_key="bad-voice",
+            provider_key="bad-language",
             adapter_type="openai_compatible",
             endpoint="https://speech.example.test/v1",
-            capabilities=["tts"],
-            capability_models={"tts": "tts-1"},
+            capabilities=["stt"],
+            capability_models={"stt": "whisper-1"},
             api_key=None,
             key_scope_hash=None,
             timeout_seconds=60.0,
@@ -772,13 +756,11 @@ def test_provider_write_records_revalidate_speech_options() -> None:
     with pytest.raises(ValidationError):
         ProviderUpdateRecord(speech_options=invalid)
     valid = ProviderUpdateRecord(
-        speech_options=ProviderSpeechOptions(
-            tts=TTSSpeechOptions(voice="xunanchuan_v3.1")
-        )
+        speech_options=ProviderSpeechOptions(stt=STTSpeechOptions(language="zh-yue"))
     )
     assert valid.speech_options is not None
-    assert valid.speech_options.tts is not None
-    assert valid.speech_options.tts.voice == "xunanchuan_v3.1"
+    assert valid.speech_options.stt is not None
+    assert valid.speech_options.stt.language == "zh-yue"
 
 
 def test_partial_capability_patch_preserves_omitted_flags(tmp_path: Path) -> None:

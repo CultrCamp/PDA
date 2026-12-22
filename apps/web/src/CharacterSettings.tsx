@@ -9,7 +9,7 @@ import type { CharacterBundle } from "./characters";
 import { characterDraft, reconcileCharacterDraft } from "./characterDraft";
 import type { CharacterDraft } from "./characterDraft";
 
-type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[] };
+type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[]; voices: string[] };
 
 function modelCredit(modelId: string): string {
   const model = USER_AVATAR_MODELS.find((item) => item.id === modelId);
@@ -30,6 +30,7 @@ export function CharacterSettings() {
   const [systemPrompt, setSystemPrompt] = useState("");
   const [providerId, setProviderId] = useState("");
   const [voice, setVoice] = useState("");
+  const [voiceStyle, setVoiceStyle] = useState("");
   const [mapLegacy, setMapLegacy] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -37,25 +38,38 @@ export function CharacterSettings() {
   const [updateModel, setUpdateModel] = useState("hanaka-haru");
   const [editTone, setEditTone] = useState("");
   const [editSystemPrompt, setEditSystemPrompt] = useState("");
+  const [editProviderId, setEditProviderId] = useState("");
+  const [editVoice, setEditVoice] = useState("");
+  const [editVoiceStyle, setEditVoiceStyle] = useState("");
   const [feedback, setFeedback] = useState("");
   const registration = useRef<{ body: string; key: string } | null>(null);
 
   const failure = (reason: unknown) => setError(reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.");
-  const currentDraft = (): CharacterDraft => ({ tone: editTone, systemPrompt: editSystemPrompt, modelId: updateModel, rigPath: updatePath });
+  const currentDraft = (): CharacterDraft => ({
+    tone: editTone, systemPrompt: editSystemPrompt, modelId: updateModel, rigPath: updatePath,
+    providerId: editProviderId, voice: editVoice, style: editVoiceStyle,
+  });
   function loadBundle(item: CharacterBundle, draft = characterDraft(item)) {
     setDetail(item); setEditTone(draft.tone); setEditSystemPrompt(draft.systemPrompt);
-    setUpdatePath(draft.rigPath); setUpdateModel(draft.modelId); setFeedback(""); setError("");
+    setUpdatePath(draft.rigPath); setUpdateModel(draft.modelId);
+    setEditProviderId(draft.providerId); setEditVoice(draft.voice); setEditVoiceStyle(draft.style);
+    setFeedback(""); setError("");
   }
   async function refresh() {
     const [characters, conversation, providers] = await Promise.all([
       chatRequest<CharacterBundle[]>("/characters"),
       chatRequest<Conversation>("/conversations/active"),
-      chatRequest<{ items: Source[] }>("/providers"),
+      chatRequest<{ items: (Omit<Source, "voices"> & { capability: { voices?: string[] } })[] }>("/providers"),
     ]);
     setItems(characters);
     setLegacy(conversation.character_id ? undefined : conversation);
     setActiveId(conversation.character_id ?? undefined);
-    setSources(providers.items.filter((p) => p.enabled && p.capabilities.includes("tts")));
+    setSources(providers.items
+      .filter((p) => p.enabled && p.capabilities.includes("tts"))
+      .map((p) => ({
+        id: p.id, provider_key: p.provider_key, enabled: p.enabled,
+        capabilities: p.capabilities, voices: p.capability.voices ?? [],
+      })));
     const selected = characters.find((item) => item.id === detail?.id)
       ?? characters.find((item) => item.id === conversation.character_id) ?? characters[0];
     if (selected) {
@@ -78,7 +92,10 @@ export function CharacterSettings() {
     event.preventDefault(); setBusy(true); setError("");
     try {
       const body = JSON.stringify({
-        name, model_id: modelId, tone, system_prompt: systemPrompt, provider_id: providerId || null, voice: providerId && voice ? voice : null,
+        name, model_id: modelId, tone, system_prompt: systemPrompt,
+        provider_id: providerId || null,
+        voice: providerId && voice.trim() ? voice.trim() : null,
+        style: providerId && voiceStyle.trim() ? voiceStyle.trim() : null,
         legacy_persona_id: mapLegacy ? legacy?.persona_id : null,
       });
       if (registration.current?.body !== body) registration.current = { body, key: crypto.randomUUID() };
@@ -104,6 +121,27 @@ export function CharacterSettings() {
       setFeedback("성격 설정을 저장했습니다.");
     } catch (reason) { failure(reason); } finally { setBusy(false); }
   }
+  async function updateVoice(event: FormEvent) {
+    event.preventDefault(); if (!detail) return; setBusy(true); setError(""); setFeedback("");
+    try {
+      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/voice`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+        expected_version: detail.version,
+        provider_id: editProviderId || null,
+        voice: editProviderId && editVoice.trim() ? editVoice.trim() : null,
+        style: editProviderId && editVoiceStyle.trim() ? editVoiceStyle.trim() : null,
+      }) });
+      loadBundle(item, {
+        ...reconcileCharacterDraft(detail, item, currentDraft()),
+        providerId: item.voice.provider_id ?? "",
+        voice: item.voice.voice ?? "",
+        style: item.voice.style ?? "",
+      });
+      setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
+      setFeedback("음성 설정을 저장했습니다.");
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  const editSource = sources.find((source) => source.id === editProviderId);
+  const createSource = sources.find((source) => source.id === providerId);
   return <div className="character-settings">
     <section className="provider-section" aria-label="등록된 캐릭터">
       <h2>캐릭터</h2>
@@ -113,7 +151,7 @@ export function CharacterSettings() {
       <ul>{items.map((item) => <li key={item.id}><button type="button" disabled={busy} onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button><button type="button" disabled={busy} aria-label={`${item.name} 성격 설정 수정`} onClick={() => void select(item.id)}>수정</button></li>)}</ul>
       {detail && <article aria-label="캐릭터 상세" data-character-id={detail.id} data-bundle-version={detail.version}>
         <h3>{detail.name} · v{detail.version}</h3>
-        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>System prompt</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성 소스 참조</dt><dd>{detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
+        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>System prompt</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성</dt><dd>{sources.find((source) => source.id === detail.voice.provider_id)?.provider_key ?? detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"} · 말하기 스타일 {detail.voice.style ?? "미설정"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
         <form className="character-create-form" aria-label="성격 설정 수정" onSubmit={(event) => void updatePersonality(event)}>
           <h4>성격 설정 수정</h4>
           <label>성격 말투 수정<input required disabled={busy} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
@@ -121,6 +159,15 @@ export function CharacterSettings() {
           <button disabled={busy}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
           <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요.</p>
           {feedback && <p role="status">{feedback}</p>}
+        </form>
+        <form className="character-create-form" aria-label="음성 설정 수정" onSubmit={(event) => void updateVoice(event)}>
+          <h4>음성 설정 수정</h4>
+          <label>음성 소스<select disabled={busy} value={editProviderId} onChange={(e) => setEditProviderId(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+          <label>음성 ID<input disabled={busy || !editProviderId} list="character-edit-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={editVoice} onChange={(e) => setEditVoice(e.target.value)} /></label>
+          <datalist id="character-edit-voices">{editSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
+          <label>말하기 스타일<input disabled={busy || !editProviderId} maxLength={200} placeholder="비워두면 스타일 미지정" value={editVoiceStyle} onChange={(e) => setEditVoiceStyle(e.target.value)} /></label>
+          <p className="provider-meta">음성과 말하기 스타일은 이 캐릭터에 저장됩니다. 말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.{editSource ? ` 캐시된 보이스 ${editSource.voices.length}개.` : ""}</p>
+          <button disabled={busy}>{busy ? "저장 중…" : "음성 설정 저장"}</button>
         </form>
         <form onSubmit={(event) => void update(event)}>
           <label>업데이트 모델<select disabled={busy} value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
@@ -138,7 +185,10 @@ export function CharacterSettings() {
         <label>System prompt<textarea rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
         <p className="provider-meta">System prompt는 이 캐릭터 Personality의 베이스로 저장됩니다.</p>
         <label>음성 소스<select value={providerId} onChange={(e) => setProviderId(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
-        <label>음성 ID<input disabled={!providerId} maxLength={128} value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
+        <label>음성 ID<input disabled={!providerId} list="character-create-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
+        <datalist id="character-create-voices">{createSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
+        <label>말하기 스타일<input disabled={!providerId} maxLength={200} placeholder="비워두면 스타일 미지정" value={voiceStyle} onChange={(e) => setVoiceStyle(e.target.value)} /></label>
+        <p className="provider-meta">음성과 말하기 스타일은 캐릭터에 저장됩니다.{createSource ? ` 캐시된 보이스 ${createSource.voices.length}개.` : ""}</p>
         {legacy && <label><input type="checkbox" checked={mapLegacy} onChange={(e) => setMapLegacy(e.target.checked)} />기존 대화의 인격 {legacy.persona_id}를 이 캐릭터에 연결합니다. 기존 말투와 일치해야 하며, 대화·경험은 그대로 유지됩니다.</label>}
         <button disabled={busy}>{busy ? "저장 중…" : "캐릭터 저장"}</button>
       </form>
