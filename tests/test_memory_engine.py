@@ -347,8 +347,13 @@ def test_duplicate_merge_conflict_revision_version_and_tombstone() -> None:
         exported = await engine.export(owner_id)
         assert len(exported.tombstones) == 1
         assert exported.tombstones[0].entity_id == memory.id
-        assert len(exported.revisions) == 4
-        assert len(exported.links) == 1
+        assert exported.tombstones[0].propagation_state == "propagated"
+        # Deletion purges revisions and links of the deleted memory only.
+        assert all(item.memory_id != memory.id for item in exported.revisions)
+        assert all(
+            link.from_memory_id != memory.id and link.to_memory_id != memory.id
+            for link in exported.links
+        )
 
         with pytest.raises(MemoryMissing):
             await engine.get(owner_id, uuid4())
@@ -474,3 +479,63 @@ def test_memory_role_extracts_evidence_backed_proposals() -> None:
         for proposal in proposals
     )
     assert all(proposal.sources[0].source_character_id == character_id for proposal in proposals)
+
+
+def test_memory_delete_propagates_to_revisions_links_tombstone_and_outbox() -> None:
+    owner_id = uuid4()
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    store = InMemoryMemoryStore()
+    engine = MemoryEngine(store, clock=lambda: now)
+
+    async def run() -> None:
+        created = await engine.apply(
+            owner_id, _proposal(content="User prefers synthetic tea."), actor="user"
+        )
+        assert created.memory is not None
+        original = created.memory
+        contradicted = await engine.apply(
+            owner_id,
+            _proposal(
+                op="contradict",
+                content="User prefers synthetic coffee.",
+                existing_id=original.id,
+                expected_version=original.version,
+            ),
+            actor="user",
+        )
+        assert contradicted.applied is True
+        assert len(await engine.links(owner_id, original.id)) == 1
+        assert len(await engine.history(owner_id, original.id)) == 1
+
+        deleted = await engine.apply(
+            owner_id,
+            _proposal(
+                op="delete",
+                content="",
+                existing_id=original.id,
+                expected_version=original.version,
+            ),
+            actor="user",
+        )
+        assert deleted.applied is True
+        assert deleted.memory is not None
+        assert deleted.memory.status == "deleted"
+
+        # Deleted memory revisions and links are purged as part of deletion propagation.
+        assert await engine.history(owner_id, original.id) == []
+        assert await engine.links(owner_id, original.id) == []
+        exported = await engine.export(owner_id)
+        tombstone = next(
+            item for item in exported.tombstones if item.entity_id == original.id
+        )
+        assert tombstone.propagation_state == "propagated"
+        assert len(store.outbox) == 1
+        event = store.outbox[0]
+        assert event.topic == "memory.deleted"
+        assert event.entity_id == original.id
+        assert event.version == deleted.memory.version
+        assert event.scope_kind == "owner_shared"
+
+    import asyncio
+
+    asyncio.run(run())

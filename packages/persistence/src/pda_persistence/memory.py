@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -340,15 +341,46 @@ class PostgresMemoryStore:
                 now,
             )
             assert updated is not None
+            # Propagate deletion to revisions (cascading provenance), links and
+            # the durable outbox before recording the tombstone as propagated.
+            await connection.execute(
+                "DELETE FROM memory_revision WHERE memory_id=$1", memory_id
+            )
+            await connection.execute(
+                """DELETE FROM memory_link
+                   WHERE from_memory_id=$1 OR to_memory_id=$1""",
+                memory_id,
+            )
+            await connection.execute(
+                """INSERT INTO outbox
+                       (event_id, owner_id, topic, entity_type, entity_id, payload,
+                        schema_version, created_at)
+                   VALUES ($1, $2, 'memory.deleted', 'memory', $3, $4::jsonb, 1, $5)""",
+                uuid4(),
+                owner_id,
+                memory_id,
+                json.dumps(
+                    {
+                        "version": int(updated["version"]),
+                        "scope_kind": updated["scope_kind"],
+                        "character_id": (
+                            str(updated["character_id"])
+                            if updated["character_id"] is not None
+                            else None
+                        ),
+                    }
+                ),
+                now,
+            )
             await connection.execute(
                 """INSERT INTO deletion_tombstone
                        (entity_type, entity_id, deleted_at, scope_kind, version,
                         propagation_state)
-                   VALUES ('memory', $1, $2, $3, $4, 'pending')
+                   VALUES ('memory', $1, $2, $3, $4, 'propagated')
                    ON CONFLICT (entity_type, entity_id) DO UPDATE
                    SET deleted_at = EXCLUDED.deleted_at,
                        version = EXCLUDED.version,
-                       propagation_state = 'pending'""",
+                       propagation_state = 'propagated'""",
                 memory_id,
                 now,
                 updated["scope_kind"],

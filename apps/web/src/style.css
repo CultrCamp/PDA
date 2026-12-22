@@ -954,3 +954,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 
 .personality-base-text { white-space: pre-wrap; }
 .character-settings textarea { resize: vertical; min-height: 10rem; font: inherit; }
+
+.ephemeral-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .35rem .5rem; border-radius: .6rem; }
+.ephemeral-bar[data-active="true"] { background: #eef6ff; border: 1px solid #9cc3ee; }
+.badge-ephemeral { background: #dbeafe; color: #1e3a8a; }
+.ephemeral-recall { display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; }

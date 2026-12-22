@@ -7,10 +7,14 @@ import {
   chatRequest,
   ChatRequestError,
   readDiagnostics,
+  readEphemeralStatus,
   readEventsSince,
   readMessages,
+  setEphemeralRecall,
+  startEphemeral,
+  stopEphemeral,
 } from "./chat";
-import type { Conversation, Message } from "./chat";
+import type { Conversation, EphemeralStatus, Message } from "./chat";
 import { detectBlockedSlot } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
@@ -68,6 +72,8 @@ export function App() {
   const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
   const [emotion, setEmotion] = useState<EmotionSnapshot | null>(null);
   const [voiceAvailable, setVoiceAvailable] = useState(true);
+  const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
+  const [ephemeralBusy, setEphemeralBusy] = useState(false);
   const { intensity: expressionIntensity } = useExpressionIntensity();
 
   // PWA state
@@ -150,6 +156,20 @@ export function App() {
       window.removeEventListener("appinstalled", onAppInstalled);
     };
   }, []);
+
+  // Temporary conversation state is server-shared and non-persistent.
+  useEffect(() => {
+    const controller = new AbortController();
+    void readEphemeralStatus(controller.signal).then(
+      (status) => {
+        if (!controller.signal.aborted) setEphemeral(status);
+      },
+      () => {
+        // Temporary mode is optional in isolated fixtures.
+      },
+    );
+    return () => controller.abort();
+  }, [attempt]);
 
   // Active conversation realtime stream (WS primary + optional text SSE) with cursor replay & REST catch-up.
   useEffect(() => {
@@ -423,6 +443,51 @@ export function App() {
     }
   }
 
+  function resetConversationView() {
+    trackerRef.current.reset();
+    setLastEventSeq(0);
+    setMessages([]);
+    setPartials({});
+    setConversation(undefined);
+    setAttempt((previous) => previous + 1);
+  }
+
+  async function toggleEphemeral(next: boolean) {
+    setEphemeralBusy(true);
+    setNotice("");
+    try {
+      const status = next
+        ? await startEphemeral(ephemeral?.recall_existing_memories ?? true)
+        : await stopEphemeral();
+      setEphemeral(status);
+      resetConversationView();
+    } catch (error) {
+      setNotice(
+        error instanceof ChatRequestError
+          ? error.message
+          : "임시 대화 상태를 변경할 수 없습니다.",
+      );
+    } finally {
+      setEphemeralBusy(false);
+    }
+  }
+
+  async function toggleEphemeralRecall(recall: boolean) {
+    setEphemeralBusy(true);
+    setNotice("");
+    try {
+      setEphemeral(await setEphemeralRecall(recall));
+    } catch (error) {
+      setNotice(
+        error instanceof ChatRequestError
+          ? error.message
+          : "기존 기억 조회 설정을 변경할 수 없습니다.",
+      );
+    } finally {
+      setEphemeralBusy(false);
+    }
+  }
+
   function changeSpeechOutput(enabled: boolean) {
     speechOutputRef.current = enabled;
     setSpeechOutput(enabled);
@@ -675,6 +740,37 @@ export function App() {
                 </button>
               </div>
             )}
+
+            <section
+              className="ephemeral-bar"
+              data-active={ephemeral?.active ? "true" : "false"}
+              aria-label="임시 대화"
+            >
+              <button
+                type="button"
+                className="chip chip-sm"
+                disabled={ephemeralBusy || !online || authDenied || !conversation}
+                onClick={() => void toggleEphemeral(!ephemeral?.active)}
+              >
+                {ephemeral?.active ? "임시 대화 종료" : "임시 대화 시작"}
+              </button>
+              {ephemeral?.active && (
+                <>
+                  <span className="badge badge-ephemeral" role="status">
+                    임시 대화 · 저장·학습 안 함 · TTL {Math.max(1, Math.round(ephemeral.ttl_seconds / 60))}분
+                  </span>
+                  <label className="ephemeral-recall">
+                    <input
+                      type="checkbox"
+                      checked={ephemeral.recall_existing_memories}
+                      disabled={ephemeralBusy}
+                      onChange={(event) => void toggleEphemeralRecall(event.target.checked)}
+                    />
+                    기존 기억 조회
+                  </label>
+                </>
+              )}
+            </section>
 
             <div className="companion-workspace">
               <AvatarStage character={conversation?.character} overlayControls={

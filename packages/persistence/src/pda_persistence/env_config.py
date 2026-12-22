@@ -71,6 +71,7 @@ class ServerEnvConfig(BaseModel):
 
     tool_call_ttl: PositiveInt = 300
     tool_timeout_seconds: PositiveFloat = 10.0
+    ephemeral_ttl_seconds: PositiveInt = 1800
 
     @model_validator(mode="after")
     def _validate(self) -> ServerEnvConfig:
@@ -156,6 +157,9 @@ class ServerEnvConfig(BaseModel):
             llm_include_stream_usage=include_usage,
             tool_call_ttl=int(get("PDA_TOOL_CALL_TTL", "300") or "300"),
             tool_timeout_seconds=float(get("PDA_TOOL_TIMEOUT_SECONDS", "10") or "10"),
+            ephemeral_ttl_seconds=int(
+                get("PDA_EPHEMERAL_TTL_SECONDS", "1800") or "1800"
+            ),
         )
 
     @classmethod

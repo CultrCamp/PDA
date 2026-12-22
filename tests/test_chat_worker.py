@@ -4,7 +4,8 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -945,3 +946,135 @@ def test_worker_does_not_apply_memory_or_personality_after_failed_turn(tmp_path:
     assert (
         asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
     )
+
+def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
+    tmp_path: Path,
+) -> None:
+    class RecordingProvider(MockLLMProvider):
+        request: LLMRequest | None = None
+
+        async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+            self.request = request
+            async for event in super().stream(request):
+                yield event
+
+    async def exercise() -> None:
+        owner = uuid4()
+        character_id = uuid4()
+        persona_id = uuid4()
+        searches: list[tuple[UUID, object, UUID | None]] = []
+        memory_applied: list[bool] = []
+        personality_contexts: list[object] = []
+        emotion_temporary: list[bool] = []
+
+        class FakeMemory:
+            async def search(
+                self, owner_id: UUID, query: object, *, allowed_character_id=None
+            ):
+                searches.append((owner_id, query, allowed_character_id))
+                return [SimpleNamespace(content="User prefers synthetic tea.")]
+
+            async def apply(
+                self, owner_id: UUID, proposal: object, *, actor: str, temporary: bool = False
+            ):
+                memory_applied.append(temporary)
+                return SimpleNamespace(applied=False, reason="temporary")
+
+        class FakePersonality:
+            async def experience(
+                self,
+                owner_id: UUID,
+                character_id: UUID,
+                event_id: UUID,
+                proposal: object,
+                *,
+                context: object,
+            ):
+                personality_contexts.append(context)
+                return SimpleNamespace(applied=False, reason="not_eligible")
+
+        class FakeEmotion:
+            async def apply(
+                self,
+                persona_id: UUID,
+                event_id: UUID,
+                proposal: object,
+                *,
+                source: str,
+                context_ref: UUID | None,
+                temporary: bool = False,
+            ):
+                emotion_temporary.append(temporary)
+                return SimpleNamespace(applied=False, reason="temporary")
+
+        claim = replace(
+            _running_claim(),
+            owner_id=owner,
+            persona_id=persona_id,
+            character_id=character_id,
+            ephemeral=True,
+            temporary=True,
+            recall_existing_memories=True,
+        )
+        store = _FakeStore(
+            claim_result=claim, history=[("user", "I like synthetic tea.")]
+        )
+        provider = RecordingProvider(model="mock-text", deltas=("Hello.",))
+        gateway = LLMGateway(
+            provider,
+            slot_store=LLMSlotStore.initialize(
+                tmp_path / "temporary-slot", subscription_id=owner
+            ),
+            timeout_seconds=2,
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(gateway, "mock-text"),
+            owner,
+            emotion=cast(Any, FakeEmotion()),
+            memory=cast(Any, FakeMemory()),
+            personality=cast(Any, FakePersonality()),
+        )
+        assert await worker.tick()
+        assert len(searches) == 1
+        assert searches[0][2] == character_id
+        assert memory_applied == [True]
+        assert personality_contexts[0].temporary is True  # type: ignore[attr-defined]
+        assert emotion_temporary == [True]
+        assert provider.request is not None
+        assert any(
+            message.role == "system" and "User prefers synthetic tea." in message.text
+            for message in provider.request.messages
+        )
+
+        # Recall toggle off: existing memories are not looked up for the turn.
+        searches.clear()
+        claim_off = replace(claim, recall_existing_memories=False)
+        store_off = _FakeStore(
+            claim_result=claim_off, history=[("user", "I like synthetic tea.")]
+        )
+        provider_off = RecordingProvider(model="mock-text", deltas=("Hello.",))
+        gateway_off = LLMGateway(
+            provider_off,
+            slot_store=LLMSlotStore.initialize(
+                tmp_path / "temporary-off-slot", subscription_id=owner
+            ),
+            timeout_seconds=2,
+        )
+        worker_off = ChatWorker(
+            cast(PostgresChat, store_off),
+            MainAgent(gateway_off, "mock-text"),
+            owner,
+            emotion=cast(Any, FakeEmotion()),
+            memory=cast(Any, FakeMemory()),
+            personality=cast(Any, FakePersonality()),
+        )
+        assert await worker_off.tick()
+        assert searches == []
+        assert provider_off.request is not None
+        assert not any(
+            "User prefers synthetic tea." in message.text
+            for message in provider_off.request.messages
+        )
+
+    asyncio.run(exercise())

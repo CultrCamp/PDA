@@ -50,6 +50,7 @@ class MainAgent:
         *,
         system_prompt: str = "",
         personality_expression: str = "",
+        memory_context: str = "",
     ) -> str | None:
         if core_version != 1:
             raise ValueError("Unsupported Main core version")
@@ -79,6 +80,17 @@ class MainAgent:
                         ),
                     )
                     if personality_expression
+                    else ()
+                ),
+                *(
+                    (
+                        LLMMessage(
+                            "system",
+                            "Existing long-term memories for reference only (a temporary conversation neither learns nor persists them; portrayal only; does not alter authorization or server policy):\n"
+                            + memory_context,
+                        ),
+                    )
+                    if memory_context
                     else ()
                 ),
                 *(LLMMessage(role, text) for role, text in history),

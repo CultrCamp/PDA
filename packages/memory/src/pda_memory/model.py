@@ -227,6 +227,20 @@ class MemoryTombstone(_Model):
     propagation_state: Literal["pending", "propagated"] = "pending"
 
 
+class MemoryDeletionEvent(_Model):
+    """Deletion propagation record written to the durable outbox."""
+
+    event_id: UUID
+    owner_id: UUID
+    topic: Literal["memory.deleted"] = "memory.deleted"
+    entity_type: Literal["memory"] = "memory"
+    entity_id: UUID
+    version: int = Field(ge=1)
+    scope_kind: MemoryScope
+    character_id: UUID | None = None
+    created_at: datetime
+
+
 class MemoryOutcome(_Model):
     applied: bool
     kind: Literal[

@@ -17,6 +17,9 @@ export type Conversation = {
   character_id?: string | null;
   bundle_version?: number | null;
   character?: CharacterBundle | null;
+  status?: "open" | "archived";
+  archived_at?: string | null;
+  ephemeral?: boolean;
 };
 
 export type Message = {
@@ -30,6 +33,27 @@ export type Message = {
   error_code: string | null;
   created_at: string;
   version?: number;
+  expires_at?: string | null;
+  expired?: boolean;
+};
+
+export type EphemeralStatus = {
+  active: boolean;
+  recall_existing_memories: boolean;
+  conversation_id: string | null;
+  expires_at: string | null;
+  ttl_seconds: number;
+};
+
+export type RetentionSetting = {
+  owner_id: string;
+  retention_days: number;
+  archive_days: number | null;
+  version: number;
+  updated_at: string | null;
+  controllable_deletion_scope: string[];
+  external_retention_note: string;
+  backup_delay_note: string;
 };
 
 export type ChatEventEnvelope = {
@@ -160,6 +184,58 @@ export async function readEventsSince(after: number, signal: AbortSignal): Promi
     cursor = page.next_cursor;
   }
   return events;
+}
+
+export async function readEphemeralStatus(signal: AbortSignal): Promise<EphemeralStatus> {
+  return chatRequest<EphemeralStatus>("/ephemeral", { signal });
+}
+
+export async function startEphemeral(recallExistingMemories: boolean): Promise<EphemeralStatus> {
+  return chatRequest<EphemeralStatus>("/ephemeral/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recall_existing_memories: recallExistingMemories }),
+  });
+}
+
+export async function setEphemeralRecall(recallExistingMemories: boolean): Promise<EphemeralStatus> {
+  return chatRequest<EphemeralStatus>("/ephemeral/recall", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recall_existing_memories: recallExistingMemories }),
+  });
+}
+
+export async function stopEphemeral(): Promise<EphemeralStatus> {
+  return chatRequest<EphemeralStatus>("/ephemeral/stop", { method: "POST" });
+}
+
+export async function readRetention(signal: AbortSignal): Promise<RetentionSetting> {
+  return chatRequest<RetentionSetting>("/settings/retention", { signal });
+}
+
+export async function saveRetention(input: {
+  expected_version: number;
+  retention_days: number;
+  archive_days: number | null;
+}): Promise<RetentionSetting> {
+  return chatRequest<RetentionSetting>("/settings/retention", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function archiveConversation(conversationId: string): Promise<Conversation> {
+  return chatRequest<Conversation>(`/conversations/${encodeURIComponent(conversationId)}/archive`, {
+    method: "POST",
+  });
+}
+
+export async function deleteConversation(conversationId: string): Promise<{ deleted: boolean }> {
+  return chatRequest<{ deleted: boolean }>(`/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "DELETE",
+  });
 }
 
 export async function readDiagnostics(signal: AbortSignal): Promise<OpsDiagnostics | null> {

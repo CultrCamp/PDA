@@ -1,7 +1,8 @@
+import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -16,6 +17,7 @@ from pda_persistence.chat import (
     ChatMissing,
     ChatRole,
     ChatUnavailable,
+    CleanupResult,
     Conversation,
     EventType,
     Message,
@@ -24,6 +26,7 @@ from pda_persistence.chat import (
     WorkerHealth,
     WorkerStatus,
 )
+from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.settings import ChatCipher
 
 
@@ -39,6 +42,10 @@ class Claim:
     persona_id: UUID | None = None
     character_id: UUID | None = None
     personality_expression: str = ""
+    owner_id: UUID | None = None
+    ephemeral: bool = False
+    temporary: bool = False
+    recall_existing_memories: bool = False
 
 
 def _personality_expression(row: asyncpg.Record) -> str:
@@ -65,7 +72,7 @@ def _personality_expression(row: asyncpg.Record) -> str:
 
 
 _CONVERSATION_SELECT = """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
-       c.version, c.active,
+       c.version, c.active, c.status, c.archived_at,
        COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
        COUNT(m.id)::int AS message_count
 FROM conversation c
@@ -139,7 +146,7 @@ class PostgresChat:
                ORDER BY sequence DESC LIMIT 1""",
             row["id"],
         )
-        if preview_row is not None:
+        if preview_row is not None and preview_row["content_cipher"] is not None:
             preview = self._read_text(preview_row, preview_row["id"])[:120]
         data["preview"] = preview
         character_id = await connection.fetchval(
@@ -210,6 +217,70 @@ class PostgresChat:
             if row is None:
                 raise ChatMissing
             return await self._conversation_from_row(connection, row)
+
+    async def active_snapshot(self, owner_id: UUID) -> dict:
+        """Persona/character snapshot of the active conversation for temporary mode."""
+        async with self._connection() as connection:
+            row = await connection.fetchrow(
+                """SELECT c.persona_id, p.name AS persona_name, p.core_version,
+                          t.tone, t.base_system_prompt_cipher,
+                          t.base_system_prompt_key_version, c.character_id,
+                          ps.tone_tags, ps.tastes, ps.habits,
+                          ps.relationship_warmth, ps.relationship_playfulness,
+                          ps.relationship_formality
+                   FROM conversation c
+                   JOIN persona p ON p.id = c.persona_id
+                   JOIN persona_traits t ON t.persona_id = p.id
+                   LEFT JOIN personality_state ps ON ps.persona_id = p.id
+                   WHERE c.owner_id = $1 AND c.active""",
+                owner_id,
+            )
+            if row is None:
+                raise ChatMissing
+            snapshot: dict = {
+                "persona_id": row["persona_id"],
+                "persona_name": row["persona_name"],
+                "core_version": row["core_version"],
+                "tone": row["tone"],
+                "system_prompt": self.personality_base(row, row["persona_id"]),
+                "personality_expression": _personality_expression(row),
+                "character_id": row["character_id"],
+                "bundle_version": None,
+                "character": None,
+            }
+            if row["character_id"] is not None:
+                bundle = await connection.fetchrow(
+                    """SELECT b.*, p.core_version, t.tone, t.base_system_prompt_cipher,
+                              t.base_system_prompt_key_version
+                       FROM character_bundle b
+                       JOIN persona p ON p.id = b.persona_id
+                       JOIN persona_traits t ON t.persona_id = p.id
+                       WHERE b.id = $1""",
+                    row["character_id"],
+                )
+                if bundle is not None:
+                    from pda_persistence.characters import bundle_from_row
+
+                    value = bundle_from_row(
+                        dict(bundle),
+                        system_prompt=self.personality_base(
+                            bundle, bundle["persona_id"]
+                        ),
+                    )
+                    snapshot["bundle_version"] = value.version
+                    snapshot["character"] = value.model_dump(mode="json")
+                    snapshot["persona_name"] = value.name
+            return snapshot
+
+    async def active_pending_jobs(self, owner_id: UUID) -> int:
+        async with self._connection() as connection:
+            conversation_id = await connection.fetchval(
+                "SELECT id FROM conversation WHERE owner_id=$1 AND active",
+                owner_id,
+            )
+            if conversation_id is None:
+                return 0
+            return await self._pending_jobs(connection, conversation_id)
 
     async def ensure_owner_conversation(self, owner_id: UUID) -> Conversation:
         """Ensure the single registered owner has the default Main persona and active conversation."""
@@ -360,13 +431,18 @@ class PostgresChat:
             results: list[Message] = []
             skipped = 0
             for row in rows:
-                text = self._read_text(row, row["id"])
+                expired = row["content_cipher"] is None
+                text = "" if expired else self._read_text(row, row["id"])
                 if needle is not None and needle not in text.lower():
                     continue
                 if all_conversations and query and skipped < after:
                     skipped += 1
                     continue
-                results.append(Message.model_validate({**dict(row), "text": text}))
+                results.append(
+                    Message.model_validate(
+                        {**dict(row), "text": text, "expired": expired}
+                    )
+                )
                 if len(results) >= limit:
                     break
             return results
@@ -436,6 +512,17 @@ class PostgresChat:
             code,
         )
 
+    async def _retention_days(
+        self, connection: asyncpg.Connection, owner_id: UUID | None
+    ) -> int:
+        if owner_id is None:
+            return DEFAULT_RETENTION_DAYS
+        days = await connection.fetchval(
+            "SELECT retention_days FROM retention_policy WHERE owner_id=$1",
+            owner_id,
+        )
+        return int(days) if days is not None else DEFAULT_RETENTION_DAYS
+
     async def _message(
         self,
         connection: asyncpg.Connection,
@@ -443,13 +530,18 @@ class PostgresChat:
         sequence: int,
         role: ChatRole,
         text: str,
+        *,
+        owner_id: UUID | None = None,
     ) -> None:
         message_id = uuid4()
         content, key_version = self._cipher.encrypt(text, message_id.bytes)
+        days = await self._retention_days(connection, owner_id)
+        expires_at = datetime.now(UTC) + timedelta(days=days)
         await connection.execute(
             """INSERT INTO message
-                   (id, conversation_id, turn_id, sequence, role, content_cipher, key_version)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+                   (id, conversation_id, turn_id, sequence, role, content_cipher,
+                    key_version, expires_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""",
             message_id,
             turn.conversation_id,
             turn.id,
@@ -457,6 +549,7 @@ class PostgresChat:
             role,
             content,
             key_version,
+            expires_at,
         )
 
     async def _next_message(
@@ -509,7 +602,9 @@ class PostgresChat:
                 trace_id,
             )
             turn = Turn.model_validate(dict(row))
-            await self._message(connection, turn, sequence, "user", text)
+            await self._message(
+                connection, turn, sequence, "user", text, owner_id=owner_id
+            )
             await self._event(connection, turn, "chat.queued")
             return turn
 
@@ -604,13 +699,14 @@ class PostgresChat:
                 row["persona_id"],
                 row["character_id"],
                 _personality_expression(row),
+                owner_id=owner_id,
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
         async with self._connection() as connection:
             rows = await connection.fetch(
                 """SELECT m.* FROM message m JOIN chat_job j ON m.turn_id = j.id
-                   WHERE m.conversation_id = $1 AND
+                   WHERE m.conversation_id = $1 AND m.content_cipher IS NOT NULL AND
                          (m.turn_id = $2 OR (j.input_sequence < $3 AND j.state = 'succeeded'))
                    ORDER BY j.input_sequence DESC, m.sequence DESC LIMIT 20""",
                 claim.turn.conversation_id,
@@ -682,7 +778,12 @@ class PostgresChat:
                     connection, claim.turn.conversation_id
                 )
                 await self._message(
-                    connection, claim.turn, sequence, "assistant", reply
+                    connection,
+                    claim.turn,
+                    sequence,
+                    "assistant",
+                    reply,
+                    owner_id=claim.owner_id,
                 )
             await self._finish(connection, claim.turn, event_type, code=code)
 
@@ -714,3 +815,255 @@ class PostgresChat:
         )
         await self._event(connection, turn, event_type, code=code)
         return Turn.model_validate(dict(row))
+
+    async def _insert_active(
+        self,
+        connection: asyncpg.Connection,
+        owner_id: UUID,
+        persona_id: UUID,
+        character_id: UUID | None,
+    ) -> None:
+        await connection.execute(
+            """INSERT INTO conversation (id, owner_id, persona_id, character_id)
+               VALUES ($1, $2, $3, $4)""",
+            uuid4(),
+            owner_id,
+            persona_id,
+            character_id,
+        )
+
+    async def _conversation_by_id(
+        self, connection: asyncpg.Connection, owner_id: UUID, conversation_id: UUID
+    ) -> Conversation:
+        row = await connection.fetchrow(
+            f"""{_CONVERSATION_SELECT}
+               WHERE c.owner_id = $1 AND c.id = $2
+               GROUP BY c.id, p.name""",
+            owner_id,
+            conversation_id,
+        )
+        if row is None:
+            raise ChatMissing
+        return await self._conversation_from_row(connection, row)
+
+    async def _pending_jobs(
+        self, connection: asyncpg.Connection, conversation_id: UUID
+    ) -> int:
+        return int(
+            await connection.fetchval(
+                """SELECT count(*) FROM chat_job WHERE conversation_id = $1
+                   AND state IN ('queued', 'running')""",
+                conversation_id,
+            )
+        )
+
+    async def archive_conversation(
+        self, owner_id: UUID, conversation_id: UUID, now: datetime
+    ) -> Conversation:
+        """Archive a conversation. Archiving the active one starts a fresh active one."""
+        async with self._connection() as connection, connection.transaction():
+            row = await connection.fetchrow(
+                """SELECT * FROM conversation WHERE id=$1 AND owner_id=$2 FOR UPDATE""",
+                conversation_id,
+                owner_id,
+            )
+            if row is None:
+                raise ChatMissing
+            if row["active"]:
+                if await self._pending_jobs(connection, conversation_id) > 0:
+                    raise ChatConflict
+                await connection.execute(
+                    """UPDATE conversation
+                       SET active=false, status='archived', archived_at=$2,
+                           version=version+1
+                       WHERE id=$1""",
+                    conversation_id,
+                    now,
+                )
+                await self._insert_active(
+                    connection, owner_id, row["persona_id"], row["character_id"]
+                )
+            elif row["status"] != "archived":
+                await connection.execute(
+                    """UPDATE conversation
+                       SET status='archived', archived_at=$2, version=version+1
+                       WHERE id=$1""",
+                    conversation_id,
+                    now,
+                )
+            return await self._conversation_by_id(
+                connection, owner_id, conversation_id
+            )
+
+    async def delete_conversation(
+        self, owner_id: UUID, conversation_id: UUID, now: datetime
+    ) -> None:
+        """Manually delete a conversation original and propagate its tombstone."""
+        async with self._connection() as connection, connection.transaction():
+            row = await connection.fetchrow(
+                """SELECT * FROM conversation WHERE id=$1 AND owner_id=$2 FOR UPDATE""",
+                conversation_id,
+                owner_id,
+            )
+            if row is None:
+                raise ChatMissing
+            if await self._pending_jobs(connection, conversation_id) > 0:
+                raise ChatConflict
+            await connection.execute(
+                "UPDATE memory_source SET source_deleted=true WHERE conversation_id=$1",
+                conversation_id,
+            )
+            await connection.execute(
+                """DELETE FROM chat_attempt
+                   WHERE job_id IN (SELECT id FROM chat_job WHERE conversation_id=$1)""",
+                conversation_id,
+            )
+            await connection.execute(
+                "DELETE FROM chat_outbox WHERE conversation_id=$1", conversation_id
+            )
+            await connection.execute(
+                "DELETE FROM chat_job WHERE conversation_id=$1", conversation_id
+            )
+            message_count = int(
+                await connection.fetchval(
+                    "SELECT count(*) FROM message WHERE conversation_id=$1",
+                    conversation_id,
+                )
+            )
+            await connection.execute(
+                "DELETE FROM message WHERE conversation_id=$1", conversation_id
+            )
+            await connection.execute(
+                "DELETE FROM conversation WHERE id=$1", conversation_id
+            )
+            scope_kind = (
+                "character" if row["character_id"] is not None else "owner_shared"
+            )
+            await connection.execute(
+                """INSERT INTO deletion_tombstone
+                       (entity_type, entity_id, deleted_at, scope_kind, version,
+                        propagation_state)
+                   VALUES ('conversation', $1, $2, $3, $4, 'propagated')
+                   ON CONFLICT (entity_type, entity_id) DO UPDATE
+                   SET deleted_at=EXCLUDED.deleted_at,
+                       version=EXCLUDED.version,
+                       propagation_state='propagated'""",
+                conversation_id,
+                now,
+                scope_kind,
+                int(row["version"]) + 1,
+            )
+            await connection.execute(
+                """INSERT INTO outbox
+                       (event_id, owner_id, topic, entity_type, entity_id, payload,
+                        schema_version, created_at)
+                   VALUES ($1, $2, 'conversation.deleted', 'conversation', $3,
+                           $4::jsonb, 1, $5)""",
+                uuid4(),
+                owner_id,
+                conversation_id,
+                json.dumps(
+                    {
+                        "message_count": message_count,
+                        "scope_kind": scope_kind,
+                        "character_id": (
+                            str(row["character_id"])
+                            if row["character_id"] is not None
+                            else None
+                        ),
+                    }
+                ),
+                now,
+            )
+            if row["active"]:
+                await self._insert_active(
+                    connection, owner_id, row["persona_id"], row["character_id"]
+                )
+
+    async def recalculate_expiry(
+        self, owner_id: UUID, retention_days: int, now: datetime
+    ) -> int:
+        """Apply a newly selected retention period to unexpired originals."""
+        del now
+        async with self._connection() as connection, connection.transaction():
+            result = await connection.execute(
+                """UPDATE message m
+                   SET expires_at = m.created_at + make_interval(days => $2)
+                   FROM conversation c
+                   WHERE m.conversation_id = c.id AND c.owner_id = $1
+                     AND m.expired_at IS NULL""",
+                owner_id,
+                retention_days,
+            )
+        return int(result.split()[-1]) if result else 0
+
+    async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
+        """Expire originals past TTL, mark provenance, prune outbox text, archive stale conversations."""
+        async with self._connection() as connection, connection.transaction():
+            policy = await connection.fetchrow(
+                """SELECT retention_days, archive_days FROM retention_policy
+                   WHERE owner_id=$1""",
+                owner_id,
+            )
+            retention_days = (
+                int(policy["retention_days"])
+                if policy is not None
+                else DEFAULT_RETENTION_DAYS
+            )
+            archive_days = policy["archive_days"] if policy is not None else None
+            expired = await connection.fetch(
+                """WITH due AS (
+                       SELECT m.id FROM message m
+                       JOIN conversation c ON c.id = m.conversation_id
+                       WHERE c.owner_id = $1 AND m.expired_at IS NULL
+                         AND m.expires_at IS NOT NULL AND m.expires_at <= $2
+                       FOR UPDATE OF m
+                   )
+                   UPDATE message m
+                   SET content_cipher = NULL, key_version = NULL, expired_at = $2
+                   FROM due WHERE m.id = due.id
+                   RETURNING m.id, m.turn_id""",
+                owner_id,
+                now,
+            )
+            if expired:
+                await connection.execute(
+                    """UPDATE memory_source SET source_deleted = true
+                       WHERE message_id = ANY($1::uuid[])
+                          OR turn_id = ANY($2::uuid[])""",
+                    [row["id"] for row in expired],
+                    [row["turn_id"] for row in expired],
+                )
+            cutoff = now - timedelta(days=retention_days)
+            pruned = await connection.execute(
+                """DELETE FROM chat_outbox o USING conversation c
+                   WHERE o.conversation_id = c.id AND c.owner_id = $1
+                     AND o.content_cipher IS NOT NULL AND o.occurred_at <= $2""",
+                owner_id,
+                cutoff,
+            )
+            pruned_count = int(pruned.split()[-1]) if pruned else 0
+            archived_count = 0
+            if archive_days is not None:
+                archived = await connection.fetch(
+                    """WITH stale AS (
+                           SELECT c.id FROM conversation c
+                           LEFT JOIN message m ON m.conversation_id = c.id
+                           WHERE c.owner_id = $1 AND NOT c.active AND c.status = 'open'
+                           GROUP BY c.id
+                           HAVING COALESCE(MAX(m.created_at), c.created_at) <= $2
+                       )
+                       UPDATE conversation
+                       SET status = 'archived', archived_at = $3, version = version + 1
+                       FROM stale WHERE conversation.id = stale.id
+                       RETURNING conversation.id""",
+                    owner_id,
+                    now - timedelta(days=int(archive_days)),
+                    now,
+                )
+                archived_count = len(archived)
+        return CleanupResult(
+            messages_expired=len(expired),
+            conversations_archived=archived_count,
+            outbox_events_pruned=pruned_count,
+        )
