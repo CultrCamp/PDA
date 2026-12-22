@@ -91,6 +91,7 @@ class MemoryStore(Protocol):
         *,
         allowed_character_id: UUID | None,
         now: datetime,
+        character_id: UUID | None = None,
     ) -> list[MemoryRecord]: ...
 
     async def touch(
@@ -373,6 +374,7 @@ class InMemoryMemoryStore:
         *,
         allowed_character_id: UUID | None,
         now: datetime,
+        character_id: UUID | None = None,
     ) -> list[MemoryRecord]:
         needle = query.query.casefold() if query.query else None
         result: list[MemoryRecord] = []
@@ -391,7 +393,11 @@ class InMemoryMemoryStore:
                 continue
             if query.pinned is not None and record.pinned != query.pinned:
                 continue
-            if record.scope_kind == "owner_shared":
+            if character_id is not None:
+                # Character memory view: only memories owned by the selected character.
+                if record.scope_kind != "character" or record.character_id != character_id:
+                    continue
+            elif record.scope_kind == "owner_shared":
                 if not query.include_shared:
                     continue
             elif (

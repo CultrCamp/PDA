@@ -80,6 +80,14 @@ def install_characters(
     ) -> CharacterBundle:
         return await store(request).get(owner, character_id)
 
+    @app.post("/api/v1/characters/{character_id}/activate")
+    async def activate(
+        request: Request, character_id: UUID, owner: Annotated[UUID, Depends(authorize)]
+    ) -> CharacterBundle:
+        return await store(request).activate(
+            owner, character_id, trace_id=request.state.trace_id
+        )
+
     @app.post("/api/v1/characters", status_code=201)
     async def create(
         request: Request,

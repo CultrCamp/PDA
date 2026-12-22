@@ -376,4 +376,78 @@ async def exercise(dsn):
             database,
         )
         await admin.execute(f"DROP DATABASE {database}")
+
+
+def test_character_activation_switches_single_active_character():
+    dsn = os.environ.get("PDA_TEST_POSTGRES")
+    if not dsn:
+        pytest.skip("Set PDA_TEST_POSTGRES to an isolated synthetic test service")
+    asyncio.run(exercise_activation(dsn))
+
+
+async def exercise_activation(dsn):
+    database = f"pda_activate_test_{uuid4().hex}"
+    admin = await asyncpg.connect(dsn)
+    await admin.execute(f"CREATE DATABASE {database}")
+    url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
+    try:
+        await apply_migrations(url, Path("migrations"))
+        owner_id = uuid4()
+        cipher = ChatCipher({1: b"x" * 32}, 1)
+        async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
+            await pool.execute("INSERT INTO owner(id) VALUES($1)", owner_id)
+            chat = PostgresChat(pool, cipher)
+            legacy = await chat.ensure_owner_conversation(owner_id)
+            store = PostgresCharacters(chat)
+            first = await store.create(
+                owner_id,
+                CharacterCreate(
+                    name="First",
+                    model_id="iruka",
+                    legacy_persona_id=legacy.persona_id,
+                    tone="concise and kind",
+                ),
+            )
+            second = await store.create(
+                owner_id,
+                CharacterCreate(name="Second", model_id="hanaka-haru"),
+            )
+            assert (await store.active(owner_id)).id == first.id
+            # Switching rebinds the single active conversation to the target character.
+            switched = await store.activate(owner_id, second.id)
+            assert switched.id == second.id
+            assert (await store.active(owner_id)).id == second.id
+            active_conversation = await chat.active(owner_id)
+            assert active_conversation.character_id == second.id
+            assert active_conversation.persona_id == second.persona_id
+            # Exactly one active conversation row exists.
+            active_count = await pool.fetchval(
+                "SELECT count(*) FROM conversation WHERE owner_id=$1 AND active",
+                owner_id,
+            )
+            assert active_count == 1
+            # Re-activating the already active character is a no-op.
+            again = await store.activate(owner_id, second.id)
+            assert again.id == second.id
+            # Switching is rejected while the active conversation has a pending job.
+            await chat.submit(owner_id, uuid4(), "Pending activation", uuid4())
+            with pytest.raises(ChatConflict, match="conversation_busy"):
+                await store.activate(owner_id, first.id)
+            assert (await store.active(owner_id)).id == second.id
+            claim = await chat.claim(owner_id, uuid4())
+            assert claim is not None
+            await chat.finish(claim, "chat.failed", code="test_completed")
+            # After the turn finishes the switch succeeds.
+            back = await store.activate(owner_id, first.id)
+            assert back.id == first.id
+            assert (await chat.active(owner_id)).character_id == first.id
+            # Unknown character is rejected.
+            with pytest.raises(ChatMissing):
+                await store.activate(owner_id, uuid4())
+    finally:
+        await admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1",
+            database,
+        )
+        await admin.execute(f"DROP DATABASE {database}")
         await admin.close()

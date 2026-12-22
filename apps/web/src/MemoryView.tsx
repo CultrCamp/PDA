@@ -77,7 +77,45 @@ function errorText(reason: unknown): string {
     : "기억을 불러오지 못했습니다.";
 }
 
-export function MemoryView() {
+export type MemoryPanelScope =
+  | { kind: "shared" }
+  | { kind: "character"; characterId: string; characterName?: string };
+
+type MemoryScopeConfig = {
+  heading: string;
+  description: string;
+  params: Record<string, string>;
+};
+
+function memoryScopeConfig(scope: MemoryPanelScope | undefined): MemoryScopeConfig {
+  if (scope?.kind === "character") {
+    return {
+      heading: `캐릭터 기억${scope.characterName ? ` · ${scope.characterName}` : ""}`,
+      description: "이 캐릭터의 경험·감정·관계·자기 기억만 조회합니다. 공통 기억과 다른 캐릭터의 기억은 보이지 않습니다.",
+      params: { character_id: scope.characterId },
+    };
+  }
+  if (scope?.kind === "shared") {
+    return {
+      heading: "공통 기억",
+      description: "모든 캐릭터가 공유하는 사용자 정보·업무·지식 기억만 조회합니다.",
+      params: { scope: "owner_shared", include_shared: "true" },
+    };
+  }
+  return {
+    heading: "기억",
+    description: "공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.",
+    params: {},
+  };
+}
+
+/**
+ * Shared/character memory browser.
+ * - `shared`: owner_shared memories only (global settings).
+ * - `character`: memories owned by the given character (character info modal).
+ * - legacy (no scope prop): current behavior (shared + active character).
+ */
+export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
   const [items, setItems] = useState<MemoryRecord[]>([]);
   const [query, setQuery] = useState("");
   const [layer, setLayer] = useState("");
@@ -94,79 +132,18 @@ export function MemoryView() {
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
-  const [retention, setRetention] = useState<RetentionSetting | null>(null);
-  const [retentionDays, setRetentionDays] = useState(30);
-  const [archiveDays, setArchiveDays] = useState("");
-  const [retentionBusy, setRetentionBusy] = useState(false);
-  const [retentionError, setRetentionError] = useState("");
-  const [retentionFeedback, setRetentionFeedback] = useState("");
-  const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
-  const [ephemeralBusy, setEphemeralBusy] = useState(false);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void readRetention(controller.signal)
-      .then((setting) => {
-        if (controller.signal.aborted) return;
-        setRetention(setting);
-        setRetentionDays(setting.retention_days);
-        setArchiveDays(setting.archive_days === null ? "" : String(setting.archive_days));
-      })
-      .catch((reason) => {
-        if (!controller.signal.aborted) setRetentionError(errorText(reason));
-      });
-    void readEphemeralStatus(controller.signal)
-      .then((status) => {
-        if (!controller.signal.aborted) setEphemeral(status);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
-
-  async function submitRetention(event: FormEvent) {
-    event.preventDefault();
-    if (!retention) return;
-    setRetentionBusy(true);
-    setRetentionError("");
-    setRetentionFeedback("");
-    try {
-      const saved = await saveRetention({
-        expected_version: retention.version,
-        retention_days: retentionDays,
-        archive_days: archiveDays.trim() ? Number(archiveDays) : null,
-      });
-      setRetention(saved);
-      setRetentionDays(saved.retention_days);
-      setArchiveDays(saved.archive_days === null ? "" : String(saved.archive_days));
-      setRetentionFeedback("보존 설정을 저장했습니다. 다음 원문부터 적용되며 기존 원문 만료 시각도 다시 계산합니다.");
-    } catch (reason) {
-      setRetentionError(errorText(reason));
-    } finally {
-      setRetentionBusy(false);
-    }
-  }
-
-  async function toggleRecall(recall: boolean) {
-    setEphemeralBusy(true);
-    setRetentionError("");
-    try {
-      setEphemeral(await setEphemeralRecall(recall));
-    } catch (reason) {
-      setRetentionError(errorText(reason));
-    } finally {
-      setEphemeralBusy(false);
-    }
-  }
+  const config = memoryScopeConfig(scope);
 
   const load = useCallback(async () => {
-    const params = new URLSearchParams({ limit: "50" });
+    const params = new URLSearchParams({ limit: "50", ...memoryScopeConfig(scope).params });
     if (query.trim()) params.set("query", query.trim());
     if (layer) params.set("layer", layer);
     if (type) params.set("type", type);
     if (area) params.set("area", area);
     const page = await chatRequest<{ items: MemoryRecord[] }>(`/memories?${params.toString()}`);
     setItems(page.items);
-  }, [query, layer, type, area]);
+  }, [query, layer, type, area, scope]);
 
   useEffect(() => {
     void load().catch((reason) => setError(errorText(reason)));
@@ -307,7 +284,140 @@ export function MemoryView() {
   }
 
   return (
-    <div className="memory-view">
+    <div className="memory-panel">
+      <div className="memory-panel-header">
+        <h3>{config.heading}</h3>
+        <p className="provider-meta">{config.description}</p>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {feedback && <p role="status">{feedback}</p>}
+      <form className="memory-search" onSubmit={(event) => void search(event)}>
+        <label>검색<input maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <button disabled={busy}>{busy ? "조회 중…" : "검색"}</button>
+        <button type="button" disabled={busy} onClick={() => void exportAll()}>JSON 내보내기</button>
+      </form>
+      <ul className="memory-list">
+        {items.map((item) => (
+          <li key={item.id}>
+            <button type="button" disabled={busy} onClick={() => void select(item)}>
+              {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
+            </button>
+          </li>
+        ))}
+        {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
+      </ul>
+
+      {selected && (
+        <div className="memory-detail" aria-label="기억 상세">
+          <h4>기억 상세</h4>
+          <dl className="character-meta">
+            <dt>범위</dt><dd>{selected.scope_kind === "owner_shared" ? "공유" : `캐릭터 ${selected.character_id}`}</dd>
+            <dt>분류</dt><dd>{selected.layer} / {selected.type} / {selected.area} / {selected.fact_kind}</dd>
+            <dt>중요도·신뢰도</dt><dd>{selected.importance} · {selected.confidence}</dd>
+            <dt>상태</dt><dd>{selected.status}{selected.pinned ? " · 고정" : ""} · v{selected.version}</dd>
+            <dt>출처</dt><dd>{selected.sources.map((source) => `${source.source_kind}${source.turn_id ? ` turn:${source.turn_id}` : ""}`).join(", ") || "없음"}</dd>
+          </dl>
+          <form className="character-create-form" onSubmit={(event) => void save(event)}>
+            <label>내용<textarea rows={4} maxLength={4000} value={content} onChange={(event) => setContent(event.target.value)} /></label>
+            <label>계층<select value={editLayer} onChange={(event) => setEditLayer(event.target.value)}>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>사실 종류<select value={factKind} onChange={(event) => setFactKind(event.target.value)}>{FACT_KINDS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>중요도<input type="number" min={0} max={1} step={0.05} value={importance} onChange={(event) => setImportance(Number(event.target.value))} /></label>
+            <label>신뢰도<input type="number" min={0} max={1} step={0.05} value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
+            <div className="character-motion-row">
+              <button disabled={busy}>기억 저장</button>
+              <button type="button" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</button>
+              <button type="button" disabled={busy} onClick={() => void remove()}>삭제</button>
+            </div>
+          </form>
+          <h4>수정 이력</h4>
+          <ul>
+            {history.map((revision) => (
+              <li key={revision.id}>{revision.created_at} · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
+            ))}
+          </ul>
+          <h4>링크</h4>
+          <ul>
+            {links.map((link) => (
+              <li key={link.id}>{link.kind} · {link.from_memory_id} → {link.to_memory_id}</li>
+            ))}
+            {links.length === 0 && <li>연결된 기억이 없습니다.</li>}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function RetentionSettings() {
+  const [retention, setRetention] = useState<RetentionSetting | null>(null);
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [archiveDays, setArchiveDays] = useState("");
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const [retentionError, setRetentionError] = useState("");
+  const [retentionFeedback, setRetentionFeedback] = useState("");
+  const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
+  const [ephemeralBusy, setEphemeralBusy] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void readRetention(controller.signal)
+      .then((setting) => {
+        if (controller.signal.aborted) return;
+        setRetention(setting);
+        setRetentionDays(setting.retention_days);
+        setArchiveDays(setting.archive_days === null ? "" : String(setting.archive_days));
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted) setRetentionError(errorText(reason));
+      });
+    void readEphemeralStatus(controller.signal)
+      .then((status) => {
+        if (!controller.signal.aborted) setEphemeral(status);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  async function submitRetention(event: FormEvent) {
+    event.preventDefault();
+    if (!retention) return;
+    setRetentionBusy(true);
+    setRetentionError("");
+    setRetentionFeedback("");
+    try {
+      const saved = await saveRetention({
+        expected_version: retention.version,
+        retention_days: retentionDays,
+        archive_days: archiveDays.trim() ? Number(archiveDays) : null,
+      });
+      setRetention(saved);
+      setRetentionDays(saved.retention_days);
+      setArchiveDays(saved.archive_days === null ? "" : String(saved.archive_days));
+      setRetentionFeedback("보존 설정을 저장했습니다. 다음 원문부터 적용되며 기존 원문 만료 시각도 다시 계산합니다.");
+    } catch (reason) {
+      setRetentionError(errorText(reason));
+    } finally {
+      setRetentionBusy(false);
+    }
+  }
+
+  async function toggleRecall(recall: boolean) {
+    setEphemeralBusy(true);
+    setRetentionError("");
+    try {
+      setEphemeral(await setEphemeralRecall(recall));
+    } catch (reason) {
+      setRetentionError(errorText(reason));
+    } finally {
+      setEphemeralBusy(false);
+    }
+  }
+
+  return (
+    <>
       <section className="provider-section" aria-label="원문 보존 기간">
         <h2>원문 보존 기간</h2>
         <p>
@@ -368,69 +478,18 @@ export function MemoryView() {
           <p>현재 임시 대화가 아닙니다.</p>
         )}
       </section>
+    </>
+  );
+}
 
+export function MemoryView() {
+  return (
+    <div className="memory-view">
+      <RetentionSettings />
       <section className="provider-section" aria-label="기억 검색">
         <h2>기억</h2>
-        <p>공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.</p>
-        {error && <p role="alert">{error}</p>}
-        {feedback && <p role="status">{feedback}</p>}
-        <form className="memory-search" onSubmit={(event) => void search(event)}>
-          <label>검색<input maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-          <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <button disabled={busy}>{busy ? "조회 중…" : "검색"}</button>
-          <button type="button" disabled={busy} onClick={() => void exportAll()}>JSON 내보내기</button>
-        </form>
-        <ul className="memory-list">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button type="button" disabled={busy} onClick={() => void select(item)}>
-                {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
-              </button>
-            </li>
-          ))}
-          {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
-        </ul>
+        <MemoryPanel />
       </section>
-
-      {selected && (
-        <section className="provider-section" aria-label="기억 상세">
-          <h2>기억 상세</h2>
-          <dl className="character-meta">
-            <dt>범위</dt><dd>{selected.scope_kind === "owner_shared" ? "공유" : `캐릭터 ${selected.character_id}`}</dd>
-            <dt>분류</dt><dd>{selected.layer} / {selected.type} / {selected.area} / {selected.fact_kind}</dd>
-            <dt>중요도·신뢰도</dt><dd>{selected.importance} · {selected.confidence}</dd>
-            <dt>상태</dt><dd>{selected.status}{selected.pinned ? " · 고정" : ""} · v{selected.version}</dd>
-            <dt>출처</dt><dd>{selected.sources.map((source) => `${source.source_kind}${source.turn_id ? ` turn:${source.turn_id}` : ""}`).join(", ") || "없음"}</dd>
-          </dl>
-          <form className="character-create-form" onSubmit={(event) => void save(event)}>
-            <label>내용<textarea rows={4} maxLength={4000} value={content} onChange={(event) => setContent(event.target.value)} /></label>
-            <label>계층<select value={editLayer} onChange={(event) => setEditLayer(event.target.value)}>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-            <label>사실 종류<select value={factKind} onChange={(event) => setFactKind(event.target.value)}>{FACT_KINDS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-            <label>중요도<input type="number" min={0} max={1} step={0.05} value={importance} onChange={(event) => setImportance(Number(event.target.value))} /></label>
-            <label>신뢰도<input type="number" min={0} max={1} step={0.05} value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
-            <div className="character-motion-row">
-              <button disabled={busy}>기억 저장</button>
-              <button type="button" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</button>
-              <button type="button" disabled={busy} onClick={() => void remove()}>삭제</button>
-            </div>
-          </form>
-          <h3>수정 이력</h3>
-          <ul>
-            {history.map((revision) => (
-              <li key={revision.id}>{revision.created_at} · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
-            ))}
-          </ul>
-          <h3>링크</h3>
-          <ul>
-            {links.map((link) => (
-              <li key={link.id}>{link.kind} · {link.from_memory_id} → {link.to_memory_id}</li>
-            ))}
-            {links.length === 0 && <li>연결된 기억이 없습니다.</li>}
-          </ul>
-        </section>
-      )}
     </div>
   );
 }

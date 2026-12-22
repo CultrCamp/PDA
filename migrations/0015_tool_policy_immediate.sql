@@ -9,19 +9,19 @@ BEGIN;
 -- their exact state/record expression, not any constraint mentioning the word).
 DO $$
 DECLARE
-    constraint record;
+    con_name record;
 BEGIN
-    FOR constraint IN
+    FOR con_name IN
         SELECT c.conname
         FROM pg_constraint c
         WHERE c.conrelid = 'tool_call'::regclass
           AND c.contype = 'c'
           AND pg_get_constraintdef(c.oid)
-              LIKE '%state->>''schema_version''%'
+              LIKE '%state ->> ''schema_version''%'
     LOOP
         EXECUTE format(
             'ALTER TABLE tool_call DROP CONSTRAINT %I',
-            constraint.conname
+            con_name.conname
         );
     END LOOP;
 END
@@ -35,19 +35,19 @@ ALTER TABLE tool_call
 
 DO $$
 DECLARE
-    constraint record;
+    con_name record;
 BEGIN
-    FOR constraint IN
+    FOR con_name IN
         SELECT c.conname
         FROM pg_constraint c
         WHERE c.conrelid = 'tool_audit'::regclass
           AND c.contype = 'c'
           AND pg_get_constraintdef(c.oid)
-              LIKE '%record->>''schema_version''%'
+              LIKE '%record ->> ''schema_version''%'
     LOOP
         EXECUTE format(
             'ALTER TABLE tool_audit DROP CONSTRAINT %I',
-            constraint.conname
+            con_name.conname
         );
     END LOOP;
 END

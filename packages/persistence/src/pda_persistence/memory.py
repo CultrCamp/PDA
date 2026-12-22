@@ -486,6 +486,7 @@ class PostgresMemoryStore:
         *,
         allowed_character_id: UUID | None,
         now: datetime,
+        character_id: UUID | None = None,
     ) -> list[MemoryRecord]:
         conditions = ["owner_id = $1", "status = ANY($2::text[])"]
         values: list[Any] = [owner_id, list(query.statuses)]
@@ -504,14 +505,21 @@ class PostgresMemoryStore:
         if query.pinned is not None:
             values.append(query.pinned)
             conditions.append(f"pinned = ${len(values)}")
-        values.append(query.include_shared)
-        shared_param = len(values)
-        values.append(allowed_character_id)
-        character_param = len(values)
-        conditions.append(
-            f"((scope_kind = 'owner_shared' AND ${shared_param}) "
-            f"OR (scope_kind = 'character' AND character_id = ${character_param}))"
-        )
+        if character_id is not None:
+            # Character memory view: only memories owned by the selected character.
+            values.append(character_id)
+            conditions.append(
+                f"(scope_kind = 'character' AND character_id = ${len(values)})"
+            )
+        else:
+            values.append(query.include_shared)
+            shared_param = len(values)
+            values.append(allowed_character_id)
+            character_param = len(values)
+            conditions.append(
+                f"((scope_kind = 'owner_shared' AND ${shared_param}) "
+                f"OR (scope_kind = 'character' AND character_id = ${character_param}))"
+            )
         if not query.include_expired:
             values.append(now)
             conditions.append(f"(expires_at IS NULL OR expires_at > ${len(values)})")
