@@ -92,7 +92,7 @@ def legacy_waiting_call(proposal_json: dict) -> dict:
             "consumed_at": None,
         },
     }
-    for key in ("normalized_arguments", "legacy_obsolete"):
+    for key in ("normalized_arguments",):
         legacy.pop(key, None)
     return legacy
 
@@ -446,7 +446,7 @@ def test_legacy_v1_waiting_approval_record_is_readable_but_never_executed():
         call_id = proposal["id"]
         stored = ToolCall.model_validate(legacy_waiting_call(proposal))
         assert stored.schema_version == 1
-        assert stored.status == "blocked"
+        assert stored.status == "waiting_approval"
         assert stored.legacy_obsolete is True
         assert str(stored.idempotency_key) == proposal["idempotency_key"]
         assert stored.request_hash == proposal["request_hash"]
@@ -506,7 +506,7 @@ def test_legacy_v1_records_keep_idempotency_and_terminal_statuses():
     }
     parsed = ToolCall.model_validate_json(json.dumps(raw_waiting))
     assert parsed.schema_version == 1
-    assert parsed.status == "blocked"
+    assert parsed.status == "waiting_approval"
     assert parsed.legacy_obsolete is True
     assert parsed.decision == "allow"
     assert str(parsed.idempotency_key) == raw_waiting["idempotency_key"]

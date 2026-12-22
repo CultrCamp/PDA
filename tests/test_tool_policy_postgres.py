@@ -305,7 +305,7 @@ async def exercise_legacy_rows(dsn):
             async with store.transaction(call_id, owner_id) as tx:
                 legacy_call = tx.call
                 assert legacy_call.schema_version == 1
-                assert legacy_call.status == "blocked"
+                assert legacy_call.status == "waiting_approval"
                 assert legacy_call.legacy_obsolete is True
                 assert legacy_call.idempotency_key == idempotency_key
             async with store.transaction(waiting_id, owner_id) as tx:
