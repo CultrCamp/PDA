@@ -379,11 +379,31 @@ def _ensure_localhost_cert(cert_dir: Path) -> tuple[Path, Path]:
     return key_path, cert_path
 
 
-def main() -> None:
+def _debug_enabled() -> bool:
+    return os.environ.get("PDA_DEBUG", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _configure_logging(*, debug: bool) -> None:
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+
+
+def create_env_app_from_env() -> FastAPI:
+    """Import-string factory used by uvicorn reload mode."""
+    _configure_logging(debug=_debug_enabled())
+    return create_env_app(ServerEnvConfig.load(ROOT / ".env"))
+
+
+def main() -> None:
+    debug = _debug_enabled()
+    _configure_logging(debug=debug)
     config = ServerEnvConfig.load(ROOT / ".env")
     parsed = urlsplit(config.origin)
     port = parsed.port or 443
@@ -391,6 +411,28 @@ def main() -> None:
     key_path, cert_path = _ensure_localhost_cert(
         ROOT / "deploy/.smoke-secrets/local-tls"
     )
+    if debug:
+        uvicorn.run(
+            "pda_api.server:create_env_app_from_env",
+            factory=True,
+            host=host,
+            port=port,
+            ssl_keyfile=str(key_path),
+            ssl_certfile=str(cert_path),
+            access_log=True,
+            log_level="debug",
+            reload=True,
+            reload_dirs=[
+                str(ROOT / "apps/api/src"),
+                str(ROOT / "apps/worker/src"),
+                str(ROOT / "packages/agent-runtime/src"),
+                str(ROOT / "packages/emotion/src"),
+                str(ROOT / "packages/persistence/src"),
+                str(ROOT / "packages/providers/src"),
+                str(ROOT / "packages/security/src"),
+            ],
+        )
+        return
     app = create_env_app(config)
     uvicorn.run(
         app,
