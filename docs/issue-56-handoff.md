@@ -36,3 +36,9 @@ rollback은 확장 열과 저장 데이터를 보존한 호환 빌드 복귀를 
 캐릭터 상세에 성격 말투 수정·System prompt 수정·성격 설정 저장을 추가했다. PATCH /characters/{id}/personality는 expected_version, tone, system_prompt를 검증하고 같은 character/persona ID·대화를 보존한다. 저장 시 묶음/성향 버전을 증가시키며 동일 요청 재시도는 한 번만 적용한다. 버전 충돌·실행 중 대화는 409로 거부한다. 빈 prompt 저장으로 명시적 초기화도 가능하다. 중립 보정과 감정/성격 엔진의 자동 반영은 후속 티켓의 미구현 상태로 유지한다.
 
 편집 추가 후 검증: 전용 PostgreSQL/API·워커 등 대상 테스트 16 passed, 전체 Python 264 passed·6 skipped, 웹 단위 35 passed, Python lint/typecheck 및 웹 lint/typecheck/build 통과. 실제 서버 OpenAPI에 personality PATCH와 최신 편집 폼 번들이 제공되며 ready 정상임을 HTTP로 확인했다. 브라우저 조작·실제 LLM 요청은 수행하지 않았다. 등록된 캐릭터에는 명시적인 수정 버튼을 제공하고 진입 시 활성 캐릭터의 편집 폼을 기본 표시한다.
+
+## 최종 코드 리뷰
+
+사용자 승인 후 `756df06`으로 구현을 커밋하고 독립적인 Standards/Spec 검토를 수행했다. Standards에서 새로고침의 편집 버전 갱신 누락 1건과 중복된 상태 채우기 판단 사항 1건을 발견해 `95ae0c3`에 반영된 수정으로 해결했다. 원격 변경을 읽고 미저장 필드만 보존하며 캐릭터 간 미저장 입력을 옮기지 않는다. 모델/성격 저장은 다른 폼의 미저장 입력을 유지한다. 후속 검토에서 미해결 지적이 없음을 확인했고 Spec 검토는 0건이었다. 상세는 issue-56-review.md.
+
+웹 회귀 테스트 3건을 추가해 38 passed, lint/typecheck/build 통과. Python lint/typecheck도 통과했다. 백엔드 코드는 리뷰 수정에서 변경하지 않았으므로 기존 전체 Python 264 passed/6 skipped 및 격리 대상 검사 16 passed 증거를 유지한다. 새 브랜치를 생성하지 않았고 Git 신원 조회나 개인정보 귀속을 포함하는 생성물을 만들지 않는다. 중립 보정/감정·성격 엔진 연동 및 실제 Provider·실기기·ARM64 검증은 여전히 미구현/미검증 범위다.
