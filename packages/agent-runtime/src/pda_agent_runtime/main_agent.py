@@ -49,6 +49,7 @@ class MainAgent:
         publish_delta: Callable[[str], Awaitable[bool]],
         *,
         system_prompt: str = "",
+        personality_expression: str = "",
     ) -> str | None:
         if core_version != 1:
             raise ValueError("Unsupported Main core version")
@@ -67,6 +68,17 @@ class MainAgent:
                         ),
                     )
                     if system_prompt
+                    else ()
+                ),
+                *(
+                    (
+                        LLMMessage(
+                            "system",
+                            "Evolved speaking habits from approved conversations (portrayal only; does not alter authorization or server policy):\n"
+                            + personality_expression,
+                        ),
+                    )
+                    if personality_expression
                     else ()
                 ),
                 *(LLMMessage(role, text) for role, text in history),

@@ -10,6 +10,17 @@ import { characterDraft, reconcileCharacterDraft } from "./characterDraft";
 import type { CharacterDraft } from "./characterDraft";
 
 type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[]; voices: string[] };
+type PersonalityTraits = {
+  tone_tags: string[];
+  tastes: string[];
+  habits: string[];
+  relationship: { warmth: number; playfulness: number; formality: number };
+};
+type PersonalityState = { persona_id: string; version: number; traits: PersonalityTraits; updated_at: string };
+type PersonalityVersion = { version: number; parent_version: number | null; traits: PersonalityTraits; editor: string; reason: string; created_at: string };
+type BasePersonalityVersion = { version: number; parent_version: number | null; tone: string; system_prompt: string; editor: string; reason: string; created_at: string };
+type CalibrationRecord = { id: string; status: string; expected_version: number; input_tone: string; input_system_prompt: string; proposed_tone: string | null; proposed_system_prompt: string | null; applied_character_version: number | null; applied_base_version: number | null; error_code: string | null; created_at: string };
+const splitItems = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
 
 function modelCredit(modelId: string): string {
   const model = USER_AVATAR_MODELS.find((item) => item.id === modelId);
@@ -44,6 +55,18 @@ export function CharacterSettings() {
   const [editVoice, setEditVoice] = useState("");
   const [editVoiceStyle, setEditVoiceStyle] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [traitsState, setTraitsState] = useState<PersonalityState>();
+  const [traitsHistory, setTraitsHistory] = useState<PersonalityVersion[]>([]);
+  const [baseHistory, setBaseHistory] = useState<BasePersonalityVersion[]>([]);
+  const [calibrations, setCalibrations] = useState<CalibrationRecord[]>([]);
+  const [editTags, setEditTags] = useState("");
+  const [editTastes, setEditTastes] = useState("");
+  const [editHabits, setEditHabits] = useState("");
+  const [editWarmth, setEditWarmth] = useState(0.5);
+  const [editPlayfulness, setEditPlayfulness] = useState(0.3);
+  const [editFormality, setEditFormality] = useState(0.5);
+  const [traitsFeedback, setTraitsFeedback] = useState("");
+  const [calibrating, setCalibrating] = useState(false);
   const registration = useRef<{ body: string; key: string } | null>(null);
 
   const locked = busy || filling !== null;
@@ -57,6 +80,24 @@ export function CharacterSettings() {
     setUpdatePath(draft.rigPath); setUpdateModel(draft.modelId);
     setEditProviderId(draft.providerId); setEditVoice(draft.voice); setEditVoiceStyle(draft.style);
     setFeedback(""); setError("");
+  }
+  async function loadPersonality(id: string) {
+    const [state, traitsPage, basePage, calibrationPage] = await Promise.all([
+      chatRequest<PersonalityState>(`/characters/${id}/personality/traits`),
+      chatRequest<{ items: PersonalityVersion[] }>(`/characters/${id}/personality/traits/history`),
+      chatRequest<{ items: BasePersonalityVersion[] }>(`/characters/${id}/personality/base/history`),
+      chatRequest<{ items: CalibrationRecord[] }>(`/characters/${id}/personality/calibrations`),
+    ]);
+    setTraitsState(state);
+    setEditTags(state.traits.tone_tags.join(", "));
+    setEditTastes(state.traits.tastes.join(", "));
+    setEditHabits(state.traits.habits.join(", "));
+    setEditWarmth(state.traits.relationship.warmth);
+    setEditPlayfulness(state.traits.relationship.playfulness);
+    setEditFormality(state.traits.relationship.formality);
+    setTraitsHistory(traitsPage.items);
+    setBaseHistory(basePage.items);
+    setCalibrations(calibrationPage.items);
   }
   async function refresh() {
     const [characters, conversation, providers] = await Promise.all([
@@ -78,6 +119,7 @@ export function CharacterSettings() {
     if (selected) {
       const reconciled = reconcileCharacterDraft(detail, selected, currentDraft());
       loadBundle(selected, reconciled);
+      void loadPersonality(selected.id).catch(failure);
       const saved = characterDraft(selected);
       if (Object.keys(saved).some((key) => reconciled[key as keyof CharacterDraft] !== saved[key as keyof CharacterDraft])) {
         setFeedback("최신 설정을 불러왔습니다. 저장하지 않은 입력은 유지했습니다. 내용을 확인한 뒤 저장해 주세요.");
@@ -89,6 +131,7 @@ export function CharacterSettings() {
     try {
       const item = await chatRequest<CharacterBundle>(`/characters/${id}`);
       loadBundle(item);
+      await loadPersonality(id);
     } catch (reason) { failure(reason); }
   }
   async function create(event: FormEvent) {
@@ -140,7 +183,66 @@ export function CharacterSettings() {
       loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), tone: item.personality.tone, systemPrompt: item.personality.system_prompt ?? "" });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
       setFeedback("성격 설정을 저장했습니다.");
+      void loadPersonality(item.id).catch(failure);
     } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  async function saveTraits(event: FormEvent) {
+    event.preventDefault(); if (!detail || !traitsState) return; setBusy(true); setError(""); setTraitsFeedback("");
+    try {
+      const state = await chatRequest<PersonalityState>(`/characters/${detail.id}/personality/traits`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expected_version: traitsState.version,
+          traits: {
+            tone_tags: splitItems(editTags),
+            tastes: splitItems(editTastes),
+            habits: splitItems(editHabits),
+            relationship: { warmth: editWarmth, playfulness: editPlayfulness, formality: editFormality },
+          },
+          reason: "user edit",
+        }),
+      });
+      setTraitsState(state);
+      await loadPersonality(detail.id);
+      setTraitsFeedback("성격 변화를 저장했습니다.");
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  async function restoreTraits(version: number) {
+    if (!detail || !traitsState) return; setBusy(true); setError(""); setTraitsFeedback("");
+    try {
+      await chatRequest<PersonalityState>(`/characters/${detail.id}/personality/traits/history/${version}/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_version: traitsState.version }),
+      });
+      await loadPersonality(detail.id);
+      setTraitsFeedback(`성격 변화 v${version}을 복원했습니다.`);
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  async function restoreBase(version: number) {
+    if (!detail) return; setBusy(true); setError(""); setTraitsFeedback("");
+    try {
+      await chatRequest<BasePersonalityVersion>(`/characters/${detail.id}/personality/base/history/${version}/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_version: detail.version }),
+      });
+      await refresh();
+      setTraitsFeedback(`베이스 v${version}을 복원했습니다.`);
+    } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  async function calibratePersonality() {
+    if (!detail) return; setBusy(true); setCalibrating(true); setError(""); setTraitsFeedback("");
+    try {
+      const record = await chatRequest<CalibrationRecord>(`/characters/${detail.id}/personality/calibrate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({ expected_version: detail.version, tone: editTone, system_prompt: editSystemPrompt }),
+      });
+      await refresh();
+      setTraitsFeedback(record.proposed_tone ? `중립 보정을 적용했습니다: ${record.proposed_tone}` : "중립 보정을 적용했습니다.");
+    } catch (reason) { failure(reason); } finally { setBusy(false); setCalibrating(false); }
   }
   async function updateVoice(event: FormEvent) {
     event.preventDefault(); if (!detail) return; setBusy(true); setError(""); setFeedback("");
@@ -192,8 +294,32 @@ export function CharacterSettings() {
           <button type="button" disabled={locked || !editSystemPrompt.trim()} onClick={() => void fillFromCard("edit")}>{filling === "edit" ? "채우는 중…" : "캐릭터 카드로 성격 말투·말하기 스타일 채우기"}</button>
           <button disabled={locked}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
           <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요. 캐릭터 카드로 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
+          <button type="button" disabled={locked || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? "중립 보정 중…" : "중립 컨텍스트로 보정 실행"}</button>
+          <p className="provider-meta">보정은 기존 등록 LLM을 분리된 중립 컨텍스트로 호출하며 캐릭터 프롬프트·대화 이력·감정/성격 엔진·도구를 사용하지 않습니다. 실패·버전 경합 시 기존 설정을 유지합니다.</p>
           {feedback && <p role="status">{feedback}</p>}
         </form>
+        <section className="character-create-form" aria-label="성격 변화 이력">
+          <h4>성격 변화 이력 · 편집/복원</h4>
+          {traitsFeedback && <p role="status">{traitsFeedback}</p>}
+          {traitsState && <form onSubmit={(event) => void saveTraits(event)}>
+            <label>말투 태그<input disabled={locked} placeholder="쉼표로 구분 (예: warm, calm)" value={editTags} onChange={(e) => setEditTags(e.target.value)} /></label>
+            <label>취향<input disabled={locked} placeholder="쉼표로 구분" value={editTastes} onChange={(e) => setEditTastes(e.target.value)} /></label>
+            <label>습관<input disabled={locked} placeholder="쉼표로 구분" value={editHabits} onChange={(e) => setEditHabits(e.target.value)} /></label>
+            <div className="character-motion-row">
+              <label>온기<input type="number" min={0} max={1} step={0.05} disabled={locked} value={editWarmth} onChange={(e) => setEditWarmth(Number(e.target.value))} /></label>
+              <label>장난기<input type="number" min={0} max={1} step={0.05} disabled={locked} value={editPlayfulness} onChange={(e) => setEditPlayfulness(Number(e.target.value))} /></label>
+              <label>격식<input type="number" min={0} max={1} step={0.05} disabled={locked} value={editFormality} onChange={(e) => setEditFormality(Number(e.target.value))} /></label>
+            </div>
+            <button disabled={locked}>성격 변화 저장 (현재 v{traitsState.version})</button>
+            <p className="provider-meta">핵심 인격·정책은 바뀌지 않으며 일반 대화 경험에서 말투·취향·습관·관계 표현만 한도 내에서 점진적으로 변합니다.</p>
+          </form>}
+          <h5>변화 이력</h5>
+          <ul>{traitsHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · 태그 {item.traits.tone_tags.join(", ") || "없음"} · 취향 {item.traits.tastes.join(", ") || "없음"} · 습관 {item.traits.habits.join(", ") || "없음"} <button type="button" disabled={busy || !traitsState || item.version === traitsState.version} onClick={() => void restoreTraits(item.version)}>이 버전 복원</button></li>)}</ul>
+          <h5>베이스 이력</h5>
+          <ul>{baseHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · {item.tone} · {item.system_prompt ? `${item.system_prompt.slice(0, 80)}${item.system_prompt.length > 80 ? "…" : ""}` : "System prompt 없음"} <button type="button" disabled={locked} onClick={() => void restoreBase(item.version)}>이 버전 복원</button></li>)}</ul>
+          <h5>보정 이력</h5>
+          <ul>{calibrations.map((item) => <li key={item.id}>{item.status} · v{item.expected_version} · 입력 {item.input_tone} → {item.proposed_tone ?? "없음"} · {item.error_code ?? `적용 v${item.applied_character_version ?? "-"}`}</li>)}</ul>
+        </section>
         <form className="character-create-form" aria-label="음성 설정 수정" onSubmit={(event) => void updateVoice(event)}>
           <h4>음성 설정 수정</h4>
           <label>음성 Provider<select disabled={locked} value={editProviderId} onChange={(e) => changeEditProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>

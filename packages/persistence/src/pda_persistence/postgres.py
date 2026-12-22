@@ -37,6 +37,31 @@ class Claim:
     tone: str
     system_prompt: str = ""
     persona_id: UUID | None = None
+    character_id: UUID | None = None
+    personality_expression: str = ""
+
+
+def _personality_expression(row: asyncpg.Record) -> str:
+    parts: list[str] = []
+    tags = row["tone_tags"] or ()
+    if tags:
+        parts.append("speaking style tags: " + ", ".join(tags))
+    tastes = row["tastes"] or ()
+    if tastes:
+        parts.append("tastes: " + ", ".join(tastes))
+    habits = row["habits"] or ()
+    if habits:
+        parts.append("habits: " + ", ".join(habits))
+    warmth = row["relationship_warmth"]
+    playfulness = row["relationship_playfulness"]
+    formality = row["relationship_formality"]
+    if warmth is not None:
+        parts.append(
+            "relationship expression: "
+            f"warmth={float(warmth):.2f}, playfulness={float(playfulness):.2f}, "
+            f"formality={float(formality):.2f}"
+        )
+    return "; ".join(parts)
 
 
 _CONVERSATION_SELECT = """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
@@ -536,10 +561,16 @@ class PostgresChat:
                 # Release the conversation row before claiming any other job.
                 return None
             row = await connection.fetchrow(
-                """SELECT j.*, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version, c.persona_id FROM chat_job j
+                """SELECT j.*, p.core_version, t.tone, t.base_system_prompt_cipher,
+                          t.base_system_prompt_key_version, c.persona_id, c.character_id,
+                          ps.tone_tags, ps.tastes, ps.habits,
+                          ps.relationship_warmth, ps.relationship_playfulness,
+                          ps.relationship_formality
+                   FROM chat_job j
                    JOIN conversation c ON c.id = j.conversation_id
                    JOIN persona p ON p.id = c.persona_id
                    JOIN persona_traits t ON t.persona_id = p.id
+                   LEFT JOIN personality_state ps ON ps.persona_id = p.id
                    WHERE j.conversation_id = $1 AND j.state = 'queued'
                    ORDER BY j.input_sequence LIMIT 1 FOR UPDATE OF j""",
                 active.id,
@@ -571,6 +602,8 @@ class PostgresChat:
                 row["tone"],
                 self.personality_base(row, row["persona_id"]),
                 row["persona_id"],
+                row["character_id"],
+                _personality_expression(row),
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
