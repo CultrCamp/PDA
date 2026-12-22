@@ -325,10 +325,10 @@ graph LR
 3. **`apps/web/src/CharacterSettings.tsx`**
    - **기존 E2E 호환성 필수**: `apps/web/e2e/avatar.spec.ts`가 `page.getByLabel("Live2D 모델", { exact: true }).selectOption("iruka")`를 사용하므로, 캐릭터 등록 폼의 `<select aria-label="Live2D 모델">` 자체와 번들 3종 옵션(`hanaka-haru`, `iruka`, `baek-sundeok`)의 `value`는 그대로 유지한다.
    - `ProviderCard.tsx`의 모델 선택 UX 패턴과 동일하게, **캐릭터 등록 폼**과 **모델 업데이트 폼** 양쪽 `<select>`에 `<option value="__custom__">-- 직접 입력 (신규 캐릭터팩) --</option>` 옵션을 추가한다:
-     - `__custom__` 선택 시(또는 기존 상세 캐릭터의 `detail.live2d.model_id`가 번들 목록에 없을 때) 신규 캐릭터팩 ID 입력 `<input>`(정규식 안내: 소문자·숫자·하이픈 `^[a-z0-9][a-z0-9-]{0,63}$`, 최대 64자)과 선택적 리깅 경로 `<input>`(기본 `/models/<model_id>/rig.json`, 패턴 `^/models/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+\.json$`)을 노출한다.
+     - `__custom__` 선택 시(또는 기존 상세 캐릭터의 `detail.live2d.model_id`가 번들 목록에 없을 때) 신규 캐릭터팩 ID 입력 `<input>`(정규식 안내: 소문자·숫자·하이픈 `^[a-z0-9][a-z0-9-]{0,63}$`, 최대 64자)을 노출한다. 선택적 리깅 경로 `<input>`(기본 `/models/<model_id>/rig.json`, 패턴 `^/models/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+\.json$`)은 등록 폼과 업데이트 폼 모두에 항상 노출하되, 번들 모델 선택 시에는 값을 비워두면 서버 기본값을 사용하고 직접 입력 모드에서만 리깅 경로를 전송한다.
      - `POST /api/v1/characters` 전송 시:
        - `model_id`는 번들 선택값 또는 직접 입력값(소문자 trim)을 전송한다.
-       - 직접 입력 모드에서 사용자가 `rig_path`를 입력한 경우 `rig_path` 필드를 함께 전송하고, 비워두면 생략해 서버 기본값(`/models/{model_id}/rig.json`)을 사용한다(Agent A와 합의된 고정 계약).
+       - 직접 입력 모드에서 사용자가 `rig_path`를 입력한 경우 `rig_path` 필드를 함께 전송하고, 비워두면 생략해 서버 기본값(`/models/{model_id}/rig.json`)을 사용한다(Agent A와 합의된 고정 계약). 번들 모델 선택 시에는 `rig_path` 필드를 전송하지 않는다.
      - `PATCH /api/v1/characters/{id}/model` 전송 시:
        - `expected_version`, `model_id`(번들 또는 직접 입력), `rig_path`를 전송한다.
        - 번들 목록을 바꿀 때 사용자가 수동 편집하지 않았다면 `updatePath`도 `/models/<selected>/rig.json`으로 자연스럽게 연동되도록 확인한다.
@@ -356,7 +356,8 @@ graph LR
      - 번들 모델(`baek-sundeok`, `iruka`, `hanaka-haru`)은 번들 메타데이터(크레딧·라이선스·`renderConfig`)를 유지하되 `rig_path`를 반영.
      - 번들 외 신규 캐릭터팩(`custom-pack-01`, `/models/custom-pack-01/rig.json`)은 `hanaka-haru`로 폴백하지 않고 `id: "custom-pack-01"`, `rigUrl: "/models/custom-pack-01/rig.json"`, `origin: "user-provided"`로 반환.
 8. **`apps/web/e2e/avatar.spec.ts` & `apps/web/e2e/providers.spec.ts`**
-   - `avatar.spec.ts`: 기존 번들 3종 테스트(`selectOption("iruka")`, `baek-sundeok` 등)가 깨지지 않음을 유지하고, 신규 캐릭터팩 직접 입력 UI 흐름(모의 라우팅으로 커스텀 `model_id` 등록·렌더)을 검증할 수 있도록 보강한다(백엔드 병합 전 단독 실행 시 모의 응답 또는 병합 후 실제 서버 대상 검증 시나리오 명시).
+   - `avatar.spec.ts`: 기존 번들 3종 테스트(`selectOption("iruka")`, `baek-sundeok` 등)가 깨지지 않음을 유지하고, 신규 캐릭터팩 직접 입력 UI 흐름(모의 라우팅으로 커스텀 `model_id` 등록·렌더)을 검증할 수 있도록 보강한다(백엔드 병합 전 단독 실행 시 모의 응답 또는 병합 후 실제 서버 대상 검증 시나리오 명시). 단, 제거된 구 UI(`aria-pressed` 모델 전환 버튼, `.avatar-attribution`)를 참조하는 레거시 S4 블록은 현재 등록 폼 기반 UI에 맞게 정리한다.
+   - `ProviderCard.tsx` 루트 요소에 `data-provider-id={item.id}`를 추가해 `providers.spec.ts`의 비활성 Provider 직접 API 검증(`409 provider_disabled`)에서 Provider ID를 참조할 수 있게 한다.
    - `providers.spec.ts`: Provider를 비활성(`enabled=false`) 상태로 전환했을 때 `연결·모델 검사` 버튼이 비활성화되고 안내 문구가 표시되며, 다시 활성화(`enabled=true`)하면 즉시 테스트가 가능함을 검증하는 케이스를 추가한다.
 
 ---

@@ -125,11 +125,11 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
     const csrf = document.cookie
       .split("; ")
       .find((part) => part.startsWith("__Host-pda-csrf="))
-      ?.split("=")[1];
+      ?.split("=")[1] ?? "";
     const providerId = document.querySelector<HTMLElement>(".provider-card")?.dataset.providerId ?? "";
     const response = await fetch(`/api/v1/providers/${providerId}/test`, {
       method: "POST",
-      headers: { "X-CSRF-Token": decodeURIComponent(csrf ?? "") },
+      headers: { "X-CSRF-Token": csrf },
     });
     return { status: response.status, body: await response.json() };
   });

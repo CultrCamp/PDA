@@ -122,14 +122,18 @@ export function CharacterSettings() {
   function resolvedCreateModel(): string {
     return createUsesCustom ? customModelId.trim() : modelId;
   }
-  function validateModelInput(modelIdValue: string, rigPathValue: string, requirePath: boolean): string {
+  function validateModelInput(
+    modelIdValue: string,
+    rigPathValue: string,
+    rigPathMode: "optional" | "required",
+  ): string {
     if (!MODEL_ID_PATTERN.test(modelIdValue)) {
       return "모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]{0,63}$, 최대 64자)으로 입력해 주세요.";
     }
-    if (requirePath && !RIG_PATH_PATTERN.test(rigPathValue)) {
-      return "리깅 경로는 /models/<모델>/<파일>.json 형식이어야 합니다.";
-    }
-    if (!requirePath && rigPathValue && !RIG_PATH_PATTERN.test(rigPathValue)) {
+    const rigPathInvalid = rigPathMode === "required"
+      ? !RIG_PATH_PATTERN.test(rigPathValue)
+      : Boolean(rigPathValue) && !RIG_PATH_PATTERN.test(rigPathValue);
+    if (rigPathInvalid) {
       return "리깅 경로는 /models/<모델>/<파일>.json 형식이어야 합니다.";
     }
     return "";
@@ -190,14 +194,14 @@ export function CharacterSettings() {
   async function create(event: FormEvent) {
     event.preventDefault();
     const createModel = resolvedCreateModel();
-    const createRig = createRigPath.trim();
-    const validation = validateModelInput(createModel, createRig, false);
+    const createRig = createUsesCustom ? createRigPath.trim() : "";
+    const validation = validateModelInput(createModel, createRig, "optional");
     if (validation) { setError(validation); return; }
     setBusy(true); setError("");
     try {
       const body = JSON.stringify({
         name, model_id: createModel, tone, system_prompt: systemPrompt,
-        ...(createRig ? { rig_path: createRig } : {}),
+        ...(createUsesCustom && createRig ? { rig_path: createRig } : {}),
         provider_id: providerId || null,
         voice: providerId && voice.trim() ? voice.trim() : null,
         style: providerId && voiceStyle.trim() ? voiceStyle.trim() : null,
@@ -213,8 +217,12 @@ export function CharacterSettings() {
   async function update(event: FormEvent) {
     event.preventDefault(); if (!detail) return;
     const nextModel = resolvedUpdateModel();
+    if (!MODEL_ID_PATTERN.test(nextModel)) {
+      setError("모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]{0,63}$, 최대 64자)으로 입력해 주세요.");
+      return;
+    }
     const nextPath = updatePath.trim() || defaultRigPath(nextModel);
-    const validation = validateModelInput(nextModel, nextPath, true);
+    const validation = validateModelInput(nextModel, nextPath, "required");
     if (validation) { setError(validation); return; }
     setBusy(true); setError("");
     try {
@@ -416,7 +424,7 @@ export function CharacterSettings() {
           <option value={CUSTOM_MODEL}>-- 직접 입력 (신규 캐릭터팩) --</option>
         </select></label>
         {createUsesCustom && <label>캐릭터팩 모델 ID<input aria-label="캐릭터팩 모델 ID" disabled={locked} value={customModelId} onChange={(e) => setCustomModelId(e.target.value)} placeholder="예: custom-pack-01" maxLength={64} /></label>}
-        <label>리깅 경로 (선택)<input aria-label="리깅 경로" disabled={locked} value={createRigPath} onChange={(e) => setCreateRigPath(e.target.value)} placeholder={defaultRigPath(resolvedCreateModel() || "model-id")} /></label>
+        {createUsesCustom && <label>리깅 경로 (선택)<input aria-label="리깅 경로" disabled={locked} value={createRigPath} onChange={(e) => setCreateRigPath(e.target.value)} placeholder={defaultRigPath(resolvedCreateModel() || "model-id")} /></label>}
         <p className="provider-meta">모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]&#123;0,63&#125;$, 최대 64자)입니다. 리깅 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 /models/&lt;모델 ID&gt;/rig.json을 사용합니다. 번들 외 캐릭터팩도 등록·설정 후 즉시 사용할 수 있습니다.</p>
         <label>성격 말투<input required disabled={locked} maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
         <label>캐릭터 카드<textarea disabled={locked} rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>

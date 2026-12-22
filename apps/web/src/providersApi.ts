@@ -175,7 +175,7 @@ export async function providerApiFetch<T>(path: string, init: RequestInit = {}):
     try {
       const payload = (await response.json()) as { code?: string; message?: string };
       if (payload.code) code = payload.code;
-      message = payload.message || (payload.code && ERROR_LABELS[payload.code]) || message;
+      message = (payload.code && ERROR_LABELS[payload.code]) || payload.message || message;
     } catch {
       // ignore non-JSON error body
     }
