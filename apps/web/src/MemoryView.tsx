@@ -11,7 +11,7 @@ type MemorySource = {
   source_deleted: boolean;
 };
 
-type MemoryRecord = {
+export type MemoryRecord = {
   id: string;
   scope_kind: "owner_shared" | "character";
   character_id: string | null;
@@ -69,7 +69,17 @@ function errorText(reason: unknown): string {
     : "기억을 불러오지 못했습니다.";
 }
 
-export function MemoryView() {
+export type MemoryPanelScope =
+  | { kind: "shared" }
+  | { kind: "character"; characterId: string; characterName?: string };
+
+/**
+ * Shared/character memory browser.
+ * - `shared`: owner_shared memories only (global settings).
+ * - `character`: memories owned by the given character (character info modal).
+ * - legacy (no scope prop): current behavior (shared + active character).
+ */
+export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
   const [items, setItems] = useState<MemoryRecord[]>([]);
   const [query, setQuery] = useState("");
   const [layer, setLayer] = useState("");
@@ -87,15 +97,24 @@ export function MemoryView() {
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const characterId = scope?.kind === "character" ? scope.characterId : undefined;
+  const sharedOnly = scope?.kind === "shared";
+  const characterOnly = scope?.kind === "character";
+
   const load = useCallback(async () => {
     const params = new URLSearchParams({ limit: "50" });
     if (query.trim()) params.set("query", query.trim());
     if (layer) params.set("layer", layer);
     if (type) params.set("type", type);
     if (area) params.set("area", area);
+    if (sharedOnly) {
+      params.set("scope", "owner_shared");
+      params.set("include_shared", "true");
+    }
+    if (characterId) params.set("character_id", characterId);
     const page = await chatRequest<{ items: MemoryRecord[] }>(`/memories?${params.toString()}`);
     setItems(page.items);
-  }, [query, layer, type, area]);
+  }, [query, layer, type, area, sharedOnly, characterId]);
 
   useEffect(() => {
     void load().catch((reason) => setError(errorText(reason)));
@@ -235,36 +254,47 @@ export function MemoryView() {
     }
   }
 
+  const heading = characterOnly
+    ? `캐릭터 기억${scope.characterName ? ` · ${scope.characterName}` : ""}`
+    : sharedOnly
+      ? "공통 기억"
+      : "기억";
+  const description = characterOnly
+    ? "이 캐릭터의 경험·감정·관계·자기 기억만 조회합니다. 공통 기억과 다른 캐릭터의 기억은 보이지 않습니다."
+    : sharedOnly
+      ? "모든 캐릭터가 공유하는 사용자 정보·업무·지식 기억만 조회합니다."
+      : "공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.";
+
   return (
-    <div className="memory-view">
-      <section className="provider-section" aria-label="기억 검색">
-        <h2>기억</h2>
-        <p>공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.</p>
-        {error && <p role="alert">{error}</p>}
-        {feedback && <p role="status">{feedback}</p>}
-        <form className="memory-search" onSubmit={(event) => void search(event)}>
-          <label>검색<input maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-          <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <button disabled={busy}>{busy ? "조회 중…" : "검색"}</button>
-          <button type="button" disabled={busy} onClick={() => void exportAll()}>JSON 내보내기</button>
-        </form>
-        <ul className="memory-list">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button type="button" disabled={busy} onClick={() => void select(item)}>
-                {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
-              </button>
-            </li>
-          ))}
-          {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
-        </ul>
-      </section>
+    <div className="memory-panel">
+      <div className="memory-panel-header">
+        <h3>{heading}</h3>
+        <p className="provider-meta">{description}</p>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {feedback && <p role="status">{feedback}</p>}
+      <form className="memory-search" onSubmit={(event) => void search(event)}>
+        <label>검색<input maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <button disabled={busy}>{busy ? "조회 중…" : "검색"}</button>
+        <button type="button" disabled={busy} onClick={() => void exportAll()}>JSON 내보내기</button>
+      </form>
+      <ul className="memory-list">
+        {items.map((item) => (
+          <li key={item.id}>
+            <button type="button" disabled={busy} onClick={() => void select(item)}>
+              {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
+            </button>
+          </li>
+        ))}
+        {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
+      </ul>
 
       {selected && (
-        <section className="provider-section" aria-label="기억 상세">
-          <h2>기억 상세</h2>
+        <div className="memory-detail" aria-label="기억 상세">
+          <h4>기억 상세</h4>
           <dl className="character-meta">
             <dt>범위</dt><dd>{selected.scope_kind === "owner_shared" ? "공유" : `캐릭터 ${selected.character_id}`}</dd>
             <dt>분류</dt><dd>{selected.layer} / {selected.type} / {selected.area} / {selected.fact_kind}</dd>
@@ -284,21 +314,32 @@ export function MemoryView() {
               <button type="button" disabled={busy} onClick={() => void remove()}>삭제</button>
             </div>
           </form>
-          <h3>수정 이력</h3>
+          <h4>수정 이력</h4>
           <ul>
             {history.map((revision) => (
               <li key={revision.id}>{revision.created_at} · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
             ))}
           </ul>
-          <h3>링크</h3>
+          <h4>링크</h4>
           <ul>
             {links.map((link) => (
               <li key={link.id}>{link.kind} · {link.from_memory_id} → {link.to_memory_id}</li>
             ))}
             {links.length === 0 && <li>연결된 기억이 없습니다.</li>}
           </ul>
-        </section>
+        </div>
       )}
+    </div>
+  );
+}
+
+export function MemoryView() {
+  return (
+    <div className="memory-view">
+      <section className="provider-section" aria-label="기억 검색">
+        <h2>기억</h2>
+        <MemoryPanel />
+      </section>
     </div>
   );
 }

@@ -248,7 +248,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await page.getByRole("button", { name: "설정", exact: true }).click();
   await page.getByRole("button", { name: "캐릭터 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
-  await expect(page.locator(".avatar-attribution")).toContainText("CC-BY-NC-ND-4.0");
+  await expect(page.getByRole("button", { name: "새 캐릭터 등록" })).toBeVisible();
   await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await page.getByRole("button", { name: "모든 세션 폐기" }).click();
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
