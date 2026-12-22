@@ -12,6 +12,7 @@ type EventType = Literal[
     "chat.queued",
     "chat.started",
     "chat.delta",
+    "chat.voice",
     "chat.completed",
     "chat.failed",
     "chat.cancelled",
@@ -105,13 +106,18 @@ class ChatDelta(ChatEventFields):
     payload: DeltaPayload
 
 
+class ChatVoice(ChatEventFields):
+    type: Literal["chat.voice"]
+    payload: DeltaPayload
+
+
 class ChatFailure(ChatEventFields):
     type: Literal["chat.failed"]
     payload: FailurePayload
 
 
 type ChatEvent = Annotated[
-    ChatLifecycle | ChatDelta | ChatFailure, Field(discriminator="type")
+    ChatLifecycle | ChatDelta | ChatVoice | ChatFailure, Field(discriminator="type")
 ]
 
 CHAT_EVENT = TypeAdapter(ChatEvent)

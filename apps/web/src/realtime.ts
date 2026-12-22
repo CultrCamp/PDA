@@ -66,6 +66,10 @@ export class RealtimeEventTracker {
       this._partials[id] = (this._partials[id] ?? "") + (event.payload.text ?? "");
       return { applied: true, terminal: false, streamId: id };
     }
+    if (event.type === "chat.voice") {
+      this._states[id] = "running";
+      return { applied: true, terminal: false, streamId: id };
+    }
     delete this._partials[id];
     if (event.type === "chat.completed") this._states[id] = "succeeded";
     else if (event.type === "chat.cancelled") this._states[id] = "cancelled";

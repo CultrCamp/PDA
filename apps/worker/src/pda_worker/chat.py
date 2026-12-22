@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.reply_format import ReplyDelta, ReplyStreamParser
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
 from pda_persistence.chat import ChatRole, ChatUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
@@ -128,14 +129,35 @@ class ChatWorker:
         self, claim: Claim
     ) -> tuple[str | None, list[tuple[ChatRole, str]]]:
         captured: list[list[tuple[ChatRole, str]]] = []
+        parser = ReplyStreamParser()
+        cancelled = False
+
+        async def emit(deltas: tuple[ReplyDelta, ...] | list[ReplyDelta]) -> bool:
+            nonlocal cancelled
+            for delta in deltas:
+                if cancelled:
+                    return False
+                if delta.field == "chat":
+                    accepted = await self._store.delta(claim, delta.text)
+                else:
+                    publish_voice = getattr(self._store, "voice", None)
+                    accepted = (
+                        True
+                        if publish_voice is None
+                        else await publish_voice(claim, delta.text)
+                    )
+                if not accepted:
+                    cancelled = True
+                    return False
+            return True
 
         async def publish_delta(text: str) -> bool:
-            return await self._store.delta(claim, text)
+            return await emit(parser.feed(text))
 
         async def reply() -> str | None:
             history = await self._store.context(claim)
             captured.append(history)
-            return await self._main.reply(
+            raw = await self._main.reply(
                 claim.request_id,
                 claim.core_version,
                 claim.tone,
@@ -143,6 +165,12 @@ class ChatWorker:
                 publish_delta,
                 system_prompt=claim.system_prompt,
             )
+            if raw is None:
+                return None
+            finish = parser.finish()
+            if not await emit(finish.deltas):
+                return None
+            return finish.content.chat
 
         async def renew() -> None:
             while True:

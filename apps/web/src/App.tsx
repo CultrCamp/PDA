@@ -240,7 +240,7 @@ export function App() {
           if (result.terminal) {
             sawLifecycle = true;
             setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
-          } else if (event.type !== "chat.delta") {
+          } else if (event.type !== "chat.delta" && event.type !== "chat.voice") {
             sawLifecycle = true;
           }
         }
@@ -310,7 +310,7 @@ export function App() {
             if (result.terminal) {
               setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
             }
-            if (event.type !== "chat.delta") {
+            if (event.type !== "chat.delta" && event.type !== "chat.voice") {
               catchUpMessages(false);
               refreshEmotion();
             }

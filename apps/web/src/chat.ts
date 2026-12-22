@@ -43,7 +43,7 @@ export type ChatEventEnvelope = {
 
 export type ChatEvent = ChatEventEnvelope &
   (
-    | { type: "chat.delta"; payload: { text: string } }
+    | { type: "chat.delta" | "chat.voice"; payload: { text: string } }
     | { type: "chat.failed"; payload: { code: string } }
     | {
         type: "chat.queued" | "chat.started" | "chat.completed" | "chat.cancelled";

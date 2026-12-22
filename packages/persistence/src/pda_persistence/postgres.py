@@ -616,13 +616,21 @@ class PostgresChat:
             await self._record_heartbeat(connection, claim.worker_id, "ready")
             return row["cancel_requested"]
 
-    async def delta(self, claim: Claim, text: str) -> bool:
+    async def _delta_event(
+        self, claim: Claim, event_type: EventType, text: str
+    ) -> bool:
         async with self._connection() as connection, connection.transaction():
             if await self._lease(connection, claim):
                 return False
             await self._record_heartbeat(connection, claim.worker_id, "ready")
-            await self._event(connection, claim.turn, "chat.delta", delta=text)
+            await self._event(connection, claim.turn, event_type, delta=text)
             return True
+
+    async def delta(self, claim: Claim, text: str) -> bool:
+        return await self._delta_event(claim, "chat.delta", text)
+
+    async def voice(self, claim: Claim, text: str) -> bool:
+        return await self._delta_event(claim, "chat.voice", text)
 
     async def finish(
         self,

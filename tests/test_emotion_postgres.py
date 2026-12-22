@@ -28,7 +28,7 @@ async def exercise(dsn: str) -> None:
     try:
         await admin.execute(f"CREATE DATABASE {database}")
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, MIGRATIONS_DIR) == list(range(1, 10))
+        assert await apply_migrations(url, MIGRATIONS_DIR) == list(range(1, 12))
 
         owner_id, persona_id = uuid4(), uuid4()
         now = datetime(2026, 12, 22, tzinfo=UTC)

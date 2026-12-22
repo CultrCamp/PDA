@@ -46,6 +46,8 @@ class _FakeStore:
         self._fail_heartbeat = fail_heartbeat
         self._claim_result = claim_result
         self._history = history or []
+        self.deltas: list[str] = []
+        self.voices: list[str] = []
         self.finished: list[tuple[EventType, str | None, str | None]] = []
 
     @asynccontextmanager
@@ -67,6 +69,11 @@ class _FakeStore:
         return list(self._history)
 
     async def delta(self, claim: Claim, text: str) -> bool:
+        self.deltas.append(text)
+        return True
+
+    async def voice(self, claim: Claim, text: str) -> bool:
+        self.voices.append(text)
         return True
 
     async def renew_lease(self, claim: Claim) -> bool:
@@ -223,6 +230,52 @@ def test_worker_passes_the_personality_base_to_the_gateway(tmp_path: Path) -> No
     asyncio.run(exercise())
 
 
+def test_worker_streams_chat_stores_chat_and_emits_voice_for_jsonc_reply(
+    tmp_path: Path,
+) -> None:
+    async def exercise():
+        claim = replace(_running_claim(), system_prompt="")
+        store = _FakeStore(claim_result=claim, history=[("user", "Hello")])
+        provider = MockLLMProvider(
+            model="mock-text",
+            deltas=(
+                '{"chat": "안녕',
+                '하세요", "voice": "안녕하세요", "widget": []}',
+            ),
+        )
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(tmp_path / "jsonc-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        assert "".join(store.deltas) == "안녕하세요"
+        assert "".join(store.voices) == "안녕하세요"
+        assert store.finished == [("chat.completed", "안녕하세요", None)]
+
+    asyncio.run(exercise())
+
+
+def test_worker_plain_text_fallback_still_completes_with_text(tmp_path: Path) -> None:
+    async def exercise():
+        claim = _running_claim()
+        store = _FakeStore(claim_result=claim, history=[("user", "Hello")])
+        provider = MockLLMProvider(model="mock-text", deltas=("plain ", "reply"))
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(tmp_path / "plain-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        assert "".join(store.deltas) == "plain reply"
+        assert "".join(store.voices) == "plain reply"
+        assert store.finished == [("chat.completed", "plain reply", None)]
+
+    asyncio.run(exercise())
+
+
 def _fresh_slot_worker(
     directory: Path,
     store: _FakeStore,
@@ -295,6 +348,10 @@ def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks
             return False
 
         async def delta(self, claim, text):
+            self.check_lease()
+            return True
+
+        async def voice(self, claim, text):
             self.check_lease()
             return True
 

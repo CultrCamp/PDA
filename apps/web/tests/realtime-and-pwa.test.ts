@@ -25,8 +25,8 @@ function makeEvent(overrides: Partial<ChatEvent> & { type: ChatEvent["type"] }):
     stream_id: "22222222-2222-4222-8222-222222222222",
     seq: 1,
   };
-  if (overrides.type === "chat.delta") {
-    return { ...base, ...overrides, type: "chat.delta", payload: overrides.payload ?? { text: "" } } as ChatEvent;
+  if (overrides.type === "chat.delta" || overrides.type === "chat.voice") {
+    return { ...base, ...overrides, payload: overrides.payload ?? { text: "" } } as ChatEvent;
   }
   if (overrides.type === "chat.failed") {
     return { ...base, ...overrides, type: "chat.failed", payload: overrides.payload ?? { code: "err" } } as ChatEvent;
@@ -71,6 +71,25 @@ test("RealtimeEventTracker deduplicates replayed events by event_id and monotoni
   assert.equal(tracker.apply(done).applied, true);
   assert.equal(tracker.partials[streamId], undefined);
   assert.equal(tracker.lastSeq, 4);
+});
+
+test("RealtimeEventTracker ignores chat.voice for partial text but advances sequence", () => {
+  const tracker = new RealtimeEventTracker();
+  const streamId = "22222222-2222-4222-8222-222222222222";
+  assert.equal(tracker.apply(makeEvent({ type: "chat.started", stream_id: streamId, seq: 1 })).applied, true);
+  assert.equal(
+    tracker.apply(makeEvent({ type: "chat.delta", stream_id: streamId, seq: 2, payload: { text: "안녕" } })).applied,
+    true,
+  );
+  assert.equal(
+    tracker.apply(makeEvent({ type: "chat.voice", stream_id: streamId, seq: 3, payload: { text: "안녕" } })).applied,
+    true,
+  );
+  assert.equal(tracker.partials[streamId], "안녕");
+  assert.equal(tracker.lastSeq, 3);
+  assert.equal(tracker.states[streamId], "running");
+  assert.equal(tracker.apply(makeEvent({ type: "chat.completed", stream_id: streamId, seq: 4 })).applied, true);
+  assert.equal(tracker.partials[streamId], undefined);
 });
 
 test("mergeMessages prevents duplicate messages and updates state on REST catch-up", () => {

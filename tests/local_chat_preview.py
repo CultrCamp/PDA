@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.reply_format import ReplyStreamParser
 from pda_emotion import (
     EmotionEngine,
     EmotionRole,
@@ -306,7 +307,7 @@ class PreviewChat:
                     "stream_id": turn.id,
                     "seq": len(self._outbox) + 1,
                     "payload": {"text": text}
-                    if kind == "chat.delta"
+                    if kind in {"chat.delta", "chat.voice"}
                     else {"code": code}
                     if kind == "chat.failed"
                     else {},
@@ -338,19 +339,34 @@ class PreviewChat:
         ][-19:]
         history.append(("user", self._inputs[turn.id]))
 
+        parser = ReplyStreamParser()
+
         async def publish_delta(text: str) -> bool:
             if turn.id in self._stopping:
                 return False
-            self._add_event(turn, "chat.delta", text=text)
+            for delta in parser.feed(text):
+                self._add_event(
+                    turn,
+                    "chat.delta" if delta.field == "chat" else "chat.voice",
+                    text=delta.text,
+                )
             return True
 
         try:
-            reply = await self._agent.reply(
+            raw = await self._agent.reply(
                 request_id, 1, "concise and kind", history, publish_delta
             )
-            if reply is None or turn.id in self._stopping:
+            if raw is None or turn.id in self._stopping:
                 self._change(turn, "cancelled", "chat.cancelled")
             else:
+                finish = parser.finish()
+                for delta in finish.deltas:
+                    self._add_event(
+                        turn,
+                        "chat.delta" if delta.field == "chat" else "chat.voice",
+                        text=delta.text,
+                    )
+                reply = finish.content.chat
                 turn = self._change(turn, "succeeded", "chat.completed")
                 self._add_message(turn, "assistant", reply)
                 await self._apply_emotion(turn, history, reply)

@@ -229,6 +229,43 @@ def test_text_turn_strips_emoji_from_tts_but_keeps_chat_event_text(tmp_path):
     assert any(event["type"] == "chat.completed" for event in durable)
 
 
+def test_jsonc_reply_streams_chat_stores_chat_and_speaks_voice(tmp_path):
+    tts = RecordingTTS()
+    chat_text = "오늘 사용한 금액은 15,600원 이에요. 감사합니다."
+    voice_text = "오늘 사용한 금액은 일만오천육백원 이에요. 감사합니다."
+    reply = '{"chat": "' + chat_text + '", "voice": "' + voice_text + '", "widget": []}'
+    app, _auth, _chat = fixture(
+        tmp_path, tts=tts, provider=_FixedReplyProvider((reply,))
+    )
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "금액 알려줘", speech=True)
+        assert turn.status_code == 202
+        events = receive_until(socket, "speech.completed")
+        durable = client.get("/api/v1/events?after=0").json()["items"]
+        messages = client.get("/api/v1/messages").json()["items"]
+    assert tts.requests == [
+        "오늘 사용한 금액은 일만오천육백원 이에요. ",
+        "감사합니다.",
+    ]
+    assert not any(event["type"] == "voice.failed" for event in events)
+    assert events[-1]["payload"] == {"text_fallback": False}
+    chat_deltas = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.delta"
+    ]
+    voice_deltas = [
+        event["payload"]["text"] for event in durable if event["type"] == "chat.voice"
+    ]
+    assert "".join(chat_deltas) == chat_text
+    assert "".join(voice_deltas) == voice_text
+    assert any(
+        message["role"] == "assistant" and message["text"] == chat_text
+        for message in messages
+    )
+
+
 def test_emoji_only_text_reply_skips_tts_without_provider_call(tmp_path):
     tts = RecordingTTS()
     app, _auth, _chat = fixture(
