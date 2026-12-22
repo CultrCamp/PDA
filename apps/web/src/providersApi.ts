@@ -2,6 +2,8 @@ import { csrfToken } from "./AuthGate";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
 export type AdapterType = "openai_compatible" | "typecast";
+
+export const TYPECAST_TTS_MODELS = ["ssfm-v31", "ssfm-v30", "ssfm-v21"] as const;
 export type LimitMode = "unlimited" | "soft" | "hard";
 export type UsageMetric = "requests" | "tokens" | "cost";
 export type UsageWindow = "day" | "month";

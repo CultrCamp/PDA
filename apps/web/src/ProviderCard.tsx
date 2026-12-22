@@ -1,10 +1,11 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   ALL_AI_CAPABILITIES,
   CAPABILITY_LABELS,
   ERROR_LABELS,
   STATUS_LABELS,
+  TYPECAST_TTS_MODELS,
 } from "./providersApi";
 import type {
   AICapability,
@@ -85,6 +86,24 @@ export function ProviderCard({
     item.capability_models,
   );
   const [customMode, setCustomMode] = useState<Partial<Record<AICapability, boolean>>>({});
+  const [typecastTtsModel, setTypecastTtsModel] = useState(
+    item.capability_models.tts ?? TYPECAST_TTS_MODELS[0],
+  );
+
+  useEffect(() => {
+    const saved = item.capability_models.tts;
+    setTypecastTtsModel(
+      saved && (TYPECAST_TTS_MODELS as readonly string[]).includes(saved)
+        ? saved
+        : (saved || TYPECAST_TTS_MODELS[0]),
+    );
+  }, [item.capability_models.tts]);
+
+  const savedTypecastModel = item.capability_models.tts ?? "";
+  const typecastModelOptions =
+    savedTypecastModel && !(TYPECAST_TTS_MODELS as readonly string[]).includes(savedTypecastModel)
+      ? [savedTypecastModel, ...TYPECAST_TTS_MODELS]
+      : [...TYPECAST_TTS_MODELS];
 
   function openEdit() {
     setCapabilitySettings(item.capability.settings);
@@ -203,6 +222,7 @@ export function ProviderCard({
           const selected = item.capability_models[cap] ?? "";
           const ready = implementedCapabilities.includes(cap);
           const discovered = item.capability.text_models;
+          const isTypecastTts = item.adapter_type === "typecast" && cap === "tts";
           const useManual =
             discovered.length === 0 ||
             customMode[cap] === true ||
@@ -211,12 +231,38 @@ export function ProviderCard({
 
           return (
             <Fragment key={cap}>
-              <div className="provider-form-row">
+              <div
+                className={
+                  isTypecastTts
+                    ? "provider-form-row provider-model-inline"
+                    : "provider-form-row"
+                }
+              >
                 <label htmlFor={`model-${item.id}-${cap}`}>
                   {CAPABILITY_LABELS[cap]} 모델
                   {!ready ? " (Phase 2+ 파이프라인 연결 예정)" : ""}
                 </label>
-                {!useManual ? (
+                {isTypecastTts ? (
+                  <>
+                    <select
+                      id={`model-${item.id}-${cap}`}
+                      value={typecastTtsModel}
+                      disabled={busy}
+                      onChange={(event) => setTypecastTtsModel(event.target.value)}
+                    >
+                      {typecastModelOptions.map((model) => (
+                        <option key={model} value={model}>{model}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void onSelectModel(item, cap, typecastTtsModel)}
+                    >
+                      모델 저장
+                    </button>
+                  </>
+                ) : !useManual ? (
                   <select
                     id={`model-${item.id}-${cap}`}
                     value={selected}

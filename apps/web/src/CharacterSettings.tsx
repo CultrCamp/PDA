@@ -140,6 +140,18 @@ export function CharacterSettings() {
       setFeedback("음성 설정을 저장했습니다.");
     } catch (reason) { failure(reason); } finally { setBusy(false); }
   }
+  function changeEditProvider(next: string) {
+    if (next === editProviderId) return;
+    setEditProviderId(next);
+    setEditVoice("");
+    setEditVoiceStyle("");
+  }
+  function changeCreateProvider(next: string) {
+    if (next === providerId) return;
+    setProviderId(next);
+    setVoice("");
+    setVoiceStyle("");
+  }
   const editSource = sources.find((source) => source.id === editProviderId);
   const createSource = sources.find((source) => source.id === providerId);
   return <div className="character-settings">
@@ -162,7 +174,7 @@ export function CharacterSettings() {
         </form>
         <form className="character-create-form" aria-label="음성 설정 수정" onSubmit={(event) => void updateVoice(event)}>
           <h4>음성 설정 수정</h4>
-          <label>음성 소스<select disabled={busy} value={editProviderId} onChange={(e) => setEditProviderId(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+          <label>음성 Provider<select disabled={busy} value={editProviderId} onChange={(e) => changeEditProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
           <label>음성 ID<input disabled={busy || !editProviderId} list="character-edit-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={editVoice} onChange={(e) => setEditVoice(e.target.value)} /></label>
           <datalist id="character-edit-voices">{editSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
           <label>말하기 스타일<input disabled={busy || !editProviderId} maxLength={200} placeholder="비워두면 스타일 미지정" value={editVoiceStyle} onChange={(e) => setEditVoiceStyle(e.target.value)} /></label>
@@ -184,7 +196,7 @@ export function CharacterSettings() {
         <label>성격 말투<input required maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
         <label>System prompt<textarea rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
         <p className="provider-meta">System prompt는 이 캐릭터 Personality의 베이스로 저장됩니다.</p>
-        <label>음성 소스<select value={providerId} onChange={(e) => setProviderId(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+        <label>음성 Provider<select value={providerId} onChange={(e) => changeCreateProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
         <label>음성 ID<input disabled={!providerId} list="character-create-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
         <datalist id="character-create-voices">{createSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
         <label>말하기 스타일<input disabled={!providerId} maxLength={200} placeholder="비워두면 스타일 미지정" value={voiceStyle} onChange={(e) => setVoiceStyle(e.target.value)} /></label>
