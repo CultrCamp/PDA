@@ -1,7 +1,7 @@
 """Service layer for server-side unified AI Provider sources, capability tests, slot recovery, and audit."""
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -15,6 +15,7 @@ from pda_persistence.providers import (
     AICapability,
     ProviderAdapterType,
     ProviderAuditEvent,
+    ProviderCapabilitySettings,
     ProviderCapabilityView,
     ProviderCreateRecord,
     ProviderRepository,
@@ -27,12 +28,26 @@ from pda_persistence.providers import (
     UsageSummary,
     normalize_capabilities,
 )
-from pda_providers.llm import LLMProviderError, classify_llm_error
+from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.llm import (
+    LLMEndpointBlocked,
+    LLMProviderError,
+    classify_llm_error,
+)
 from pda_providers.openai_compatible import (
-    OpenAICompatibleConfig,
-    OpenAICompatibleLLMProvider,
     validate_provider_endpoint,
 )
+from pda_providers.speech import SpeechProviderError
+from pda_providers.typecast_speech import TypeCastTTSProvider
+
+_SPEECH_TEST_ERROR_CODES = {
+    "authentication": "auth_failed",
+    "rate_limit": "rate_limited",
+    "timeout": "timeout",
+    "endpoint_blocked": "endpoint_blocked",
+    "quota_exhausted": "provider_error",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +68,7 @@ class ProviderTestResult:
     latency_ms: int
     error_code: str | None
     tested_at: datetime
+    voices: list[str] = field(default_factory=list)
 
 
 class ProviderService:
@@ -172,6 +188,7 @@ class ProviderService:
         allow_fallback: bool | None,
         fallback_order: int | None,
         usage_policy: UsagePolicyConfig | None,
+        capability_settings: ProviderCapabilitySettings | None = None,
         speech_options: ProviderSpeechOptions | None = None,
         trace_id: UUID,
     ) -> ProviderView:
@@ -215,6 +232,7 @@ class ProviderService:
             owner_id,
             provider_id,
             ProviderUpdateRecord(
+                capability_settings=capability_settings,
                 endpoint=normalized_endpoint if endpoint is not None else None,
                 capabilities=target_caps if capabilities is not None else None,
                 capability_models=capability_models,
@@ -243,6 +261,8 @@ class ProviderService:
                 trace_id=trace_id,
                 metadata={
                     "policy_version": updated.policy_version,
+                    "supports_streaming": updated.capability.settings.supports_streaming,
+                    "supports_usage_reporting": updated.capability.settings.supports_usage_reporting,
                     "capabilities": ",".join(updated.capabilities),
                     "secret_rotated": bool(api_key and api_key.strip()),
                     "secret_cleared": clear_secret,
@@ -277,6 +297,10 @@ class ProviderService:
         self, owner_id: UUID, provider_id: UUID, *, trace_id: UUID
     ) -> ProviderTestResult:
         item = await self._repo.get_provider(owner_id, provider_id)
+        if item.adapter_type == "typecast":
+            return await self._test_typecast_provider(
+                owner_id, provider_id, item, trace_id=trace_id
+            )
         started = time.monotonic()
         tested_at = datetime.now(UTC)
 
@@ -290,15 +314,17 @@ class ProviderService:
         try:
             secret = await self._repo.read_secret(owner_id, provider_id)
             allowed = frozenset(self._settings.allowed_local_hosts)
-            adapter = OpenAICompatibleLLMProvider(
-                OpenAICompatibleConfig(
-                    base_url=item.endpoint,
-                    timeout_seconds=min(item.timeout_seconds, 15.0),
-                    connect_timeout_seconds=min(item.timeout_seconds, 10.0),
-                    allowed_local_hosts=allowed,
-                ),
-                api_key_supplier=lambda s=secret: s,
-                transport=self._transport,
+            adapter = get_adapter(item.adapter_type).create_llm(
+                AdapterContext(
+                    ProviderConnectionConfig(
+                        base_url=item.endpoint,
+                        timeout_seconds=min(item.timeout_seconds, 15.0),
+                        connect_timeout_seconds=min(item.timeout_seconds, 10.0),
+                        allowed_local_hosts=allowed,
+                    ),
+                    api_key_supplier=lambda s=secret: s,
+                    transport=self._transport,
+                )
             )
             caps = await adapter.capabilities()
             models = sorted(caps.text_models)
@@ -349,6 +375,91 @@ class ProviderService:
             latency_ms=latency,
             error_code=error_code,
             tested_at=tested_at,
+        )
+
+    async def _test_typecast_provider(
+        self,
+        owner_id: UUID,
+        provider_id: UUID,
+        item: ProviderView,
+        *,
+        trace_id: UUID,
+    ) -> ProviderTestResult:
+        started = time.monotonic()
+        tested_at = datetime.now(UTC)
+        status: TestStatus = "ok"
+        error_code: str | None = None
+        voices: list[str] = []
+        try:
+            secret = await self._repo.read_secret(owner_id, provider_id)
+            allowed = frozenset(self._settings.allowed_local_hosts)
+            adapter = TypeCastTTSProvider(
+                ProviderConnectionConfig(
+                    base_url=item.endpoint,
+                    timeout_seconds=min(item.timeout_seconds, 15.0),
+                    connect_timeout_seconds=min(item.timeout_seconds, 10.0),
+                    allowed_local_hosts=allowed,
+                ),
+                item.capability_models.get("tts", ""),
+                api_key_supplier=lambda s=secret: s,
+                transport=self._transport,
+            )
+            voices = await adapter.list_voices()
+        except SpeechProviderError as exc:
+            status = "error"
+            error_code = _SPEECH_TEST_ERROR_CODES.get(exc.code, "provider_error")
+        except LLMEndpointBlocked:
+            status = "error"
+            error_code = "endpoint_blocked"
+        except ValueError:
+            status = "error"
+            error_code = "provider_error"
+        latency = int((time.monotonic() - started) * 1000)
+        capability = ProviderCapabilityView(
+            text_models=[],
+            voices=voices,
+            supports_streaming=True,
+            supports_remote_cancel=False,
+            supports_usage_reporting=False,
+            last_tested_at=tested_at,
+            last_test_status=status,
+            last_test_error_code=error_code,
+            last_test_latency_ms=latency,
+        )
+        await self._repo.update_capability(owner_id, provider_id, capability)
+        await self._repo.append_audit(
+            owner_id,
+            ProviderAuditEvent(
+                event_id=uuid4(),
+                occurred_at=tested_at,
+                actor_id=owner_id,
+                provider_id=provider_id,
+                action="provider.tested",
+                outcome=status,
+                error_code=error_code,
+                trace_id=trace_id,
+                metadata={
+                    "voices_count": len(voices),
+                    "latency_ms": latency,
+                    "adapter_type": "typecast",
+                },
+            ),
+        )
+        implemented = [
+            cap for cap in item.capabilities if cap in IMPLEMENTED_CAPABILITIES
+        ]
+        return ProviderTestResult(
+            provider_id=provider_id,
+            status=status,
+            models=[],
+            implemented_capabilities=implemented,
+            supports_streaming=True,
+            supports_remote_cancel=False,
+            supports_usage_reporting=False,
+            latency_ms=latency,
+            error_code=error_code,
+            tested_at=tested_at,
+            voices=voices,
         )
 
     def _slot_dir(self, provider_id: UUID) -> Path | None:

@@ -412,9 +412,9 @@ test("S1: reducedMotion freezes breathing, sway, physics, and shader timeSec whi
   controller.dispose();
 });
 
-test("S1: user-provided model rigs (hanaka-haru and iruka) load and render through the adapter", async () => {
+test("S1: user-provided model rigs (hanaka-haru, iruka, and baek-sundeok) load and render through the adapter", async () => {
   const modelsRoot = path.resolve(__dirname, "../../../apps/web/public/models");
-  for (const id of ["hanaka-haru", "iruka"] as const) {
+  for (const id of ["hanaka-haru", "iruka", "baek-sundeok"] as const) {
     const rawRig = readFileSync(path.join(modelsRoot, id, "rig.json"), "utf8");
     const renderer = new StubRenderer();
     const controller = createLive2DAvatarController(null, {

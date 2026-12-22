@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VoiceSession, voiceFailedMessage } from '../src/voice.ts';
+import { VoiceSession, speechChunkAudio, voiceFailedMessage } from '../src/voice.ts';
 test('cancel invalidates a generation and rejects late transcript status', () => {
  const frames: string[] = []; let statuses = 0;
  const voice = new VoiceSession(frame => frames.push(frame), () => { statuses++; });
@@ -22,6 +22,13 @@ test('out of order and unsupported audio frames never reach playback', () => {
  voice.receive(event(2,{audio:'AAA=',format:'pcm_s16le',sample_rate:24000}));
  voice.receive(event(1,{audio:'AAA=',format:'pcm_s16le',sample_rate:24000}));
  assert.deepEqual(events,['speech.chunk']);
+});
+test('speech chunk audio accepts 24kHz and 32kHz and rejects unsupported or missing rates', () => {
+ const base = { audio: 'AAA=', format: 'pcm_s16le' };
+ assert.deepEqual(speechChunkAudio({ ...base, sample_rate: 24000 }), { audio: 'AAA=', sampleRate: 24000 });
+ assert.deepEqual(speechChunkAudio({ ...base, sample_rate: 32000 }), { audio: 'AAA=', sampleRate: 32000 });
+ assert.equal(speechChunkAudio({ ...base, sample_rate: 48000 }), null);
+ assert.equal(speechChunkAudio(base), null);
 });
 test('muted session replaces frames with equal-length silence and restores audio after unmute', () => {
  const frames: string[] = [];
@@ -82,6 +89,10 @@ test('voice failure messages distinguish empty transcripts and TTS failure codes
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'quota_unavailable'}),
   '음성 합성에 실패했습니다. (사유: 사용량 정책으로 TTS를 사용할 수 없습니다, 코드: quota_unavailable) 텍스트로 확인하세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'quota_exhausted'}),
+  '음성 합성에 실패했습니다. (사유: TTS Provider 크레딧이 소진되었습니다, 코드: quota_exhausted) 텍스트로 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'unsupported_format'}),

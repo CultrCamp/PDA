@@ -55,7 +55,11 @@ test("parseRealtimeEvent routes speech events separately from durable chat event
 
 test("speech chunk payload validation is shared by voice and realtime speech", () => {
   const valid = { audio: "AAA=", format: "pcm_s16le", sample_rate: 24000 };
-  assert.equal(speechChunkAudio(valid), "AAA=");
+  assert.deepEqual(speechChunkAudio(valid), { audio: "AAA=", sampleRate: 24000 });
+  assert.deepEqual(
+    speechChunkAudio({ ...valid, sample_rate: 32000 }),
+    { audio: "AAA=", sampleRate: 32000 },
+  );
   assert.equal(speechChunkAudio({ ...valid, format: "mp3" }), null);
   assert.equal(speechChunkAudio({ ...valid, sample_rate: 48000 }), null);
   assert.equal(speechChunkAudio({ ...valid, audio: "!!!" }), null);

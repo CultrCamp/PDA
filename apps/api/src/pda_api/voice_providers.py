@@ -7,12 +7,9 @@ from uuid import UUID
 from fastapi import FastAPI
 
 from pda_persistence.characters import CharacterBundle, CharacterConflict
+from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.llm import LLMEndpointBlocked
-from pda_providers.openai_compatible import OpenAICompatibleConfig
-from pda_providers.openai_speech import (
-    OpenAICompatibleSTTProvider,
-    OpenAICompatibleTTSProvider,
-)
 from pda_providers.speech import (
     SpeechCapabilities,
     SpeechProviderError,
@@ -28,6 +25,17 @@ def _options(capability: str, *, voice: str | None = None) -> SpeechCapabilities
             supports_style=True,
         )
     return SpeechCapabilities(supports_language=True)
+
+
+def _typecast_tts_capabilities(item) -> SpeechCapabilities:
+    return SpeechCapabilities(
+        voices=tuple(item.capability.voices),
+        supports_language=True,
+        supports_style=True,
+        supports_timing=False,
+        sample_rate=32_000,
+        audio_format="pcm_s16le",
+    )
 
 
 class SpeechPreferences(TypedDict):
@@ -161,7 +169,7 @@ async def resolve_speech_provider(
         raise SpeechProviderError("quota_unavailable")
     settings = app.state.providers_settings
     secret = await app.state.providers_store.read_secret(owner_id, item.id)
-    config = OpenAICompatibleConfig(
+    config = ProviderConnectionConfig(
         base_url=item.endpoint,
         timeout_seconds=item.timeout_seconds,
         connect_timeout_seconds=min(item.timeout_seconds, 10.0),
@@ -169,18 +177,18 @@ async def resolve_speech_provider(
     )
     transport = getattr(app.state, "providers_transport", None)
     model = item.capability_models[capability]
-    adapter = (
-        OpenAICompatibleSTTProvider
-        if capability == "stt"
-        else OpenAICompatibleTTSProvider
+    adapter = get_adapter(item.adapter_type)
+    factory = adapter.create_stt if capability == "stt" else adapter.create_tts
+    capabilities = (
+        _typecast_tts_capabilities(item)
+        if item.adapter_type == "typecast"
+        else _options(capability, voice=voice)
     )
     try:
-        provider = adapter(
-            config,
+        provider = factory(
+            AdapterContext(config, lambda: secret, transport),
             model,
-            api_key_supplier=lambda: secret,
-            transport=transport,
-            capabilities=_options(capability, voice=voice),
+            capabilities,
         )
     except LLMEndpointBlocked:
         raise SpeechProviderError("endpoint_blocked") from None
@@ -207,8 +215,17 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         available = injected is not None or (
             item is not None and item.usage_policy.mode != "hard"
         )
+        if (
+            injected is None
+            and item is not None
+            and item.adapter_type == "typecast"
+            and capability != "tts"
+        ):
+            available = False
         if injected is not None:
             options = await injected.capabilities()
+        elif item is not None and item.adapter_type == "typecast":
+            options = _typecast_tts_capabilities(item)
         else:
             voice = _effective_voice(item, character) if capability == "tts" else None
             options = _options(capability, voice=voice)

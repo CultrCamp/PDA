@@ -17,6 +17,7 @@ from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
     ProviderAdapterType,
+    ProviderCapabilitySettings,
     ProviderConflict,
     ProviderNotFound,
     ProviderRepository,
@@ -74,6 +75,8 @@ class ProviderCreateRequest(BaseModel):
 class ProviderUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    capability_settings: ProviderCapabilitySettings | None = None
+
     endpoint: (
         Annotated[
             str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
@@ -126,6 +129,7 @@ class ProviderTestResponse(BaseModel):
     latency_ms: int
     error_code: str | None = None
     tested_at: datetime
+    voices: list[str] = Field(default_factory=list)
 
 
 class SlotReleaseRequest(BaseModel):
@@ -303,6 +307,7 @@ def install_providers(
         updated = await _service(request).update_provider(
             owner_id,
             provider_id,
+            capability_settings=body.capability_settings,
             endpoint=body.endpoint,
             capabilities=body.capabilities,
             capability_models=body.capability_models,
@@ -336,9 +341,12 @@ def install_providers(
     async def test_provider(
         request: Request, provider_id: UUID, owner_id: Owner
     ) -> ProviderTestResponse:
+        from pda_api.voice_providers import invalidate_speech_providers
+
         result = await _service(request).test_provider(
             owner_id, provider_id, trace_id=request.state.trace_id
         )
+        invalidate_speech_providers(request.app)
         return ProviderTestResponse(
             provider_id=result.provider_id,
             status=result.status,
@@ -350,6 +358,7 @@ def install_providers(
             latency_ms=result.latency_ms,
             error_code=result.error_code,
             tested_at=result.tested_at,
+            voices=result.voices,
         )
 
     @app.get("/api/v1/providers/{provider_id}/slot")
