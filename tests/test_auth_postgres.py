@@ -39,6 +39,7 @@ async def exercise(dsn, directory):
             6,
             7,
             8,
+            9,
         ]
         assert await apply_migrations(url, Path("migrations")) == []
         async with asyncpg.create_pool(

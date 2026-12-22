@@ -75,6 +75,7 @@ async def open_chat(
             6,
             7,
             8,
+            9,
         ]:
             raise RuntimeError("Unsupported primary chat schema")
         yield PostgresChat(pool, cipher), Wakeup(redis, settings.owner_id)

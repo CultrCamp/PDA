@@ -45,6 +45,7 @@ async def exercise(dsn, directory, mode):
             6,
             7,
             8,
+            9,
         ]
         calls = []
 

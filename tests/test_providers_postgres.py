@@ -50,6 +50,7 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
             6,
             7,
             8,
+            9,
         ]
         assert await apply_migrations(url, Path("migrations")) == []
 
@@ -378,3 +379,56 @@ def test_postgres_provider_temp_table_compatibility() -> None:
     if not dsn:
         pytest.skip("Set PDA_TEST_POSTGRES to an isolated test service")
     asyncio.run(_exercise_temp_tables(dsn))
+
+
+def test_postgres_typecast_constraint_forward_migration(tmp_path: Path) -> None:
+    dsn = os.environ.get("PDA_TEST_POSTGRES")
+    if not dsn:
+        pytest.skip("Set PDA_TEST_POSTGRES to an isolated test service")
+    asyncio.run(_exercise_typecast_constraint_forward_migration(dsn, tmp_path))
+
+
+async def _exercise_typecast_constraint_forward_migration(
+    dsn: str, tmp_path: Path
+) -> None:
+    database = f"pda_test_{uuid4().hex}"
+    admin = await asyncpg.connect(dsn)
+    try:
+        await admin.execute(f"CREATE DATABASE {database}")
+        url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
+        legacy = tmp_path / "v8_stale_constraint"
+        legacy.mkdir()
+        for path in sorted(Path("migrations").glob("*.sql"))[:8]:
+            content = path.read_text(encoding="utf-8")
+            if path.name == "0002_providers.sql":
+                content = content.replace(
+                    "'openai_compatible', 'typecast'", "'openai_compatible'"
+                )
+            (legacy / path.name).write_text(content, encoding="utf-8")
+        assert await apply_migrations(url, legacy) == list(range(1, 9))
+        connection = await asyncpg.connect(url)
+        try:
+            before = await connection.fetchval(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conname = 'provider_adapter_type_check'"
+            )
+            assert "typecast" not in before
+        finally:
+            await connection.close()
+        assert await apply_migrations(url, Path("migrations")) == [9]
+        connection = await asyncpg.connect(url)
+        try:
+            after = await connection.fetchval(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conname = 'provider_adapter_type_check'"
+            )
+            assert "typecast" in after
+        finally:
+            await connection.close()
+    finally:
+        await admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
+            database,
+        )
+        await admin.execute(f"DROP DATABASE IF EXISTS {database}")
+        await admin.close()
