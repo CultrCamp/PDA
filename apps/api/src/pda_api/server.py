@@ -229,6 +229,8 @@ def create_env_app(
                 auth_store = PostgresAuthStore(pool)
                 chat_store = _AutoProvisionPostgresChat(pool, chat_cipher)
                 provider_store = PostgresProviderStore(pool, provider_cipher)
+                repaired = await provider_store.migrate_capability_settings()
+                logger.info("provider_capability_config_ready repaired=%s", repaired)
                 tool_store = PostgresToolStore(pool)
                 wakeup = _DynamicWakeup(
                     redis_client, pool, key_prefix=config.redis_key_prefix

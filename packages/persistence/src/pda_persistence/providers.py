@@ -83,6 +83,10 @@ class ProviderCapabilitySettings(BaseModel):
     supports_usage_reporting: bool = True
     supports_remote_cancel: Literal[False] = False
 
+    def patched(self, patch: ProviderCapabilitySettings) -> ProviderCapabilitySettings:
+        """Apply explicitly supplied fields; omitted flags retain their current values."""
+        return self.model_copy(update=patch.model_dump(exclude_unset=True))
+
 
 class ProviderCapabilityView(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -442,8 +446,43 @@ def _summarize_usage(
     )
 
 
-def _pack_capability_models(models: dict[AICapability, str]) -> str:
-    return json.dumps({"schema_version": 1, "models": models})
+def _json_object(raw: Any) -> dict[str, Any]:
+    parsed = json.loads(raw) if isinstance(raw, str) else raw
+    if parsed is None:
+        return {}
+    if not isinstance(parsed, dict):
+        raise TypeError("Expected a provider JSON object")
+    return dict(parsed)
+
+
+def _pack_capability_models(
+    models: dict[AICapability, str],
+    *,
+    settings: ProviderCapabilitySettings | None = None,
+    existing: Any = None,
+) -> str:
+    # The v1 model envelope allows extension keys; legacy readers read only models.
+    envelope = _json_object(existing)
+    envelope.update(schema_version=1, models=models)
+    if settings is not None:
+        envelope["settings"] = settings.model_dump()
+    return json.dumps(envelope)
+
+
+def _pack_capability_settings(
+    raw_models: Any, settings: ProviderCapabilitySettings
+) -> str:
+    envelope = _json_object(raw_models)
+    envelope["settings"] = settings.model_dump()
+    return json.dumps(envelope)
+
+
+def _stored_capability(raw_capability: Any, raw_models: Any) -> ProviderCapabilityView:
+    probe = _json_object(raw_capability)
+    legacy_settings = probe.pop("settings", {})
+    envelope = _json_object(raw_models)
+    probe["settings"] = envelope.get("settings", legacy_settings)
+    return ProviderCapabilityView.model_validate(probe)
 
 
 def _unpack_capability_models(raw: Any) -> dict[AICapability, str]:
@@ -665,7 +704,11 @@ class InMemoryProviderStore:
                 ),
                 "capabilities": new_caps,
                 "capability": stored.view.capability.model_copy(
-                    update={"settings": record.capability_settings}
+                    update={
+                        "settings": stored.view.capability.settings.patched(
+                            record.capability_settings
+                        )
+                    }
                 )
                 if record.capability_settings is not None
                 else stored.view.capability,
@@ -823,9 +866,7 @@ class PostgresProviderStore:
 
     @staticmethod
     def _row_to_view(row: Any) -> ProviderView:
-        raw_cap = row["capability"]
-        cap_dict = json.loads(raw_cap) if isinstance(raw_cap, str) else (raw_cap or {})
-        capability = ProviderCapabilityView.model_validate(cap_dict)
+        capability = _stored_capability(row["capability"], row["capability_models"])
         usage_policy = UsagePolicyConfig(
             mode=row["up_mode"],
             metric=row["up_metric"],
@@ -978,7 +1019,7 @@ class PostgresProviderStore:
                     record.speech_options.model_dump_json(),
                     secret_id,
                     record.key_scope_hash,
-                    ProviderCapabilityView().model_dump_json(),
+                    ProviderCapabilityView().model_dump_json(exclude={"settings"}),
                     record.timeout_seconds,
                     record.is_default,
                     record.enabled,
@@ -1025,7 +1066,7 @@ class PostgresProviderStore:
             async with self._pool.acquire() as conn, conn.transaction():
                 current = await conn.fetchrow(
                     """
-                    SELECT id, provider_key, endpoint, capabilities, capability_models,
+                    SELECT id, provider_key, endpoint, capabilities, capability_models, capability,
                            secret_ref_id, key_scope_hash, timeout_seconds, is_default,
                            enabled, allow_fallback, fallback_order, policy_version
                       FROM provider
@@ -1108,6 +1149,11 @@ class PostgresProviderStore:
                     else existing_models
                 )
                 new_models = normalize_capability_models(merged_models, new_caps)
+                settings = _stored_capability(
+                    current["capability"], current["capability_models"]
+                ).settings
+                if record.capability_settings is not None:
+                    settings = settings.patched(record.capability_settings)
 
                 new_scope = (
                     record.key_scope_hash
@@ -1122,6 +1168,7 @@ class PostgresProviderStore:
                            model_or_voice = $3,
                            capabilities = $4::text[],
                            capability_models = $5::jsonb,
+                           capability = capability - 'settings',
                            secret_ref_id = $6,
                            key_scope_hash = $7,
                            timeout_seconds = $8,
@@ -1139,7 +1186,11 @@ class PostgresProviderStore:
                     else current["endpoint"],
                     new_models.get("llm"),
                     new_caps,
-                    _pack_capability_models(new_models),
+                    _pack_capability_models(
+                        new_models,
+                        settings=settings,
+                        existing=current["capability_models"],
+                    ),
                     secret_ref_id,
                     new_scope,
                     record.timeout_seconds
@@ -1159,13 +1210,6 @@ class PostgresProviderStore:
                     owner_id,
                     provider_id,
                 )
-                if record.capability_settings is not None:
-                    await conn.execute(
-                        "UPDATE provider SET capability = jsonb_set(capability, '{settings}', $1::jsonb) WHERE id = $2 AND owner_id = $3",
-                        record.capability_settings.model_dump_json(),
-                        provider_id,
-                        owner_id,
-                    )
                 if record.speech_options is not None:
                     await conn.execute(
                         "UPDATE provider SET capability_speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
@@ -1227,27 +1271,66 @@ class PostgresProviderStore:
         except (asyncpg.PostgresError, OSError) as exc:
             raise ProviderUnavailable from exc
 
+    async def migrate_capability_settings(self) -> int:
+        """Idempotent config repair: preserve manual settings outside strict probe v1.
+
+        The model envelope remains readable by legacy code. No schema change or
+        down migration is needed; old builds do not implement manual overrides.
+        """
+        try:
+            async with self._pool.acquire() as conn, conn.transaction():
+                rows = await conn.fetch(
+                    "SELECT id, capability, capability_models FROM provider WHERE capability ? 'settings' FOR UPDATE"
+                )
+                for row in rows:
+                    capability = _stored_capability(
+                        row["capability"], row["capability_models"]
+                    )
+                    envelope = _pack_capability_settings(
+                        row["capability_models"], capability.settings
+                    )
+                    await conn.execute(
+                        "UPDATE provider SET capability = capability - 'settings', capability_models = $1::jsonb WHERE id = $2",
+                        envelope,
+                        row["id"],
+                    )
+                return len(rows)
+        except (asyncpg.PostgresError, OSError) as exc:
+            raise ProviderUnavailable from exc
+
     async def update_capability(
         self, owner_id: UUID, provider_id: UUID, capability: ProviderCapabilityView
     ) -> ProviderView:
         try:
-            async with self._pool.acquire() as conn:
-                updated = await conn.fetchval(
+            async with self._pool.acquire() as conn, conn.transaction():
+                current = await conn.fetchrow(
+                    "SELECT capability, capability_models FROM provider WHERE owner_id = $1 AND id = $2 FOR UPDATE",
+                    owner_id,
+                    provider_id,
+                )
+                if current is None:
+                    raise ProviderNotFound("Provider not found")
+                settings = _stored_capability(
+                    current["capability"], current["capability_models"]
+                ).settings
+                envelope = _pack_capability_settings(
+                    current["capability_models"], settings
+                )
+                await conn.execute(
                     """
                     UPDATE provider
-                       SET capability = capability || $1::jsonb, updated_at = $2
+                       SET capability = $1::jsonb, updated_at = $2,
+                           capability_models = $5::jsonb
                      WHERE owner_id = $3 AND id = $4
-                    RETURNING id
                     """,
                     capability.model_dump_json(exclude={"settings"}),
                     datetime.now(UTC),
                     owner_id,
                     provider_id,
+                    envelope,
                 )
         except (asyncpg.PostgresError, OSError) as exc:
             raise ProviderUnavailable from exc
-        if updated is None:
-            raise ProviderNotFound("Provider not found")
         return await self.get_provider(owner_id, provider_id)
 
     async def read_secret(self, owner_id: UUID, provider_id: UUID) -> str | None:

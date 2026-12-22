@@ -783,3 +783,66 @@ def test_provider_write_records_revalidate_speech_options() -> None:
     assert valid.speech_options is not None
     assert valid.speech_options.tts is not None
     assert valid.speech_options.tts.voice == "xunanchuan_v3.1"
+
+
+def test_partial_capability_patch_preserves_omitted_flags(tmp_path: Path) -> None:
+    async def run() -> None:
+        owner = uuid4()
+        app, store, _ = _make_app(tmp_path, owner_id=owner)
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "partial",
+                    "endpoint": "https://llm.example.test/v1",
+                },
+            )
+            assert created.status_code == 201
+            path = f"/api/v1/providers/{created.json()['id']}"
+            for patch, expected in [
+                (
+                    {"supports_streaming": False},
+                    {
+                        "supports_streaming": False,
+                        "supports_usage_reporting": True,
+                        "supports_remote_cancel": False,
+                    },
+                ),
+                (
+                    {"supports_usage_reporting": False},
+                    {
+                        "supports_streaming": False,
+                        "supports_usage_reporting": False,
+                        "supports_remote_cancel": False,
+                    },
+                ),
+                (
+                    {},
+                    {
+                        "supports_streaming": False,
+                        "supports_usage_reporting": False,
+                        "supports_remote_cancel": False,
+                    },
+                ),
+                (
+                    {"supports_usage_reporting": True},
+                    {
+                        "supports_streaming": False,
+                        "supports_usage_reporting": True,
+                        "supports_remote_cancel": False,
+                    },
+                ),
+            ]:
+                response = await client.patch(
+                    path, headers=headers, json={"capability_settings": patch}
+                )
+                assert response.status_code == 200
+                assert response.json()["capability"]["settings"] == expected
+                saved = await store.get_provider(owner, UUID(created.json()["id"]))
+                assert saved.capability.settings.model_dump() == expected
+
+    asyncio.run(run())
