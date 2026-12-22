@@ -352,7 +352,10 @@ def create_app(
             exc_info=exc,
         )
         return error(
-            request, 503, "storage_unavailable", "보존 설정 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            "보존 설정 저장소에 연결할 수 없습니다.",
         )
 
     @app.exception_handler(ChatCapacity)
@@ -373,7 +376,9 @@ def create_app(
         )
 
     @app.exception_handler(EmotionUnavailable)
-    async def emotion_unavailable(request: Request, exc: EmotionUnavailable) -> Response:
+    async def emotion_unavailable(
+        request: Request, exc: EmotionUnavailable
+    ) -> Response:
         logger.error(
             "emotion_storage_unavailable trace_id=%s",
             request.state.trace_id,
@@ -561,9 +566,7 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
     ) -> EmotionEventPage:
         service = emotion_service(request)
-        return EmotionEventPage(
-            items=await service.history_for_owner(owner_id, limit)
-        )
+        return EmotionEventPage(items=await service.history_for_owner(owner_id, limit))
 
     @app.get("/api/v1/settings/expression")
     async def expression_setting(
@@ -575,9 +578,7 @@ def create_app(
         )
 
     @app.get("/api/v1/settings/retention")
-    async def retention_setting(
-        request: Request, owner_id: Owner
-    ) -> RetentionView:
+    async def retention_setting(request: Request, owner_id: Owner) -> RetentionView:
         return retention_view(await retention_store(request).get(owner_id))
 
     @app.put("/api/v1/settings/retention")
@@ -622,9 +623,7 @@ def create_app(
         store = ephemeral_store(request)
         if store is None:
             raise HTTPException(503)
-        return await store.ephemeral_recall(
-            owner_id, body.recall_existing_memories
-        )
+        return await store.ephemeral_recall(owner_id, body.recall_existing_memories)
 
     @app.post("/api/v1/ephemeral/stop")
     async def ephemeral_stop(request: Request, owner_id: Owner) -> EphemeralStatus:

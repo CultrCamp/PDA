@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -117,7 +117,7 @@ class PostgresRetentionStore:
         try:
             async with self._pool.acquire(timeout=3) as connection:
                 yield connection
-        except (asyncpg.PostgresError, OSError, TimeoutError, ValueError):
+        except asyncpg.PostgresError, OSError, TimeoutError, ValueError:
             raise RetentionUnavailable from None
 
     async def get(self, owner_id: UUID) -> RetentionPolicy:
@@ -186,7 +186,3 @@ class PostgresRetentionStore:
             version=next_version,
             updated_at=now,
         )
-
-
-def policy_now() -> datetime:
-    return datetime.now(UTC)

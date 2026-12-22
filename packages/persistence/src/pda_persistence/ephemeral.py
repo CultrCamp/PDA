@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from pda_persistence.chat import (
     CHAT_EVENT,
+    ActiveSnapshot,
     ChatCapacity,
     ChatConflict,
     ChatEvent,
@@ -43,6 +44,7 @@ class EphemeralStatus(BaseModel):
     conversation_id: UUID | None = None
     expires_at: datetime | None = None
     ttl_seconds: int = DEFAULT_EPHEMERAL_TTL_SECONDS
+    expression: dict | None = None
 
 
 @dataclass
@@ -68,8 +70,8 @@ class EphemeralSession:
     admitted: dict[UUID, UUID] = field(default_factory=dict)
     messages: list[Message] = field(default_factory=list)
     events: list[ChatEvent] = field(default_factory=list)
-    stopping: set[UUID] = field(default_factory=set)
     queue: list[UUID] = field(default_factory=list)
+    expression: dict | None = None
     next_event_seq: int = 0
     next_message_seq: int = 0
     lease_owner: UUID | None = None
@@ -106,15 +108,14 @@ class EphemeralConversationStore:
 
     def _status(self, session: EphemeralSession | None) -> EphemeralStatus:
         if session is None:
-            return EphemeralStatus(
-                active=False, ttl_seconds=self.ttl_seconds
-            )
+            return EphemeralStatus(active=False, ttl_seconds=self.ttl_seconds)
         return EphemeralStatus(
             active=True,
             recall_existing_memories=session.recall_existing_memories,
             conversation_id=session.id,
             expires_at=session.expires_at,
             ttl_seconds=self.ttl_seconds,
+            expression=session.expression,
         )
 
     def _conversation(self, session: EphemeralSession) -> Conversation:
@@ -146,37 +147,36 @@ class EphemeralConversationStore:
             ephemeral=True,
         )
 
+    def _running(self, session: EphemeralSession) -> bool:
+        return any(turn.state == "running" for turn in session.turns.values())
+
     async def start(
         self,
         owner_id: UUID,
+        snapshot: ActiveSnapshot,
         *,
-        persona_id: UUID,
-        persona_name: str,
-        core_version: int = 1,
-        tone: str = "concise and kind",
-        system_prompt: str = "",
-        personality_expression: str = "",
-        character_id: UUID | None = None,
-        bundle_version: int | None = None,
-        character: dict | None = None,
         recall_existing_memories: bool = True,
     ) -> EphemeralStatus:
         async with self._lock:
+            self._drop_expired(owner_id)
+            existing = self._sessions.get(owner_id)
+            if existing is not None and self._running(existing):
+                raise ChatConflict("conversation_busy")
             now = self._now()
             session = EphemeralSession(
                 id=uuid4(),
                 owner_id=owner_id,
-                persona_id=persona_id,
-                persona_name=persona_name,
+                persona_id=snapshot.persona_id,
+                persona_name=snapshot.persona_name,
                 created_at=now,
                 expires_at=now + timedelta(seconds=self.ttl_seconds),
-                core_version=core_version,
-                tone=tone,
-                system_prompt=system_prompt,
-                personality_expression=personality_expression,
-                character_id=character_id,
-                bundle_version=bundle_version,
-                character=character,
+                core_version=snapshot.core_version,
+                tone=snapshot.tone,
+                system_prompt=snapshot.system_prompt,
+                personality_expression=snapshot.personality_expression,
+                character_id=snapshot.character_id,
+                bundle_version=snapshot.bundle_version,
+                character=snapshot.character,
                 recall_existing_memories=recall_existing_memories,
             )
             self._sessions[owner_id] = session
@@ -214,8 +214,21 @@ class EphemeralConversationStore:
             session.recall_existing_memories = recall
             return self._status(session)
 
+    async def set_expression(self, owner_id: UUID, expression: dict) -> EphemeralStatus:
+        async with self._lock:
+            self._drop_expired(owner_id)
+            session = self._sessions.get(owner_id)
+            if session is None:
+                raise ChatMissing
+            session.expression = expression
+            return self._status(session)
+
     async def stop(self, owner_id: UUID) -> EphemeralStatus:
         async with self._lock:
+            self._drop_expired(owner_id)
+            session = self._sessions.get(owner_id)
+            if session is not None and self._running(session):
+                raise ChatConflict("conversation_busy")
             self._sessions.pop(owner_id, None)
             return self._status(None)
 
@@ -242,9 +255,7 @@ class EphemeralConversationStore:
         async with self._lock:
             return self._conversation(self._require(owner_id))
 
-    async def conversation(
-        self, owner_id: UUID, conversation_id: UUID
-    ) -> Conversation:
+    async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         async with self._lock:
             session = self._require(owner_id)
             if session.id != conversation_id:
@@ -285,9 +296,7 @@ class EphemeralConversationStore:
                 items = [item for item in items if item.created_at <= to_at]
             return items[:limit]
 
-    async def events(
-        self, owner_id: UUID, after: int, limit: int
-    ) -> list[ChatEvent]:
+    async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
         async with self._lock:
             session = self._require(owner_id)
             return [event for event in session.events if event.seq > after][:limit]
@@ -428,11 +437,7 @@ class EphemeralConversationStore:
                 return None
             now = self._now()
             running = next(
-                (
-                    turn
-                    for turn in session.turns.values()
-                    if turn.state == "running"
-                ),
+                (turn for turn in session.turns.values() if turn.state == "running"),
                 None,
             )
             if running is not None:
@@ -441,7 +446,9 @@ class EphemeralConversationStore:
                 failed = self._set_turn(
                     session, running, "failed", error_code="worker_interrupted"
                 )
-                self._add_event(session, failed, "chat.failed", code="worker_interrupted")
+                self._add_event(
+                    session, failed, "chat.failed", code="worker_interrupted"
+                )
                 session.lease_owner = None
                 session.lease_until = None
                 return None
@@ -506,8 +513,7 @@ class EphemeralConversationStore:
                 if message.turn_id == claim.turn.id
                 or (
                     message.turn_id in succeeded
-                    and session.input_sequences[message.turn_id]
-                    < claim.input_sequence
+                    and session.input_sequences[message.turn_id] < claim.input_sequence
                 )
             ]
             return [(message.role, message.text) for message in selected[-20:]]
@@ -521,9 +527,7 @@ class EphemeralConversationStore:
             self._touch(session)
             return cancelled
 
-    async def _delta(
-        self, claim: Claim, event_type: EventType, text: str
-    ) -> bool:
+    async def _delta(self, claim: Claim, event_type: EventType, text: str) -> bool:
         async with self._lock:
             assert claim.owner_id is not None
             session = self._require(claim.owner_id)

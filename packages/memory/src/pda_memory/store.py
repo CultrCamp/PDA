@@ -275,7 +275,11 @@ class InMemoryMemoryStore:
             if record.version != expected_version:
                 raise MemoryConflict("memory_version_conflict")
             updated = record.model_copy(
-                update={**dict(fields), "version": record.version + 1, "updated_at": now}
+                update={
+                    **dict(fields),
+                    "version": record.version + 1,
+                    "updated_at": now,
+                }
             )
             self._memories[memory_id] = updated
             if revision is not None:
@@ -297,7 +301,11 @@ class InMemoryMemoryStore:
             if record.version != expected_version:
                 raise MemoryConflict("memory_version_conflict")
             updated = record.model_copy(
-                update={"status": "deleted", "version": record.version + 1, "updated_at": now}
+                update={
+                    "status": "deleted",
+                    "version": record.version + 1,
+                    "updated_at": now,
+                }
             )
             self._memories[memory_id] = updated
             # Deletion propagates to revisions, provenance and links before the
@@ -352,9 +360,7 @@ class InMemoryMemoryStore:
             if link.from_memory_id == memory_id or link.to_memory_id == memory_id
         ]
 
-    async def revisions(
-        self, owner_id: UUID, memory_id: UUID
-    ) -> list[MemoryRevision]:
+    async def revisions(self, owner_id: UUID, memory_id: UUID) -> list[MemoryRevision]:
         record = await self.get(owner_id, memory_id)
         if record is None:
             raise MemoryMissing

@@ -11,7 +11,6 @@ from pda_persistence.chat import (
     ChatConflict,
     ChatEvent,
     ChatRole,
-    ChatUnavailable,
     CleanupResult,
     Conversation,
     EventType,
@@ -52,27 +51,27 @@ class RoutingChat(PostgresChat):
         snapshot = await self.active_snapshot(owner_id)
         return await self.ephemeral.start(
             owner_id,
+            snapshot,
             recall_existing_memories=recall_existing_memories,
-            **snapshot,
         )
 
-    async def ephemeral_recall(
-        self, owner_id: UUID, recall: bool
-    ) -> EphemeralStatus:
+    async def ephemeral_recall(self, owner_id: UUID, recall: bool) -> EphemeralStatus:
         return await self.ephemeral.set_recall(owner_id, recall)
 
     async def ephemeral_stop(self, owner_id: UUID) -> EphemeralStatus:
         return await self.ephemeral.stop(owner_id)
 
+    async def ephemeral_expression(self, claim: Claim, expression: dict) -> None:
+        if claim.ephemeral and claim.owner_id is not None:
+            await self.ephemeral.set_expression(claim.owner_id, expression)
+
     async def active(self, owner_id: UUID) -> Conversation:
         session = await self.ephemeral.session(owner_id)
         if session is not None:
-            return self.ephemeral._conversation(session)
+            return await self.ephemeral.conversation(owner_id, session.id)
         return await super().active(owner_id)
 
-    async def conversation(
-        self, owner_id: UUID, conversation_id: UUID
-    ) -> Conversation:
+    async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         if await self.ephemeral.is_ephemeral_conversation(owner_id, conversation_id):
             return await self.ephemeral.conversation(owner_id, conversation_id)
         return await super().conversation(owner_id, conversation_id)
@@ -173,18 +172,11 @@ class RoutingChat(PostgresChat):
         code: str | None = None,
     ) -> None:
         if claim.ephemeral:
-            await self.ephemeral.finish(
-                claim, event_type, reply=reply, code=code
-            )
+            await self.ephemeral.finish(claim, event_type, reply=reply, code=code)
             return
         await super().finish(claim, event_type, reply=reply, code=code)
 
-    async def cleanup_expired(
-        self, owner_id: UUID, now: datetime
-    ) -> CleanupResult:
+    async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
         result = await super().cleanup_expired(owner_id, now)
         await self.ephemeral.cleanup_expired()
         return result
-
-
-__all__ = ["ChatUnavailable", "RoutingChat"]

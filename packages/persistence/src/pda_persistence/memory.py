@@ -39,7 +39,7 @@ class PostgresMemoryStore:
         try:
             async with self._pool.acquire(timeout=3) as connection:
                 yield connection
-        except (asyncpg.PostgresError, OSError, TimeoutError, ValueError):
+        except asyncpg.PostgresError, OSError, TimeoutError, ValueError:
             raise MemoryUnavailable from None
 
     def _source_from_row(self, row: asyncpg.Record) -> MemorySource:
@@ -307,9 +307,7 @@ class PostgresMemoryStore:
                 owner_id,
             )
             assert updated is not None
-            sources = await self._sources(
-                connection, [updated["current_revision_id"]]
-            )
+            sources = await self._sources(connection, [updated["current_revision_id"]])
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
@@ -386,9 +384,7 @@ class PostgresMemoryStore:
                 updated["scope_kind"],
                 int(updated["version"]),
             )
-            sources = await self._sources(
-                connection, [updated["current_revision_id"]]
-            )
+            sources = await self._sources(connection, [updated["current_revision_id"]])
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
@@ -450,9 +446,7 @@ class PostgresMemoryStore:
             for row in rows
         ]
 
-    async def revisions(
-        self, owner_id: UUID, memory_id: UUID
-    ) -> list[MemoryRevision]:
+    async def revisions(self, owner_id: UUID, memory_id: UUID) -> list[MemoryRevision]:
         async with self._connection() as connection:
             exists = await connection.fetchval(
                 "SELECT 1 FROM memory WHERE id=$1 AND owner_id=$2",
@@ -466,9 +460,7 @@ class PostgresMemoryStore:
                    ORDER BY created_at, id""",
                 memory_id,
             )
-            sources = await self._sources(
-                connection, [row["id"] for row in rows]
-            )
+            sources = await self._sources(connection, [row["id"] for row in rows])
         return [
             MemoryRevision(
                 id=row["id"],
@@ -522,15 +514,11 @@ class PostgresMemoryStore:
         )
         if not query.include_expired:
             values.append(now)
-            conditions.append(
-                f"(expires_at IS NULL OR expires_at > ${len(values)})"
-            )
+            conditions.append(f"(expires_at IS NULL OR expires_at > ${len(values)})")
         if query.valid_at is not None:
             values.append(query.valid_at)
             at_param = len(values)
-            conditions.append(
-                f"(valid_from IS NULL OR valid_from <= ${at_param})"
-            )
+            conditions.append(f"(valid_from IS NULL OR valid_from <= ${at_param})")
             conditions.append(f"(valid_to IS NULL OR valid_to >= ${at_param})")
         if query.query:
             values.append(f"%{query.query}%")
@@ -548,9 +536,7 @@ class PostgresMemoryStore:
                 connection, [row["current_revision_id"] for row in rows]
             )
         return [
-            self._record_from_row(
-                row, sources.get(row["current_revision_id"], ())
-            )
+            self._record_from_row(row, sources.get(row["current_revision_id"], ()))
             for row in rows
         ]
 

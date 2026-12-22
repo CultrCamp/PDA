@@ -80,13 +80,13 @@ async def exercise(dsn: str) -> None:
             assert policy.version == 1
             assert await chat.recalculate_expiry(owner_id, 7, now) == 2
             messages = await chat.messages(owner_id, 0, 10)
+            expires_at = messages[0].expires_at
+            assert expires_at is not None
             assert abs(
-                (messages[0].expires_at - messages[0].created_at) - timedelta(days=7)
+                (expires_at - messages[0].created_at) - timedelta(days=7)
             ) < timedelta(seconds=10)
 
-            memory_engine = MemoryEngine(
-                PostgresMemoryStore(pool), clock=lambda: now
-            )
+            memory_engine = MemoryEngine(PostgresMemoryStore(pool), clock=lambda: now)
             created = await memory_engine.apply(
                 owner_id,
                 MemoryProposal(
@@ -112,9 +112,17 @@ async def exercise(dsn: str) -> None:
 
             # TTL cleanup removes original text but keeps the extracted memory and
             # flags its provenance as source_deleted.
-            later = now + timedelta(days=8)
+            later = datetime.now(UTC) + timedelta(days=8)
             result = await chat.cleanup_expired(owner_id, later)
             assert result.messages_expired == 2
+            assert result.conversations_archived == 1
+            async with pool.acquire() as connection:
+                stale = await connection.fetchrow(
+                    "SELECT status, active FROM conversation WHERE id=$1",
+                    turn.conversation_id,
+                )
+                assert stale["status"] == "archived"
+                assert stale["active"] is False
             expired = await chat.messages(owner_id, 0, 10)
             assert all(item.expired and item.text == "" for item in expired)
             kept = await memory_engine.get(owner_id, memory_id)
@@ -177,7 +185,9 @@ async def exercise(dsn: str) -> None:
 
             # Temporary turns route through memory and never insert durable rows.
             routing = RoutingChat(pool, cipher, EphemeralConversationStore())
-            conversations_before = await pool.fetchval("SELECT count(*) FROM conversation")
+            conversations_before = await pool.fetchval(
+                "SELECT count(*) FROM conversation"
+            )
             messages_before = await pool.fetchval("SELECT count(*) FROM message")
             status = await routing.ephemeral_start(owner_id)
             assert status.active is True
@@ -188,8 +198,13 @@ async def exercise(dsn: str) -> None:
             assert temp_claim is not None and temp_claim.ephemeral is True
             assert temp_claim.turn.id == temp_turn.id
             await routing.finish(temp_claim, "chat.completed", reply="temporary reply")
-            assert await pool.fetchval("SELECT count(*) FROM conversation") == conversations_before
-            assert await pool.fetchval("SELECT count(*) FROM message") == messages_before
+            assert (
+                await pool.fetchval("SELECT count(*) FROM conversation")
+                == conversations_before
+            )
+            assert (
+                await pool.fetchval("SELECT count(*) FROM message") == messages_before
+            )
             assert (await routing.active(owner_id)).ephemeral is True
             assert [m.text for m in await routing.messages(owner_id, 0, 10)] == [
                 "temporary text",

@@ -230,7 +230,7 @@ class ChatWorker:
         try:
             records = await self._memory.search(
                 self._owner_id,
-                MemoryQuery(limit=10),
+                MemoryQuery(limit=5),
                 allowed_character_id=claim.character_id,
             )
         except Exception:  # noqa: BLE001 - recall failure must not break chat.
@@ -273,6 +273,21 @@ class ChatWorker:
                 claim.turn.id,
             )
             return
+        if claim.temporary:
+            # Temporary mode keeps only session-local expression, never durable emotion.
+            store_expression = getattr(self._store, "ephemeral_expression", None)
+            if callable(store_expression):
+                try:
+                    await store_expression(
+                        claim,
+                        outcome.snapshot.expression.model_dump(mode="json"),
+                    )
+                except Exception:  # noqa: BLE001 - expression is best effort.
+                    logging.getLogger(__name__).warning(
+                        "temporary_expression_failed trace_id=%s job_id=%s",
+                        claim.turn.trace_id,
+                        claim.turn.id,
+                    )
         if not outcome.applied:
             logging.getLogger(__name__).info(
                 "emotion_update_skipped reason=%s trace_id=%s job_id=%s",

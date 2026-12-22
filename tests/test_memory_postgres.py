@@ -313,7 +313,9 @@ async def exercise_personality(dsn: str) -> None:
             chat = PostgresChat(pool, cipher)
             store = PostgresPersonalityStore(pool, chat, clock=lambda: now)
             engine = PersonalityEngine(store, clock=lambda: now)
-            emotion_engine = EmotionEngine(PostgresEmotionStore(pool), clock=lambda: now)
+            emotion_engine = EmotionEngine(
+                PostgresEmotionStore(pool), clock=lambda: now
+            )
 
             current = await engine.current(owner_id, character_id)
             assert current.version == 1
@@ -367,9 +369,7 @@ async def exercise_personality(dsn: str) -> None:
             assert edited.version == 3
             history = await engine.history(owner_id, character_id)
             assert [item.version for item in history] == [3, 2, 1]
-            restored = await engine.restore(
-                owner_id, character_id, 1, 3, now=now
-            )
+            restored = await engine.restore(owner_id, character_id, 1, 3, now=now)
             assert restored.version == 4
             assert restored.traits.tone_tags == ()
 

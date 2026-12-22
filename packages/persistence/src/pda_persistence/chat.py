@@ -63,6 +63,22 @@ class Turn(BaseModel):
     version: int
 
 
+class ActiveSnapshot(BaseModel):
+    """Persona/character snapshot copied into a temporary conversation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    persona_id: UUID
+    persona_name: str
+    core_version: int = 1
+    tone: str = "concise and kind"
+    system_prompt: str = ""
+    personality_expression: str = ""
+    character_id: UUID | None = None
+    bundle_version: int | None = None
+    character: dict | None = None
+
+
 class CleanupResult(BaseModel):
     messages_expired: int = 0
     conversations_archived: int = 0

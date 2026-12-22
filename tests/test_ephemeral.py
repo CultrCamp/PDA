@@ -3,11 +3,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
 from pda_api.main import create_app
-from pda_persistence.chat import ChatMissing, Conversation
+from pda_persistence.chat import (
+    ActiveSnapshot,
+    ChatConflict,
+    ChatMissing,
+    Conversation,
+)
 from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.retention import InMemoryRetentionStore
 from pda_persistence.routing import RoutingChat
@@ -24,13 +30,13 @@ class _Clock:
 
 
 def _start(store: EphemeralConversationStore, owner_id: UUID, **overrides):
-    persona_id = overrides.pop("persona_id", uuid4())
-    return store.start(
-        owner_id,
-        persona_id=persona_id,
-        persona_name="Main",
+    recall = overrides.pop("recall_existing_memories", True)
+    snapshot = ActiveSnapshot(
+        persona_id=overrides.pop("persona_id", uuid4()),
+        persona_name=overrides.pop("persona_name", "Main"),
         **overrides,
     )
+    return store.start(owner_id, snapshot, recall_existing_memories=recall)
 
 
 def test_ephemeral_temporary_turns_stay_in_memory_and_are_not_recoverable() -> None:
@@ -48,7 +54,9 @@ def test_ephemeral_temporary_turns_stay_in_memory_and_are_not_recoverable() -> N
         turn = await store.submit(owner_id, key, "synthetic temporary input", uuid4())
         assert turn.state == "queued"
         # Idempotent resubmission returns the same turn; conflicting text raises.
-        assert (await store.submit(owner_id, key, "synthetic temporary input", uuid4())).id == turn.id
+        assert (
+            await store.submit(owner_id, key, "synthetic temporary input", uuid4())
+        ).id == turn.id
         messages = await store.messages(owner_id, 0, 50)
         assert [(m.role, m.text) for m in messages] == [
             ("user", "synthetic temporary input")
@@ -79,6 +87,8 @@ def test_ephemeral_temporary_turns_stay_in_memory_and_are_not_recoverable() -> N
         conversation = await store.active(owner_id)
         assert conversation.ephemeral is True
         assert conversation.message_count == 2
+        await store.set_expression(owner_id, {"expression": "happy"})
+        assert (await store.status(owner_id)).expression == {"expression": "happy"}
 
         # A fresh process store has no session: temporary state is not recovered.
         restarted = EphemeralConversationStore(clock=clock)
@@ -139,6 +149,11 @@ def test_ephemeral_cancel_and_lease_expiry() -> None:
         turn = await store.submit(owner_id, uuid4(), "second", uuid4())
         claim = await store.claim(owner_id, uuid4())
         assert claim is not None and claim.turn.id == turn.id
+        # A running turn keeps the temporary conversation busy.
+        with pytest.raises(ChatConflict):
+            await store.stop(owner_id)
+        with pytest.raises(ChatConflict):
+            await _start(store, owner_id)
         running = await store.cancel(owner_id, turn.id)
         assert running.state == "running"
         assert await store.delta(claim, "late") is False
@@ -206,19 +221,12 @@ class _FakeRoutingChat(RoutingChat):
         del owner_id
         return self.pending
 
-    async def active_snapshot(self, owner_id: UUID) -> dict:
+    async def active_snapshot(self, owner_id: UUID) -> ActiveSnapshot:
         del owner_id
-        return {
-            "persona_id": self.durable.persona_id,
-            "persona_name": "Main",
-            "core_version": 1,
-            "tone": "concise and kind",
-            "system_prompt": "",
-            "personality_expression": "",
-            "character_id": None,
-            "bundle_version": None,
-            "character": None,
-        }
+        return ActiveSnapshot(
+            persona_id=self.durable.persona_id,
+            persona_name="Main",
+        )
 
     async def active(self, owner_id: UUID) -> Conversation:
         if await self.ephemeral.has_active(owner_id):
@@ -269,9 +277,7 @@ def test_ephemeral_api_flow_keeps_temporary_flag_across_context() -> None:
         events = client.get("/api/v1/events").json()["items"]
         assert [e["type"] for e in events] == ["chat.queued"]
 
-        cancelled = client.put(
-            f"/api/v1/turns/{turn_id}/cancellation", headers=headers
-        )
+        cancelled = client.put(f"/api/v1/turns/{turn_id}/cancellation", headers=headers)
         assert cancelled.json()["state"] == "cancelled"
 
         recall = client.put(

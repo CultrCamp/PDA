@@ -167,7 +167,10 @@ def test_scope_invariants_validation_and_low_confidence() -> None:
         assert review.memory.fact_kind == "inferred"
 
         temporary = await engine.apply(
-            owner_id, _proposal(content="temporary"), actor="memory_role", temporary=True
+            owner_id,
+            _proposal(content="temporary"),
+            actor="memory_role",
+            temporary=True,
         )
         assert temporary.applied is False
         assert temporary.reason == "temporary_conversation"
@@ -229,7 +232,9 @@ def test_duplicate_merge_conflict_revision_version_and_tombstone() -> None:
 
     async def run() -> None:
         first = await engine.apply(
-            owner_id, _proposal(content="User likes synthetic tea."), actor="memory_role"
+            owner_id,
+            _proposal(content="User likes synthetic tea."),
+            actor="memory_role",
         )
         assert first.applied is True and first.memory is not None
         memory = first.memory
@@ -273,7 +278,11 @@ def test_duplicate_merge_conflict_revision_version_and_tombstone() -> None:
         assert revision.applied is True and revision.memory is not None
         assert revision.memory.version == 3
         history = await engine.history(owner_id, memory.id)
-        assert [item.reason for item in history] == ["synthetic", "synthetic", "refined"]
+        assert [item.reason for item in history] == [
+            "synthetic",
+            "synthetic",
+            "refined",
+        ]
         assert history[1].parent_id == history[0].id
         assert history[2].parent_id == history[1].id
 
@@ -475,10 +484,12 @@ def test_memory_role_extracts_evidence_backed_proposals() -> None:
     assert by_type["episodic"].type == "episodic"
     assert all(proposal.sources[0].turn_id == turn_id for proposal in proposals)
     assert all(
-        proposal.sources[0].conversation_id == conversation_id
+        proposal.sources[0].conversation_id == conversation_id for proposal in proposals
+    )
+    assert all(
+        proposal.sources[0].source_character_id == character_id
         for proposal in proposals
     )
-    assert all(proposal.sources[0].source_character_id == character_id for proposal in proposals)
 
 
 def test_memory_delete_propagates_to_revisions_links_tombstone_and_outbox() -> None:

@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 
 from pda_persistence.chat import (
     CHAT_EVENT,
+    ActiveSnapshot,
     ChatCapacity,
     ChatConflict,
     ChatEvent,
@@ -207,18 +208,9 @@ class PostgresChat:
 
     async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         async with self._connection() as connection:
-            row = await connection.fetchrow(
-                f"""{_CONVERSATION_SELECT}
-                   WHERE c.owner_id = $1 AND c.id = $2
-                   GROUP BY c.id, p.name""",
-                owner_id,
-                conversation_id,
-            )
-            if row is None:
-                raise ChatMissing
-            return await self._conversation_from_row(connection, row)
+            return await self._conversation_by_id(connection, owner_id, conversation_id)
 
-    async def active_snapshot(self, owner_id: UUID) -> dict:
+    async def active_snapshot(self, owner_id: UUID) -> ActiveSnapshot:
         """Persona/character snapshot of the active conversation for temporary mode."""
         async with self._connection() as connection:
             row = await connection.fetchrow(
@@ -237,17 +229,15 @@ class PostgresChat:
             )
             if row is None:
                 raise ChatMissing
-            snapshot: dict = {
-                "persona_id": row["persona_id"],
-                "persona_name": row["persona_name"],
-                "core_version": row["core_version"],
-                "tone": row["tone"],
-                "system_prompt": self.personality_base(row, row["persona_id"]),
-                "personality_expression": _personality_expression(row),
-                "character_id": row["character_id"],
-                "bundle_version": None,
-                "character": None,
-            }
+            snapshot = ActiveSnapshot(
+                persona_id=row["persona_id"],
+                persona_name=row["persona_name"],
+                core_version=row["core_version"],
+                tone=row["tone"],
+                system_prompt=self.personality_base(row, row["persona_id"]),
+                personality_expression=_personality_expression(row),
+                character_id=row["character_id"],
+            )
             if row["character_id"] is not None:
                 bundle = await connection.fetchrow(
                     """SELECT b.*, p.core_version, t.tone, t.base_system_prompt_cipher,
@@ -267,9 +257,13 @@ class PostgresChat:
                             bundle, bundle["persona_id"]
                         ),
                     )
-                    snapshot["bundle_version"] = value.version
-                    snapshot["character"] = value.model_dump(mode="json")
-                    snapshot["persona_name"] = value.name
+                    snapshot = snapshot.model_copy(
+                        update={
+                            "bundle_version": value.version,
+                            "character": value.model_dump(mode="json"),
+                            "persona_name": value.name,
+                        }
+                    )
             return snapshot
 
     async def active_pending_jobs(self, owner_id: UUID) -> int:
@@ -536,12 +530,12 @@ class PostgresChat:
         message_id = uuid4()
         content, key_version = self._cipher.encrypt(text, message_id.bytes)
         days = await self._retention_days(connection, owner_id)
-        expires_at = datetime.now(UTC) + timedelta(days=days)
         await connection.execute(
             """INSERT INTO message
                    (id, conversation_id, turn_id, sequence, role, content_cipher,
                     key_version, expires_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""",
+               VALUES ($1, $2, $3, $4, $5, $6, $7,
+                       now() + make_interval(days => $8))""",
             message_id,
             turn.conversation_id,
             turn.id,
@@ -549,7 +543,7 @@ class PostgresChat:
             role,
             content,
             key_version,
-            expires_at,
+            days,
         )
 
     async def _next_message(
@@ -891,9 +885,7 @@ class PostgresChat:
                     conversation_id,
                     now,
                 )
-            return await self._conversation_by_id(
-                connection, owner_id, conversation_id
-            )
+            return await self._conversation_by_id(connection, owner_id, conversation_id)
 
     async def delete_conversation(
         self, owner_id: UUID, conversation_id: UUID, now: datetime
@@ -921,17 +913,18 @@ class PostgresChat:
             await connection.execute(
                 "DELETE FROM chat_outbox WHERE conversation_id=$1", conversation_id
             )
-            await connection.execute(
-                "DELETE FROM chat_job WHERE conversation_id=$1", conversation_id
-            )
             message_count = int(
                 await connection.fetchval(
                     "SELECT count(*) FROM message WHERE conversation_id=$1",
                     conversation_id,
                 )
             )
+            # message references chat_job(turn_id), so remove messages first.
             await connection.execute(
                 "DELETE FROM message WHERE conversation_id=$1", conversation_id
+            )
+            await connection.execute(
+                "DELETE FROM chat_job WHERE conversation_id=$1", conversation_id
             )
             await connection.execute(
                 "DELETE FROM conversation WHERE id=$1", conversation_id
@@ -1045,6 +1038,7 @@ class PostgresChat:
             pruned_count = int(pruned.split()[-1]) if pruned else 0
             archived_count = 0
             if archive_days is not None:
+                cutoff_archive = now - timedelta(days=int(archive_days))
                 archived = await connection.fetch(
                     """WITH stale AS (
                            SELECT c.id FROM conversation c
@@ -1058,10 +1052,41 @@ class PostgresChat:
                        FROM stale WHERE conversation.id = stale.id
                        RETURNING conversation.id""",
                     owner_id,
-                    now - timedelta(days=int(archive_days)),
+                    cutoff_archive,
                     now,
                 )
                 archived_count = len(archived)
+                # Auto-archive a stale active conversation and start a fresh one.
+                stale_active = await connection.fetchrow(
+                    """SELECT c.id, c.persona_id, c.character_id
+                       FROM conversation c
+                       LEFT JOIN message m ON m.conversation_id = c.id
+                       WHERE c.owner_id = $1 AND c.active
+                       GROUP BY c.id
+                       HAVING COALESCE(MAX(m.created_at), c.created_at) <= $2
+                       FOR UPDATE OF c""",
+                    owner_id,
+                    cutoff_archive,
+                )
+                if (
+                    stale_active is not None
+                    and await self._pending_jobs(connection, stale_active["id"]) == 0
+                ):
+                    await connection.execute(
+                        """UPDATE conversation
+                           SET active=false, status='archived', archived_at=$2,
+                               version=version+1
+                           WHERE id=$1""",
+                        stale_active["id"],
+                        now,
+                    )
+                    await self._insert_active(
+                        connection,
+                        owner_id,
+                        stale_active["persona_id"],
+                        stale_active["character_id"],
+                    )
+                    archived_count += 1
         return CleanupResult(
             messages_expired=len(expired),
             conversations_archived=archived_count,

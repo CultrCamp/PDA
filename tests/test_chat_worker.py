@@ -712,6 +712,7 @@ def test_failed_reply_logs_and_fails_closed_when_finish_loses_lease(
         for record in caplog.records
     )
 
+
 def test_worker_applies_emotion_once_after_successful_turn(tmp_path: Path) -> None:
     from pda_emotion import EmotionEngine, InMemoryEmotionStore
 
@@ -806,7 +807,9 @@ def test_worker_does_not_apply_emotion_after_failed_turn(tmp_path: Path) -> None
     assert asyncio.run(engine.history(persona_id)) == []
 
 
-def test_worker_applies_memory_and_personality_after_successful_turn(tmp_path: Path) -> None:
+def test_worker_applies_memory_and_personality_after_successful_turn(
+    tmp_path: Path,
+) -> None:
     from pda_memory import (
         InMemoryMemoryStore,
         InMemoryPersonalityStore,
@@ -880,7 +883,9 @@ def test_worker_applies_memory_and_personality_after_successful_turn(tmp_path: P
     assert asyncio.run(personality_engine.current(owner_id, character_id)).version == 2
 
 
-def test_worker_does_not_apply_memory_or_personality_after_failed_turn(tmp_path: Path) -> None:
+def test_worker_does_not_apply_memory_or_personality_after_failed_turn(
+    tmp_path: Path,
+) -> None:
     from pda_memory import (
         InMemoryMemoryStore,
         InMemoryPersonalityStore,
@@ -943,9 +948,8 @@ def test_worker_does_not_apply_memory_or_personality_after_failed_turn(tmp_path:
         )
         == []
     )
-    assert (
-        asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
-    )
+    assert asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
+
 
 def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
     tmp_path: Path,
@@ -964,7 +968,7 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
         persona_id = uuid4()
         searches: list[tuple[UUID, object, UUID | None]] = []
         memory_applied: list[bool] = []
-        personality_contexts: list[object] = []
+        personality_contexts: list[Any] = []
         emotion_temporary: list[bool] = []
 
         class FakeMemory:
@@ -975,7 +979,12 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
                 return [SimpleNamespace(content="User prefers synthetic tea.")]
 
             async def apply(
-                self, owner_id: UUID, proposal: object, *, actor: str, temporary: bool = False
+                self,
+                owner_id: UUID,
+                proposal: object,
+                *,
+                actor: str,
+                temporary: bool = False,
             ):
                 memory_applied.append(temporary)
                 return SimpleNamespace(applied=False, reason="temporary")
@@ -1039,7 +1048,7 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
         assert len(searches) == 1
         assert searches[0][2] == character_id
         assert memory_applied == [True]
-        assert personality_contexts[0].temporary is True  # type: ignore[attr-defined]
+        assert personality_contexts[0].temporary is True
         assert emotion_temporary == [True]
         assert provider.request is not None
         assert any(

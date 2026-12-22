@@ -111,7 +111,9 @@ def _client():
     return TestClient(app, base_url=ORIGIN), owner_id, chat
 
 
-def test_retention_setting_endpoint_reports_scope_notes_and_recalculates_expiry() -> None:
+def test_retention_setting_endpoint_reports_scope_notes_and_recalculates_expiry() -> (
+    None
+):
     client, _owner, chat = _client()
     headers = {"Origin": ORIGIN}
     with client:
@@ -152,7 +154,9 @@ def test_retention_setting_endpoint_reports_scope_notes_and_recalculates_expiry(
         assert chat.recalculated == [14]
 
 
-def test_conversation_archive_and_delete_endpoints_require_auth_and_call_store() -> None:
+def test_conversation_archive_and_delete_endpoints_require_auth_and_call_store() -> (
+    None
+):
     client, _owner, chat = _client()
     headers = {"Origin": ORIGIN}
     conversation_id = uuid4()
