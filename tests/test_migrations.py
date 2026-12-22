@@ -1,10 +1,14 @@
 from pathlib import Path
 
+import asyncpg
 import pytest
 
 from pda_persistence.migrations import (
     Migration,
     MigrationError,
+    _is_ignorable_error,
+    _is_transaction_control,
+    _split_statements,
     discover_migrations,
     plan_migrations,
 )
@@ -67,3 +71,54 @@ def test_plan_migrations_rejects_unknown_or_gapped_schema(applied: list[int]) ->
 
     with pytest.raises(MigrationError):
         plan_migrations(applied, available)
+
+
+def test_split_statements_respects_quotes_comments_and_dollar_quotes() -> None:
+    sql = (
+        "BEGIN;\n"
+        "-- comment; with semicolon\n"
+        "SELECT 'a;b', \"c;d\";\n"
+        "/* block; comment */\n"
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;\n"
+        "COMMIT;"
+    )
+
+    assert _split_statements(sql) == [
+        "BEGIN",
+        "-- comment; with semicolon\nSELECT 'a;b', \"c;d\"",
+        "/* block; comment */\nCREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$",
+        "COMMIT",
+    ]
+    assert _is_transaction_control("BEGIN")
+    assert _is_transaction_control("  commit ")
+    assert not _is_transaction_control("BEGIN WORK SELECT 1")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        asyncpg.DuplicateTableError('relation "owner" already exists'),
+        asyncpg.UndefinedTableError('relation "owner" does not exist'),
+        asyncpg.PostgresError("column not exists"),
+    ],
+)
+def test_is_ignorable_error_treats_already_and_not_exists_as_warnings(
+    error: asyncpg.PostgresError,
+) -> None:
+    assert _is_ignorable_error(error)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        asyncpg.DatatypeMismatchError(
+            'column "version" is of type integer but expression is of type text'
+        ),
+        asyncpg.PostgresError("column type mismatch"),
+        asyncpg.PostgresError("cannot cast automatically to type integer"),
+    ],
+)
+def test_is_ignorable_error_keeps_type_mismatch_as_error(
+    error: asyncpg.PostgresError,
+) -> None:
+    assert not _is_ignorable_error(error)
