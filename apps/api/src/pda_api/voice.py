@@ -270,7 +270,7 @@ class VoiceSession:
                     cursor = event.seq
                     if event.stream_id != turn_id:
                         continue
-                    if event.type == "chat.delta" and not tts_failed:
+                    if event.type == "chat.voice" and not tts_failed:
                         filtered = speech_filter.feed(event.payload.text)
                         if not self.speech_enabled:
                             pending = ""

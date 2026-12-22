@@ -416,7 +416,7 @@ class SpeechOutputService:
                     cursor = event.seq
                     if event.stream_id != turn_id:
                         continue
-                    if event.type == "chat.delta" and not tts_failed:
+                    if event.type == "chat.voice" and not tts_failed:
                         if stop.is_set():
                             emit_stopped()
                             return
