@@ -653,3 +653,96 @@ def test_failed_reply_logs_and_fails_closed_when_finish_loses_lease(
         f"chat_failed code=reply_failed trace_id={turn.trace_id}" in record.message
         for record in caplog.records
     )
+
+def test_worker_applies_emotion_once_after_successful_turn(tmp_path: Path) -> None:
+    from pda_emotion import EmotionEngine, InMemoryEmotionStore
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+    )
+    store = _FakeStore(claim_result=claim, history=[("user", "정말 고마워!")])
+    engine = EmotionEngine(InMemoryEmotionStore(persona_id=persona_id))
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("반가워요",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "emotion-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        emotion=engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    history = asyncio.run(engine.history(persona_id))
+    assert len(history) == 1
+    assert history[0].source == "emotion_role"
+    assert history[0].context_ref == turn.id
+    assert history[0].validated_delta["valence"] > 0
+
+    # Retrying the same turn with the same deterministic event ID is idempotent.
+    assert asyncio.run(worker.tick()) is True
+    assert len(asyncio.run(engine.history(persona_id))) == 1
+
+
+def test_worker_does_not_apply_emotion_after_failed_turn(tmp_path: Path) -> None:
+    from pda_emotion import EmotionEngine, InMemoryEmotionStore
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+    )
+    store = _FakeStore(claim_result=claim, history=[("user", "고마워")])
+    engine = EmotionEngine(InMemoryEmotionStore(persona_id=persona_id))
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "emotion-fail-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        emotion=engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    assert asyncio.run(engine.history(persona_id)) == []

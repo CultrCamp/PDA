@@ -87,6 +87,8 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             11,
             12,
             13,
+            14,
+            15,
         ]
         assert await apply_migrations(database_dsn, MIGRATIONS_DIR) == []
         await seed(settings, migrations_dir=MIGRATIONS_DIR)

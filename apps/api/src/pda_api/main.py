@@ -20,11 +20,20 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
+from pda_emotion import (
+    EmotionEngine,
+    EmotionEventRecord,
+    EmotionSnapshot,
+    EmotionState,
+    ExpressionPlan,
+    InMemoryEmotionStore,
+    RelationshipState,
+)
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -40,6 +49,7 @@ from pda_persistence.chat import (
     WorkerReadiness,
     WorkerStatus,
 )
+from pda_persistence.emotion import EmotionUnavailable
 from pda_persistence.providers import ProviderUnavailable
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
@@ -121,6 +131,38 @@ class MessagePage(BaseModel):
 class EventPage(BaseModel):
     items: list[ChatEvent]
     next_cursor: int | None
+
+
+class ExpressionSetting(BaseModel):
+    expression_intensity: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+
+
+class EmotionStateView(BaseModel):
+    persona_id: UUID
+    emotion: EmotionState
+    relationship: RelationshipState
+    expression: ExpressionPlan
+    expression_intensity: float
+    version: int
+    updated_at: datetime
+
+
+class EmotionEventPage(BaseModel):
+    items: list[EmotionEventRecord]
+
+
+def _emotion_state_view(
+    snapshot: EmotionSnapshot, expression_intensity: float
+) -> EmotionStateView:
+    return EmotionStateView(
+        persona_id=snapshot.persona_id,
+        emotion=snapshot.emotion,
+        relationship=snapshot.relationship,
+        expression=snapshot.expression,
+        expression_intensity=expression_intensity,
+        version=snapshot.version,
+        updated_at=snapshot.updated_at,
+    )
 
 
 async def _deny(_request: Request) -> UUID:
@@ -250,6 +292,12 @@ def create_app(
             request, 503, "storage_unavailable", "대화 저장소에 연결할 수 없습니다."
         )
 
+    @app.exception_handler(EmotionUnavailable)
+    async def emotion_unavailable(request: Request, _exc: EmotionUnavailable) -> Response:
+        return error(
+            request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."
+        )
+
     async def owner(request: Request) -> UUID:
         owner_id = await authenticate(request)
         if request.method != "GET" and (
@@ -281,6 +329,13 @@ def create_app(
         if store is None:
             raise ChatUnavailable
         return store
+
+    def emotion_service(request: Request) -> EmotionEngine:
+        service = getattr(request.app.state, "emotion", None)
+        if service is None:
+            service = EmotionEngine(InMemoryEmotionStore())
+            request.app.state.emotion = service
+        return service
 
     async def collect_slot_diagnostics(
         request: Request, owner_id: UUID
@@ -377,6 +432,45 @@ def create_app(
     @app.get("/api/v1/ops/diagnostics")
     async def ops_diagnostics(request: Request, owner_id: Owner) -> OpsDiagnostics:
         return await collect_diagnostics(request, owner_id)
+
+    @app.get("/api/v1/emotion/state")
+    async def emotion_state(request: Request, owner_id: Owner) -> EmotionStateView:
+        service = emotion_service(request)
+        snapshot = await service.snapshot_for_owner(owner_id)
+        intensity = await service.get_expression_intensity(owner_id)
+        return _emotion_state_view(snapshot, intensity)
+
+    @app.get("/api/v1/emotion/events")
+    async def emotion_events(
+        request: Request,
+        owner_id: Owner,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> EmotionEventPage:
+        service = emotion_service(request)
+        return EmotionEventPage(
+            items=await service.history_for_owner(owner_id, limit)
+        )
+
+    @app.get("/api/v1/settings/expression")
+    async def expression_setting(
+        request: Request, owner_id: Owner
+    ) -> ExpressionSetting:
+        service = emotion_service(request)
+        return ExpressionSetting(
+            expression_intensity=await service.get_expression_intensity(owner_id)
+        )
+
+    @app.put("/api/v1/settings/expression")
+    async def set_expression_setting(
+        request: Request,
+        body: ExpressionSetting,
+        owner_id: Owner,
+    ) -> ExpressionSetting:
+        service = emotion_service(request)
+        saved = await service.set_expression_intensity(
+            owner_id, body.expression_intensity
+        )
+        return ExpressionSetting(expression_intensity=saved)
 
     @app.get(
         "/api/v1/ops/metrics",

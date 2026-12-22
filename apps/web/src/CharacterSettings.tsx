@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { USER_AVATAR_MODELS } from "./avatarModels";
 import { useAvatarPreferences } from "./useAvatarPreferences";
+import { useExpressionIntensity } from "./useExpressionIntensity";
 import { chatRequest, ChatRequestError } from "./chat";
 import type { Conversation } from "./chat";
 import type { CharacterBundle } from "./characters";
@@ -17,6 +18,7 @@ function modelCredit(modelId: string): string {
 
 export function CharacterSettings() {
   const { reducedMotion, setReducedMotion } = useAvatarPreferences();
+  const { intensity, setIntensity, saving, error: expressionError } = useExpressionIntensity();
   const [items, setItems] = useState<CharacterBundle[]>([]);
   const [detail, setDetail] = useState<CharacterBundle>();
   const [sources, setSources] = useState<Source[]>([]);
@@ -142,5 +144,13 @@ export function CharacterSettings() {
       </form>
     </section>
     <section className="provider-section"><h2>모션 설정</h2><button type="button" className="chip" aria-pressed={reducedMotion} onClick={() => setReducedMotion(!reducedMotion)}>{reducedMotion ? "모션 감소 켜짐" : "모션 감소"}</button><p>OS의 모션 감소 설정을 기본으로 따릅니다.</p></section>
+    <section className="provider-section" aria-label="표현 설정"><h2>표현 설정</h2>
+      <label htmlFor="expression-intensity">표현 강도</label>
+      <div className="character-motion-row">
+        <input id="expression-intensity" type="range" min={0} max={100} step={5} value={Math.round(intensity * 100)} aria-valuetext={`${Math.round(intensity * 100)}%`} onChange={(event) => setIntensity(Number(event.target.value) / 100)} />
+        <span>{Math.round(intensity * 100)}%</span>
+      </div>
+      <p className="provider-meta">대화 맥락에 따른 아바타 표정과 음성 스타일의 강도를 조절합니다.{saving ? " 저장 중…" : expressionError ? " 서버에 저장하지 못했습니다. 로컬 설정을 유지합니다." : ""}</p>
+    </section>
   </div>;
 }

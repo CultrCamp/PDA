@@ -7,6 +7,9 @@ import type {
   AvatarMotionState,
   Live2DAvatarController,
 } from "@pda/live2d-adapter";
+import { effectiveExpressionIntensity, reduceExpressionPlan } from "./emotion.ts";
+import type { ExpressionPlan } from "./emotion.ts";
+import { subscribeLipSync } from "./lipSync.ts";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import type { CharacterBundle } from "./characters";
 import { getAvatarModelById } from "./avatarPreferences";
@@ -26,9 +29,22 @@ export interface AvatarStageProps {
   readonly personaName: string;
   readonly captionAbove?: ReactNode;
   readonly captionBelow?: ReactNode;
+  readonly expressionPlan?: ExpressionPlan | null;
+  readonly expressionIntensity?: number;
+  readonly voiceAvailable?: boolean;
 }
 
-export function AvatarStage({ character, overlayControls, motionState, personaName, captionAbove, captionBelow }: AvatarStageProps) {
+export function AvatarStage({
+  character,
+  overlayControls,
+  motionState,
+  personaName,
+  captionAbove,
+  captionBelow,
+  expressionPlan = null,
+  expressionIntensity = 1,
+  voiceAvailable = true,
+}: AvatarStageProps) {
   const { selectedModel: legacyModel, reducedMotion } = useAvatarPreferences();
   const model = character ? getAvatarModelById(character.live2d.model_id) : legacyModel;
   const selectedModel = useMemo(() => character ? { ...model, rigUrl: character.live2d.rig_path } : model,
@@ -53,6 +69,19 @@ export function AvatarStage({ character, overlayControls, motionState, personaNa
   const stageRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<Live2DAvatarController | null>(null);
   const initialReducedRef = useRef(reducedMotion);
+  const pointerActiveRef = useRef(false);
+  const reducedPlan = useMemo(
+    () =>
+      expressionPlan
+        ? reduceExpressionPlan(expressionPlan, {
+            voiceAvailable,
+            motionAvailable: !reducedMotion,
+          })
+        : null,
+    [expressionPlan, voiceAvailable, reducedMotion],
+  );
+  const reducedPlanRef = useRef<ExpressionPlan | null>(reducedPlan);
+  reducedPlanRef.current = reducedPlan;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -114,20 +143,47 @@ export function AvatarStage({ character, overlayControls, motionState, personaNa
     controllerRef.current?.setMotion(motionState);
   }, [motionState]);
 
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller || !reducedPlan) return;
+    controller.setExpression(
+      reducedPlan.expression,
+      effectiveExpressionIntensity(reducedPlan, expressionIntensity),
+    );
+    if (!pointerActiveRef.current) {
+      controller.setGaze(reducedPlan.gaze);
+    }
+  }, [reducedPlan, expressionIntensity, avatarState.status]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeLipSync((input) => {
+      controllerRef.current?.setLipSync(input);
+    });
+    return () => {
+      unsubscribe();
+      controllerRef.current?.setLipSync(null);
+    };
+  }, []);
+
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
     if (reducedMotion) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
+    pointerActiveRef.current = true;
     const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
     controllerRef.current?.setGaze({ x: nx, y: ny });
   }
 
   function handlePointerLeave() {
-    controllerRef.current?.setGaze({ x: 0, y: 0 });
+    pointerActiveRef.current = false;
+    controllerRef.current?.setGaze(reducedPlanRef.current?.gaze ?? { x: 0, y: 0 });
   }
 
   const errorText = avatarState.errorCode ? ERROR_COPY[avatarState.errorCode] : null;
+  const appliedIntensity = reducedPlan
+    ? effectiveExpressionIntensity(reducedPlan, expressionIntensity)
+    : avatarState.expressionIntensity;
 
   return (
     <section
@@ -135,6 +191,9 @@ export function AvatarStage({ character, overlayControls, motionState, personaNa
       aria-label="Live2D 아바타"
       data-avatar-status={avatarState.status}
       data-avatar-model={selectedModel.id}
+      data-avatar-expression={avatarState.expression}
+      data-expression-intensity={String(appliedIntensity)}
+      data-voice-available={String(voiceAvailable)}
       data-character-id={character?.id}
       data-bundle-version={character?.version}
       data-reduced-motion={String(reducedMotion)}

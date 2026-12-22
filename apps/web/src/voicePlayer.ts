@@ -1,3 +1,5 @@
+import { publishLipSync, rmsToLipSyncOpen, sampleRms } from "./lipSync.ts";
+
 export const VOICE_SAMPLE_RATE = 24000;
 const MAX_CHUNK_DECODED_BYTES = 32768;
 /** Maximum unplayed scheduled audio kept ahead of playback (lookahead cap). */
@@ -30,6 +32,10 @@ export class VoicePlayer {
   private played = false;
   private stopped = false;
   private completed = false;
+  private analyser: AnalyserNode | null = null;
+  private lipSamples: Float32Array<ArrayBuffer> | null = null;
+  private lipTimer: ReturnType<typeof setInterval> | null = null;
+  private lipOpen = 0;
   private readonly onStatus: (status: string) => void;
 
   constructor(onStatus: (status: string) => void = () => {}, context: AudioContext | null = null) {
@@ -49,6 +55,7 @@ export class VoicePlayer {
   begin(): void {
     this.stopSources();
     this.clearHeld();
+    this.stopLipSync();
     this.end = 0;
     this.played = false;
     this.stopped = false;
@@ -69,6 +76,50 @@ export class VoicePlayer {
     if (this.context.state === "suspended") {
       void this.context.resume();
     }
+    this.ensureAnalyser();
+  }
+
+  private ensureAnalyser(): void {
+    const context = this.context;
+    if (!context || this.analyser) return;
+    if (typeof context.createAnalyser !== "function") return;
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.2;
+    analyser.connect(context.destination);
+    this.analyser = analyser;
+    this.lipSamples = new Float32Array(analyser.fftSize);
+  }
+
+  private startLipSync(): void {
+    if (!this.analyser || this.lipTimer !== null) return;
+    this.lipTimer = setInterval(() => this.sampleLipSync(), 33);
+  }
+
+  private sampleLipSync(): void {
+    const analyser = this.analyser;
+    const samples = this.lipSamples;
+    if (!analyser || !samples || this.stopped) return;
+    analyser.getFloatTimeDomainData(samples);
+    const target = rmsToLipSyncOpen(sampleRms(samples));
+    const alpha = target > this.lipOpen ? 0.55 : 0.22;
+    this.lipOpen += (target - this.lipOpen) * alpha;
+    if (this.lipOpen < 0.01) this.lipOpen = 0;
+    publishLipSync({
+      open: this.lipOpen,
+      form: 0.25,
+      funnel: 0,
+      pucker: 0,
+    });
+  }
+
+  private stopLipSync(): void {
+    if (this.lipTimer !== null) {
+      clearInterval(this.lipTimer);
+      this.lipTimer = null;
+    }
+    this.lipOpen = 0;
+    publishLipSync(null);
   }
 
   play(audio: string, sampleRate = VOICE_SAMPLE_RATE): void {
@@ -110,6 +161,7 @@ export class VoicePlayer {
     this.completed = false;
     this.stopSources();
     this.clearHeld();
+    this.stopLipSync();
     if (this.context) this.end = this.context.currentTime;
     if (status !== undefined) this.onStatus(status);
     return hadPlayback;
@@ -143,7 +195,7 @@ export class VoicePlayer {
     }
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.connect(context.destination);
+    source.connect(this.analyser ?? context.destination);
     this.sources.add(source);
     source.onended = () => {
       this.sources.delete(source);
@@ -153,6 +205,7 @@ export class VoicePlayer {
     source.start(at);
     this.played = true;
     this.end = at + chunk.duration;
+    this.startLipSync();
     this.onStatus("AI 생성 음성 재생 중");
   }
 
@@ -162,6 +215,7 @@ export class VoicePlayer {
     const context = this.context;
     const exhausted = context === null || this.end <= context.currentTime;
     if (!exhausted) return;
+    this.stopLipSync();
     this.onStatus(this.played ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
   }
 

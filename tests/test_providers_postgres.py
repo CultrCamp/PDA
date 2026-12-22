@@ -55,6 +55,8 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
             11,
             12,
             13,
+            14,
+            15,
         ]
         assert await apply_migrations(url, Path("migrations")) == []
 

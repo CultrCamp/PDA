@@ -15,6 +15,10 @@ import { detectBlockedSlot } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
+import { idleMotionFromPlan } from "./emotion.ts";
+import { readEmotionState } from "./emotionApi.ts";
+import type { EmotionSnapshot } from "./emotion.ts";
+import { useExpressionIntensity } from "./useExpressionIntensity";
 import { MathText } from "./MathRenderer";
 import { navigateTo, notifyAuthDenied, parseAppRoute, usePathname } from "./navigation";
 import {
@@ -61,6 +65,9 @@ export function App() {
   );
   const [backendMode, setBackendMode] = useState<"normal" | "degraded" | "unknown">("unknown");
   const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
+  const [emotion, setEmotion] = useState<EmotionSnapshot | null>(null);
+  const [voiceAvailable, setVoiceAvailable] = useState(true);
+  const { intensity: expressionIntensity } = useExpressionIntensity();
 
   // PWA state
   const [pwaPanelOpen, setPwaPanelOpen] = useState(false);
@@ -80,6 +87,24 @@ export function App() {
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
   const retryDelay = useRef(1000);
+
+  // Detect TTS capability so expression degrades when voice output is unavailable.
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/v1/voice/capabilities", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((value: { tts?: { available?: boolean } } | null) => {
+        if (controller.signal.aborted) return;
+        if (typeof value?.tts?.available === "boolean") {
+          setVoiceAvailable(value.tts.available);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   // Register Service Worker & listen to PWA install prompt and network online/offline events.
   useEffect(() => {
@@ -141,6 +166,7 @@ export function App() {
       setConversation(undefined);
       setMessages([]);
       setPartials({});
+      setEmotion(null);
       setActiveTransport(null);
       setLoadError(true);
       setAuthDenied(true);
@@ -160,6 +186,17 @@ export function App() {
         setAttempt((previous) => previous + 1);
       }, retryDelay.current);
       retryDelay.current = Math.min(retryDelay.current * 2, 8000);
+    };
+
+    const refreshEmotion = () => {
+      if (controller.signal.aborted) return;
+      void readEmotionState(controller.signal)
+        .then((snapshot) => {
+          if (!controller.signal.aborted) setEmotion(snapshot);
+        })
+        .catch(() => {
+          // Emotion state is optional in isolated fixtures; keep the last view.
+        });
     };
 
     const catchUpMessages = (fullSync: boolean) => {
@@ -212,6 +249,7 @@ export function App() {
         if (sawLifecycle) {
           catchUpMessages(false);
           refreshDiagnostics();
+          refreshEmotion();
         }
       } catch (error: unknown) {
         if (controller.signal.aborted) return;
@@ -246,6 +284,7 @@ export function App() {
         setLoadError(false);
         setAuthDenied(false);
         refreshDiagnostics();
+        refreshEmotion();
         catchUpMessages(false);
         void catchUpEvents();
 
@@ -260,6 +299,7 @@ export function App() {
             catchUpMessages(false);
             void catchUpEvents();
             refreshDiagnostics();
+            refreshEmotion();
           },
           onEvent: (event) => {
             if (controller.signal.aborted) return;
@@ -272,6 +312,7 @@ export function App() {
             }
             if (event.type !== "chat.delta") {
               catchUpMessages(false);
+              refreshEmotion();
             }
             if (result.terminal) {
               refreshDiagnostics();
@@ -491,7 +532,7 @@ export function App() {
   const reply = latestTurn ? replies.get(latestTurn.turn_id) : undefined;
   const inProgress = latestTurn?.state === "queued" || latestTurn?.state === "running";
   const partial = latestTurn && inProgress ? partials[latestTurn.turn_id] : undefined;
-  const avatarMotion: AvatarMotionState =
+  const baseAvatarMotion: AvatarMotionState =
     Object.keys(partials).length > 0 || turns.some((turn) => turn.state === "running")
       ? "speaking"
       : turns.some((turn) => turn.state === "queued")
@@ -499,6 +540,10 @@ export function App() {
         : latestTurn?.state === "failed"
           ? "error"
           : "idle";
+  const avatarMotion: AvatarMotionState =
+    baseAvatarMotion === "idle" && emotion
+      ? idleMotionFromPlan(emotion.expression)
+      : baseAvatarMotion;
 
   const connected = connection === "연결됨";
   const replyStateTag: ReplyStateTag = !connected && connection !== "연결 중"
@@ -632,6 +677,9 @@ export function App() {
                 />
               }
                 motionState={avatarMotion}
+                expressionPlan={emotion?.expression ?? null}
+                expressionIntensity={expressionIntensity}
+                voiceAvailable={voiceAvailable}
                 personaName={conversation?.persona_name ?? "Main"}
                 captionAbove={
                   <section className="agent-caption" aria-label="에이전트 응답">

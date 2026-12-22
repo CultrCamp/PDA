@@ -91,6 +91,25 @@ def error_code(exc: Exception) -> str:
     return exc.code if isinstance(exc, SpeechProviderError) else "provider_unavailable"
 
 
+async def resolve_emotion_voice_style(app: FastAPI, owner_id: UUID) -> str | None:
+    """Return the validated voice style for the current emotion expression, if strong enough."""
+    service = getattr(app.state, "emotion", None)
+    if service is None:
+        return None
+    try:
+        snapshot = await service.snapshot_for_owner(owner_id)
+        setting = await service.get_expression_intensity(owner_id)
+    except Exception:  # noqa: BLE001 - speech must degrade cleanly.
+        logger.debug("emotion_voice_style_unavailable", exc_info=False)
+        return None
+    plan = snapshot.expression
+    if plan.voice_style == "normal":
+        return None
+    if plan.intensity * setting < 0.15:
+        return None
+    return plan.voice_style
+
+
 async def synthesize_sentence(
     sentence: str,
     *,
@@ -98,6 +117,7 @@ async def synthesize_sentence(
     voice: str | None,
     language: str | None,
     style: str | None,
+    emotion_style: str | None = None,
     emit_chunk: Callable[[str, int], Awaitable[None]],
     emit_failure: Callable[[str], Awaitable[None]],
     authorize: Callable[[], Awaitable[None]] | None = None,
@@ -131,17 +151,21 @@ async def synthesize_sentence(
             or caps.sample_rate not in SUPPORTED_TTS_SAMPLE_RATES
         ):
             raise SpeechProviderError("unsupported_format")
-        if (voice is not None and voice not in caps.voices) or (
-            style and not caps.supports_style
-        ):
+        if voice is not None and voice not in caps.voices:
             raise SpeechProviderError("unsupported_option")
+        resolved_style = (
+            emotion_style if (emotion_style and caps.supports_style) else style
+        )
+        if resolved_style and not caps.supports_style:
+            # Capability loss degrades expression instead of failing synthesis.
+            resolved_style = None
         request_id = uuid4()
         request = SpeechRequest(
             request_id,
             spoken,
             voice,
             language if caps.supports_language else None,
-            style,
+            resolved_style,
         )
         emitted = 0
         max_audio_bytes = caps.sample_rate * 2 * 60
@@ -310,6 +334,7 @@ class SpeechOutputService:
         *,
         turn_id: UUID,
         sentence_index: int,
+        emotion_style: str | None = None,
     ) -> SynthesisResult:
         app = self._app
 
@@ -324,6 +349,7 @@ class SpeechOutputService:
             voice=prefs["voice"],
             language=prefs["language"],
             style=prefs["style"],
+            emotion_style=emotion_style,
             emit_chunk=emit_chunk,
             emit_failure=emit_failure,
             cancelled=stop.is_set,
@@ -375,6 +401,7 @@ class SpeechOutputService:
                 prefs: SpeechPreferences = await speech_preferences(self._app, owner_id)
             except ProviderUnavailable:
                 prefs = SpeechPreferences(voice=None, language="ko", style=None)
+            emotion_style = await resolve_emotion_voice_style(self._app, owner_id)
             cursor = 0
             pending = ""
             speech_filter = SpeechTextFilter()
@@ -405,6 +432,7 @@ class SpeechOutputService:
                                 stop,
                                 turn_id=turn_id,
                                 sentence_index=sentence_index,
+                                emotion_style=emotion_style,
                             )
                             sentence_index += 1
                             if result == "cancelled":
@@ -439,6 +467,7 @@ class SpeechOutputService:
                                 stop,
                                 turn_id=turn_id,
                                 sentence_index=sentence_index,
+                                emotion_style=emotion_style,
                             )
                             if result == "cancelled":
                                 emit_stopped()

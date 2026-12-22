@@ -19,6 +19,7 @@ from pda_api.speech_output import (
     SAMPLE_RATE,
     SynthesisResult,
     error_code,
+    resolve_emotion_voice_style,
     split_sentences,
     synthesize_sentence,
 )
@@ -69,6 +70,7 @@ class VoiceSession:
         self.voice: str | None = None
         self.language: str | None = None
         self.style: str | None = None
+        self.emotion_style: str | None = None
         self.speech_enabled = True
         self.turn_id: UUID | None = None
         self.task: asyncio.Task[None] | None = None
@@ -151,6 +153,7 @@ class VoiceSession:
             self.voice = options["voice"]
             self.language = options["language"]
             self.style = options["style"]
+            self.emotion_style = None
             self.speech_enabled = speech
             self.stage = "recording"
             await self.emit(
@@ -243,6 +246,9 @@ class VoiceSession:
             await self.app.state.chat.cancel(self.owner_id, turn.id)
             return
         self.turn_id = turn.id
+        self.emotion_style = await resolve_emotion_voice_style(
+            self.app, self.owner_id
+        )
         await self.emit(generation, "voice.transcript", text=text)
         await self.emit(generation, "voice.turn", turn_id=str(turn.id))
         wakeup = getattr(self.app.state, "wakeup", None)
@@ -375,6 +381,7 @@ class VoiceSession:
             voice=self.voice,
             language=self.language,
             style=self.style,
+            emotion_style=self.emotion_style,
             emit_chunk=emit_chunk,
             emit_failure=emit_failure,
             authorize=self.authorize,

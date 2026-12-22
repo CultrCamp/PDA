@@ -36,6 +36,7 @@ class Claim:
     core_version: int
     tone: str
     system_prompt: str = ""
+    persona_id: UUID | None = None
 
 
 _CONVERSATION_SELECT = """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
@@ -569,6 +570,7 @@ class PostgresChat:
                 row["core_version"],
                 row["tone"],
                 self.personality_base(row, row["persona_id"]),
+                row["persona_id"],
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:

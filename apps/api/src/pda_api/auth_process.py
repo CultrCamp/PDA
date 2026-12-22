@@ -14,7 +14,9 @@ from pydantic import ConfigDict, PositiveFloat, PositiveInt
 
 from pda_api.auth import AuthService, AuthSettings, install_auth
 from pda_api.providers import ProviderAPISettings, install_providers
+from pda_emotion import EmotionEngine
 from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.providers import PostgresProviderStore
 from pda_persistence.settings import ChatCipher
 from pda_persistence.tools import PostgresToolStore
@@ -48,6 +50,7 @@ def configured_app(path: Path) -> FastAPI:
             command_timeout=3,
         ) as pool:
             app.state.auth.store = PostgresAuthStore(pool)
+            app.state.emotion = EmotionEngine(PostgresEmotionStore(pool))
             app.state.tools.repository = PostgresToolStore(pool)
             app.state.tools.ttl = settings.tool_call_ttl
             app.state.tools.timeout = settings.tool_timeout_seconds
@@ -64,6 +67,7 @@ def configured_app(path: Path) -> FastAPI:
                 yield
             finally:
                 app.state.auth.store = None
+                app.state.emotion = None
                 app.state.tools.repository = None
                 app.state.tools.signer = None
                 app.state.providers_store = None

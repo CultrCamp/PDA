@@ -14,6 +14,13 @@ from fastapi.testclient import TestClient
 
 from chat_fixture import MODEL
 from pda_api.speech_output import MAX_AUDIO_BYTES
+from pda_emotion import (
+    EmotionDelta,
+    EmotionEngine,
+    EmotionProposal,
+    ExpressionHint,
+    InMemoryEmotionStore,
+)
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
@@ -38,17 +45,25 @@ class RecordingTTS:
         delay_seconds: float = 0.0,
         chunks: int = 1,
         sample_rate: int = 24000,
+        supports_style: bool = False,
     ) -> None:
         self.requests: list[str] = []
+        self.styles: list[str | None] = []
         self.delay_seconds = delay_seconds
         self.chunks = chunks
         self.sample_rate = sample_rate
+        self.supports_style = supports_style
 
     async def capabilities(self) -> SpeechCapabilities:
-        return SpeechCapabilities(voices=("alloy",), sample_rate=self.sample_rate)
+        return SpeechCapabilities(
+            voices=("alloy",),
+            sample_rate=self.sample_rate,
+            supports_style=self.supports_style,
+        )
 
     async def synthesize(self, request: SpeechRequest):
         self.requests.append(request.text)
+        self.styles.append(request.style)
         for _ in range(self.chunks):
             if self.delay_seconds:
                 await asyncio.sleep(self.delay_seconds)
@@ -743,3 +758,77 @@ def test_text_speech_events_stream_over_sse_without_cursor_ids(tmp_path):
                     first = line
                     break
             assert first == ": keepalive"
+
+def test_text_turn_applies_emotion_voice_style_only_when_supported(tmp_path):
+    from datetime import UTC, datetime
+
+    def make_engine(chat):
+        now = datetime.now(UTC)
+        store = InMemoryEmotionStore(persona_id=chat.persona_id, clock=lambda: now)
+        engine = EmotionEngine(store, clock=lambda: now)
+        proposal = EmotionProposal(
+            delta=EmotionDelta(valence=0.25),
+            expression=ExpressionHint(expression="happy", voice_style="happy"),
+            reason="synthetic-positive",
+        )
+        asyncio.run(engine.apply(chat.persona_id, uuid4(), proposal, now=now))
+        asyncio.run(engine.set_expression_intensity(chat.owner_id, 1.0))
+        return engine
+
+    (tmp_path / "styled").mkdir()
+    (tmp_path / "plain").mkdir()
+    tts = RecordingTTS(supports_style=True)
+    app, _auth, chat = fixture(tmp_path / "styled", tts=tts)
+    app.state.emotion = make_engine(chat)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "음성 스타일 요청", speech=True)
+        assert turn.status_code == 202
+        receive_until(socket, "speech.completed")
+    assert tts.styles == ["happy", "happy"]
+
+    plain = RecordingTTS(supports_style=False)
+    app, _auth, chat = fixture(tmp_path / "plain", tts=plain)
+    app.state.emotion = make_engine(chat)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "스타일 미지원", speech=True)
+        assert turn.status_code == 202
+        receive_until(socket, "speech.completed")
+    assert plain.styles == [None, None]
+
+
+def test_text_turn_omits_emotion_voice_style_when_intensity_is_zero(tmp_path):
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    tts = RecordingTTS(supports_style=True)
+    app, _auth, chat = fixture(tmp_path, tts=tts)
+    store = InMemoryEmotionStore(persona_id=chat.persona_id, clock=lambda: now)
+    engine = EmotionEngine(store, clock=lambda: now)
+    asyncio.run(
+        engine.apply(
+            chat.persona_id,
+            uuid4(),
+            EmotionProposal(
+                delta=EmotionDelta(valence=0.25),
+                expression=ExpressionHint(expression="happy", voice_style="happy"),
+                reason="synthetic-positive",
+            ),
+            now=now,
+        )
+    )
+    asyncio.run(engine.set_expression_intensity(chat.owner_id, 0.0))
+    app.state.emotion = engine
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        turn = start_turn(client, "강도 0", speech=True)
+        assert turn.status_code == 202
+        receive_until(socket, "speech.completed")
+    assert tts.styles == [None, None]
