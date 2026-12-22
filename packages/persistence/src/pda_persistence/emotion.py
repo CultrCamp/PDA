@@ -177,6 +177,17 @@ class PostgresEmotionStore:
         now: datetime,
     ) -> ApplyOutcome:
         async with self._connection() as connection, connection.transaction():
+            if temporary:
+                stored = await self._load(connection, persona_id, now)
+                transition = apply_emotion(stored, proposal, now=now, limits=limits)
+                return ApplyOutcome(
+                    applied=False,
+                    reason="temporary",
+                    snapshot=build_snapshot(
+                        persona_id, transition.stored, limits, now=now
+                    ),
+                )
+
             await connection.execute(
                 """INSERT INTO emotion_state (persona_id, last_event_at)
                    VALUES ($1, $2) ON CONFLICT (persona_id) DO NOTHING""",
@@ -189,17 +200,6 @@ class PostgresEmotionStore:
                 persona_id,
                 now,
             )
-
-            if temporary:
-                stored = await self._load(connection, persona_id, now)
-                transition = apply_emotion(stored, proposal, now=now, limits=limits)
-                return ApplyOutcome(
-                    applied=False,
-                    reason="temporary",
-                    snapshot=build_snapshot(
-                        persona_id, transition.stored, limits, now=now
-                    ),
-                )
 
             owner = await connection.fetchrow(
                 """SELECT instance_id, owner_epoch, lease_until
