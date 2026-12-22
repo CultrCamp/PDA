@@ -35,6 +35,7 @@ class Claim:
     input_sequence: int
     core_version: int
     tone: str
+    persona_id: UUID | None = None
 
 
 _CONVERSATION_SELECT = """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
@@ -478,7 +479,8 @@ class PostgresChat:
                 # Release the conversation row before claiming any other job.
                 return None
             row = await connection.fetchrow(
-                """SELECT j.*, p.core_version, t.tone FROM chat_job j
+                """SELECT j.*, p.id AS persona_id, p.core_version, t.tone
+                   FROM chat_job j
                    JOIN conversation c ON c.id = j.conversation_id
                    JOIN persona p ON p.id = c.persona_id
                    JOIN persona_traits t ON t.persona_id = p.id
@@ -511,6 +513,7 @@ class PostgresChat:
                 row["input_sequence"],
                 row["core_version"],
                 row["tone"],
+                row["persona_id"],
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:

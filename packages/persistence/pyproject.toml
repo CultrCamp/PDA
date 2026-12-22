@@ -7,6 +7,7 @@ dependencies = [
     "cryptography>=49,<50",
     "pydantic>=2.13,<3",
     "redis>=8.2,<9",
+    "pda-emotion",
     "pda-security",
 ]
 
@@ -15,4 +16,5 @@ requires = ["uv_build>=0.14,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv.sources]
+pda-emotion = { workspace = true }
 pda-security = { workspace = true }

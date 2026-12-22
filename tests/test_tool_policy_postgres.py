@@ -40,7 +40,7 @@ async def exercise(dsn, directory, mode):
         for path in sorted(Path("migrations").glob("*.sql"))[:4]:
             (legacy / path.name).write_bytes(path.read_bytes())
         assert await apply_migrations(url, legacy) == [1, 2, 3, 4]
-        assert await apply_migrations(url, Path("migrations")) == [5, 6, 7, 8, 9, 10, 11]
+        assert await apply_migrations(url, Path("migrations")) == [5, 6, 7, 8, 9, 10, 11, 12]
         calls = []
 
         async def invoke(arguments, trace):

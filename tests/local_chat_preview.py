@@ -10,13 +10,19 @@ from runpy import run_path
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
 from time import monotonic
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import FastAPI, HTTPException, Request, Response
 
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_emotion import (
+    EmotionEngine,
+    EmotionRole,
+    InMemoryEmotionStore,
+    TurnEmotionContext,
+)
 from pda_persistence.chat import (
     CHAT_EVENT,
     ChatCapacity,
@@ -38,8 +44,16 @@ SESSION_SECONDS = 3600
 
 
 class PreviewChat:
-    def __init__(self, agent: MainAgent, *, owner_id: UUID | None = None) -> None:
+    def __init__(
+        self,
+        agent: MainAgent,
+        *,
+        owner_id: UUID | None = None,
+        emotion: EmotionEngine | None = None,
+    ) -> None:
         self.owner_id = owner_id or uuid4()
+        self._emotion = emotion
+        self._emotion_role = EmotionRole()
         self._conversation = Conversation(
             id=uuid4(),
             persona_id=uuid4(),
@@ -61,6 +75,13 @@ class PreviewChat:
         self._messages: list[Message] = []
         self._outbox: list[ChatEvent] = []
         self._queue: asyncio.Queue[UUID] = asyncio.Queue(maxsize=16)
+
+    @property
+    def persona_id(self) -> UUID:
+        return self._conversation.persona_id
+
+    def attach_emotion(self, emotion: EmotionEngine) -> None:
+        self._emotion = emotion
 
     def seed_archived_conversation(
         self,
@@ -334,11 +355,36 @@ class PreviewChat:
             else:
                 turn = self._change(turn, "succeeded", "chat.completed")
                 self._add_message(turn, "assistant", reply)
+                await self._apply_emotion(turn, history, reply)
         except LLMProviderError:
             self._change(turn, "failed", "chat.failed")
             await self._agent.gateway.confirm_termination(request_id)
         finally:
             self._stopping.discard(turn.id)
+
+    async def _apply_emotion(
+        self,
+        turn: Turn,
+        history: list[tuple[ChatRole, str]],
+        reply: str,
+    ) -> None:
+        if self._emotion is None:
+            return
+        user_text = next(
+            (text for role, text in reversed(history) if role == "user"), ""
+        )
+        proposal = self._emotion_role.propose(
+            TurnEmotionContext(user_text=user_text, assistant_text=reply)
+        )
+        event_id = uuid5(NAMESPACE_URL, f"pda:emotion:{turn.id}")
+        with suppress(Exception):
+            await self._emotion.apply(
+                self._conversation.persona_id,
+                event_id,
+                proposal,
+                source="emotion_role",
+                context_ref=turn.id,
+            )
 
 
 def _loopback(host: str) -> bool:
@@ -383,7 +429,12 @@ def create_preview_app(api_factory: Callable[..., FastAPI]) -> FastAPI:
                 timeout_seconds=4,
             )
             store = PreviewChat(MainAgent(gateway, fixture["MODEL"]))
+            emotion_store = InMemoryEmotionStore(persona_id=store.persona_id)
+            emotion_store.set_persona(store.owner_id, store.persona_id)
+            emotion_engine = EmotionEngine(emotion_store)
+            store.attach_emotion(emotion_engine)
             app.state.chat = store
+            app.state.emotion = emotion_engine
             task = asyncio.create_task(store.run())
             try:
                 yield

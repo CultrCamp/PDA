@@ -21,6 +21,7 @@ from pda_agent_runtime.provider_router import (
     UsageRecorder,
     compute_key_scope_hash,
 )
+from pda_emotion import EmotionEngine
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import ProviderRepository, UsagePolicyConfig
 from pda_providers.openai_compatible import (
@@ -141,6 +142,7 @@ def build_chat_worker(
     transport: httpx2.AsyncBaseTransport | None = None,
     usage_reader: UsageReader | None = None,
     usage_recorder: UsageRecorder | None = None,
+    emotion: EmotionEngine | None = None,
 ) -> ChatWorker:
     router = build_worker_router(
         config,
@@ -148,7 +150,12 @@ def build_chat_worker(
         usage_reader=usage_reader,
         usage_recorder=usage_recorder,
     )
-    return ChatWorker(store, MainAgent(router, config.primary.model), owner_id)
+    return ChatWorker(
+        store,
+        MainAgent(router, config.primary.model),
+        owner_id,
+        emotion=emotion,
+    )
 
 
 async def build_router_from_provider_store(
@@ -241,6 +248,7 @@ async def build_worker_from_provider_store(
     allowed_local_hosts: tuple[str, ...] = (),
     transport: httpx2.AsyncBaseTransport | None = None,
     initialize_missing_slots: bool = False,
+    emotion: EmotionEngine | None = None,
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -250,7 +258,12 @@ async def build_worker_from_provider_store(
         transport=transport,
         initialize_missing_slots=initialize_missing_slots,
     )
-    return ChatWorker(chat_store, MainAgent(router, router.primary.model), owner_id)
+    return ChatWorker(
+        chat_store,
+        MainAgent(router, router.primary.model),
+        owner_id,
+        emotion=emotion,
+    )
 
 
 class DynamicProviderChatWorker:
@@ -266,6 +279,7 @@ class DynamicProviderChatWorker:
         connect_timeout_seconds: float = 10.0,
         include_stream_usage: bool = True,
         transport: httpx2.AsyncBaseTransport | None = None,
+        emotion: EmotionEngine | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -274,6 +288,7 @@ class DynamicProviderChatWorker:
         self._connect_timeout_seconds = connect_timeout_seconds
         self._include_stream_usage = include_stream_usage
         self._transport = transport
+        self._emotion = emotion
 
     async def tick_owner(self, owner_id: UUID) -> bool:
         import logging
@@ -310,6 +325,9 @@ class DynamicProviderChatWorker:
                 )
                 return True
         worker = ChatWorker(
-            self._chat_store, MainAgent(router, router.primary.model), owner_id
+            self._chat_store,
+            MainAgent(router, router.primary.model),
+            owner_id,
+            emotion=self._emotion,
         )
         return await worker.tick()

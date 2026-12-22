@@ -30,8 +30,10 @@ from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
 from pda_api.tools import install_tools
+from pda_emotion import EmotionEngine
 from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.chat import ChatUnavailable, Conversation
+from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
     ServerEnvConfig,
     build_redis_client,
@@ -229,6 +231,7 @@ def create_env_app(
                 chat_store = _AutoProvisionPostgresChat(pool, chat_cipher)
                 provider_store = PostgresProviderStore(pool, provider_cipher)
                 tool_store = PostgresToolStore(pool)
+                emotion_engine = EmotionEngine(PostgresEmotionStore(pool))
                 wakeup = _DynamicWakeup(
                     redis_client, pool, key_prefix=config.redis_key_prefix
                 )
@@ -236,6 +239,7 @@ def create_env_app(
                 app.state.auth.store = auth_store
                 app.state.chat = chat_store
                 app.state.diagnostics = chat_store
+                app.state.emotion = emotion_engine
                 app.state.wakeup = wakeup
                 app.state.providers_store = provider_store
                 app.state.tools.repository = tool_store
@@ -270,6 +274,7 @@ def create_env_app(
                     allowed_local_hosts=config.provider_allowed_local_hosts,
                     connect_timeout_seconds=config.llm_connect_timeout_seconds,
                     include_stream_usage=config.llm_include_stream_usage,
+                    emotion=emotion_engine,
                 )
 
                 async def worker_loop() -> None:
@@ -298,6 +303,7 @@ def create_env_app(
                     app.state.auth.store = None
                     app.state.chat = None
                     app.state.diagnostics = None
+                    app.state.emotion = None
                     app.state.wakeup = None
                     app.state.providers_store = None
                     app.state.tools.repository = None
