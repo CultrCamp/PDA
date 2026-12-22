@@ -21,9 +21,9 @@
 - `vendor/langcore-live2d-studio/public/characters/**` (커뮤니티 캡슐 CC BY-NC-ND 4.0 및 `ai-*` AI 娘 합집 개별 비상업 라이선스) — 제외
 - `vendor/langcore-live2d-studio/public/mediapipe/**` (Apache-2.0, Phase 1 미사용) — 제외
 
-## 3. 사용자 제공 허용 모델 목록 (`apps/web/public/models/`)
+## 3. 현재 번들 모델 목록 (`apps/web/public/models/`)
 
-사용자(`fregmented`)가 직접 제공하여 포함을 승인한 세 모델의 런타임 팩(`characters/<id>/**`)만 무수정 원본 그대로 포함합니다.
+현재 번들에는 아래 세 모델의 런타임 팩(`characters/<id>/**`)을 무수정 원본으로 포함합니다. 이 목록은 신규 캐릭터팩의 등록·사용을 제한하는 허용 목록이 아닙니다. 새 팩은 등록·설정 후 바로 사용·테스트하며 별도 심사 대기를 두지 않습니다. 형식·호환성 검사와 자산의 이용·재배포 조건은 적용합니다.
 
 | 모델 ID | 표시 이름 | 출처 저장소 | 고정 커밋 | 포함 경로 | 파츠 수 / 형식 | 라이선스 및 저작자 |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -5,15 +5,16 @@ AI Companion 구현 에이전트 지침 | v1.2 / 2026-12-22
 `docs/agents/` 아래의 모든 지침(`issue-tracker.md`, `triage-labels.md`, `domain.md`, `general/*.md` 포함)은 이 문서와 동등한 필수 규칙이다. 작업을 시작하기 전에 `docs/agents/general/README.md`의 작업별 지침과 관련 `docs/agents/` 문서를 읽고, 해당 작업에 적용되는 지침을 하나도 빠뜨리지 않고 반드시 준수한다. 지침을 임의로 생략·축약하거나, AGENTS.md에 직접 언급되지 않았다는 이유로 무시하지 않는다. `docs/agents/` 지침과 이 문서가 충돌하면 임의로 판단하지 말고 사용자에게 확인한다.
 
 ## 1. 작업 계약
-사용자 추가 지시(2026-12-21): 개발·브라우저 검수 서버는 워크트리의 실제 서버(`python -m pda_api.server`)로 실행한다. 시험용 로그인·임시 메모리 서버·자동 시험 모드 전환을 제공하지 않는다. 테스트 더블은 유닛 테스트 내부에서만 사용하며 브라우저에 테스트 모드 문구를 표시하지 않는다.
+사용자 추가 지시(2026-12-21): 개발·브라우저 검증 서버는 워크트리의 실제 서버(`python -m pda_api.server`)로 실행한다. 시험용 로그인·임시 메모리 서버·자동 시험 모드 전환을 제공하지 않는다. 테스트 더블은 유닛 테스트 내부에서만 사용하며 브라우저에 테스트 모드 문구를 표시하지 않는다.
 Personality 추가 지시: #56은 System prompt의 베이스 저장·조회·대화 적용 및 성격 말투/System prompt의 사용자 편집·저장을 구현한다. 아직 없는 중립 보정 경로·감정/성격 엔진 연동은 #10·#12에 요구사항을 기록하고 선행 구현하지 않는다. 보정 모델은 기존 등록 LLM의 분리된 중립 컨텍스트를 사용하며 기존 단일 Gateway를 유지한다.
-본 저장소의 목표는 SRS.md의 개인 AI Companion 구현이다. 구현 시작 시 SRS.md, ADR.md, 해당 분야 명세, ROADMAP.md를 읽는다. 현재 phase와 요구사항 ID를 확인한 후 작고 검증 가능한 변경을 수행한다. 불명확하거나 충돌하는 요구사항을 추측하여 바꾸지 않는다. 문서 수정/권한 완화/새로운 유료 서비스/파괴적 마이그레이션 등은 사용자 승인 필요.
+본 저장소의 목표는 SRS.md의 개인 AI Companion 구현이다. 구현 시작 시 SRS.md, ADR.md, 해당 분야 명세, ROADMAP.md를 읽는다. 현재 phase와 요구사항 ID를 확인한 후 작고 검증 가능한 변경을 수행한다. 불명확하거나 충돌하는 요구사항을 추측하여 바꾸지 않는다. 사용자가 요청한 작업 범위의 문서·구현 변경에 같은 허락을 반복해서 요구하지 않는다. 실제 비용·외부 서비스 테스트는 아래 작업 계약의 범위를 따른다.
 - 캐릭터/음성 구현은 승인된 [ADR-013/014](docs/ADR.md)와 [CSI 명세](docs/PDA_CSI_Research_Specification.md)를 따른다. 단일 사용자, Live2D·성격·음성 구성 1:1:1, 서버 전체 활성 캐릭터 1개 및 모든 기기 동기화. 여러 저장 캐릭터를 병렬 에이전트/별도 제품으로 구현하지 않는다.
 - 규범 우선순위: 사용자의 직접 승인 → SRS의 MUST·상위 DENY → ADR 및 분야별 문서 → 구현 상세/기본값. 충돌 발견 시 중단하고 명시적으로 질문.
 - 실제 AI 토큰/비용 또는 외부 서비스 연동 테스트는 사용자가 제공한 테스트 자격 증명과 명시적으로 허용된 범위에서만 실행. CI에는 Mock 사용.
-- 실제 운영 인프라에 접근하거나 변경하지 않는다. 자동 배포/실제 설치는 승인된 배포 과정만. 이 저장소 구현 권한과 제품 런타임의 L2 권한을 혼동하지 않는다.
-- 문서 또는 코드가 사용자 요구사항을 충족하지 못하면 요약에 솔직하게 명시한다. 완료는 테스트 통과와 검수 증거가 있을 때만 주장.
-- UI를 변경한 뒤에는 사람이 결과를 확인할 수 있도록 검수를 요청한다. 검수가 끝나고 명시적인 승인을 받을 때까지 다음 작업 단계로 진행하지 않는다.
+- 실제 운영 인프라에 접근하거나 변경하지 않는다. 실제 배포/설치는 사용자가 요청한 작업 범위에서만 수행한다. 이 저장소 구현 권한과 제품 런타임의 L2 권한을 혼동하지 않는다.
+- 문서 또는 코드가 사용자 요구사항을 충족하지 못하면 요약에 솔직하게 명시한다. 완료는 테스트 통과와 검증 증거가 있을 때만 주장.
+- UI 변경 후 화면 증거와 검증 결과를 제공한다. 사용자가 직접 확인할 수 있도록 하되 별도 확인 대기로 후속 작업을 중단하지 않는다.
+- 제품 운영은 종류를 불문하고 등록·설정·활성화 후 즉시 사용·테스트한다. 사용자 직접 실행과 시스템·모델·스케줄러·자동화 작업에 별도 승인·재심사·사람의 확인 대기 상태나 관리자 허가 절차를 구현하지 않는다. 인증·상위 DENY·스키마/호환성·리소스 범위·중복 실행 방지 검증은 유지한다(ADR-017).
 - 작업 전 git status 확인; 사용자 변경 보존, 무관 변경 금지. 새 의존성은 목적·라이선스·ARM64 호환 검토 후 최소화. 임의로 OS 프로그램 설치하지 말고 필요한 경우 사용자 확인. Windows 11 Pro 기본 사용자 환경, SBC DietPi, 서버 Ubuntu 대상 Docker Compose.
 
 ## 2. 저장소 경계
@@ -48,7 +49,7 @@ ai-companion/
 ## 3. 금지 및 필수 불변식
 1. 개인 OpenAI-compatible LLM 소스: 한 개인 소유의 키, 단일 활성 LLM 요청. 모든 LLM 요청은 서버에서만 처리(프론트엔드는 인터페이스 전용). 전문 역할은 직렬 내부 모듈. API relay로 공개하거나 다른 사용자와 공유 금지. 키를 frontend/PWA/log/git에 노출 금지. concurrency 테스트가 없는 구현 병합 금지.
 2. 서버 L2/read-only: 임의 셸, 명령 조합, Docker 소켓 직접 접근, 쓰기/재시작 도구 금지. 이메일 MCP read-only 강제. 승인으로도 상위 금지 완화 불가.
-3. 권한 검증은 backend policy, 실행 시에도 재확인. LLM, 프론트, MCP의 자기 선언은 신뢰하지 않음. 모든 effect는 tool wrapper를 통과. 리소스 scope/argument/승인/만료 검증.
+3. 권한 검증은 backend policy, 실행 시에도 재확인. LLM, 프론트, MCP의 자기 선언은 신뢰하지 않음. 모든 effect는 tool wrapper를 통과. 리소스 scope/argument/활성 상태/실행 만료 검증.
 4. 인증 enforce 기본. disabled는 명시적 서버 설정만, 자동 장애 전환 금지. disabled에서도 도구 정책/추적 유지. OIDC RP, 가입 자동 생성 금지. 외부 CF Access 검증, 내부 경로 신뢰 경계 분리.
 5. 임시 대화 비영속 및 관계 학습 금지. 사용자 데이터와 original/derived index 삭제·TTL 유지. 로그에서 원문/비밀 제외. 동의 없이 카메라/화면 공유 시작 금지.
 6. 비상 모드는 단일 writer, 기존 작업의 결과가 불명확하면 재실행하지 않음. ack/replay idempotent, 인증 fail closed; PG/Redis 장애 시 필요한 최소 저장소만 유지.
@@ -66,7 +67,7 @@ ai-companion/
 - 동시 처리: 구독 Gateway 단일 owner, Redis/PG emergency transition에서 두 실행 소유자 방지. timeout 후 이전 요청이 살아 있을 수 있으면 slot release 금지.
 - UI: IA.md. keyboard/모션감소/마이크 권한 표시, 다중 기기 resync. static assets만 service worker 캐시, 민감 API 응답 no-store.
 - 캐릭터 묶음은 고정 character ID와 버전으로 관리하고 사전 검증 후 원자적으로 전환. 실패 시 기존 유지, 성공 시 이전 답변·음성·연출 중단 및 지연 세대 폐기. 일반 설정은 발화별 버전 고정 후 다음 발화 적용. 로컬 중단만으로 원격 LLM 종료/슬롯 해제를 가정하지 않는다.
-- CSI: 모든 감정·기분 상태는 감정 엔진이 관리하고 Director는 표현만 조정. 발화 단어 추가/삭제/재작성 금지, 검증된 템플릿·선언형 매핑, 모델별 표현 손실 보고. DSP 기본 OFF, 승인된 캐릭터 전용 대체 바인딩 또는 텍스트 폴백. 부분 재생 후 자동 반복·일시 오디오/연출의 영속 replay 금지.
+- CSI: 모든 감정·기분 상태는 감정 엔진이 관리하고 Director는 표현만 조정. 발화 단어 추가/삭제/재작성 금지, 검증된 템플릿·선언형 매핑, 모델별 표현 손실 보고. DSP 기본 OFF, 설정된 캐릭터 전용 대체 바인딩 또는 텍스트 폴백. 부분 재생 후 자동 반복·일시 오디오/연출의 영속 replay 금지.
 - 배포: 앱별 least privilege 컨테이너, secret mount/env ref, health endpoints에 민감정보 없음. 실제 credential/개인 데이터는 git 제외.
 - 삭제 및 백업: tombstone 전파, 삭제된 데이터 복원 방지, 로그 보존 정책 분리. 보존 기본값/백업 예산은 config.
 
@@ -74,17 +75,17 @@ ai-companion/
 실제 개발 명령은 첫 bootstrap에서 기록한다. 임의 스크립트가 존재한다고 가정하지 않는다. 구성 후 다음 목표를 충족:
 - Python unit/async integration, types/lint, schema migrations; TS lint/typecheck/build/unit; Playwright E2E.
 - mock provider contract: streaming, timeout, rate-limit, cancellation, unsupported model, costs, quota, fallback.
-- 권한: 서버 write/메일 read-state 변화/SSRF/prompt injection/approval replay/인수 변조.
+- 권한: 서버 write/메일 read-state 변화/SSRF/prompt injection/중복 실행/인수 변조.
 - auth: Passkey/OIDC valid, bad signature/issuer/audience/state/nonce/exp, replay, nonlinked account, disabled 명시 설정, Cloudflare 경로 spoof.
 - queue: simultaneous jobs, P0 notification independence, P1 유지, P5 aging, Redis loss, PG loss, process death during remote call.
 - emergency: state ownership, snapshot lag, journal replay, duplicate side effects, TTL/erasure, fail-closed auth.
 - PWA/voice: permissions denied, offline shell, Push ack/deep-link, ws reconnect, barge-in late chunk removal, browser capability fallback.
-- 캐릭터/CSI: 1:1:1 결합·전역 단일 활성/동시 기기 전환·설정 버전, 공유/캐릭터별 검색·출처·commit 경계, 복제/패키지에서 경험/비밀 제외, 원문 보존·메타데이터 오류·손실/필수 조건·취소/장애 중복 재생 방지. NFR-11의 사용자 청취 개선·다른 실엔진·파일럿 후 지연 기준은 승인된 실검증 증거가 있어야 완료.
+- 캐릭터/CSI: 1:1:1 결합·전역 단일 활성/동시 기기 전환·설정 버전, 공유/캐릭터별 검색·출처·commit 경계, 복제/패키지에서 경험/비밀 제외, 원문 보존·메타데이터 오류·손실/필수 조건·취소/장애 중복 재생 방지. NFR-11의 사용자 청취 개선·다른 실엔진·파일럿 후 지연 기준은 실검증 증거가 있어야 완료.
 - container image AMD64/ARM64, cold install all profiles, backup/restore smoke, metrics & log redaction.
 - E2E는 sandbox services/mock 기반. 실제 제공자/디바이스/ARM64 검증이 안 된 항목은 pending으로 표시.
 
 ## 6. 변경 제출 형식
-작업마다 변경 요약, 대응 FR/ADR, 테스트 명령과 결과, migration/rollback, 미검증/한계, 다음 과제를 기록한다. 특이 위험이나 요구사항 변경은 ADR 추가/수정 후 승인 받는다. 단계 완료 시 ROADMAP.md exit criteria 검수. 사용자 승인 없이 계획 범위를 확대하지 않는다.
+작업마다 변경 요약, 대응 FR/ADR, 테스트 명령과 결과, migration/rollback, 미검증/한계, 다음 과제를 기록한다. 특이 위험이나 요구사항 변경은 사용자의 지시를 ADR에 기록한다. 단계 완료 시 ROADMAP.md exit criteria 검증. 사용자가 요청한 계획 범위를 임의로 확대하지 않는다.
 
 - 작업에 해당하는 [GitHub 이슈](docs/agents/issue-tracker.md)의 인수 기준을 확인한다. 작업을 마친 뒤 각 기준의 충족 여부를 검증하고, 충족이 확인된 항목만 이슈 본문의 체크박스를 `- [x]`로 갱신한다. 미충족 또는 미검증 항목은 `- [ ]`로 두고 사유를 작업 요약에 기록한다. 해당 작업의 인수 기준을 모두 충족하고 체크박스를 갱신한 뒤 완료를 보고한다.
 

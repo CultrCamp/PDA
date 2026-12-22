@@ -73,7 +73,7 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | avatar_binding | character_id unique, avatar_id, version, expression_map, motion_map, lip_sync_map; 이력은 별도 버전으로 보존 |
 | speech_configuration | character_id unique, voice_profile_id, profile_version, mapping_version, fallback_policy, required_features, dsp_allowed(default false), version |
 | voice_profile | speech_configuration_id unique, voice_identity_description, language, model-independent expression/baseline/habit settings, version |
-| speech_binding | speech_configuration_id, configuration_version, role(primary/fallback), provider_id, model_id, voice_id, language, capability_ref, user_approval_ref, binding_version; 구성 버전별 주 바인딩 1개 |
+| speech_binding | speech_configuration_id, configuration_version, role(primary/fallback), provider_id, model_id, voice_id, language, capability_ref, binding_version; 구성 버전별 주 바인딩 1개 |
 | speech_capability | provider/model/version/region/language/voice scope, feature levels(native/approximate/emulated/unsupported/unknown), parameter ranges, combination constraints, documented/tested evidence, verified_at, version |
 | speech_mapping | mapping_id/version, adapter_id, capability_scope, declarative template, schema_version, validation_status; no executable code |
 | emotion_state | character_id unique, valence[-1,1], arousal/dominance/energy[0,1], baseline/mood, last_event_at, version |
@@ -81,7 +81,7 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | emotion_event | character_id, context_ref(nullable), validated_delta, reason summary, occurred_at; no temporary input persistence |
 임시 모드는 session-local 표현만 허용, emotion_event/relationship 갱신 금지. 평시에는 core version과 mutable trait change history 별도. 변경 제안은 엔진 검증 후 커밋하며 과거 version 복원 지원.
 
-persona/avatar_binding/speech_configuration은 캐릭터별 논리적 정의를 하나씩 소유하며, 그 변경 이력은 별도 immutable version 레코드로 관리한다. 각 묶음 버전의 소유 캐릭터 일치와 FK 무결성을 검증한다. 음성 구성은 Provider source/secret 값의 복제가 아니라 등록된 source 참조를 사용한다. 같은 엔진·소스는 다른 캐릭터 구성에서도 참조 가능하되 실제 voice/style/mapping·승인 대체는 캐릭터 구성에 결합한다. 세부 정규화/DDL은 구현 시 확정한다.
+persona/avatar_binding/speech_configuration은 캐릭터별 논리적 정의를 하나씩 소유하며, 그 변경 이력은 별도 immutable version 레코드로 관리한다. 각 묶음 버전의 소유 캐릭터 일치와 FK 무결성을 검증한다. 음성 구성은 Provider source/secret 값의 복제가 아니라 등록된 source 참조를 사용한다. 같은 엔진·소스는 다른 캐릭터 구성에서도 참조 가능하되 실제 voice/style/mapping·대체는 캐릭터 구성에 결합한다. 세부 정규화/DDL은 구현 시 확정한다.
 
 감정 엔진만 캐릭터별 감정·기분·관계 상태를 검증/적용한다. Director는 읽기 전용 상태와 허용 범위로 연출을 생성한다. 핵심 성격은 사용자만 편집·버전 변경하고 자동 성장은 세부 성향에 제한한다. 모델 파일 업데이트는 같은 character ID/기억을 유지한다. 복제는 새 ID로 설정을 복사하며 감정·관계·대화·일화·자기 기억 등 경험 레코드는 복사하지 않는다.
 
@@ -119,7 +119,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | 테이블 | 필드 |
 |---|---|
 | integration | kind(mcp_stdio/mcp_http/native), enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 데이터소스별 독립 MCP, 단일 MCP 관리자 |
-| tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, review_state, enabled |
+| tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |
 | widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline_cipher, template_hash, params_schema, placement, enabled |
 | message_part | message_id, position, part_type(text/widget), text_or_ref_cipher, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |
 | widget_instance | message_part_id, widget_id(optional), template_hash, render_mode, sanitized_html_cipher, source_cipher, data_cipher, created_at |
@@ -128,12 +128,11 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | job_attempt | job_id, attempt_no unique per job, worker_id, started/ended, error_code, usage |
 | agent_run | trace_id, job_id, role, prompt_version, input_refs, sanitized_result, status, provider_request_id |
 | tool_call | run_id, tool_id, normalized_params_cipher/hash, resource_scope, policy_result, status, idempotency_key unique, timings, result_ref |
-| approval | tool_call_id unique, bound_hash, owner/session info, policy_version, expires_at, approved_at, consumed_at, status |
 | schedule | owner_id, kind, timezone, recurrence, next_due_at, enabled, payload_ref, version |
 | outbox | event_id unique, topic, payload/schema_version, trace_id, created_at, published_at, retry_state |
 | inbox_consumption | consumer, event_id, processed_at; unique(consumer,event_id) |
 | gateway_request | request_id unique, key_scope_hash, lifecycle_state, remote_id, started/ended, owner_epoch, unknown_status |
-MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구분하며 ON이어도 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 기존 승인·idempotency·상위 DENY를 유지한다.
+MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구분하며 ON이어도 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
 ### 2.6 알림 및 감사
 | 테이블 | 필드 |
 |---|---|
@@ -152,7 +151,7 @@ MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구�
 | character/결합 version/전역 활성 epoch, 캐릭터별 core/traits/emotion/관계, settings, scope가 보존된 선별 공유/캐릭터 기억 | 전체 conversation archive, 일시 오디오/전체 IR |
 | 최소 owner/auth/policy, active session validity, recovery status, device/push 설정 | 전체 검색 인덱스/벡터 |
 | monitor target/rules, active incident, latest observations | 과거 메트릭/완전한 로그 |
-| provider/secret ref와 필요한 별도 암호화 비밀, MCP 등록/정책, scheduler, jobs/approvals/outbox | 전체 tool output |
+| provider/secret ref와 필요한 별도 암호화 비밀, MCP 등록/정책, scheduler, jobs/outbox | 전체 tool output |
 작은 SQLite store는 WAL mode, transactions, single local owner (service IPC for multiworker), snapshot_schema_version/last_synced_at, epoch, journal sequence, op_id unique, entity_id/version/hash, op_kind/upsert/delete, payload_cipher, created_at, applied_at. 삭제 tombstone 포함. 비상 mode에선 최소 데이터만 사용하고 기존 snapshot이 최신성 기준 미달이면 쓰기 권한/인증을 거부. 기존 원문이 없어도 현재 대화는 제한적 처리; 일반 대화 변경 journal 보존/TTL 적용. 임시 대화 journal 금지.
 복구는 일관된 epoch, journal ordered idempotent apply, expected_version conflict 검사, external effect receipt 교차 확인, deleted item resurrection 방지, snapshot 재생성 및 mode 전환. 전체 backups는 비상 snapshot과 다른 목적.
 
@@ -163,7 +162,7 @@ MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구�
 발화마다 character/bundle/persona/speech configuration/mapping/실제 binding version을 고정한다. 일반 설정 변경은 다음 발화부터 적용한다. 이미 재생된 구절은 확정하며 늦은 감정 제안이나 장애로 재합성하지 않는다. 부분 재생 후 오류는 음성 중단·남은 텍스트·중단 표시로 처리하며 terminal event는 한 번만 발행한다. 오디오 재생 중단과 원격 요청 종료/과금 종료는 구분한다.
 
 ## 4. API 및 실시간 계약 (초기 제안)
-REST /api/v1: /auth/passkey/{options,verify}, /widgets, /widgets/{id}, /messages/{id}/parts, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /approvals, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음.
+REST /api/v1: /auth/passkey/{options,verify}, /widgets, /widgets/{id}, /messages/{id}/parts, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음.
 Event envelope:
 ```json
 {
@@ -177,7 +176,7 @@ Event envelope:
   "payload": {}
 }
 ```
-타입: chat.started/part.started/part.delta/part.completed/completed/cancelled(기존 delta는 text part delta로 호환), widget.rendered, character.changed, character.settings_updated, speech.started/chunk/segment_started/segment_completed/completed/cancelled/stopped/error, speech.capability_warning, speech.timing, speech.usage, emotion.updated, job.status, approval.requested/resolved, incident.opened/updated/resolved, notification.created/read/ack, system.mode_changed. CSI 의미 이벤트와 전송 이름의 정확한 대응은 버전 명세에서 확정한다. 캐릭터/발화 이벤트 payload는 character/bundle/configuration/mapping version, generation/utterance/session/segment ID, sequence, audio format/timebase, native/estimated 타이밍 출처 및 적용/근사/생략 정보를 필요한 범위로 포함한다.
+타입: chat.started/part.started/part.delta/part.completed/completed/cancelled(기존 delta는 text part delta로 호환), widget.rendered, character.changed, character.settings_updated, speech.started/chunk/segment_started/segment_completed/completed/cancelled/stopped/error, speech.capability_warning, speech.timing, speech.usage, emotion.updated, job.status, incident.opened/updated/resolved, notification.created/read/ack, system.mode_changed. CSI 의미 이벤트와 전송 이름의 정확한 대응은 버전 명세에서 확정한다. 캐릭터/발화 이벤트 payload는 character/bundle/configuration/mapping version, generation/utterance/session/segment ID, sequence, audio format/timebase, native/estimated 타이밍 출처 및 적용/근사/생략 정보를 필요한 범위로 포함한다.
 
 payload는 typed/auth-scoped이며 character 변경 같은 영속 상태 이벤트는 cursor/catch-up으로 복구한다. 일시 mic/audio chunk·오디오 결합 timing/표정 연출은 durable outbox/REST 이력/로그/백업에 넣지 않고 재연결·재시작 시 재생하지 않는다. 텍스트 턴 speech ephemeral 오디오는 인메모리 follower가 생성하며, API 재시작 시 진행 중 턴의 잔여 오디오는 생성되지 않는다(비영속 트레이드오프). 필요한 사용량/terminal metadata만 원문·오디오 없이 기록한다. 실제 오디오 재생 클록으로 Live2D를 동기화하며 이전 generation이나 버전의 연출을 폐기한다. 비상 mode/state freshness와 불러올 수 없는 자산·기능은 명시한다.
 ## 5. 인덱스/마이그레이션

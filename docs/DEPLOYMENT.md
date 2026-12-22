@@ -36,14 +36,14 @@ External VPS watchdog --> independent configured notification channel
 | redis | queue wakeup/cache/coordination | internal bundle or external |
 | watchdog | external heartbeat receiver/detector | external VPS or independent server |
 | reverse-proxy / cloudflared | HTTPS/ingress isolation | deployment configuration |
-Standalone: all primary services local, local-store still separate data volume. External DB: core services assistant, existing PG+Redis. Distributed: split worker services over approved nodes, external Watchdog; emergency local store & gateway control plane remain on assistant. Same key gateway single active owner, scheduler singleton. Never mount SQLite on NFS/Samba/shared FS; use local actor/service.
-ARM64/AMD64 images, platform-compatible dependency pin. RPi5/DietPi, Ubuntu server Compose, Windows 11 Pro clients; development environments need documented prerequisite; do not assume Docker/WSL installed in desktop OS. Base system dependencies are verified; installation user-approved.
+Standalone: all primary services local, local-store still separate data volume. External DB: core services assistant, existing PG+Redis. Distributed: split worker services over configured nodes, external Watchdog; emergency local store & gateway control plane remain on assistant. Same key gateway single active owner, scheduler singleton. Never mount SQLite on NFS/Samba/shared FS; use local actor/service.
+ARM64/AMD64 images, platform-compatible dependency pin. RPi5/DietPi, Ubuntu server Compose, Windows 11 Pro clients; development environments need documented prerequisite; do not assume Docker/WSL installed in desktop OS. Base system dependencies are verified; installation follows the user-selected environment configuration.
 
 ## 3. 설치 마법사 / 초기 운영
 1. Compose profile, volumes, backups, secret/key material and HTTPS canonical domain/proxy configured by operator. Deploy private services not public PG/Redis. Build/image tags + commit pinned.
 2. Service bootstrap creates setup token once; owner receives via secure procedure. Setup restricted, token expiry, no public registration.
 3. Registry owner Passkey; optional OIDC provider discovery and explicit account link; support recovery code. Default enforce. If operator explicitly configures disabled, show warnings and maintain tool restrictions. CF Access external gate independent.
-4. Choose LLM/STT/TTS/embedding/vision sources and confirm model capabilities in the explicitly allowed test scope; optional approved fallback. TTS first reference is QwenCloud qwen-audio-3.1-tts-flash; verify the actual account/region/endpoint/voice/language combination. Reuse registered source references in character speech configurations; never copy keys into character packages. Cloud key server only. Set Unlimited/Soft/Hard. Single subscription account key not shared.
+4. Choose LLM/STT/TTS/embedding/vision sources and check model capabilities using the configured test credentials and budget; optional configured fallback. TTS first reference is QwenCloud qwen-audio-3.1-tts-flash; verify the actual account/region/endpoint/voice/language combination. Reuse registered source references in character speech configurations; never copy keys into character packages. Cloud key server only. Set Unlimited/Soft/Hard. Single subscription account key not shared.
 5. Create initial character bundle: stable character ID + Live2D binding + personality profile + speech configuration, each versioned and owned by that character. Select only one server-wide active bundle. Configure shared vs character-specific memory, retention/temporary behavior, consent, notification channels, monitor targets, MCP scopes, schedules and timezone. Existing/licensed voices first; cloning/design are later features.
 6. Test notifications and PWA device subscriptions. Finalize, consume token, disable setup route. Export nonsecret configuration.
 7. Verify worker health, migrations, metrics, backup freshness, access paths, actual severe alert mock. Latency/RPO targets set after measurement.
@@ -108,7 +108,7 @@ characters:
   bundles:
     - character_id: example-character-id
       version: 1
-      live2d_binding_ref: asset://user-approved/live2d
+      live2d_binding_ref: asset://character/live2d
       personality_profile_ref: profile://example-personality
       speech_configuration:
         profile_ref: profile://example-speech
@@ -118,7 +118,7 @@ characters:
           source_ref: qwen-reference
           model: qwen-audio-3.1-tts-flash
           voice_id: null # choose after verifying voice/language/region support
-        approved_fallbacks: []
+        fallbacks: []
         on_unavailable: text_only
 memory:
   source_retention_days: 30 # proposed, user-configurable
@@ -135,13 +135,13 @@ watchdog:
   heartbeat_interval_seconds: 60
   miss_threshold: 3
 ```
-Not executable config; field names, symbolic IDs/references and sample defaults are subject to schema implementation and validation. User specified Unlimited option and enforce default. LLM model remains selected from supported models; the TTS reference model is the approved research choice, not proof of voice/region availability. No real credentials. Provider quotas can have cost, tokens, requests, audio length etc with units, time window, Soft or Hard; Unlimited uses nullable threshold, provider limits still enforced. Character fallback approval binds to that character's exact versioned voice configuration. Unknown capability is not support; DSP defaults OFF and declarative imports never execute code/plugins.
+Not executable config; field names, symbolic IDs/references and sample defaults are subject to schema implementation and validation. User specified Unlimited option and enforce default. LLM model remains selected from supported models; the TTS reference model is the selected research reference, not proof of voice/region availability. No real credentials. Provider quotas can have cost, tokens, requests, audio length etc with units, time window, Soft or Hard; Unlimited uses nullable threshold, provider limits still enforced. Character fallbacks belong to that character's exact versioned voice configuration. Unknown capability is not support; DSP defaults OFF and declarative imports never execute code/plugins.
 
 ## 5. Failure modes and continuity
 | Failure | Behavior |
 |---|---|
 | LLM unavailable or limit | rule monitoring and basic alerts continue; queue/backoff; allowed alternate Provider, otherwise explicit degraded chat |
-| STT/TTS unavailable | text conversation and explicit degraded state; TTS uses only the character's preapproved fallback satisfying required features, otherwise text-only; no automatic full-utterance replay after partial audio |
+| STT/TTS unavailable | text conversation and explicit degraded state; TTS uses only the character's configured fallback satisfying required features, otherwise text-only; no automatic full-utterance replay after partial audio |
 | Character target invalid/unavailable | validate/load before activation; keep previous complete bundle, display failure; never mix old/new appearance/personality/voice |
 | PG unavailable | mark DEGRADED_DB, stop primary writes, local SQLite fallback for core state and emergency journal; full history/vector search unavailable |
 | Redis unavailable | local queue coordination/polling, durable store, single gateway remains single owner; no duplicate leases |
@@ -153,8 +153,8 @@ Not executable config; field names, symbolic IDs/references and sample defaults 
 | Web Push delivery fails | record failure, retry/fallback configured emergency channel, inbox; no claim of delivery without receipt |
 
 ## 6. Emergency transition protocol
-Normal: PostgreSQL authoritative. Transactional outbox versioned snapshots of approved minimal data; SQLite encrypted and permissions restricted, snapshot freshness metadata. Redis not source of truth. Local store actor single writer; local credentials and device/policy data protected and rotated.
-Minimum character data includes bundle/version and active generation/epoch, character-specific core/traits/emotion/relationships, scoped selected shared/character memories, and speech binding/mapping/secret references within the configured snapshot budget. Full avatars/reference audio, full IR and transient playback/audio are not implicitly included. Missing assets/capabilities produce explicit degraded/text output; never select another character or unapproved voice silently. Stale configuration/ownership prevents switching or affected mutations.
+Normal: PostgreSQL authoritative. Transactional outbox versioned snapshots of configured minimal data; SQLite encrypted and permissions restricted, snapshot freshness metadata. Redis not source of truth. Local store actor single writer; local credentials and device/policy data protected and rotated.
+Minimum character data includes bundle/version and active generation/epoch, character-specific core/traits/emotion/relationships, scoped selected shared/character memories, and speech binding/mapping/secret references within the configured snapshot budget. Full avatars/reference audio, full IR and transient playback/audio are not implicitly included. Missing assets/capabilities produce explicit degraded/text output; never select another character or unconfigured voice silently. Stale configuration/ownership prevents switching or affected mutations.
 Trigger consecutive dependency failures configurable; alert and mark status. Entering:
 1. Halt normal primary mutations, stop scheduling new remote LLM calls if ownership ambiguous; reconcile in-flight context/side effect receipts.
 2. Atomically claim assistant writer epoch/authority; cease normal-mode workers' write paths. If unable to establish exclusive ownership, fail read-only rather than risk split-brain.
@@ -178,10 +178,10 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 - Encrypt at rest/in transit, least privileges, offline/offsite backup chosen by operator, integrity checksum, restore-test schedules. Time based retention/Tombstones deletion reapply. Do not restore user-deleted data into active system.
 - Restore into isolated environment; verify schema, auth recovery, identity mappings, secrets rotation, data version, index rebuild, job state and no duplicate external execution before switching ingress. Document RPO/RTO and recovery limitations.
 - Configuration export can be redacted; complete encrypted backup only explicit operator action.
-- Character configuration packages and full personal-data backups are separate artifacts under the existing backup process. A full backup preserves multiple character IDs/versions, single active selection, shared/character memory scope, provenance, approvals and tombstones. Restore validates 1:1:1 ownership and prevents experience copying or deleted-item resurrection. Default packages contain neither personal memories nor secrets. Validate asset redistribution rights and reference-audio consent separately.
+- Character configuration packages and full personal-data backups are separate artifacts under the existing backup process. A full backup preserves multiple character IDs/versions, single active selection, shared/character memory scope, provenance, execution records and tombstones. Restore validates 1:1:1 ownership and prevents experience copying or deleted-item resurrection. Default packages contain neither personal memories nor secrets. Validate asset redistribution rights and reference-audio consent separately.
 
 ## 9. 운영 점검 및 릴리스
-Health endpoints: liveness process alive, readiness needed dependencies/mode availability, authenticated diagnostics detailed. Design probes to avoid restart loop on external outage. Container logs rotate; nonroot/rootfs limits, separate networks, secrets mount, no Docker socket. Pin images; CI multi-arch build, tests, SBOM/scan. Upgrade: backup, verify migration, compatibility drain, apply, smoke, rollback plan; destructive changes approval. Public release only anonymized source, no subscription access sharing, AGPL/source offer and asset notices verified.
+Health endpoints: liveness process alive, readiness needed dependencies/mode availability, authenticated diagnostics detailed. Design probes to avoid restart loop on external outage. Container logs rotate; nonroot/rootfs limits, separate networks, secrets mount, no Docker socket. Pin images; CI multi-arch build, tests, SBOM/scan. Upgrade: backup, verify migration, compatibility drain, apply, smoke, rollback plan; destructive changes require backup and a recovery plan. Public release only anonymized source, no subscription access sharing, AGPL/source offer and asset notices verified.
 
 Before implementing schema changes, map existing persona/avatar/voice and memory scope from the actual implementation branch. Use compatible expansion/backfill/caller migration/contraction as needed; do not infer ambiguous ownership or silently share/copy/delete experience. Normal DB and emergency schema/config versions require separate migration/rollback checks. No migration is run by this documentation change.
 

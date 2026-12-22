@@ -1,6 +1,6 @@
 # 이슈 #8 음성 대화 인계
 
-[Push-to-Talk으로 말하고 응답을 끊는다](https://github.com/CultrCamp/PDA/issues/8)의 현재 구현과 검증 기록이다. 기준 커밋은 `cc77f496900419f51158f0c8a80410cbf21262c9`이며 Phase 2의 FR-04/06/09, NFR-02/08 및 ADR-002/003/007/010/012에 대응한다. 사용자 요청에 따라 최초 화면을 수정했다. 수동 검수 중 발견한 연결 취소 오류를 수정했으며 검수 완료와 명시적 승인은 아직 남아 있다. 승인 전에는 코드 리뷰·커밋이나 다음 작업 단계로 진행하지 않는다.
+[Push-to-Talk으로 말하고 응답을 끊는다](https://github.com/CultrCamp/PDA/issues/8)의 현재 구현과 검증 기록이다. 기준 커밋은 `cc77f496900419f51158f0c8a80410cbf21262c9`이며 Phase 2의 FR-04/06/09, NFR-02/08 및 ADR-002/003/007/010/012에 대응한다. 사용자 요청에 따라 최초 화면을 수정했다. 수동 테스트 중 발견한 연결 취소 오류를 수정했다. 실제 음성·모바일 검증의 미실행 범위는 아래 기록을 따른다.
 
 ## 현재 동작과 구현 위치
 
@@ -21,9 +21,9 @@
 
 음성 사용량을 원자적으로 예약·정산하지 못하므로 Hard 정책 소스는 `quota_unavailable`로 차단한다. Unlimited에서도 제공자 자체 한도는 적용된다. 음성 비용·토큰 정산의 완전성은 미검증이다. 연속 대화·호출어·감정 엔진·립싱크 완성은 이번 PTT 검증 범위에 포함하지 않는다.
 
-## 수동 검수에서 발견한 연결 취소 오류
+## 수동 검증에서 발견한 연결 취소 오류
 
-사용자가 실제 검수 중 `Request cancelled: client disconnected`를 보고했다. 읽기 전용 DB·로그 확인에서 작업 시작은 `04:09:56.767`, lease 만료는 `04:10:04.771`, upstream HTTP 200 헤더 수신은 `04:10:07.965`, 저장소 오류는 `04:10:08.144`였다. 첫 응답을 기다리는 동안 8초 lease를 갱신하지 않아 유효한 작업이 만료됐다.
+사용자가 실제 검증 중 `Request cancelled: client disconnected`를 보고했다. 읽기 전용 DB·로그 확인에서 작업 시작은 `04:09:56.767`, lease 만료는 `04:10:04.771`, upstream HTTP 200 헤더 수신은 `04:10:07.965`, 저장소 오류는 `04:10:08.144`였다. 첫 응답을 기다리는 동안 8초 lease를 갱신하지 않아 유효한 작업이 만료됐다.
 
 `PostgresChat.renew_lease()`는 같은 실행 소유자의 실행 중이며 아직 만료되지 않은 작업만 원자적으로 8초 연장하고 heartbeat를 기록한다. `ChatWorker`는 컨텍스트 조회와 첫 토큰 대기 중에도 2초마다 갱신하며, 갱신 I/O 전체를 2초로 제한한다. 완료 기록 직전에도 lease를 다시 확인한다. 갱신 실패나 소유권 상실 시 upstream 처리를 정리하고 완료를 기록하지 않는다. 원격 종료가 불명확한 Gateway 슬롯은 계속 보존한다.
 
@@ -48,33 +48,33 @@
 
 `postgres.py`는 lease 수정과 함께 포맷을 정리했다. 저장소 전체 `ruff format --check .`에는 기준 커밋부터 있던 미수정 파일 `tests/local_chat_preview.py`, `tests/test_realtime_and_history.py` 2개가 남는다.
 
-최종 음성 E2E는 가짜 마이크와 Mock으로 키보드 시작·자동 제출·재생·출력 중지, 데스크톱/모바일 viewport 및 입력 폼 위치 유지를 확인했다. 실제 마이크 권한 거부와 모바일 재생 정책은 사용자 검수 대상이다. 화면 증거는 다음 경로에 보관했다.
+최종 음성 E2E는 가짜 마이크와 Mock으로 키보드 시작·자동 제출·재생·출력 중지, 데스크톱/모바일 viewport 및 입력 폼 위치 유지를 확인했다. 실제 마이크 권한 거부와 모바일 재생 정책은 사용자 검증 대상이다. 화면 증거는 다음 경로에 보관했다.
 
 - [데스크톱](C:/Users/kudny/.codex/visualizations/2026/12/21/01a296aa-bb0d-74f3-ba42-05bd2702e37e/voice-desktop.png)
 - [모바일 viewport](C:/Users/kudny/.codex/visualizations/2026/12/21/01a296aa-bb0d-74f3-ba42-05bd2702e37e/voice-mobile.png)
 - [녹음 중](C:/Users/kudny/.codex/visualizations/2026/12/21/01a296aa-bb0d-74f3-ba42-05bd2702e37e/voice-recording.png)
 - [Provider 음성 설정](C:/Users/kudny/.codex/visualizations/2026/12/21/01a296aa-bb0d-74f3-ba42-05bd2702e37e/voice-provider-settings.png)
 
-## 실제 서버에서 사용자 검수
+## 실제 서버에서 사용자 검증
 
-사용자의 명시적 요청으로 `.env` 설정을 사용하는 서버를 `uv run --locked python -m pda_api.server`로 시작했다. 검수 주소는 [https://localhost:9444/app](https://localhost:9444/app)이다. 기존 소유자가 등록돼 있으며 Mock Setup Token을 사용할 필요가 없다.
+사용자의 명시적 요청으로 `.env` 설정을 사용하는 서버를 `uv run --locked python -m pda_api.server`로 시작했다. 검증 주소는 [https://localhost:9444/app](https://localhost:9444/app)이다. 기존 소유자가 등록돼 있으며 Mock Setup Token을 사용할 필요가 없다.
 
 시작 시 migration 8을 적용했다. lease 수정 후 같은 주소에서 서버를 다시 시작했고 PostgreSQL·Redis 연결과 `/health/ready`의 HTTP 200, `normal`, database `ok`, worker `ready`를 확인했다. 이는 서버 준비 상태 확인이며 수정 후 실제 STT·LLM·TTS 성공을 검증한 결과가 아니다. 에이전트가 독립적인 실제 LLM 테스트를 보내지는 않았다.
 
-이전 unknown 요청은 사용자가 원격 종료를 명시적으로 확인하고 해제를 승인했다. `ProviderService`의 운영자 해제로 해당 요청 ID·owner epoch·사유를 검증하고 감사 기록을 남겼으며 슬롯의 idle 상태를 확인했다. 다른 요청이나 unknown 슬롯을 자동 해제하는 정책은 추가하지 않았다. 사용자는 현재 서버에서 같은 발화를 다시 검수해야 한다.
+이전 unknown 요청은 사용자가 원격 종료를 확인한 뒤 슬롯을 해제했다. `ProviderService`의 운영자 해제로 해당 요청 ID·owner epoch·사유를 검증하고 감사 기록을 남겼으며 슬롯의 idle 상태를 확인했다. 다른 요청이나 unknown 슬롯을 자동 해제하는 정책은 추가하지 않았다. 사용자는 현재 서버에서 같은 발화를 다시 검증해야 한다.
 
 - [ ] Provider 편집 화면에서 STT 언어와 TTS 음성·스타일을 저장하고 다시 열었을 때 유지되는지 확인한다. 스타일은 지원 모델에서만 편집되는지 확인한다.
 - [ ] 메인 설정·확인 폼 없이 아바타 dock만 보이며 좁은 화면에서도 대화 입력줄을 밀거나 가리지 않는지 확인한다.
 - [ ] 사용자가 허용한 실제 API 범위에서 녹음을 시작·완료한다. 마이크 활성 상태가 보이고 완료 후 마이크가 꺼지는지, 확인 버튼 없이 인식문이 자동 제출되는지 확인한다.
 - [ ] 실제 음성 응답과 출력 중지, 전체 응답 중지, 새 녹음 중단을 확인한다. 이전 세대의 오디오가 늦게 재생되지 않는지 확인한다.
 - [ ] 마이크 거부·연결 유실·화면 숨김 이후 안내와 텍스트 대화 fallback을 확인한다. 실제 모바일에서는 사용자 조작 후 재생과 백그라운드 제한도 확인한다.
-- [ ] 새 화면에 대한 사용자 검수와 명시적 승인 완료.
+- [ ] 새 화면의 실제 장치 음성·모바일 동작 검증 결과 기록.
 
-실제 유료 API·Provider 호환성·실기기·모바일 PWA·ARM64 검증은 아직 미완료다. 실제 제공자 검수는 사용자가 직접 수행하거나 별도로 허용한 자격 증명·범위에서 진행한다. 인수 기준 체크박스는 증거로 확인한 항목만 갱신하고 수동 검수 대기 항목은 미완료로 남긴다.
+실제 유료 API·Provider 호환성·실기기·모바일 PWA·ARM64 검증은 아직 미완료다. 실제 제공자 검증은 사용자가 직접 수행하거나 별도로 허용한 자격 증명·범위에서 진행한다. 인수 기준 체크박스는 증거로 확인한 항목만 갱신하고 수동 검증 대기 항목은 미완료로 남긴다.
 
 ## 자동 테스트 재현
 
-서버 수동 검수와 분리해 실행한다. 저장소 루트 기준이며 새 프로그램이나 브라우저를 설치할 필요는 없다.
+서버 수동 검증와 분리해 실행한다. 저장소 루트 기준이며 새 프로그램이나 브라우저를 설치할 필요는 없다.
 
 ```powershell
 $env:UV_CACHE_DIR = Join-Path (Get-Location) '.uv-cache'
@@ -101,6 +101,6 @@ npm run test:e2e:providers
 
 `migrations/0009_provider_speech_optional_voice.sql`은 `alloy` 기본 voice를 제거하고, `migrations/0010_provider_capability_speech_options.sql`은 `provider.capability_speech_options` 열에 capability-keyed 구조(`{"schema_version":1,"stt":{"language":...},"tts":{"voice":...,"style":...}}`)로 데이터를 이관한 뒤 기존 `provider.speech_options` 열을 삭제해 DB schema version을 10으로 올린다. 모델 바인딩이 없는 capability 항목은 `null`이며, 미설정 voice는 TTS 항목에 키를 두지 않는다. 0010은 열 삭제를 포함하는 단방향 migration이므로 다운그레이드에는 별도 복원 migration이 필요하다.
 
-자동 down migration은 없다. 이전 실행 파일은 schema version 7을 엄격히 확인하므로 코드만 이전 버전으로 바꿔 실행하면 안 된다. 열 삭제나 schema version 수정을 자동으로 수행하지 않는다. 수정 버전을 적용하는 방법을 우선하고, 복원이 필요하면 백업·데이터 보존·삭제 정책을 검토해 사용자가 승인한 절차로 진행한다.
+자동 down migration은 없다. 이전 실행 파일은 schema version 7을 엄격히 확인하므로 코드만 이전 버전으로 바꿔 실행하면 안 된다. 열 삭제나 schema version 수정을 자동으로 수행하지 않는다. 수정 버전을 적용하는 방법을 우선하고, 복원이 필요하면 백업·데이터 보존·삭제 정책을 검토해 복원 절차에 따라 진행한다.
 
-현재 다음 단계는 사용자 수동 검수와 명시적 승인이다. 코드 리뷰·커밋은 아직 하지 않았다. 실제 제공자·모바일 검증과 음성 사용량의 원자적 정산은 별도 범위로 남는다.
+실제 음성·모바일 검증 결과를 추가로 기록해야 한다. 코드 리뷰·커밋은 아직 하지 않았다. 실제 제공자·모바일 검증과 음성 사용량의 원자적 정산은 별도 범위로 남는다.

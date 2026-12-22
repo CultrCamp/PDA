@@ -20,7 +20,7 @@
 - `packages/agent-runtime`: Main 에이전트, 중앙 LLM Gateway, durable slot
 - `packages/persistence`: PostgreSQL 저장소, AES-GCM envelope 암호화, Redis wakeup, 순방향 마이그레이션
 - `packages/providers`: LLM Provider 프로토콜 및 Mock 어댑터
-- `packages/security`: 서버 도구 정책, 서명된 일회용 승인, 실행 전 재검증 wrapper
+- `packages/security`: 서버 도구 정책과 실행 전 재검증 wrapper. 기존 운영 확인 경로는 ADR-017에 따른 코드 이행 필요
 - `migrations/`: 순방향 SQL 마이그레이션 (기반, Provider, 캐릭터·페르소나, 대화, heartbeat, 인증, 도구 정책, 감정, Provider 어댑터 제약 보정)
 - `deploy/`: 격리된 Mock Compose 스택 및 임시 비밀 생성기
 - `tests/`: 단위, 계약, 프로세스 복구, 네이티브 PG/Redis 통합 테스트
@@ -61,7 +61,7 @@ npm run test:e2e:avatar
 
 ### 네이티브 PostgreSQL + Redis 통합 테스트
 
-네이티브 통합 테스트(`tests/test_chat_postgres.py`)는 승인된 격리 테스트 인스턴스의 `PDA_TEST_POSTGRES`와 `PDA_TEST_REDIS`를 모두 명시적으로 지정했을 때만 실행됩니다(임시 `pda_test_*` DB를 생성·삭제).
+네이티브 통합 테스트(`tests/test_chat_postgres.py`)는 격리 테스트 인스턴스의 `PDA_TEST_POSTGRES`와 `PDA_TEST_REDIS`를 모두 지정했을 때만 실행됩니다(임시 `pda_test_*` DB를 생성·삭제).
 
 ```bash
 PDA_TEST_POSTGRES="postgresql://postgres@127.0.0.1:5432/postgres" \
@@ -90,7 +90,7 @@ docker compose -f deploy/chat-smoke.compose.yml down --volumes
 
 ## Health 및 계측 엔드포인트
 
-최초 소유자 등록·Passkey·세션·복구 실행과 검수는 [#3 인계 문서](docs/issue-3-handoff.md)를 참고하세요. 인증은 기본 거부이며 명시적인 서버 설정과 인증 저장소가 필요합니다.
+최초 소유자 등록·Passkey·세션·복구 실행과 검증은 [#3 인계 문서](docs/issue-3-handoff.md)를 참고하세요. 인증은 기본 거부이며 명시적인 서버 설정과 인증 저장소가 필요합니다.
 
 - `GET /health/live`: 프로세스 생존 상태 (`200`)
 - `GET /health/ready`: PostgreSQL 연결 및 최신 워커 heartbeat(`ready`, 15초 미만) 기준 준비 상태 (`200` / `503`). Redis는 wakeup 가속 경로이므로 Redis 장애만으로 준비 실패 처리하지 않습니다.

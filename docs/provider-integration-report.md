@@ -23,7 +23,7 @@ uv run --locked pytest tests/test_chat_worker.py::test_worker_passes_the_persona
 
 - 관련 Python 회귀 31개 통과: 부분 PATCH 보존, strict legacy reader 호환, config repair의 보존·멱등성·실패 rollback, 기존 Gateway 단일 슬롯과 음성 선택 경로.
 - 실제 PostgreSQL의 세션 전용 임시 테이블에서 생성·설정 이동·부분 수정·probe·모델 변경·실패 rollback 검증 통과. 연결 종료 시 임시 테이블을 정리했으며 공유 영구 테이블에는 쓰지 않았다.
-- Python lint/type 검사 통과. Provider UI는 별도 단계에서 웹 lint/type/build 및 사용자 검수 승인을 받았다.
+- Python lint/type 검사 통과. Provider UI는 별도 단계에서 웹 lint/type/build 및 사용자 검증 승인을 받았다.
 - Standards/Spec 재리뷰에서 신규 조치 사항 없음.
 - 수정 커밋을 실행 중인 9445 프로세스에 재기동으로 반영하지 않았다. 실제 AI 호출, 전용 PostgreSQL 전체 migration fixture, ARM64 실기기 검증은 이번 확인 범위에 포함되지 않는다.
 
@@ -36,8 +36,8 @@ uv run --locked pytest tests/test_chat_worker.py::test_worker_passes_the_persona
 - [ ] 통합 브랜치에서 Personality의 Claim → ChatWorker → MainAgent → Gateway 전달 계약을 하나의 버전으로 맞춘다.
 - [ ] 적용 DB 버전과 동일한 migration 파일·schema guard·관련 테스트 기대값을 확정한다. 기존 v13 데이터와 암호화 키는 보존한다.
 - [ ] 전용 테스트 서비스에서 전체 unit/integration·migration·설정 이전/재시작 검증을 수행한다.
-- [ ] 기존 owner·세션·Provider·키·대화·캐릭터와 단일 슬롯을 유지한 채 실제 검수 서버를 재시작한다.
-- [ ] 준비 상태·로그인·Personality 전달·capability 설정 유지·동시 1요청을 검수하고, 실제 AI 호출은 승인된 자격 증명·비용 범위에서만 수행한다.
+- [ ] 기존 owner·세션·Provider·키·대화·캐릭터와 단일 슬롯을 유지한 채 실제 검증 서버를 재시작한다.
+- [ ] 준비 상태·로그인·Personality 전달·capability 설정 유지·동시 1요청을 검증하고, 실제 AI 호출은 사용자가 제공한 테스트 자격 증명·비용 범위에서만 수행한다.
 
 이 목록은 후속 통합 작업이며 이번 Provider PR의 완료된 검증으로 체크하지 않는다.
 
@@ -45,6 +45,6 @@ uv run --locked pytest tests/test_chat_worker.py::test_worker_passes_the_persona
 
 최신 develop의 TypeCast 기능과 Provider registry·capability 부분 수정을 함께 보존했다. TypeCast TTS를 registry에 연결하고 기존 캐릭터별 음성 선택을 유지했다. Provider Type 선택란은 하나로 합쳤으며 develop에 존재하는 TypeCast 옵션도 보존했다.
 
-양쪽 브랜치에 각각 `0011_character_bundles.sql`, `0011_provider_adapter_typecast.sql`이 있어 번호 11이 중복된다. 실제 DB의 적용 이력과 대조하지 않고 번호나 이력을 바꾸지 않았다. migration discovery/기동 및 migration 목록 검사는 이 중복이 통합될 때까지 실패할 수 있다. 이 항목도 사용자 결정에 따라 머지 후 통합 범위로 남긴다. 이번 충돌 해소에서 실제 DB를 변경하거나 검수 서버를 재시작하지 않는다.
+양쪽 브랜치에 각각 `0011_character_bundles.sql`, `0011_provider_adapter_typecast.sql`이 있어 번호 11이 중복된다. 실제 DB의 적용 이력과 대조하지 않고 번호나 이력을 바꾸지 않았다. migration discovery/기동 및 migration 목록 검사는 이 중복이 통합될 때까지 실패할 수 있다. 이 항목도 사용자 결정에 따라 머지 후 통합 범위로 남긴다. 이번 충돌 해소에서 실제 DB를 변경하거나 검증 서버를 재시작하지 않는다.
 
 충돌 해소 후 검증: Python lint/type 통과, 웹 lint/type/단위 테스트/build 통과. 전체 Python은 **340 passed, 7 skipped, 1 failed**이며 실패는 위 번호 11 중복을 감지한 migration 목록 검사다. TypeCast·Provider·캐릭터 음성 및 단일 슬롯 회귀는 통과했다.
