@@ -385,6 +385,33 @@ def test_neutral_calibration_success_failure_idempotency_and_isolation() -> None
         assert failed.status == "failed"
         assert failed.error_code == "calibration_call_failed"
 
+        # Emotion failure rolls the just-applied base back to the prior content.
+        async def failing_emotion(event_id, delta, reason):
+            return "not_owner"
+
+        rollback_store = InMemoryPersonalityStore(
+            base_tone="concise", base_system_prompt="original base", clock=lambda: now
+        )
+        rollback_service = CalibrationService(
+            rollback_store,
+            caller,
+            emotion=failing_emotion,
+            clock=lambda: now,
+        )
+        rolled = await rollback_service.calibrate(
+            owner_id,
+            character_id,
+            NeutralCalibrationRequest(
+                expected_version=1, tone="warm", system_prompt="draft"
+            ),
+            idempotency_key=uuid4(),
+        )
+        assert rolled.status == "failed"
+        assert rolled.error_code == "not_owner"
+        rolled_base = await rollback_store.base_history(owner_id, character_id)
+        assert rolled_base[0].tone == "concise"
+        assert rolled_base[0].system_prompt == "original base"
+
     asyncio.run(run())
 
 

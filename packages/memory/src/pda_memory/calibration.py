@@ -140,6 +140,11 @@ class CalibrationService:
                 now=self._clock(),
             )
 
+        previous_base = None
+        if self._emotion is not None and _has_emotion_delta(proposal.emotion):
+            history = await self._store.base_history(owner_id, character_id, 1)
+            previous_base = history[0] if history else None
+
         try:
             applied = await self._store.apply_base(
                 owner_id,
@@ -173,6 +178,22 @@ class CalibrationService:
             except Exception:  # noqa: BLE001 - emotion failure must be reported, not hidden
                 outcome = "emotion_apply_failed"
             if outcome not in {"applied", "duplicate", "temporary"}:
+                error_code = outcome if outcome else "emotion_apply_failed"
+                try:
+                    if (
+                        previous_base is not None
+                        and applied.character_version is not None
+                    ):
+                        await self._store.restore_base(
+                            owner_id,
+                            character_id,
+                            previous_base.version,
+                            applied.character_version,
+                            trace_id=record.id,
+                            now=self._clock(),
+                        )
+                except PersonalityConflict:
+                    error_code = "emotion_apply_failed_rollback_failed"
                 return await self._store.finish_calibration(
                     record.id,
                     status="failed",
@@ -180,7 +201,7 @@ class CalibrationService:
                     proposed_system_prompt=proposal.system_prompt,
                     applied_character_version=applied.character_version,
                     applied_base_version=applied.version,
-                    error_code=outcome if outcome else "emotion_apply_failed",
+                    error_code=error_code,
                     now=self._clock(),
                 )
 
