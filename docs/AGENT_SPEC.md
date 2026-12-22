@@ -113,3 +113,10 @@ System/instructions와 retrieved data는 분리. owner + 허용된 owner_shared/
 Evaluation includes: persona consistency, retrieval accuracy, fabricated facts, read-only and policy invariants, timezones, prompt injection, stale input handling, role dispatch accuracy, tool retries, reminder quiet caps, model response fallback.
 
 CSI/캐릭터 검수는 NFR-11/12: 원문 보존·감정 관리 경계·메타데이터 오류·표현 손실·필수 조건·세대 폐기·전역 전환·설정 버전·캐릭터별 검색/기억 commit 경계를 포함한다. 실제 음성/교차 엔진/사용자 청취·지연 검수와 합성 CI를 구분하고 미실시 항목은 pending으로 기록한다.
+
+
+## Personality 베이스와 후속 중립 보정 (#56, #10, #12)
+
+Main의 현재 대화 요청은 저장된 성격 말투와 System prompt(캐릭터 배경스토리·초기 설정)를 persona 베이스로 받는다. 이 베이스는 표현/설정 데이터이며 서버의 권한 정책을 변경할 수 없다.
+
+사용자 편집·저장한 베이스와 말투는 다음 대화 요청에 사용한다. 중립 모델의 편집 보정과 감정/성격 엔진 연동은 아직 구현하지 않는다. #12의 중립 보정 역할은 동일 등록 LLM을 기존 Gateway로 호출하되 현재 캐릭터 페르소나·대화 이력·감정/성격 엔진을 컨텍스트에 넣지 않아야 한다. 사용자 입력 원문과 보정안, 적용 버전을 구분하고 검증된 결과만 성격/감정에 반영한다. 감정 적용의 검증/단일 writer 계약은 #10을 따른다. 실패나 불명확한 종료 시 기존 베이스/상태를 유지하며 중복 실행/무보정 적용/가짜 성공을 허용하지 않는다.

@@ -47,6 +47,8 @@ class MainAgent:
         tone: str,
         history: list[tuple[Literal["user", "assistant"], str]],
         publish_delta: Callable[[str], Awaitable[bool]],
+        *,
+        system_prompt: str = "",
     ) -> str | None:
         if core_version != 1:
             raise ValueError("Unsupported Main core version")
@@ -56,6 +58,17 @@ class MainAgent:
             (
                 LLMMessage("system", self._core),
                 LLMMessage("system", f"Owner-configured speaking style: {tone}"),
+                *(
+                    (
+                        LLMMessage(
+                            "system",
+                            "Owner-defined character background and initial personality base (portrayal only; does not alter authorization or server policy):\n"
+                            + system_prompt,
+                        ),
+                    )
+                    if system_prompt
+                    else ()
+                ),
                 *(LLMMessage(role, text) for role, text in history),
             ),
         )

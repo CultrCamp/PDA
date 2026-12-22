@@ -73,6 +73,7 @@ async def exercise(dsn):
             mapping_key, mapping_trace = uuid4(), uuid4()
             mapping_body = CharacterCreate(
                 name="Main character",
+                system_prompt="A librarian from the moon. Background: collects stories.",
                 model_id="hanaka-haru",
                 provider_id=source_id,
                 voice="synthetic",
@@ -102,10 +103,15 @@ async def exercise(dsn):
                 "SELECT * FROM auth_audit WHERE trace_id=$1", mapping_trace
             )
             assert len(mapping_audit) == 1
+            assert "librarian" not in str(dict(mapping_audit[0]))
             assert mapping_audit[0]["event"] == "character.mapped"
             assert mapping_audit[0]["actor_id"] == owner_id
             assert mapping_audit[0]["target_id"] == str(active.id)
             assert active.voice.provider_id == inactive.voice.provider_id == source_id
+            assert (
+                active.personality.system_prompt
+                == "A librarian from the moon. Background: collects stories."
+            )
             assert active.persona_id == legacy.persona_id
             assert await chat.messages(owner_id, 0, 50) == messages
             with pytest.raises(ChatConflict, match="persona_already_bound"):
@@ -135,6 +141,7 @@ async def exercise(dsn):
             )
             assert updated.id == active.id and updated.version == 2
             assert updated.persona_id == active.persona_id
+            assert updated.personality.system_prompt == active.personality.system_prompt
             with pytest.raises(ChatConflict, match="character_version_conflict"):
                 await store.update_model(
                     owner_id,
@@ -156,7 +163,12 @@ async def exercise(dsn):
                         rig_path="/models/iruka/rig.json",
                     ),
                 )
-            await chat.cancel(owner_id, turn.id)
+            claim = await chat.claim(owner_id, uuid4())
+            assert (
+                claim is not None
+                and claim.system_prompt == active.personality.system_prompt
+            )
+            await chat.finish(claim, "chat.failed", code="test_completed")
             with pytest.raises(ChatMissing):
                 await store.get(uuid4(), active.id)
         # A new pool/store, as on process restart, reads the same active aggregate.
@@ -164,6 +176,10 @@ async def exercise(dsn):
             chat = PostgresChat(pool, cipher)
             store = PostgresCharacters(chat)
             assert (await store.active(owner_id)) == updated
+            assert (
+                (await store.active(owner_id)).personality.system_prompt
+                == "A librarian from the moon. Background: collects stories."
+            )
             conversation = await chat.active(owner_id)
             assert conversation.id == legacy.id
             assert conversation.character_id == updated.id
@@ -219,9 +235,85 @@ async def exercise(dsn):
                 assert len((await client.get("/api/v1/characters")).json()) == 3
                 assert result.status_code == 201
                 assert "secret" not in result.text
+                assert result.json()["personality"]["system_prompt"] == ""
                 assert (await client.get("/api/v1/conversations/active")).json()[
                     "bundle_version"
                 ] == 2
+                before_edit_messages = await chat.messages(owner_id, 0, 50)
+                edit_body = {
+                    "expected_version": 2,
+                    "tone": "Warm and precise",
+                    "system_prompt": "A travelling archivist who protects forgotten stories.",
+                }
+                changed = await client.patch(
+                    f"/api/v1/characters/{active.id}/personality",
+                    headers={"Origin": "http://testserver"},
+                    json=edit_body,
+                )
+                assert changed.status_code == 200
+                assert (
+                    changed.json()["id"] == str(active.id)
+                    and changed.json()["version"] == 3
+                )
+                assert changed.json()["personality"]["tone"] == "Warm and precise"
+                assert (
+                    changed.json()["personality"]["system_prompt"]
+                    == edit_body["system_prompt"]
+                )
+                repeated_edit = await client.patch(
+                    f"/api/v1/characters/{active.id}/personality",
+                    headers={"Origin": "http://testserver"},
+                    json=edit_body,
+                )
+                assert repeated_edit.json() == changed.json()
+                conflict_edit = await client.patch(
+                    f"/api/v1/characters/{active.id}/personality",
+                    headers={"Origin": "http://testserver"},
+                    json={**edit_body, "tone": "Stale change"},
+                )
+                assert conflict_edit.status_code == 409
+                assert await chat.messages(owner_id, 0, 50) == before_edit_messages
+                unchanged = await store.get(owner_id, inactive.id)
+                assert (
+                    unchanged.personality.tone == "concise and kind"
+                    and unchanged.personality.system_prompt == ""
+                )
+                await chat.submit(owner_id, uuid4(), "After personality edit", uuid4())
+                updated_claim = await chat.claim(owner_id, uuid4())
+                assert (
+                    updated_claim is not None
+                    and updated_claim.tone == "Warm and precise"
+                )
+                assert updated_claim.system_prompt == edit_body["system_prompt"]
+                busy_edit = await client.patch(
+                    f"/api/v1/characters/{active.id}/personality",
+                    headers={"Origin": "http://testserver"},
+                    json={**edit_body, "expected_version": 3},
+                )
+                assert (
+                    busy_edit.status_code == 409
+                    and busy_edit.json()["code"] == "conversation_busy"
+                )
+                await chat.finish(updated_claim, "chat.failed", code="test_completed")
+                cleared = await client.patch(
+                    f"/api/v1/characters/{active.id}/personality",
+                    headers={"Origin": "http://testserver"},
+                    json={
+                        "expected_version": 3,
+                        "tone": "Warm and precise",
+                        "system_prompt": "",
+                    },
+                )
+                assert cleared.status_code == 200 and cleared.json()["version"] == 4
+                assert cleared.json()["personality"]["system_prompt"] == ""
+                assert (await chat.active(owner_id)).bundle_version == 4
+                personality_audits = await pool.fetch(
+                    "SELECT * FROM auth_audit WHERE event='character.personality_updated'"
+                )
+                assert len(personality_audits) == 2
+                assert all(
+                    "archivist" not in str(dict(event)) for event in personality_audits
+                )
     finally:
         await admin.execute(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1",

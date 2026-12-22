@@ -893,5 +893,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 
 .character-create-form { display: grid; gap: 1rem; max-width: 42rem; }
 .character-settings form label { display: grid; gap: .4rem; }
-.character-settings input, .character-settings select { max-width: 100%; padding: .6rem; }
+.character-settings input, .character-settings select, .character-settings textarea { max-width: 100%; padding: .6rem; }
 .character-settings dd { overflow-wrap: anywhere; }
+
+.personality-base-text { white-space: pre-wrap; }
+.character-settings textarea { resize: vertical; min-height: 10rem; font: inherit; }

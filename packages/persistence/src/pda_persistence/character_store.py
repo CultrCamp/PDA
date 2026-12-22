@@ -11,6 +11,7 @@ from pda_persistence.characters import (
     CharacterConflict,
     CharacterCreate,
     ModelUpdate,
+    PersonalityUpdate,
     bundle_from_row,
 )
 from pda_persistence.chat import ChatMissing
@@ -35,7 +36,7 @@ class PostgresCharacters:
         self, connection: asyncpg.Connection, owner_id: UUID, character_id: UUID
     ) -> CharacterBundle:
         row = await connection.fetchrow(
-            """SELECT b.*, p.core_version, t.tone FROM character_bundle b
+            """SELECT b.*, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version FROM character_bundle b
             JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id
             WHERE b.owner_id=$1 AND b.id=$2""",
             owner_id,
@@ -43,7 +44,9 @@ class PostgresCharacters:
         )
         if row is None:
             raise ChatMissing
-        return bundle_from_row(dict(row))
+        return bundle_from_row(
+            dict(row), system_prompt=self.chat.personality_base(row, row["persona_id"])
+        )
 
     async def get(self, owner_id: UUID, character_id: UUID) -> CharacterBundle:
         async with self.chat._connection() as connection:
@@ -86,7 +89,11 @@ class PostgresCharacters:
     ) -> CharacterBundle:
         character_id = uuid4()
         request_key = idempotency_key or uuid4()
-        request_hash = sha256(body.model_dump_json().encode()).digest()
+        request_hash = sha256(
+            body.model_dump_json(
+                exclude={"system_prompt"} if not body.system_prompt else set()
+            ).encode()
+        ).digest()
         async with self.chat._connection() as connection, connection.transaction():
             # Same bootstrap lock as legacy conversation provisioning, across processes.
             await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
@@ -121,7 +128,7 @@ class PostgresCharacters:
             persona_id = body.legacy_persona_id
             if persona_id is not None:
                 legacy = await connection.fetchrow(
-                    """SELECT p.id, p.name, p.core_version, t.tone FROM persona p
+                    """SELECT p.id, p.name, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version FROM persona p
                     JOIN persona_traits t ON t.persona_id=p.id WHERE p.id=$1 AND p.owner_id=$2 FOR UPDATE OF p""",
                     persona_id,
                     owner_id,
@@ -135,6 +142,12 @@ class PostgresCharacters:
                     persona_id,
                 ):
                     raise CharacterConflict("persona_already_bound")
+                if (
+                    legacy["base_system_prompt_cipher"] is not None
+                    and self.chat.personality_base(legacy, persona_id)
+                    != body.system_prompt
+                ):
+                    raise CharacterConflict("legacy_personality_mismatch")
                 # Never reassign work which may already have an external effect.
                 await connection.fetch(
                     "SELECT id FROM conversation WHERE persona_id=$1 FOR UPDATE",
@@ -159,6 +172,9 @@ class PostgresCharacters:
                     persona_id,
                     body.tone,
                 )
+            await self.chat.write_personality_base(
+                connection, persona_id, body.system_prompt, initial_only=True
+            )
             await connection.execute(
                 """INSERT INTO character_bundle(id,owner_id,persona_id,name,model_id,rig_path,provider_id,voice)
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8)""",
@@ -249,6 +265,63 @@ class PostgresCharacters:
                 owner_id,
                 character_id,
                 "character.model_updated",
+                trace_id or uuid4(),
+            )
+            return await self._get(connection, owner_id, character_id)
+
+    async def update_personality(
+        self,
+        owner_id: UUID,
+        character_id: UUID,
+        body: PersonalityUpdate,
+        *,
+        trace_id: UUID | None = None,
+    ) -> CharacterBundle:
+        async with self.chat._connection() as connection, connection.transaction():
+            await connection.fetch(
+                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
+                character_id,
+                owner_id,
+            )
+            if await connection.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c ON c.id=j.conversation_id
+                WHERE c.character_id=$1 AND c.owner_id=$2 AND j.state IN ('queued','running'))""",
+                character_id,
+                owner_id,
+            ):
+                raise CharacterConflict("conversation_busy")
+            await connection.fetchval(
+                "SELECT id FROM character_bundle WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+                character_id,
+                owner_id,
+            )
+            current = await self._get(connection, owner_id, character_id)
+            if current.version != body.expected_version:
+                if (
+                    current.version == body.expected_version + 1
+                    and current.personality.tone == body.tone
+                    and current.personality.system_prompt == body.system_prompt
+                ):
+                    return current
+                raise CharacterConflict("character_version_conflict")
+            await connection.execute(
+                "UPDATE persona_traits SET tone=$2, version=version+1 WHERE persona_id=$1",
+                current.persona_id,
+                body.tone,
+            )
+            await self.chat.write_personality_base(
+                connection, current.persona_id, body.system_prompt
+            )
+            await connection.execute(
+                "UPDATE character_bundle SET version=version+1 WHERE id=$1 AND owner_id=$2",
+                character_id,
+                owner_id,
+            )
+            await self._audit(
+                connection,
+                owner_id,
+                character_id,
+                "character.personality_updated",
                 trace_id or uuid4(),
             )
             return await self._get(connection, owner_id, character_id)

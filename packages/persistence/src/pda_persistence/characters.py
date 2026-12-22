@@ -28,6 +28,7 @@ class CharacterCreate(StrictModel):
     tone: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
     ] = "concise and kind"
+    system_prompt: Annotated[str, Field(max_length=16000)] = ""
     provider_id: UUID | None = None
     voice: ShortText | None = None
     legacy_persona_id: UUID | None = None
@@ -47,6 +48,7 @@ class PersonalityProfile(StrictModel):
     tone: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
     ]
+    system_prompt: Annotated[str, Field(max_length=16000)] = ""
 
 
 class VoiceConfiguration(StrictModel):
@@ -82,7 +84,17 @@ class ModelUpdate(StrictModel):
     ]
 
 
-def bundle_from_row(row: Mapping[str, Any]) -> CharacterBundle:
+class PersonalityUpdate(StrictModel):
+    expected_version: Annotated[int, Field(ge=1)]
+    tone: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
+    system_prompt: Annotated[str, Field(max_length=16000)]
+
+
+def bundle_from_row(
+    row: Mapping[str, Any], *, system_prompt: str = ""
+) -> CharacterBundle:
     character_id = row["id"]
     return CharacterBundle(
         id=character_id,
@@ -98,6 +110,7 @@ def bundle_from_row(row: Mapping[str, Any]) -> CharacterBundle:
             "character_id": character_id,
             "core_version": row["core_version"],
             "tone": row["tone"],
+            "system_prompt": system_prompt,
         },
         voice={
             "character_id": character_id,
