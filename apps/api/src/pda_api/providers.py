@@ -1,5 +1,6 @@
 """Thin FastAPI routes for server-side unified AI Provider sources (route -> auth -> service)."""
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Annotated, Literal
@@ -32,6 +33,8 @@ from pda_persistence.providers import (
 from pda_providers.llm import LLMEndpointBlocked
 
 type OwnerAuthorize = Callable[[Request], Awaitable[UUID]]
+
+logger = logging.getLogger(__name__)
 
 
 def _default_capabilities() -> list[AICapability]:
@@ -217,8 +220,13 @@ def install_providers(
 
     @app.exception_handler(ProviderUnavailable)
     async def handle_unavailable(
-        request: Request, _exc: ProviderUnavailable
+        request: Request, exc: ProviderUnavailable
     ) -> JSONResponse:
+        logger.error(
+            "provider_store_unavailable trace_id=%s",
+            request.state.trace_id,
+            exc_info=exc,
+        )
         return _error_response(
             request,
             503,

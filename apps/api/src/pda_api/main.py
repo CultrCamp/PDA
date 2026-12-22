@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
@@ -57,6 +58,8 @@ type ReadinessWorker = WorkerReadiness | Literal["unknown"]
 type ReadinessMode = Literal["normal", "degraded", "unavailable"]
 type DependencyStatus = Literal["ok", "unavailable"]
 type WakeupStatus = Literal["ok", "unavailable", "unconfigured"]
+
+logger = logging.getLogger(__name__)
 
 
 class Liveness(TypedDict):
@@ -238,6 +241,14 @@ def create_app(
         request.state.trace_id = uuid4()
         response = await call_next(request)
         path = request.url.path
+        if response.status_code >= 500:
+            logger.error(
+                "request_failed trace_id=%s method=%s path=%s status=%s",
+                request.state.trace_id,
+                request.method,
+                path,
+                response.status_code,
+            )
         if path.startswith(("/api/", "/health/")) or path == "/sw.js":
             response.headers["Cache-Control"] = "no-store"
         elif path.startswith("/assets/") and response.status_code == 200:
@@ -287,13 +298,23 @@ def create_app(
         )
 
     @app.exception_handler(ChatUnavailable)
-    async def unavailable(request: Request, _exc: ChatUnavailable) -> Response:
+    async def unavailable(request: Request, exc: ChatUnavailable) -> Response:
+        logger.error(
+            "chat_storage_unavailable trace_id=%s",
+            request.state.trace_id,
+            exc_info=exc,
+        )
         return error(
             request, 503, "storage_unavailable", "대화 저장소에 연결할 수 없습니다."
         )
 
     @app.exception_handler(EmotionUnavailable)
-    async def emotion_unavailable(request: Request, _exc: EmotionUnavailable) -> Response:
+    async def emotion_unavailable(request: Request, exc: EmotionUnavailable) -> Response:
+        logger.error(
+            "emotion_storage_unavailable trace_id=%s",
+            request.state.trace_id,
+            exc_info=exc,
+        )
         return error(
             request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."
         )
