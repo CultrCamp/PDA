@@ -5,7 +5,7 @@ import { useAvatarPreferences } from "./useAvatarPreferences";
 import { useExpressionIntensity } from "./useExpressionIntensity";
 import { chatRequest, ChatRequestError } from "./chat";
 import type { Conversation } from "./chat";
-import type { CharacterBundle } from "./characters";
+import type { CharacterBundle, CharacterCardFill } from "./characters";
 import { characterDraft, reconcileCharacterDraft } from "./characterDraft";
 import type { CharacterDraft } from "./characterDraft";
 
@@ -45,6 +45,8 @@ export function CharacterSettings() {
   const [mapLegacy, setMapLegacy] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [filling, setFilling] = useState<"create" | "edit" | null>(null);
+  const [createFeedback, setCreateFeedback] = useState("");
   const [updatePath, setUpdatePath] = useState("");
   const [updateModel, setUpdateModel] = useState("hanaka-haru");
   const [editTone, setEditTone] = useState("");
@@ -67,6 +69,7 @@ export function CharacterSettings() {
   const [calibrating, setCalibrating] = useState(false);
   const registration = useRef<{ body: string; key: string } | null>(null);
 
+  const locked = busy || filling !== null;
   const failure = (reason: unknown) => setError(reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.");
   const currentDraft = (): CharacterDraft => ({
     tone: editTone, systemPrompt: editSystemPrompt, modelId: updateModel, rigPath: updatePath,
@@ -143,7 +146,7 @@ export function CharacterSettings() {
       });
       if (registration.current?.body !== body) registration.current = { body, key: crypto.randomUUID() };
       const item = await chatRequest<CharacterBundle>("/characters", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": registration.current.key }, body });
-      setName(""); setMapLegacy(false); registration.current = null;
+      setName(""); setMapLegacy(false); setCreateFeedback(""); registration.current = null;
       await refresh(); await select(item.id);
     } catch (reason) { failure(reason); } finally { setBusy(false); }
   }
@@ -154,6 +157,24 @@ export function CharacterSettings() {
       loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), modelId: item.live2d.model_id, rigPath: item.live2d.rig_path });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
     } catch (reason) { failure(reason); } finally { setBusy(false); }
+  }
+  async function fillFromCard(target: "create" | "edit") {
+    const card = target === "create" ? systemPrompt : editSystemPrompt;
+    if (!card.trim()) return;
+    setFilling(target); setError(""); setFeedback(""); setCreateFeedback("");
+    try {
+      const result = await chatRequest<CharacterCardFill>("/characters/card-fill", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ character_card: card }),
+      }, 120000);
+      if (target === "create") {
+        setTone(result.tone); setVoiceStyle(result.style);
+        setCreateFeedback("캐릭터 카드로 성격 말투와 말하기 스타일을 채웠습니다. 내용을 확인한 뒤 저장해 주세요.");
+      } else {
+        setEditTone(result.tone); setEditVoiceStyle(result.style);
+        setFeedback("캐릭터 카드로 성격 말투와 말하기 스타일을 채웠습니다. 내용을 확인한 뒤 각 설정을 저장해 주세요.");
+      }
+    } catch (reason) { failure(reason); } finally { setFilling(null); }
   }
   async function updatePersonality(event: FormEvent) {
     event.preventDefault(); if (!detail) return; setBusy(true); setError(""); setFeedback("");
@@ -261,18 +282,19 @@ export function CharacterSettings() {
       <h2>캐릭터</h2>
       <p>캐릭터마다 외형·성격·음성을 함께 보관합니다. 활성 캐릭터는 하나이며, 새 등록은 활성 구성을 전환하지 않습니다.</p>
       {error && <p role="alert">{error}</p>}
-      <button type="button" disabled={busy} onClick={() => { setBusy(true); void refresh().catch(failure).finally(() => setBusy(false)); }}>새로고침</button>
-      <ul>{items.map((item) => <li key={item.id}><button type="button" disabled={busy} onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button><button type="button" disabled={busy} aria-label={`${item.name} 성격 설정 수정`} onClick={() => void select(item.id)}>수정</button></li>)}</ul>
+      <button type="button" disabled={locked} onClick={() => { setBusy(true); void refresh().catch(failure).finally(() => setBusy(false)); }}>새로고침</button>
+      <ul>{items.map((item) => <li key={item.id}><button type="button" disabled={locked} onClick={() => void select(item.id)}>{item.name} · v{item.version}{activeId === item.id ? " · 활성" : ""}</button><button type="button" disabled={locked} aria-label={`${item.name} 성격 설정 수정`} onClick={() => void select(item.id)}>수정</button></li>)}</ul>
       {detail && <article aria-label="캐릭터 상세" data-character-id={detail.id} data-bundle-version={detail.version}>
         <h3>{detail.name} · v{detail.version}</h3>
-        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>System prompt</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성</dt><dd>{sources.find((source) => source.id === detail.voice.provider_id)?.provider_key ?? detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"} · 말하기 스타일 {detail.voice.style ?? "미설정"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
+        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>캐릭터 카드</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성</dt><dd>{sources.find((source) => source.id === detail.voice.provider_id)?.provider_key ?? detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"} · 말하기 스타일 {detail.voice.style ?? "미설정"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
         <form className="character-create-form" aria-label="성격 설정 수정" onSubmit={(event) => void updatePersonality(event)}>
           <h4>성격 설정 수정</h4>
-          <label>성격 말투 수정<input required disabled={busy} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
-          <label>System prompt 수정<textarea disabled={busy} rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
-          <button disabled={busy}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
-          <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요.</p>
-          <button type="button" disabled={busy || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? "중립 보정 중…" : "중립 컨텍스트로 보정 실행"}</button>
+          <label>성격 말투 수정<input required disabled={locked} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
+          <label>캐릭터 카드 수정<textarea disabled={locked} rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
+          <button type="button" disabled={locked || !editSystemPrompt.trim()} onClick={() => void fillFromCard("edit")}>{filling === "edit" ? "채우는 중…" : "캐릭터 카드로 성격 말투·말하기 스타일 채우기"}</button>
+          <button disabled={locked}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
+          <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요. 캐릭터 카드로 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
+          <button type="button" disabled={locked || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? "중립 보정 중…" : "중립 컨텍스트로 보정 실행"}</button>
           <p className="provider-meta">보정은 기존 등록 LLM을 분리된 중립 컨텍스트로 호출하며 캐릭터 프롬프트·대화 이력·감정/성격 엔진·도구를 사용하지 않습니다. 실패·버전 경합 시 기존 설정을 유지합니다.</p>
           {feedback && <p role="status">{feedback}</p>}
         </form>
@@ -280,37 +302,37 @@ export function CharacterSettings() {
           <h4>성격 변화 이력 · 편집/복원</h4>
           {traitsFeedback && <p role="status">{traitsFeedback}</p>}
           {traitsState && <form onSubmit={(event) => void saveTraits(event)}>
-            <label>말투 태그<input disabled={busy} placeholder="쉼표로 구분 (예: warm, calm)" value={editTags} onChange={(e) => setEditTags(e.target.value)} /></label>
-            <label>취향<input disabled={busy} placeholder="쉼표로 구분" value={editTastes} onChange={(e) => setEditTastes(e.target.value)} /></label>
-            <label>습관<input disabled={busy} placeholder="쉼표로 구분" value={editHabits} onChange={(e) => setEditHabits(e.target.value)} /></label>
+            <label>말투 태그<input disabled={locked} placeholder="쉼표로 구분 (예: warm, calm)" value={editTags} onChange={(e) => setEditTags(e.target.value)} /></label>
+            <label>취향<input disabled={locked} placeholder="쉼표로 구분" value={editTastes} onChange={(e) => setEditTastes(e.target.value)} /></label>
+            <label>습관<input disabled={locked} placeholder="쉼표로 구분" value={editHabits} onChange={(e) => setEditHabits(e.target.value)} /></label>
             <div className="character-motion-row">
-              <label>온기<input type="number" min={0} max={1} step={0.05} disabled={busy} value={editWarmth} onChange={(e) => setEditWarmth(Number(e.target.value))} /></label>
-              <label>장난기<input type="number" min={0} max={1} step={0.05} disabled={busy} value={editPlayfulness} onChange={(e) => setEditPlayfulness(Number(e.target.value))} /></label>
-              <label>격식<input type="number" min={0} max={1} step={0.05} disabled={busy} value={editFormality} onChange={(e) => setEditFormality(Number(e.target.value))} /></label>
+              <label>온기<input type="number" min={0} max={1} step={0.05} disabled={locked} value={editWarmth} onChange={(e) => setEditWarmth(Number(e.target.value))} /></label>
+              <label>장난기<input type="number" min={0} max={1} step={0.05} disabled={locked} value={editPlayfulness} onChange={(e) => setEditPlayfulness(Number(e.target.value))} /></label>
+              <label>격식<input type="number" min={0} max={1} step={0.05} disabled={locked} value={editFormality} onChange={(e) => setEditFormality(Number(e.target.value))} /></label>
             </div>
-            <button disabled={busy}>성격 변화 저장 (현재 v{traitsState.version})</button>
+            <button disabled={locked}>성격 변화 저장 (현재 v{traitsState.version})</button>
             <p className="provider-meta">핵심 인격·정책은 바뀌지 않으며 일반 대화 경험에서 말투·취향·습관·관계 표현만 한도 내에서 점진적으로 변합니다.</p>
           </form>}
           <h5>변화 이력</h5>
           <ul>{traitsHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · 태그 {item.traits.tone_tags.join(", ") || "없음"} · 취향 {item.traits.tastes.join(", ") || "없음"} · 습관 {item.traits.habits.join(", ") || "없음"} <button type="button" disabled={busy || !traitsState || item.version === traitsState.version} onClick={() => void restoreTraits(item.version)}>이 버전 복원</button></li>)}</ul>
           <h5>베이스 이력</h5>
-          <ul>{baseHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · {item.tone} · {item.system_prompt ? `${item.system_prompt.slice(0, 80)}${item.system_prompt.length > 80 ? "…" : ""}` : "System prompt 없음"} <button type="button" disabled={busy} onClick={() => void restoreBase(item.version)}>이 버전 복원</button></li>)}</ul>
+          <ul>{baseHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · {item.tone} · {item.system_prompt ? `${item.system_prompt.slice(0, 80)}${item.system_prompt.length > 80 ? "…" : ""}` : "System prompt 없음"} <button type="button" disabled={locked} onClick={() => void restoreBase(item.version)}>이 버전 복원</button></li>)}</ul>
           <h5>보정 이력</h5>
           <ul>{calibrations.map((item) => <li key={item.id}>{item.status} · v{item.expected_version} · 입력 {item.input_tone} → {item.proposed_tone ?? "없음"} · {item.error_code ?? `적용 v${item.applied_character_version ?? "-"}`}</li>)}</ul>
         </section>
         <form className="character-create-form" aria-label="음성 설정 수정" onSubmit={(event) => void updateVoice(event)}>
           <h4>음성 설정 수정</h4>
-          <label>음성 Provider<select disabled={busy} value={editProviderId} onChange={(e) => changeEditProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
-          <label>음성 ID<input disabled={busy || !editProviderId} list="character-edit-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={editVoice} onChange={(e) => setEditVoice(e.target.value)} /></label>
+          <label>음성 Provider<select disabled={locked} value={editProviderId} onChange={(e) => changeEditProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+          <label>음성 ID<input disabled={locked || !editProviderId} list="character-edit-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={editVoice} onChange={(e) => setEditVoice(e.target.value)} /></label>
           <datalist id="character-edit-voices">{editSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
-          <label>말하기 스타일<input disabled={busy || !editProviderId} maxLength={200} placeholder="비워두면 스타일 미지정" value={editVoiceStyle} onChange={(e) => setEditVoiceStyle(e.target.value)} /></label>
+          <label>말하기 스타일<input disabled={locked || !editProviderId} maxLength={200} placeholder="비워두면 스타일 미지정" value={editVoiceStyle} onChange={(e) => setEditVoiceStyle(e.target.value)} /></label>
           <p className="provider-meta">음성과 말하기 스타일은 이 캐릭터에 저장됩니다. 말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.{editSource ? ` 캐시된 보이스 ${editSource.voices.length}개.` : ""}</p>
-          <button disabled={busy}>{busy ? "저장 중…" : "음성 설정 저장"}</button>
+          <button disabled={locked}>{busy ? "저장 중…" : "음성 설정 저장"}</button>
         </form>
         <form onSubmit={(event) => void update(event)}>
-          <label>업데이트 모델<select disabled={busy} value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
-          <label>모델 경로<input required disabled={busy} value={updatePath} onChange={(e) => setUpdatePath(e.target.value)} /></label>
-          <button disabled={busy}>모델 업데이트</button>
+          <label>업데이트 모델<select disabled={locked} value={updateModel} onChange={(e) => setUpdateModel(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
+          <label>모델 경로<input required disabled={locked} value={updatePath} onChange={(e) => setUpdatePath(e.target.value)} /></label>
+          <button disabled={locked}>모델 업데이트</button>
           <p>같은 캐릭터의 모델 업데이트는 ID와 대화를 보존합니다. 대기·실행 중 대화가 있으면 업데이트할 수 없습니다.</p>
         </form>
       </article>}
@@ -319,16 +341,18 @@ export function CharacterSettings() {
       <form className="character-create-form" onSubmit={(event) => void create(event)}>
         <label>이름<input required maxLength={128} value={name} onChange={(e) => setName(e.target.value)} /></label>
         <label>Live2D 모델<select aria-label="Live2D 모델" value={modelId} onChange={(e) => setModelId(e.target.value)}>{USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}</select></label>
-        <label>성격 말투<input required maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
-        <label>System prompt<textarea rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
-        <p className="provider-meta">System prompt는 이 캐릭터 Personality의 베이스로 저장됩니다.</p>
-        <label>음성 Provider<select value={providerId} onChange={(e) => changeCreateProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
-        <label>음성 ID<input disabled={!providerId} list="character-create-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
+        <label>성격 말투<input required disabled={locked} maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
+        <label>캐릭터 카드<textarea disabled={locked} rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
+        <button type="button" disabled={locked || !systemPrompt.trim()} onClick={() => void fillFromCard("create")}>{filling === "create" ? "채우는 중…" : "캐릭터 카드로 채우기"}</button>
+        <p className="provider-meta">캐릭터 카드는 이 캐릭터 Personality의 베이스로 저장됩니다. 캐릭터 카드 내용을 바탕으로 성격 말투와 말하기 스타일을 채울 수 있으며, 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
+        {createFeedback && <p role="status">{createFeedback}</p>}
+        <label>음성 Provider<select disabled={locked} value={providerId} onChange={(e) => changeCreateProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+        <label>음성 ID<input disabled={locked || !providerId} list="character-create-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
         <datalist id="character-create-voices">{createSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
-        <label>말하기 스타일<input disabled={!providerId} maxLength={200} placeholder="비워두면 스타일 미지정" value={voiceStyle} onChange={(e) => setVoiceStyle(e.target.value)} /></label>
+        <label>말하기 스타일<input disabled={locked || !providerId} maxLength={200} placeholder="비워두면 스타일 미지정" value={voiceStyle} onChange={(e) => setVoiceStyle(e.target.value)} /></label>
         <p className="provider-meta">음성과 말하기 스타일은 캐릭터에 저장됩니다.{createSource ? ` 캐시된 보이스 ${createSource.voices.length}개.` : ""}</p>
         {legacy && <label><input type="checkbox" checked={mapLegacy} onChange={(e) => setMapLegacy(e.target.checked)} />기존 대화의 인격 {legacy.persona_id}를 이 캐릭터에 연결합니다. 기존 말투와 일치해야 하며, 대화·경험은 그대로 유지됩니다.</label>}
-        <button disabled={busy}>{busy ? "저장 중…" : "캐릭터 저장"}</button>
+        <button disabled={locked}>{busy ? "저장 중…" : "캐릭터 저장"}</button>
       </form>
     </section>
     <section className="provider-section"><h2>모션 설정</h2><button type="button" className="chip" aria-pressed={reducedMotion} onClick={() => setReducedMotion(!reducedMotion)}>{reducedMotion ? "모션 감소 켜짐" : "모션 감소"}</button><p>OS의 모션 감소 설정을 기본으로 따릅니다.</p></section>
