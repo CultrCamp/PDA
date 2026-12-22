@@ -8,6 +8,14 @@ from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_agent_runtime.reply_format import ReplyDelta, ReplyStreamParser
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
+from pda_memory import (
+    MemoryEngine,
+    MemoryRole,
+    MemoryTurnContext,
+    PersonalityEngine,
+    PersonalityExperienceContext,
+    PersonalityExperienceRole,
+)
 from pda_persistence.chat import ChatRole, ChatUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
@@ -24,6 +32,10 @@ class ChatWorker:
         lease_renew_interval_seconds: float = 2.0,
         emotion: EmotionEngine | None = None,
         emotion_role: EmotionRole | None = None,
+        memory: MemoryEngine | None = None,
+        memory_role: MemoryRole | None = None,
+        personality: PersonalityEngine | None = None,
+        personality_role: PersonalityExperienceRole | None = None,
     ) -> None:
         self._store = store
         self._main = main
@@ -31,6 +43,10 @@ class ChatWorker:
         self._worker_id = uuid4()
         self._emotion = emotion
         self._emotion_role = emotion_role or EmotionRole()
+        self._memory = memory
+        self._memory_role = memory_role or MemoryRole()
+        self._personality = personality
+        self._personality_role = personality_role or PersonalityExperienceRole()
         if (
             not math.isfinite(lease_renew_interval_seconds)
             or not 0 < lease_renew_interval_seconds <= 2
@@ -98,6 +114,8 @@ class ChatWorker:
             else:
                 await self._store.finish(claim, "chat.completed", reply=reply)
                 await self._apply_emotion(claim, history, reply)
+                await self._apply_memory(claim, history, reply)
+                await self._apply_personality(claim, history, reply)
         except (LLMProviderError, LLMGatewayBusy, ValueError) as exc:
             code = (
                 "provider_busy" if isinstance(exc, LLMGatewayBusy) else "reply_failed"
@@ -164,6 +182,7 @@ class ChatWorker:
                 history,
                 publish_delta,
                 system_prompt=claim.system_prompt,
+                personality_expression=claim.personality_expression,
             )
             if raw is None:
                 return None
@@ -230,6 +249,93 @@ class ChatWorker:
         if not outcome.applied:
             logging.getLogger(__name__).info(
                 "emotion_update_skipped reason=%s trace_id=%s job_id=%s",
+                outcome.reason,
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+
+    async def _apply_memory(
+        self,
+        claim: Claim,
+        history: list[tuple[ChatRole, str]],
+        reply: str,
+    ) -> None:
+        if self._memory is None:
+            return
+        user_text = next(
+            (text for role, text in reversed(history) if role == "user"), ""
+        )
+        if not user_text.strip():
+            return
+        context = MemoryTurnContext(
+            character_id=claim.character_id,
+            conversation_id=claim.turn.conversation_id,
+            turn_id=claim.turn.id,
+            user_text=user_text,
+            assistant_text=reply,
+        )
+        try:
+            proposals = self._memory_role.propose(context)
+            for proposal in proposals:
+                await self._memory.apply(
+                    self._owner_id,
+                    proposal,
+                    actor="memory_role",
+                )
+        except Exception:  # noqa: BLE001 - memory failure must not break chat completion.
+            logging.getLogger(__name__).warning(
+                "memory_update_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+
+    async def _apply_personality(
+        self,
+        claim: Claim,
+        history: list[tuple[ChatRole, str]],
+        reply: str,
+    ) -> None:
+        if (
+            self._personality is None
+            or claim.character_id is None
+            or claim.persona_id is None
+        ):
+            return
+        user_text = next(
+            (text for role, text in reversed(history) if role == "user"), ""
+        )
+        if not user_text.strip():
+            return
+        context = PersonalityExperienceContext(
+            turn_id=claim.turn.id,
+            conversation_id=claim.turn.conversation_id,
+            user_text=user_text,
+            assistant_text=reply,
+            status="completed",
+            temporary=False,
+            context="general",
+            approved=True,
+        )
+        proposal = self._personality_role.propose(user_text, reply)
+        event_id = uuid5(NAMESPACE_URL, f"pda:personality:{claim.turn.id}")
+        try:
+            outcome = await self._personality.experience(
+                self._owner_id,
+                claim.character_id,
+                event_id,
+                proposal,
+                context=context,
+            )
+        except Exception:  # noqa: BLE001 - personality growth must not break chat.
+            logging.getLogger(__name__).warning(
+                "personality_update_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return
+        if not outcome.applied:
+            logging.getLogger(__name__).info(
+                "personality_update_skipped reason=%s trace_id=%s job_id=%s",
                 outcome.reason,
                 claim.turn.trace_id,
                 claim.turn.id,

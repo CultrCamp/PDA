@@ -15,6 +15,7 @@ import { detectBlockedSlot } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
+import { MemoryView } from "./MemoryView";
 import { idleMotionFromPlan } from "./emotion.ts";
 import { readEmotionState } from "./emotionApi.ts";
 import type { EmotionSnapshot } from "./emotion.ts";
@@ -589,6 +590,14 @@ export function App() {
         이력
       </a>
       <a
+        href="/app/memories"
+        className="nav-item nav-memories"
+        aria-current={route.kind === "memories" ? "page" : undefined}
+        onClick={handleNavClick("/app/memories")}
+      >
+        기억
+      </a>
+      <a
         href="/app"
         className="nav-item nav-chat"
         aria-current={route.kind === "companion" ? "page" : undefined}
@@ -625,7 +634,9 @@ export function App() {
         data-async-state={companionAsyncState}
         data-reply-state={replyStateTag}
       >
-        {route.kind === "history" || route.kind === "conversation" ? (
+        {route.kind === "memories" ? (
+          <MemoryView />
+        ) : route.kind === "history" || route.kind === "conversation" ? (
           <HistoryView
             conversationId={route.kind === "conversation" ? route.conversationId : undefined}
             online={online}

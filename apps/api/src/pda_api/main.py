@@ -342,8 +342,12 @@ def create_app(
         return store
 
     from pda_api.characters import install_characters
+    from pda_api.memories import install_memories
+    from pda_api.personality import install_personality
 
     install_characters(app, owner)
+    install_memories(app, owner)
+    install_personality(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)

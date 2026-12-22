@@ -176,6 +176,28 @@ class PostgresCharacters:
             await self.chat.write_personality_base(
                 connection, persona_id, body.system_prompt, initial_only=True
             )
+            traits = await connection.fetchrow(
+                """SELECT version, tone, base_system_prompt_cipher,
+                          base_system_prompt_key_version
+                   FROM persona_traits WHERE persona_id=$1""",
+                persona_id,
+            )
+            assert traits is not None
+            await connection.execute(
+                """INSERT INTO personality_base_version
+                       (persona_id, version, parent_version, tone,
+                        system_prompt_cipher, system_prompt_key_version,
+                        editor, reason)
+                   VALUES ($1,$2,NULL,$3,$4,$5,$6,$7)
+                   ON CONFLICT (persona_id, version) DO NOTHING""",
+                persona_id,
+                int(traits["version"]),
+                traits["tone"],
+                traits["base_system_prompt_cipher"],
+                traits["base_system_prompt_key_version"],
+                "initial" if int(traits["version"]) == 1 else "user",
+                "initial" if int(traits["version"]) == 1 else "migrated current base",
+            )
             await connection.execute(
                 """INSERT INTO character_bundle(id,owner_id,persona_id,name,model_id,rig_path,provider_id,voice,voice_style)
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
@@ -306,6 +328,11 @@ class PostgresCharacters:
                 ):
                     return current
                 raise CharacterConflict("character_version_conflict")
+            parent = await connection.fetchval(
+                "SELECT version FROM persona_traits WHERE persona_id=$1 FOR UPDATE",
+                current.persona_id,
+            )
+            assert parent is not None
             await connection.execute(
                 "UPDATE persona_traits SET tone=$2, version=version+1 WHERE persona_id=$1",
                 current.persona_id,
@@ -313,6 +340,27 @@ class PostgresCharacters:
             )
             await self.chat.write_personality_base(
                 connection, current.persona_id, body.system_prompt
+            )
+            saved = await connection.fetchrow(
+                """SELECT version, base_system_prompt_cipher,
+                          base_system_prompt_key_version
+                   FROM persona_traits WHERE persona_id=$1""",
+                current.persona_id,
+            )
+            assert saved is not None
+            await connection.execute(
+                """INSERT INTO personality_base_version
+                       (persona_id, version, parent_version, tone,
+                        system_prompt_cipher, system_prompt_key_version,
+                        editor, reason)
+                   VALUES ($1,$2,$3,$4,$5,$6,'user',$7)""",
+                current.persona_id,
+                int(saved["version"]),
+                int(parent),
+                body.tone,
+                saved["base_system_prompt_cipher"],
+                saved["base_system_prompt_key_version"],
+                "user edit",
             )
             await connection.execute(
                 "UPDATE character_bundle SET version=version+1 WHERE id=$1 AND owner_id=$2",

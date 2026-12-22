@@ -36,11 +36,15 @@ export function usePathname(): string {
 export type AppRoute =
   | { kind: "companion" }
   | { kind: "history" }
+  | { kind: "memories" }
   | { kind: "conversation"; conversationId: string };
 
 export function parseAppRoute(pathname: string): AppRoute {
   if (pathname === "/app/history" || pathname === "/history") {
     return { kind: "history" };
+  }
+  if (pathname === "/app/memories" || pathname === "/memories") {
+    return { kind: "memories" };
   }
   const match = /^\/(?:app\/)?chat\/([^/]+)$/.exec(pathname);
   if (match) {

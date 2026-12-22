@@ -803,3 +803,145 @@ def test_worker_does_not_apply_emotion_after_failed_turn(tmp_path: Path) -> None
 
     assert asyncio.run(worker.tick()) is True
     assert asyncio.run(engine.history(persona_id)) == []
+
+
+def test_worker_applies_memory_and_personality_after_successful_turn(tmp_path: Path) -> None:
+    from pda_memory import (
+        InMemoryMemoryStore,
+        InMemoryPersonalityStore,
+        MemoryEngine,
+        MemoryQuery,
+        PersonalityEngine,
+    )
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    character_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+        character_id=character_id,
+    )
+    store = _FakeStore(
+        claim_result=claim,
+        history=[("user", "저는 재즈를 좋아해요. 고마워!")],
+    )
+    memory_engine = MemoryEngine(InMemoryMemoryStore())
+    personality_engine = PersonalityEngine(
+        InMemoryPersonalityStore(persona_id=persona_id)
+    )
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("좋아요!",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "memory-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        memory=memory_engine,
+        personality=personality_engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    memories = asyncio.run(
+        memory_engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
+        )
+    )
+    assert [item.content for item in memories] == ["저는 재즈를 좋아해요."]
+    assert memories[0].fact_kind == "explicit"
+    assert memories[0].sources[0].turn_id == turn.id
+    state = asyncio.run(personality_engine.current(owner_id, character_id))
+    assert state.version == 2
+    assert "재즈" in state.traits.tastes
+    assert "warm" in state.traits.tone_tags
+    assert state.traits.relationship.warmth > 0.5
+
+    # The personality experience event is idempotent for the same turn.
+    assert asyncio.run(worker.tick()) is True
+    assert asyncio.run(personality_engine.current(owner_id, character_id)).version == 2
+
+
+def test_worker_does_not_apply_memory_or_personality_after_failed_turn(tmp_path: Path) -> None:
+    from pda_memory import (
+        InMemoryMemoryStore,
+        InMemoryPersonalityStore,
+        MemoryEngine,
+        MemoryQuery,
+        PersonalityEngine,
+    )
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    character_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+        character_id=character_id,
+    )
+    store = _FakeStore(
+        claim_result=claim,
+        history=[("user", "저는 재즈를 좋아해요. 고마워!")],
+    )
+    memory_engine = MemoryEngine(InMemoryMemoryStore())
+    personality_engine = PersonalityEngine(
+        InMemoryPersonalityStore(persona_id=persona_id)
+    )
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "memory-fail-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        memory=memory_engine,
+        personality=personality_engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    assert (
+        asyncio.run(
+            memory_engine.search(
+                owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
+            )
+        )
+        == []
+    )
+    assert (
+        asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
+    )
