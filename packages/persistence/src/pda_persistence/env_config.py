@@ -63,7 +63,6 @@ class ServerEnvConfig(BaseModel):
     active_key_version: PositiveInt = 1
     provider_keys_ref: Path = Path("./deploy/.smoke-secrets/provider-keys.json")
     provider_active_key_version: PositiveInt = 1
-    tool_approval_key_ref: Path = Path("./deploy/.smoke-secrets/tool-approval.key")
 
     provider_slot_root: Path = Path("./deploy/.smoke-secrets/provider-slots")
     llm_timeout_seconds: PositiveFloat = 60.0
@@ -143,13 +142,6 @@ class ServerEnvConfig(BaseModel):
             provider_active_key_version=int(
                 get("PDA_PROVIDER_ACTIVE_KEY_VERSION", "1") or "1"
             ),
-            tool_approval_key_ref=Path(
-                get(
-                    "PDA_TOOL_APPROVAL_KEY_REF",
-                    "./deploy/.smoke-secrets/tool-approval.key",
-                )
-                or "./deploy/.smoke-secrets/tool-approval.key"
-            ),
             provider_slot_root=Path(
                 get(
                     "PDA_PROVIDER_SLOT_ROOT",
@@ -215,24 +207,3 @@ def ensure_key_ring(path: Path, active_version: int) -> ChatCipher:
         if fd >= 0:
             os.close(fd)
     return ChatCipher.read(path, active_version)
-
-
-def ensure_hmac_key(path: Path) -> bytes:
-    """Read an existing 32-byte HMAC signing key or create one atomically with 0o600 permissions."""
-    if path.is_file():
-        return path.read_bytes()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = secrets.token_bytes(32)
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            fd = -1
-            handle.write(raw)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except FileExistsError:
-        pass
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    return path.read_bytes()

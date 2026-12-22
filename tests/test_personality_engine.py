@@ -45,7 +45,6 @@ def test_personality_gold_set_positive_and_negative_conditions() -> None:
             status=case["status"],
             temporary=case["temporary"],
             context=case["context"],
-            approved=case["approved"],
         )
         proposal = role.propose(case["user_text"], case["assistant_text"])
         outcome = await engine.experience(
@@ -54,8 +53,7 @@ def test_personality_gold_set_positive_and_negative_conditions() -> None:
         assert outcome.applied is case["expect_applied"], case["name"]
         if case.get("expect_warmth_gt") is not None:
             assert (
-                outcome.state.traits.relationship.warmth
-                > case["expect_warmth_gt"]
+                outcome.state.traits.relationship.warmth > case["expect_warmth_gt"]
             ), case["name"]
         if case.get("expect_formality_lt") is not None:
             assert (
@@ -176,9 +174,7 @@ def test_personality_user_edit_history_restore_and_versions() -> None:
         tone_tags=("warm",),
         tastes=("재즈",),
         habits=("아침 산책",),
-        relationship=RelationshipExpression(
-            warmth=0.7, playfulness=0.4, formality=0.3
-        ),
+        relationship=RelationshipExpression(warmth=0.7, playfulness=0.4, formality=0.3),
     )
 
     async def run() -> None:
@@ -338,15 +334,11 @@ def test_neutral_calibration_success_failure_idempotency_and_isolation() -> None
         async def invalid_caller(prompt: str) -> str:
             return "not json"
 
-        invalid_service = CalibrationService(
-            store, invalid_caller, clock=lambda: now
-        )
+        invalid_service = CalibrationService(store, invalid_caller, clock=lambda: now)
         invalid = await invalid_service.calibrate(
             owner_id,
             character_id,
-            NeutralCalibrationRequest(
-                expected_version=2, tone="t", system_prompt="s"
-            ),
+            NeutralCalibrationRequest(expected_version=2, tone="t", system_prompt="s"),
             idempotency_key=uuid4(),
         )
         assert invalid.status == "failed"
@@ -377,9 +369,7 @@ def test_neutral_calibration_success_failure_idempotency_and_isolation() -> None
         failed = await broken_service.calibrate(
             owner_id,
             character_id,
-            NeutralCalibrationRequest(
-                expected_version=2, tone="x", system_prompt="y"
-            ),
+            NeutralCalibrationRequest(expected_version=2, tone="x", system_prompt="y"),
             idempotency_key=uuid4(),
         )
         assert failed.status == "failed"

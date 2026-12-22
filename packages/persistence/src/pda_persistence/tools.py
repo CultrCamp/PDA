@@ -1,4 +1,4 @@
-"""Durable tool claim and one-use approval consumption."""
+"""Durable tool claim and idempotent execution."""
 
 import asyncio
 from collections.abc import AsyncGenerator

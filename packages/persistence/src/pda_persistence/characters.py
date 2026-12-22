@@ -14,7 +14,11 @@ type ShortText = Annotated[
 type VoiceText = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
 ]
-type ModelId = Literal["hanaka-haru", "iruka"]
+type ModelId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+type RigPath = Annotated[
+    str,
+    StringConstraints(pattern=r"^/models/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+\.json$"),
+]
 
 
 class StrictModel(BaseModel):
@@ -28,6 +32,7 @@ class CharacterConflict(ChatConflict):
 class CharacterCreate(StrictModel):
     name: ShortText
     model_id: ModelId
+    rig_path: RigPath | None = None
     tone: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
     ] = "concise and kind"
@@ -41,9 +46,7 @@ class CharacterCreate(StrictModel):
 class Live2DBinding(StrictModel):
     character_id: UUID
     model_id: ModelId
-    rig_path: Annotated[
-        str, StringConstraints(pattern=r"^/models/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+\.json$")
-    ]
+    rig_path: RigPath
 
 
 class PersonalityProfile(StrictModel):
@@ -84,9 +87,7 @@ class CharacterBundle(StrictModel):
 class ModelUpdate(StrictModel):
     expected_version: Annotated[int, Field(ge=1)]
     model_id: ModelId
-    rig_path: Annotated[
-        str, StringConstraints(pattern=r"^/models/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+\.json$")
-    ]
+    rig_path: RigPath
 
 
 class PersonalityUpdate(StrictModel):

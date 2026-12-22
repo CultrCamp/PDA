@@ -178,7 +178,9 @@ class MemoryEngine:
             )
 
         memory_id = uuid4()
-        revision = self._revision(memory_id, proposal, parent_id=None, actor=actor, now=now)
+        revision = self._revision(
+            memory_id, proposal, parent_id=None, actor=actor, now=now
+        )
         status = self._status_for(proposal)
         record = MemoryRecord(
             id=memory_id,
@@ -226,7 +228,10 @@ class MemoryEngine:
                 memory=existing,
             )
         merged_sources = tuple(
-            {**{str(source): source for source in existing.sources}, **{str(source): source for source in proposal.sources}}.values()
+            {
+                **{str(source): source for source in existing.sources},
+                **{str(source): source for source in proposal.sources},
+            }.values()
         )
         revision = self._revision(
             existing.id,
@@ -360,7 +365,9 @@ class MemoryEngine:
             return skipped
 
         memory_id = uuid4()
-        revision = self._revision(memory_id, proposal, parent_id=None, actor=actor, now=now)
+        revision = self._revision(
+            memory_id, proposal, parent_id=None, actor=actor, now=now
+        )
         status = self._status_for(proposal)
         record = MemoryRecord(
             id=memory_id,
@@ -523,9 +530,7 @@ class PersonalityEngine:
             now=at,
         )
 
-    async def base_history(
-        self, owner_id: UUID, character_id: UUID, limit: int = 50
-    ):
+    async def base_history(self, owner_id: UUID, character_id: UUID, limit: int = 50):
         return await self._store.base_history(owner_id, character_id, limit)
 
     async def restore_base(
@@ -584,9 +589,7 @@ class PersonalityEngine:
         at = now or self._clock()
         state = await self._store.current(owner_id, character_id)
         if not self._eligible(context):
-            return PersonalityOutcome(
-                applied=False, reason="not_eligible", state=state
-            )
+            return PersonalityOutcome(applied=False, reason="not_eligible", state=state)
         window_started = state.window_started_at
         used = state.window_delta
         if (
@@ -598,9 +601,7 @@ class PersonalityEngine:
         delta, clamped = self._bounded_delta(used, proposal.relationship_delta)
         traits, changed = self._bounded_traits(state.traits, proposal)
         new_relationship = RelationshipExpression(
-            warmth=_clamp(
-                state.traits.relationship.warmth + delta.warmth, 0.0, 1.0
-            ),
+            warmth=_clamp(state.traits.relationship.warmth + delta.warmth, 0.0, 1.0),
             playfulness=_clamp(
                 state.traits.relationship.playfulness + delta.playfulness, 0.0, 1.0
             ),
@@ -637,8 +638,7 @@ class PersonalityEngine:
 
     def _eligible(self, context: PersonalityExperienceContext) -> bool:
         return (
-            context.approved
-            and context.status == "completed"
+            context.status == "completed"
             and not context.temporary
             and context.context == "general"
             and bool(context.user_text.strip())
@@ -680,7 +680,11 @@ class PersonalityEngine:
             touched = False
             for item in removed:
                 match = next(
-                    (existing for existing in items if existing.casefold() == item.casefold()),
+                    (
+                        existing
+                        for existing in items
+                        if existing.casefold() == item.casefold()
+                    ),
                     None,
                 )
                 if match is not None:

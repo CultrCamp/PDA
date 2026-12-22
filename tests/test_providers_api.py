@@ -824,3 +824,61 @@ def test_partial_capability_patch_preserves_omitted_flags(tmp_path: Path) -> Non
                 assert saved.capability.settings.model_dump() == expected
 
     asyncio.run(run())
+
+
+def test_disabled_provider_test_is_rejected_without_upstream_and_enabled_runs(
+    tmp_path: Path,
+) -> None:
+    requests: list[httpx2.Request] = []
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            json={"object": "list", "data": [{"id": "model"}]},
+        )
+
+    async def run() -> None:
+        owner = uuid4()
+        app, _, _ = _make_app(
+            tmp_path,
+            owner_id=owner,
+            transport=httpx2.MockTransport(upstream),
+        )
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "disabled-provider",
+                    "endpoint": "https://llm.example.test/v1",
+                    "capabilities": ["llm"],
+                    "api_key": "sk-disabled-123",
+                    "enabled": False,
+                },
+            )
+            assert created.status_code == 201
+            provider_id = created.json()["id"]
+            path = f"/api/v1/providers/{provider_id}"
+
+            blocked = await client.post(path + "/test", headers=headers)
+            assert blocked.status_code == 409
+            assert blocked.json()["code"] == "provider_disabled"
+            assert (
+                blocked.json()["message"]
+                == "비활성화된 Provider는 테스트할 수 없습니다. Provider를 활성화한 뒤 다시 테스트해 주세요."
+            )
+            assert requests == []
+
+            enabled = await client.patch(path, headers=headers, json={"enabled": True})
+            assert enabled.status_code == 200
+            assert enabled.json()["enabled"] is True
+            tested = await client.post(path + "/test", headers=headers)
+            assert tested.status_code == 200
+            assert tested.json()["status"] == "ok"
+            assert len(requests) == 1
+
+    asyncio.run(run())

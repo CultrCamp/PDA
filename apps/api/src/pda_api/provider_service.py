@@ -17,6 +17,7 @@ from pda_persistence.providers import (
     ProviderAuditEvent,
     ProviderCapabilitySettings,
     ProviderCapabilityView,
+    ProviderConflict,
     ProviderCreateRecord,
     ProviderRepository,
     ProviderSpeechOptions,
@@ -288,6 +289,8 @@ class ProviderService:
         self, owner_id: UUID, provider_id: UUID, *, trace_id: UUID
     ) -> ProviderTestResult:
         item = await self._repo.get_provider(owner_id, provider_id)
+        if not item.enabled:
+            raise ProviderConflict("provider_disabled", "Provider is disabled")
         if item.adapter_type == "typecast":
             return await self._test_typecast_provider(
                 owner_id, provider_id, item, trace_id=trace_id

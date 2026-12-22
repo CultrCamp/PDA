@@ -1,7 +1,6 @@
 """Server-owned tool definitions and immutable policy (FR-01/12/16)."""
 
 import hashlib
-import hmac
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -10,7 +9,14 @@ from types import MappingProxyType
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
 
 type Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
@@ -54,7 +60,7 @@ class ToolDefinition(Model):
     roles: frozenset[str] = frozenset()
     resources: frozenset[str] = frozenset()
     revision: int = Field(default=1, gt=0)
-    reviewed: bool = False
+    enabled: bool = True
     transport: Literal["native", "mcp"] = "native"
     mail_read_state_preserved: bool = False
 
@@ -66,7 +72,7 @@ class ToolDefinition(Model):
                 "revision": self.revision,
                 "roles": sorted(self.roles),
                 "resources": sorted(self.resources),
-                "reviewed": self.reviewed,
+                "enabled": self.enabled,
                 "transport": self.transport,
                 "mail_read_state_preserved": self.mail_read_state_preserved,
                 "schema": self.argument_type.model_json_schema(),
@@ -123,17 +129,21 @@ IMMUTABLE_DENY = frozenset(
         Effect.DOCKER_SOCKET,
     }
 )
-CONFIRM = frozenset({Effect.TASK_DELETE, Effect.DOCUMENT_WRITE, Effect.MESSAGE_SEND})
-AUTO_ALLOW = frozenset(
+ALLOW = frozenset(
     {
         Effect.SERVER_READ,
         Effect.EMAIL_READ,
         Effect.CALENDAR_READ,
+        Effect.CALENDAR_WRITE,
         Effect.TASK_READ,
         Effect.TASK_WRITE,
+        Effect.TASK_DELETE,
         Effect.REMINDER_WRITE,
         Effect.DOCUMENT_READ,
+        Effect.DOCUMENT_WRITE,
         Effect.SMART_HOME_READ,
+        Effect.SMART_HOME_WRITE,
+        Effect.MESSAGE_SEND,
     }
 )
 
@@ -146,10 +156,12 @@ class Policy:
 
     def evaluate(
         self, definition: ToolDefinition, arguments: ToolArguments, principal: Principal
-    ) -> Literal["allow", "confirm"]:
+    ) -> Literal["allow"]:
         if definition.effect in IMMUTABLE_DENY:
             raise ToolError("immutable_deny")
-        if not definition.reviewed or principal.role not in definition.roles:
+        if not definition.enabled:
+            raise ToolError("tool_disabled", 403)
+        if principal.role not in definition.roles:
             raise ToolError("tool_scope_denied")
         if arguments.resource_id not in definition.resources:
             raise ToolError("resource_scope_denied")
@@ -157,26 +169,9 @@ class Policy:
             definition.transport != "mcp" or not definition.mail_read_state_preserved
         ):
             raise ToolError("mail_read_state_not_verified")
-        if definition.effect == Effect.SMART_HOME_WRITE:
-            raise ToolError("device_policy_missing")
-        if definition.effect in CONFIRM:
-            return "confirm"
-        if definition.effect == Effect.CALENDAR_WRITE:
-            return (
-                "allow"
-                if principal.authenticated and principal.source == "user"
-                else "confirm"
-            )
-        if definition.effect in AUTO_ALLOW:
+        if definition.effect in ALLOW:
             return "allow"
         raise ToolError("policy_missing")
-
-
-class ApprovalGrant(Model):
-    call_id: UUID
-    approval_token: str
-    expires_at: float
-    authenticated: bool
 
 
 class ExecutionReceipt(Model):
@@ -199,15 +194,10 @@ def content_hash(value: object) -> str:
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
-class Approval(Model):
-    id: UUID
-    expires_at: float
-    approved_at: float
-    consumed_at: float | None = None
-
-
 class ToolCall(Model):
-    schema_version: Literal[1] = 1
+    """Tool call state. New calls are schema v2; v1 records remain readable."""
+
+    schema_version: Literal[1, 2] = 2
     id: UUID
     principal: Principal
     trace: Trace
@@ -218,20 +208,37 @@ class ToolCall(Model):
     policy_version: int
     idempotency_key: UUID
     request_hash: str
-    decision: Literal["allow", "confirm"]
-    status: Literal[
-        "ready", "waiting_approval", "running", "succeeded", "unknown", "blocked"
-    ]
+    decision: Literal["allow"] = "allow"
+    status: Literal["ready", "running", "succeeded", "unknown", "blocked"] = "ready"
     created_at: float
     expires_at: float
-    approval: Approval | None = None
+    legacy_obsolete: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        data = dict(value)
+        version = data.get("schema_version", 2)
+        if version != 1:
+            return data
+        # v1 approval fields are obsolete: drop them so stored JSONB still
+        # parses, while preserving idempotency_key, request_hash and status.
+        data.pop("approval", None)
+        if data.get("decision") == "confirm":
+            data["decision"] = "allow"
+        if data.get("status") == "waiting_approval":
+            data["status"] = "blocked"
+            data["legacy_obsolete"] = True
+        return data
 
     def binding(self) -> dict:
-        return self.model_dump(mode="json", exclude={"status", "approval"})
+        return self.model_dump(mode="json", exclude={"status"})
 
 
 class ToolAudit(Model):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     event_id: UUID
     call_id: UUID | None
     trace: Trace
@@ -243,7 +250,7 @@ class ToolAudit(Model):
     resource_hash: str | None
     arguments_hash: str | None
     policy_version: int
-    event: Literal["proposed", "approved", "claimed", "succeeded", "unknown", "denied"]
+    event: Literal["proposed", "claimed", "succeeded", "unknown", "denied"]
     code: str
     at: float
 
@@ -261,25 +268,3 @@ class ToolStore(Protocol):
 
 class PrincipalReader(Protocol):
     async def __call__(self, *, revalidate: bool = False) -> Principal: ...
-
-
-class ApprovalSigner:
-    def __init__(self, key: bytes) -> None:
-        if len(key) != 32:
-            raise ValueError("Approval key must be 32 random bytes")
-        self._key = key
-
-    def token(self, call: ToolCall) -> str:
-        if call.approval is None:
-            raise ToolError("approval_required", 409)
-        payload = {
-            "binding": call.binding(),
-            "approval": call.approval.model_dump(mode="json", exclude={"consumed_at"}),
-        }
-        signature = hmac.digest(
-            self._key, b"pda.tool-approval.v1\0" + canonical(payload), "sha256"
-        ).hex()
-        return f"{call.approval.id}.{signature}"
-
-    def verify(self, call: ToolCall, token: str) -> bool:
-        return hmac.compare_digest(self.token(call).encode(), token.encode())

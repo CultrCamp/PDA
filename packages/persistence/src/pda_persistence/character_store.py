@@ -206,7 +206,7 @@ class PostgresCharacters:
                 persona_id,
                 body.name,
                 body.model_id,
-                f"/models/{body.model_id}/rig.json",
+                body.rig_path or f"/models/{body.model_id}/rig.json",
                 body.provider_id,
                 body.voice,
                 body.style,

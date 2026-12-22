@@ -3,7 +3,6 @@ from pathlib import Path
 from pda_persistence.env_config import (
     ServerEnvConfig,
     build_redis_client,
-    ensure_hmac_key,
     ensure_key_ring,
     parse_dotenv,
 )
@@ -49,15 +48,24 @@ PDA_LLM_INCLUDE_STREAM_USAGE=0
     assert kwargs["db"] == 2
 
 
-def test_ensure_key_ring_and_hmac_key_are_idempotent(tmp_path: Path) -> None:
+def test_ensure_key_ring_is_idempotent(tmp_path: Path) -> None:
     ring_path = tmp_path / "secrets" / "keys.json"
     c1 = ensure_key_ring(ring_path, 1)
     ct, ver = c1.encrypt("hello", b"ctx")
     c2 = ensure_key_ring(ring_path, 1)
     assert c2.decrypt(ct, ver, b"ctx") == "hello"
 
-    hmac_path = tmp_path / "secrets" / "hmac.key"
-    k1 = ensure_hmac_key(hmac_path)
-    k2 = ensure_hmac_key(hmac_path)
-    assert len(k1) == 32
-    assert k1 == k2
+
+def test_legacy_tool_approval_key_env_is_ignored_without_error(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        """
+PDA_POSTGRES_DSN=postgresql://u:p@db.example.test:5432/app
+PDA_TOOL_APPROVAL_KEY_REF=/tmp/old.key
+""",
+        encoding="utf-8",
+    )
+    cfg = ServerEnvConfig.from_mapping(parse_dotenv(env_file))
+    assert cfg.postgres_dsn == "postgresql://u:p@db.example.test:5432/app"
+    assert not hasattr(cfg, "tool_approval_key_ref")
+    assert "PDA_TOOL_APPROVAL_KEY_REF" not in ServerEnvConfig.model_fields
