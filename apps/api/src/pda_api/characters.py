@@ -31,7 +31,6 @@ class CharacterCardFillResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tone: str
-    style: str
 
 
 def install_characters(
@@ -72,7 +71,7 @@ def install_characters(
             body.character_card,
             request_id=request.state.trace_id,
         )
-        return CharacterCardFillResponse(tone=result.tone, style=result.style)
+        return CharacterCardFillResponse(tone=result.tone)
 
     @app.get("/api/v1/characters/{character_id}")
     async def detail(

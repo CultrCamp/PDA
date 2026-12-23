@@ -334,11 +334,11 @@ export function CharacterSettings() {
         body: JSON.stringify({ character_card: card }),
       }, 120000);
       if (target === "create") {
-        setTone(result.tone); setVoiceStyle(result.style);
-        setCreateFeedback("캐릭터 카드로 성격 말투와 말하기 스타일을 채웠습니다. 내용을 확인한 뒤 저장해 주세요.");
+        setTone(result.tone);
+        setCreateFeedback("캐릭터 카드로 성격 말투를 채웠습니다. 내용을 확인한 뒤 저장해 주세요.");
       } else {
-        setEditTone(result.tone); setEditVoiceStyle(result.style);
-        setFeedback("캐릭터 카드로 성격 말투와 말하기 스타일을 채웠습니다. 내용을 확인한 뒤 각 설정을 저장해 주세요.");
+        setEditTone(result.tone);
+        setFeedback("캐릭터 카드로 성격 말투를 채웠습니다. 내용을 확인한 뒤 각 설정을 저장해 주세요.");
       }
     } catch (reason) { setModalError(failureMessage(reason)); } finally { setFilling(null); }
   }
@@ -481,8 +481,8 @@ export function CharacterSettings() {
           <p className="provider-meta">모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]&#123;0,63&#125;$, 최대 64자)입니다. 리깅 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 /models/&lt;모델 ID&gt;/rig.json을 사용합니다. 번들 외 캐릭터팩도 등록·설정 후 즉시 사용할 수 있습니다.</p>
           <label>성격 말투<input required disabled={locked} maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
           <label>캐릭터 카드<textarea disabled={locked} rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
-          <button type="button" disabled={locked || !systemPrompt.trim()} onClick={() => void fillFromCard("create")}>{filling === "create" ? "채우는 중…" : "캐릭터 카드로 채우기"}</button>
-          <p className="provider-meta">캐릭터 카드는 이 캐릭터 Personality의 베이스로 저장됩니다. 캐릭터 카드 내용을 바탕으로 성격 말투와 말하기 스타일을 채울 수 있으며, 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
+          <button type="button" disabled={locked || !systemPrompt.trim()} onClick={() => void fillFromCard("create")}>{filling === "create" ? "채우는 중…" : "캐릭터 카드로 성격 말투 채우기"}</button>
+          <p className="provider-meta">캐릭터 카드는 이 캐릭터 Personality의 베이스로 저장됩니다. 캐릭터 카드 내용을 바탕으로 성격 말투를 채울 수 있으며, 채운 값은 저장 전에 확인·수정할 수 있습니다. 말하기 스타일은 provider별 적용 방법 연구가 완료될 때까지 자동 채움에서 제외되므로 직접 입력해 주세요.</p>
           {createFeedback && <p role="status">{createFeedback}</p>}
           <label>음성 Provider<select disabled={locked} value={providerId} onChange={(e) => changeCreateProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
           <label>음성 ID<input disabled={locked || !providerId} list="character-create-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
@@ -513,7 +513,7 @@ export function CharacterSettings() {
           <h3>성격 설정 수정</h3>
           <label>성격 말투 수정<input required disabled={locked} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
           <label>캐릭터 카드 수정<textarea disabled={locked} rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
-          <button type="button" disabled={locked || !editSystemPrompt.trim()} onClick={() => void fillFromCard("edit")}>{filling === "edit" ? "채우는 중…" : "캐릭터 카드로 성격 말투·말하기 스타일 채우기"}</button>
+          <button type="button" disabled={locked || !editSystemPrompt.trim()} onClick={() => void fillFromCard("edit")}>{filling === "edit" ? "채우는 중…" : "캐릭터 카드로 성격 말투 채우기"}</button>
           <button disabled={locked}>{busy ? "저장 중…" : "성격 설정 저장"}</button>
           <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요. 캐릭터 카드로 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
           <button type="button" disabled={locked || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? "중립 보정 중…" : "중립 컨텍스트로 보정 실행"}</button>

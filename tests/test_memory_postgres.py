@@ -1,12 +1,9 @@
 import asyncio
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 import asyncpg
-import httpx2
-import pytest
 
 from pda_memory import (
     MemoryEngine,
@@ -18,469 +15,450 @@ from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.migrations import apply_migrations
 
 
-def test_postgres_memory_round_trip_scope_merge_tombstone_export() -> None:
-    dsn = os.environ.get("PDA_TEST_POSTGRES")
-    if not dsn:
-        pytest.skip("Set PDA_TEST_POSTGRES to a dedicated test service")
+def test_postgres_memory_round_trip_scope_merge_tombstone_export(
+    postgres_dsn: str,
+) -> None:
+    dsn = postgres_dsn
     asyncio.run(exercise(dsn))
 
 
 async def exercise(dsn: str) -> None:
-    database = f"pda_memory_test_{uuid4().hex}"
-    admin = await asyncpg.connect(dsn)
-    try:
-        await admin.execute(f"CREATE DATABASE {database}")
-        url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
-        owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
-        now = datetime(2026, 12, 22, tzinfo=UTC)
-        async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
-            await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-            await pool.execute(
-                "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
-                persona_id,
-                owner_id,
-            )
-            await pool.execute(
-                "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise')",
-                persona_id,
-            )
-            await pool.execute(
-                """INSERT INTO character_bundle
-                       (id, owner_id, persona_id, name, model_id, rig_path)
-                   VALUES ($1,$2,$3,'Main','hanaka-haru','/models/hanaka-haru/rig.json')""",
-                character_id,
-                owner_id,
-                persona_id,
-            )
-            await pool.execute(
-                "INSERT INTO conversation (id, owner_id, persona_id, character_id) VALUES ($1,$2,$3,$4)",
-                uuid4(),
-                owner_id,
-                persona_id,
-                character_id,
-            )
-            store = PostgresMemoryStore(pool)
-            engine = MemoryEngine(store, clock=lambda: now)
-            source = MemorySource(
-                source_kind="conversation",
-                conversation_id=uuid4(),
-                turn_id=uuid4(),
-                source_time=now,
-                citation_label="synthetic",
-            )
-            shared = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    type="semantic",
-                    area="personal",
-                    scope_kind="owner_shared",
-                    content="User prefers synthetic tea.",
-                    sources=(source,),
-                    fact_kind="explicit",
-                    confidence=0.9,
-                    importance=0.6,
-                ),
-                actor="memory_role",
-                now=now,
-            )
-            assert shared.applied and shared.memory is not None
-            memory = shared.memory
+    url = dsn
+    assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
+    owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
+        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
+        await pool.execute(
+            "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
+            persona_id,
+            owner_id,
+        )
+        await pool.execute(
+            "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise')",
+            persona_id,
+        )
+        await pool.execute(
+            """INSERT INTO character_bundle
+                   (id, owner_id, persona_id, name, model_id, rig_path)
+               VALUES ($1,$2,$3,'Main','hanaka-haru','/models/hanaka-haru/rig.json')""",
+            character_id,
+            owner_id,
+            persona_id,
+        )
+        await pool.execute(
+            "INSERT INTO conversation (id, owner_id, persona_id, character_id) VALUES ($1,$2,$3,$4)",
+            uuid4(),
+            owner_id,
+            persona_id,
+            character_id,
+        )
+        store = PostgresMemoryStore(pool)
+        engine = MemoryEngine(store, clock=lambda: now)
+        source = MemorySource(
+            source_kind="conversation",
+            conversation_id=uuid4(),
+            turn_id=uuid4(),
+            source_time=now,
+            citation_label="synthetic",
+        )
+        shared = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content="User prefers synthetic tea.",
+                sources=(source,),
+                fact_kind="explicit",
+                confidence=0.9,
+                importance=0.6,
+            ),
+            actor="memory_role",
+            now=now,
+        )
+        assert shared.applied and shared.memory is not None
+        memory = shared.memory
 
-            duplicate = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    type="semantic",
-                    area="personal",
-                    scope_kind="owner_shared",
-                    content="  user prefers synthetic tea. ",
-                    sources=(source,),
-                    importance=0.9,
-                ),
-                actor="memory_role",
-                now=now,
-            )
-            assert duplicate.kind == "merged"
-            assert duplicate.memory is not None
-            assert duplicate.memory.id == memory.id
-            assert duplicate.memory.version == 2
+        duplicate = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content="  user prefers synthetic tea. ",
+                sources=(source,),
+                importance=0.9,
+            ),
+            actor="memory_role",
+            now=now,
+        )
+        assert duplicate.kind == "merged"
+        assert duplicate.memory is not None
+        assert duplicate.memory.id == memory.id
+        assert duplicate.memory.version == 2
 
-            character_memory = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    type="relational",
-                    area="self",
-                    scope_kind="character",
-                    character_id=character_id,
-                    content="Character enjoys quiet evenings.",
-                    sources=(
-                        MemorySource(
-                            source_kind="conversation",
-                            source_character_id=character_id,
-                            source_time=now,
-                        ),
+        character_memory = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="relational",
+                area="self",
+                scope_kind="character",
+                character_id=character_id,
+                content="Character enjoys quiet evenings.",
+                sources=(
+                    MemorySource(
+                        source_kind="conversation",
+                        source_character_id=character_id,
+                        source_time=now,
                     ),
                 ),
-                actor="memory_role",
-                now=now,
+            ),
+            actor="memory_role",
+            now=now,
+        )
+        assert character_memory.applied and character_memory.memory is not None
+
+        visible = await engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
+        )
+        assert {item.content for item in visible} == {
+            "User prefers synthetic tea.",
+            "Character enjoys quiet evenings.",
+        }
+        other = await engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=uuid4()
+        )
+        assert [item.content for item in other] == ["User prefers synthetic tea."]
+
+        updated = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="update",
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content="User prefers synthetic green tea.",
+                sources=(source,),
+                fact_kind="explicit",
+                confidence=0.95,
+                importance=0.8,
+                existing_id=memory.id,
+                expected_version=2,
+                reason="refined",
+            ),
+            actor="user",
+            now=now,
+        )
+        assert updated.applied and updated.memory is not None
+        assert updated.memory.version == 3
+        assert len(await engine.history(owner_id, memory.id)) == 3
+
+        conflict = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="contradict",
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content="User dislikes synthetic green tea.",
+                sources=(source,),
+                existing_id=memory.id,
+                expected_version=3,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert conflict.applied and conflict.links
+        assert len(await engine.links(owner_id, memory.id)) == 1
+
+        pinned = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="pin",
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                pinned=True,
+                existing_id=memory.id,
+                expected_version=3,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert pinned.applied and pinned.memory is not None
+        assert pinned.memory.pinned is True
+
+        deleted = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="delete",
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                existing_id=memory.id,
+                expected_version=4,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert deleted.applied and deleted.memory is not None
+        assert deleted.memory.status == "deleted"
+        tombstoned = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="update",
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content="revive",
+                sources=(source,),
+                existing_id=memory.id,
+                expected_version=5,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert tombstoned.applied is False
+        assert tombstoned.reason == "tombstoned"
+
+        exported = await engine.export(owner_id)
+        assert len(exported.tombstones) == 1
+        assert exported.tombstones[0].propagation_state == "propagated"
+        assert len(exported.memories) == 3
+        assert exported.links == ()
+        async with pool.acquire() as connection:
+            outbox = await connection.fetchrow(
+                "SELECT topic FROM outbox WHERE entity_id=$1", memory.id
             )
-            assert character_memory.applied and character_memory.memory is not None
+            assert outbox["topic"] == "memory.deleted"
 
-            visible = await engine.search(
-                owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
-            )
-            assert {item.content for item in visible} == {
-                "User prefers synthetic tea.",
-                "Character enjoys quiet evenings.",
-            }
-            other = await engine.search(
-                owner_id, MemoryQuery(limit=20), allowed_character_id=uuid4()
-            )
-            assert [item.content for item in other] == ["User prefers synthetic tea."]
-
-            updated = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    op="update",
-                    type="semantic",
-                    area="personal",
-                    scope_kind="owner_shared",
-                    content="User prefers synthetic green tea.",
-                    sources=(source,),
-                    fact_kind="explicit",
-                    confidence=0.95,
-                    importance=0.8,
-                    existing_id=memory.id,
-                    expected_version=2,
-                    reason="refined",
-                ),
-                actor="user",
-                now=now,
-            )
-            assert updated.applied and updated.memory is not None
-            assert updated.memory.version == 3
-            assert len(await engine.history(owner_id, memory.id)) == 3
-
-            conflict = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    op="contradict",
-                    type="semantic",
-                    area="personal",
-                    scope_kind="owner_shared",
-                    content="User dislikes synthetic green tea.",
-                    sources=(source,),
-                    existing_id=memory.id,
-                    expected_version=3,
-                ),
-                actor="user",
-                now=now,
-            )
-            assert conflict.applied and conflict.links
-            assert len(await engine.links(owner_id, memory.id)) == 1
-
-            pinned = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    op="pin",
-                    type="semantic",
-                    area="personal",
-                    scope_kind="owner_shared",
-                    pinned=True,
-                    existing_id=memory.id,
-                    expected_version=3,
-                ),
-                actor="user",
-                now=now,
-            )
-            assert pinned.applied and pinned.memory is not None
-            assert pinned.memory.pinned is True
-
-            deleted = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    op="delete",
-                    type="semantic",
-                    area="personal",
-                    scope_kind="owner_shared",
-                    existing_id=memory.id,
-                    expected_version=4,
-                ),
-                actor="user",
-                now=now,
-            )
-            assert deleted.applied and deleted.memory is not None
-            assert deleted.memory.status == "deleted"
-            tombstoned = await engine.apply(
-                owner_id,
-                MemoryProposal(
-                    op="update",
-                    type="semantic",
-                    area="personal",
-                    scope_kind="owner_shared",
-                    content="revive",
-                    sources=(source,),
-                    existing_id=memory.id,
-                    expected_version=5,
-                ),
-                actor="user",
-                now=now,
-            )
-            assert tombstoned.applied is False
-            assert tombstoned.reason == "tombstoned"
-
-            exported = await engine.export(owner_id)
-            assert len(exported.tombstones) == 1
-            assert exported.tombstones[0].propagation_state == "propagated"
-            assert len(exported.memories) == 3
-            assert exported.links == ()
-            async with pool.acquire() as connection:
-                outbox = await connection.fetchrow(
-                    "SELECT topic FROM outbox WHERE entity_id=$1", memory.id
-                )
-                assert outbox["topic"] == "memory.deleted"
-
-        async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-            restarted = PostgresMemoryStore(pool)
-            record = await restarted.get(owner_id, memory.id)
-            assert record is not None and record.status == "deleted"
-            revisions = await restarted.revisions(owner_id, memory.id)
-            assert revisions == []
-    finally:
-        await admin.execute(f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
-        await admin.close()
+    async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
+        restarted = PostgresMemoryStore(pool)
+        record = await restarted.get(owner_id, memory.id)
+        assert record is not None and record.status == "deleted"
+        revisions = await restarted.revisions(owner_id, memory.id)
+        assert revisions == []
 
 
-def test_postgres_personality_history_calibration_and_claim_expression() -> None:
-    dsn = os.environ.get("PDA_TEST_POSTGRES")
-    if not dsn:
-        pytest.skip("Set PDA_TEST_POSTGRES to a dedicated test service")
+def test_postgres_personality_history_calibration_and_claim_expression(
+    postgres_dsn: str,
+) -> None:
+    dsn = postgres_dsn
     asyncio.run(exercise_personality(dsn))
 
 
 async def exercise_personality(dsn: str) -> None:
-    database = f"pda_personality_test_{uuid4().hex}"
-    admin = await asyncpg.connect(dsn)
-    try:
-        await admin.execute(f"CREATE DATABASE {database}")
-        url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
-        owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
-        now = datetime(2026, 12, 22, tzinfo=UTC)
-        async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
-            await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-            await pool.execute(
-                "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
-                persona_id,
-                owner_id,
-            )
-            await pool.execute(
-                "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise')",
-                persona_id,
-            )
-            await pool.execute(
-                """INSERT INTO character_bundle
-                       (id, owner_id, persona_id, name, model_id, rig_path)
-                   VALUES ($1,$2,$3,'Main','hanaka-haru','/models/hanaka-haru/rig.json')""",
-                character_id,
-                owner_id,
-                persona_id,
-            )
-            await pool.execute(
-                "INSERT INTO conversation (id, owner_id, persona_id, character_id) VALUES ($1,$2,$3,$4)",
-                uuid4(),
-                owner_id,
-                persona_id,
-                character_id,
-            )
-            from pda_emotion import EmotionEngine
-            from pda_memory import (
-                CalibrationService,
-                NeutralCalibrationRequest,
-                PersonalityEngine,
-                PersonalityExperienceContext,
-                PersonalityProposal,
-                PersonalityTraits,
-                RelationshipDelta,
-                RelationshipExpression,
-            )
-            from pda_persistence.emotion import PostgresEmotionStore
-            from pda_persistence.personality import PostgresPersonalityStore
-            from pda_persistence.postgres import PostgresChat
-            from pda_persistence.settings import ChatCipher
+    url = dsn
+    assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
+    owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
+        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
+        await pool.execute(
+            "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
+            persona_id,
+            owner_id,
+        )
+        await pool.execute(
+            "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise')",
+            persona_id,
+        )
+        await pool.execute(
+            """INSERT INTO character_bundle
+                   (id, owner_id, persona_id, name, model_id, rig_path)
+               VALUES ($1,$2,$3,'Main','hanaka-haru','/models/hanaka-haru/rig.json')""",
+            character_id,
+            owner_id,
+            persona_id,
+        )
+        await pool.execute(
+            "INSERT INTO conversation (id, owner_id, persona_id, character_id) VALUES ($1,$2,$3,$4)",
+            uuid4(),
+            owner_id,
+            persona_id,
+            character_id,
+        )
+        from pda_emotion import EmotionEngine
+        from pda_memory import (
+            CalibrationService,
+            NeutralCalibrationRequest,
+            PersonalityEngine,
+            PersonalityExperienceContext,
+            PersonalityProposal,
+            PersonalityTraits,
+            RelationshipDelta,
+            RelationshipExpression,
+        )
+        from pda_persistence.emotion import PostgresEmotionStore
+        from pda_persistence.personality import PostgresPersonalityStore
+        from pda_persistence.postgres import PostgresChat
+        from pda_persistence.settings import ChatCipher
 
-            cipher = ChatCipher({1: b"x" * 32}, 1)
-            chat = PostgresChat(pool, cipher)
-            store = PostgresPersonalityStore(pool, chat, clock=lambda: now)
-            engine = PersonalityEngine(store, clock=lambda: now)
-            emotion_engine = EmotionEngine(
-                PostgresEmotionStore(pool), clock=lambda: now
-            )
+        cipher = ChatCipher({1: b"x" * 32}, 1)
+        chat = PostgresChat(pool, cipher)
+        store = PostgresPersonalityStore(pool, chat, clock=lambda: now)
+        engine = PersonalityEngine(store, clock=lambda: now)
+        emotion_engine = EmotionEngine(PostgresEmotionStore(pool), clock=lambda: now)
 
-            current = await engine.current(owner_id, character_id)
-            assert current.version == 1
+        current = await engine.current(owner_id, character_id)
+        assert current.version == 1
 
-            context = PersonalityExperienceContext(
-                turn_id=uuid4(),
-                conversation_id=uuid4(),
-                user_text="고마워!",
-                assistant_text="천만에요.",
-            )
-            event_id = uuid4()
-            applied = await engine.experience(
-                owner_id,
-                character_id,
-                event_id,
-                PersonalityProposal(
-                    tone_tags_add=("warm",),
-                    tastes_add=("재즈",),
-                    habits_add=("아침 산책",),
-                    relationship_delta=RelationshipDelta(warmth=0.05),
+        context = PersonalityExperienceContext(
+            turn_id=uuid4(),
+            conversation_id=uuid4(),
+            user_text="고마워!",
+            assistant_text="천만에요.",
+        )
+        event_id = uuid4()
+        applied = await engine.experience(
+            owner_id,
+            character_id,
+            event_id,
+            PersonalityProposal(
+                tone_tags_add=("warm",),
+                tastes_add=("재즈",),
+                habits_add=("아침 산책",),
+                relationship_delta=RelationshipDelta(warmth=0.05),
+            ),
+            context=context,
+            now=now,
+        )
+        assert applied.applied and applied.state.version == 2
+        duplicate = await engine.experience(
+            owner_id,
+            character_id,
+            event_id,
+            PersonalityProposal(relationship_delta=RelationshipDelta(warmth=0.05)),
+            context=context,
+            now=now,
+        )
+        assert duplicate.applied is False and duplicate.reason == "duplicate"
+
+        edited = await engine.edit(
+            owner_id,
+            character_id,
+            2,
+            PersonalityTraits(
+                tone_tags=("calm",),
+                tastes=("재즈",),
+                habits=("아침 산책",),
+                relationship=RelationshipExpression(
+                    warmth=0.7, playfulness=0.4, formality=0.3
                 ),
-                context=context,
-                now=now,
-            )
-            assert applied.applied and applied.state.version == 2
-            duplicate = await engine.experience(
-                owner_id,
-                character_id,
-                event_id,
-                PersonalityProposal(relationship_delta=RelationshipDelta(warmth=0.05)),
-                context=context,
-                now=now,
-            )
-            assert duplicate.applied is False and duplicate.reason == "duplicate"
+            ),
+            reason="user edit",
+            now=now,
+        )
+        assert edited.version == 3
+        history = await engine.history(owner_id, character_id)
+        assert [item.version for item in history] == [3, 2, 1]
+        restored = await engine.restore(owner_id, character_id, 1, 3, now=now)
+        assert restored.version == 4
+        assert restored.traits.tone_tags == ()
 
-            edited = await engine.edit(
-                owner_id,
-                character_id,
-                2,
-                PersonalityTraits(
-                    tone_tags=("calm",),
-                    tastes=("재즈",),
-                    habits=("아침 산책",),
-                    relationship=RelationshipExpression(
-                        warmth=0.7, playfulness=0.4, formality=0.3
-                    ),
+        # Claim snapshots the evolved expression for the next turn.
+        await engine.edit(
+            owner_id,
+            character_id,
+            4,
+            PersonalityTraits(
+                tone_tags=("warm",),
+                tastes=("재즈",),
+                habits=("아침 산책",),
+                relationship=RelationshipExpression(
+                    warmth=0.65, playfulness=0.35, formality=0.45
                 ),
-                reason="user edit",
-                now=now,
-            )
-            assert edited.version == 3
-            history = await engine.history(owner_id, character_id)
-            assert [item.version for item in history] == [3, 2, 1]
-            restored = await engine.restore(owner_id, character_id, 1, 3, now=now)
-            assert restored.version == 4
-            assert restored.traits.tone_tags == ()
+            ),
+            reason="user edit",
+            now=now,
+        )
+        await chat.submit(owner_id, uuid4(), "Synthetic memory test", uuid4())
+        claim = await chat.claim(owner_id, uuid4())
+        assert claim is not None
+        assert "warm" in claim.personality_expression
+        assert "재즈" in claim.personality_expression
+        await chat.finish(claim, "chat.failed", code="test_completed")
 
-            # Claim snapshots the evolved expression for the next turn.
-            await engine.edit(
-                owner_id,
-                character_id,
-                4,
-                PersonalityTraits(
-                    tone_tags=("warm",),
-                    tastes=("재즈",),
-                    habits=("아침 산책",),
-                    relationship=RelationshipExpression(
-                        warmth=0.65, playfulness=0.35, formality=0.45
+        # Calibration applies base + emotion atomically with expected version.
+        async def caller(prompt: str) -> str:
+            import json
+
+            return json.dumps(
+                {
+                    "tone": "warm and concise",
+                    "system_prompt": "A calm archivist who collects stories.",
+                    "emotion": {"valence": 0.2, "affection": 0.03},
+                    "reason": "clarified",
+                }
+            )
+
+        async def apply_emotion(event, delta, reason):
+            outcome = await emotion_engine.apply(
+                persona_id,
+                event,
+                __import__("pda_emotion").EmotionProposal(
+                    delta=__import__("pda_emotion").EmotionDelta(
+                        valence=delta.valence, affection=delta.affection
                     ),
+                    reason=reason,
                 ),
-                reason="user edit",
+                source="neutral_calibration",
+                context_ref=event,
                 now=now,
             )
-            await chat.submit(owner_id, uuid4(), "Synthetic memory test", uuid4())
-            claim = await chat.claim(owner_id, uuid4())
-            assert claim is not None
-            assert "warm" in claim.personality_expression
-            assert "재즈" in claim.personality_expression
-            await chat.finish(claim, "chat.failed", code="test_completed")
+            return outcome.reason
 
-            # Calibration applies base + emotion atomically with expected version.
-            async def caller(prompt: str) -> str:
-                import json
+        service = CalibrationService(
+            store, caller, emotion=apply_emotion, clock=lambda: now
+        )
+        request = NeutralCalibrationRequest(
+            expected_version=1,
+            tone="warm",
+            system_prompt="A librarian from the moon.",
+        )
+        key = uuid4()
+        calibrated = await service.calibrate(
+            owner_id, character_id, request, idempotency_key=key
+        )
+        assert calibrated.status == "succeeded"
+        assert calibrated.applied_character_version == 2
+        assert calibrated.applied_base_version == 2
+        assert calibrated.emotion_event_id is not None
+        base_history = await engine.base_history(owner_id, character_id)
+        assert [item.version for item in base_history] == [2, 1]
+        assert base_history[0].system_prompt == "A calm archivist who collects stories."
+        assert base_history[0].editor == "neutral_calibration"
+        assert base_history[1].system_prompt == ""
+        audit = await pool.fetch(
+            "SELECT * FROM auth_audit WHERE event='character.personality_calibrated'"
+        )
+        assert len(audit) == 1
+        assert "archivist" not in str(dict(audit[0]))
+        emotion_events = await emotion_engine.history(persona_id)
+        assert emotion_events[0].source == "neutral_calibration"
+        repeated = await service.calibrate(
+            owner_id, character_id, request, idempotency_key=key
+        )
+        assert repeated.id == calibrated.id
 
-                return json.dumps(
-                    {
-                        "tone": "warm and concise",
-                        "system_prompt": "A calm archivist who collects stories.",
-                        "emotion": {"valence": 0.2, "affection": 0.03},
-                        "reason": "clarified",
-                    }
-                )
+        restored_base = await engine.restore_base(
+            owner_id,
+            character_id,
+            1,
+            calibrated.applied_character_version,
+            trace_id=uuid4(),
+            now=now,
+        )
+        assert restored_base.version == 3
+        assert restored_base.tone == "concise"
+        assert restored_base.system_prompt == ""
 
-            async def apply_emotion(event, delta, reason):
-                outcome = await emotion_engine.apply(
-                    persona_id,
-                    event,
-                    __import__("pda_emotion").EmotionProposal(
-                        delta=__import__("pda_emotion").EmotionDelta(
-                            valence=delta.valence, affection=delta.affection
-                        ),
-                        reason=reason,
-                    ),
-                    source="neutral_calibration",
-                    context_ref=event,
-                    now=now,
-                )
-                return outcome.reason
-
-            service = CalibrationService(
-                store, caller, emotion=apply_emotion, clock=lambda: now
-            )
-            request = NeutralCalibrationRequest(
-                expected_version=1,
-                tone="warm",
-                system_prompt="A librarian from the moon.",
-            )
-            key = uuid4()
-            calibrated = await service.calibrate(
-                owner_id, character_id, request, idempotency_key=key
-            )
-            assert calibrated.status == "succeeded"
-            assert calibrated.applied_character_version == 2
-            assert calibrated.applied_base_version == 2
-            assert calibrated.emotion_event_id is not None
-            base_history = await engine.base_history(owner_id, character_id)
-            assert [item.version for item in base_history] == [2, 1]
-            assert (
-                base_history[0].system_prompt
-                == "A calm archivist who collects stories."
-            )
-            assert base_history[0].editor == "neutral_calibration"
-            assert base_history[1].system_prompt == ""
-            audit = await pool.fetch(
-                "SELECT * FROM auth_audit WHERE event='character.personality_calibrated'"
-            )
-            assert len(audit) == 1
-            assert "archivist" not in str(dict(audit[0]))
-            emotion_events = await emotion_engine.history(persona_id)
-            assert emotion_events[0].source == "neutral_calibration"
-            repeated = await service.calibrate(
-                owner_id, character_id, request, idempotency_key=key
-            )
-            assert repeated.id == calibrated.id
-
-            restored_base = await engine.restore_base(
-                owner_id,
-                character_id,
-                1,
-                6,
-                trace_id=uuid4(),
-                now=now,
-            )
-            assert restored_base.version == 3
-            assert restored_base.tone == "concise"
-            assert restored_base.system_prompt == ""
-
-        async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-            chat = PostgresChat(pool, ChatCipher({1: b"x" * 32}, 1))
-            restarted = PostgresPersonalityStore(pool, chat)
-            state = await restarted.current(owner_id, character_id)
-            assert state.version == 5
-            assert "warm" in state.traits.tone_tags
-            base = await restarted.base_history(owner_id, character_id)
-            assert base[0].tone == "concise"
-    finally:
-        await admin.execute(f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
-        await admin.close()
+    async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
+        chat = PostgresChat(pool, ChatCipher({1: b"x" * 32}, 1))
+        restarted = PostgresPersonalityStore(pool, chat)
+        state = await restarted.current(owner_id, character_id)
+        assert state.version == 5
+        assert "warm" in state.traits.tone_tags
+        base = await restarted.base_history(owner_id, character_id)
+        assert base[0].tone == "concise"

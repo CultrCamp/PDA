@@ -23,7 +23,7 @@
 - `packages/security`: 서버 도구 정책과 실행 전 재검증 wrapper. 기존 운영 확인 경로는 ADR-017에 따른 코드 이행 필요
 - `migrations/`: 순방향 SQL 마이그레이션 (기반, Provider, 캐릭터·페르소나, 대화, heartbeat, 인증, 도구 정책, 감정, Provider 어댑터 제약 보정)
 - `deploy/`: 격리된 Mock Compose 스택 및 임시 비밀 생성기
-- `tests/`: 단위, 계약, 프로세스 복구, 네이티브 PG/Redis 통합 테스트
+- `tests/`: 단위, 계약, 프로세스 복구, PostgreSQL 통합 테스트
 
 ## Bootstrap 및 검증 명령
 
@@ -31,6 +31,7 @@
 
 ```bash
 uv sync --locked
+npm ci --prefix tests
 uv run --locked ruff check apps/api apps/worker packages tests deploy
 uv run --locked ruff format --check apps/api apps/worker packages tests deploy
 uv run --locked ty check apps/api apps/worker packages tests deploy
@@ -59,13 +60,15 @@ npm run test:e2e:avatar
 
 `npm run build`는 TypeScript 검사(`npm run typecheck`)와 Vite 번들링을 함께 실행합니다. `npm run test:e2e:avatar`는 합성 fixture 및 허용된 사용자 모델(`hanaka-haru`, `iruka`, `baek-sundeok`)의 WebGL2 렌더·오류 복구·모션 감소를 검증합니다.
 
-### 네이티브 PostgreSQL + Redis 통합 테스트
+### 데이터베이스 테스트
 
-네이티브 통합 테스트(`tests/test_chat_postgres.py`)는 격리 테스트 인스턴스의 `PDA_TEST_POSTGRES`와 `PDA_TEST_REDIS`를 모두 지정했을 때만 실행됩니다(임시 `pda_test_*` DB를 생성·삭제).
+`npm ci --prefix tests`로 PGlite와 pgvector를 설치합니다. PostgreSQL 테스트는 테스트마다 새 PGlite 인스턴스를 사용하고, 대화 테스트는 fakeredis를 시작합니다. 외부 데이터베이스 접속 환경변수는 필요하지 않습니다.
+
+PGlite의 연결들은 하나의 백엔드 세션을 공유합니다. 따라서 이 환경의 테스트 결과만으로 실제 PostgreSQL의 세션 격리와 advisory lock 동시성을 검증했다고 주장할 수 없습니다.
+
+테스트용 소켓 어댑터는 연결별 prepared statement·portal 이름과 연결 종료를 처리합니다. 도구 저장소 테스트는 중첩된 독립 인증 트랜잭션을 피하도록 메모리 인증 저장소를 사용합니다. 영속 인증 저장소는 별도 PGlite 테스트로 검증합니다.
 
 ```bash
-PDA_TEST_POSTGRES="postgresql://postgres@127.0.0.1:5432/postgres" \
-PDA_TEST_REDIS="redis://127.0.0.1:6379/0" \
 uv run --locked pytest -v tests/test_chat_postgres.py
 ```
 
