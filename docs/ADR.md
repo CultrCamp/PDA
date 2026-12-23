@@ -1,5 +1,5 @@
 # Architecture Decision Record — AI Companion
-버전 1.7 / 2026-12-24 KST. Accepted = 사용자 확정 방향; 구현 상세 예시는 검증 후 조정한다. 2026-12-24 MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층 결정(ADR-022)과 메일 송수신 라이브러리와 용도별 정책 결정(ADR-021)을 추가했다. 2026-12-23 레이아웃 프리셋과 Catppuccin 기반 컬러 스킨·커스텀 스킨 결정(ADR-018)을 추가했다. 2026-12-22 데이터소스별 독립 MCP와 위젯 엔진 결정(ADR-015/016), 사용자 책임·즉시 사용·활성/비활성 제어(ADR-017)을 추가하고 모니터링·MCP 관련 이슈(#15~19, #22~29)를 대체했다. 같은 날 TTS 음성·말하기 스타일의 캐릭터 소유 결정을 ADR-013에 추가했다. 요구사항 ID는 SRS.md와 대응한다. CSI 인터뷰 Q1~Q38 및 최종 합의에 따라 ADR-013/014를 Accepted로 추가하고 ADR-001/003/005/007의 관련 결정을 갱신했다. 구현·성능 검증 완료를 의미하지 않는다.
+버전 1.8 / 2026-12-24 KST. Accepted = 사용자 확정 방향; 구현 상세 예시는 검증 후 조정한다. 2026-12-24 SQLAlchemy 전면 도입·비동기 Alembic·raw SQL 금지 결정(ADR-023), MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층 결정(ADR-022), 메일 송수신 라이브러리와 용도별 정책 결정(ADR-021)을 추가했다. 2026-12-23 레이아웃 프리셋과 Catppuccin 기반 컬러 스킨·커스텀 스킨 결정(ADR-018)을 추가했다. 2026-12-22 데이터소스별 독립 MCP와 위젯 엔진 결정(ADR-015/016), 사용자 책임·즉시 사용·활성/비활성 제어(ADR-017)을 추가하고 모니터링·MCP 관련 이슈(#15~19, #22~29)를 대체했다. 같은 날 TTS 음성·말하기 스타일의 캐릭터 소유 결정을 ADR-013에 추가했다. 요구사항 ID는 SRS.md와 대응한다. CSI 인터뷰 Q1~Q38 및 최종 합의에 따라 ADR-013/014를 Accepted로 추가하고 ADR-001/003/005/007의 관련 결정을 갱신했다. 구현·성능 검증 완료를 의미하지 않는다.
 
 번호 배정: 원본 작업 폴더의 별도 승인 결정에서 ADR-011/012를 이미 사용하고 있어 이번 캐릭터/CSI 결정은 ADR-013/014로 배정한다. 기존 결정 번호나 원본 작업 폴더의 파일을 덮어쓰지 않는다. 이번 작업은 해당 별도 변경 전체를 병합하는 작업이 아니다.
 
@@ -442,3 +442,40 @@ MCP 데이터소스(메일, web-fetch, 문서, 검색, 위젯 설명, tool resul
 - MCP 데이터소스·통합 자체의 구현과 MCP intake 지점에 필터를 실제로 연결하는 작업.
 - 기존 AI Provider 레지스트리·테이블 확장과 필터 판정 결과 UI.
 - 디시전 모델 자체의 학습·튜닝·프롬프트 설계.
+
+## ADR-023: SQLAlchemy 전면 도입, 비동기 Alembic 마이그레이션, raw SQL 금지 (FR-09/24~26, NFR-05/10)
+
+**상태**: Accepted / 2026-12-24 사용자 지시. 관련 작업: 이 결정을 따르는 저장소 계층 전환 이슈. 구현·검증 완료를 뜻하지 않는다.
+
+### 결정
+
+- **SQLAlchemy 2.x 비동기 전면 도입**: PostgreSQL 접근은 `create_async_engine` + `async_sessionmaker`(`postgresql+asyncpg` 드라이버) 기반 SQLAlchemy 2.0 asyncio ORM/Core 표현식으로 전환한다. 현재 `asyncpg` 풀·커넥션 직접 사용을 모두 대체한다. 풀 생성 지점(API 서버, 인증 프로세스, 워커/채팅 리소스)은 공용 엔진·세션 팩토리로 통합한다.
+- **SQLite 슬롯 저장소**: `llm_slot`의 SQLite 접근은 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)로 전환한다. PostgreSQL 엔진·세션과 섞지 않고 독립 엔진/세션과 독립 마이그레이션을 사용한다.
+- **비동기 Alembic**: 마이그레이션은 Alembic 비동기 `env.py`(async engine + `run_sync`)로 전환한다. 현재의 SQL 파일 분할·실행기와 `schema_version` 테이블은 제거하고 Alembic `alembic_version`만 사용한다. 새 마이그레이션은 Alembic이 생성한다.
+- **기존 마이그레이션 기준선**: 기존 `0001`~`0018` 마이그레이션은 Alembic revision으로 전환하고 revision ID는 원본 파일 이름의 해시를 사용한다. `schema_version` 테이블 생성·`INSERT`·검증·`range(1,19)` 가드는 마이그레이션과 런타임에서 제거한다. 기존(레거시) DB의 상태는 무시하며, Alembic 이력이 없는 기존 DB를 자동으로 채택·stamp하지 않는다.
+- **raw SQL 금지**: 애플리케이션 코드에서 raw SQL 문자열, prepared statement 직접 작성, `text()`/`exec_driver_sql`/`session.execute("<SQL>")` 같은 raw SQL 사용을 금지한다. SQLAlchemy Core/ORM 표현식, 함수, 타입, 사용자 정의 타입으로 표현한다. Alembic 마이그레이션 내부(DDL, `DO $$`, 뷰, 확장, 데이터 이행)는 이 금지의 예외로 둔다.
+- **예외 절차**: raw SQL이 불가피하다고 판단되면 사용자의 명시적 승인을 받고 ADR에 근거를 기록한 뒤에만 사용한다. 승인·ADR 없는 raw SQL은 코드 리뷰에서 거부한다.
+- **테스트 seam 전환**: 테스트는 SQLAlchemy 엔진/세션 기준으로 전환하고, DB 인스턴스는 기존처럼 PGlite(pgvector 포함)를 사용한다. `asyncpg` 풀/커넥션을 흉내 내는 가짜 객체와 SQL 문자열 단언은 제거하고 외부 동작(저장 결과·트랜잭션·에러 매핑)을 검증한다.
+- **문서 동기화**: `docs/DATA_MODEL.md`를 SQLAlchemy 기준(ORM 모델·타입·제약·Alembic 마이그레이션 운영)으로 갱신한다.
+
+### 이유
+
+- 현재 저장소 계층은 `asyncpg` SQL 문자열이 14개 모듈에 분산되어 있어 스키마 변경·타입 검증·테스트가 취약하고, `migrations.py`가 SQL을 직접 파싱·실행한다.
+- SQLAlchemy 2.0 asyncio와 Alembic 비동기 마이그레이션으로 스키마 정의와 쿼리를 타입 있는 단일 모델로 관리하고, 마이그레이션 이력·롤백을 표준 도구로 운영한다.
+- raw SQL 금지를 명시하고 예외를 ADR로 통제하면 pgvector 연산자·PostgreSQL 전용 함수 같은 불가피한 표현을 근거와 함께 관리할 수 있다.
+
+### 결과
+
+- `asyncpg` 직접 의존은 SQLAlchemy 드라이버 내부로 한정된다. `sqlalchemy[asyncio]`, `alembic`, `greenlet`, `aiosqlite` 의존성 추가와 ARM64 호환 검토가 필요하다.
+- `alembic_version`이 유일한 스키마 이력 테이블이 된다. 기존 `schema_version` 기반 가드와 테스트 기대값은 제거·갱신한다.
+- 배포 초기화 경로(`docker-entrypoint-initdb.d` 마운트)는 Alembic 실행 방식으로 대체해야 한다.
+- pgvector 타입·연산자, `tsvector` 검색, `FOR UPDATE`, advisory lock, CTE·`RETURNING`·`ON CONFLICT` 같은 PostgreSQL 기능은 SQLAlchemy 표현식·커스텀 타입·함수로 구현하고, 필요 시 ADR 예외를 따른다.
+
+### 검증 기준
+
+- 저장소 계층 단위/통합 테스트가 PGlite 위에서 SQLAlchemy 세션으로 통과한다.
+- 마이그레이션 테스트가 빈 DB에서 Alembic `upgrade head`로 전체 스키마를 만들고, 재실행이 no-op이며, 기존 SQL 마이그레이션과 동등한 스키마(테이블·제약·인덱스·뷰·확장)를 생성함을 검증한다.
+- `schema_version` 테이블·참조가 코드·마이그레이션·테스트에서 제거되었음을 검증한다.
+- raw SQL 문자열 사용이 애플리케이션 코드에 없음을 정적 검색으로 검증한다(Alembic 디렉터리 예외).
+- SQLite 슬롯 저장소가 독립 SQLAlchemy 인스턴스로 동작하고 기존 슬롯 동시성·복구 테스트를 통과한다.
+- API·워커·인증 프로세스 기동과 기존 PostgreSQL 통합 테스트가 회귀 없이 통과한다.
