@@ -70,7 +70,7 @@ APScheduler는 단일 활성 scheduler로 due job을 durable store에 enqueue. s
 원문 TTL, 기억 별도 보존; 삭제 요청은 제어 가능한 파생 인덱스, 캐시, 동기화 저널에 propagate. 별도 백업은 만료 후 삭제된 자료 복원되지 않도록 tombstone replay.
 
 ## ADR-006: 도구/보안 정책 (FR-01/11/12/16/26/27)
-MCP client(검증된 STDIO/Streamable HTTP)와 native adapters. 데이터소스는 ADR-016에 따라 각각 독립 MCP로 운영하며 단일 MCP 관리자가 widget capability를 관리한다. 위젯 템플릿 렌더와 structured 응답은 ADR-015를 따른다. 외부 결과를 지시로 변환하지 않는다. 사용자 직접 선택·입력에는 별도 승인이나 정책 필터를 두지 않으며 사용자가 책임진다. Provider/MCP 제어는 활성/비활성 토글만 존재한다(ADR-017). 시스템·모델 작업도 설정된 범위에서 즉시 실행한다. 실행 인수·리소스 범위·활성 상태와 idempotency key를 검증한다. 이메일 read-only MCP 및 운영 L2는 고정 상위 금지. Docker root socket 직접 mount 금지, SSH 고정 실행기/제한 계정, 명령/인수 템플릿만.
+MCP client(검증된 STDIO/Streamable HTTP)와 native adapters. 데이터소스는 ADR-016에 따라 각각 독립 MCP로 운영하며 단일 MCP 관리자가 widget capability를 관리한다. 위젯 템플릿 렌더와 structured 응답은 ADR-015를 따른다. 외부 결과를 지시로 변환하지 않는다. 사용자 직접 선택·입력에는 별도 승인이나 정책 필터를 두지 않으며 사용자가 책임진다. Provider/MCP 제어는 활성/비활성 토글만 존재한다(ADR-017). 시스템·모델 작업도 설정된 범위에서 즉시 실행한다. 실행 인수·리소스 범위·활성 상태와 idempotency key를 검증한다. 이메일 삭제/이동 및 운영 L2는 고정 상위 금지. 이메일 조회·검색·읽음 처리·발송은 계정별 R/W 설정과 화이트리스트, 사이드채널 알림의 송신 전용 정책으로 제한한다(ADR-021). Docker root socket 직접 mount 금지, SSH 고정 실행기/제한 계정, 명령/인수 템플릿만.
 Passkey + OIDC RP 옵션; enforce 기본, configured disabled만 허용. 외부 Access 검증 경로와 내부 HTTPS 경로 독립, header spoof 방지. 초기 setup token, 세션/CSRF/same-origin, 사용자 복구 코드. 로컬 비상 운영 인증 상태와 정책 최신ness 검증. 인증·소유권·설정 상태가 불확실하면 fail closed. 자세한 사항 SECURITY.md.
 
 ## ADR-007: UI/실시간/음성 (FR-04/06/13/17/18)
@@ -190,7 +190,7 @@ CSI의 음성과 Live2D는 동일한 검증된 발화 연출 계획 및 표현 �
 
 **결정**
 
-- 각 데이터소스는 별도의 MCP 서버로 분리 운영한다. 모니터링(HTTP/TLS, DNS·TCP·ICMP·MQTT, Prometheus/Alertmanager, SSH·컨테이너), 생산성(일정/VTODO, 리마인더, 이메일 read-only, 문서/WebDAV, 검색·날씨, 스마트홈), 지식(Knowledge Base 조회)이 대상이다. 구체 목록은 별도 이슈로 관리하고 ADR은 분류와 계약만 정한다.
+- 각 데이터소스는 별도의 MCP 서버로 분리 운영한다. 모니터링(HTTP/TLS, DNS·TCP·ICMP·MQTT, Prometheus/Alertmanager, SSH·컨테이너), 생산성(일정/VTODO, 리마인더, 이메일 R/W, 문서/WebDAV, 검색·날씨, 스마트홈), 지식(Knowledge Base 조회)이 대상이다. 구체 목록은 별도 이슈로 관리하고 ADR은 분류와 계약만 정한다.
 - MCP 관리자는 하나다. MCP별 `widget_enabled` capability가 OFF면 일반 MCP, ON이면 위젯 MCP가 된다. ON이어도 일반 도구 목록은 함께 노출한다. 별도의 위젯 MCP 관리자나 별도 레지스트리를 두지 않으며 widget 관련 정책·감사만 네임스페이스를 분리할 수 있다.
 - 위젯 MCP는 ADR-015의 Jinja2 템플릿 또는 모델용 가이드라인 프롬프트를 제공한다. 위젯 엔진은 같은 MCP 관리자 아래에서 템플릿 발견·렌더를 담당한다.
 - 데이터 수집·도구 실행은 각 데이터소스 MCP가 담당하고 주기·스케줄은 기존 worker가 MCP 도구 호출로 수행한다. 사용자 직접 입력·선택과 시스템·모델 작업은 설정된 범위에서 즉시 실행된다(ADR-017). 각 MCP는 자체 자격 증명·네트워크·프로세스 경계를 가지며 STDIO/Streamable HTTP와 allowlist·타임아웃·감사 규칙(ADR-006)을 따른다. Provider/MCP 제어는 활성/비활성 토글만 존재한다.
@@ -380,3 +380,27 @@ Desktop(16:9), Foldable(4:3), Mobile PWA(9:16) 구현 시 6대 영역 역할(사
 
 채우기 API 응답에는 tone만 포함되고 UI는 tone만 채우며, 말하기 스타일 입력 필드는 수동 입력으로 남는다. 관련 단위·API 테스트와 lint·typecheck·build가 통과한다.
 
+
+## ADR-021: 메일 송수신 라이브러리와 용도별 정책 (FR-11/16/18, NFR-05/08)
+
+**상태**: Accepted / 2026-12-24 사용자 지시. 관련 이슈: #61 하위 Mail MCP 이슈.
+
+### 결정
+
+- 메일 송수신 라이브러리는 송신(SMTP)과 수신(IMAP)을 모두 제공한다. 라이브러리 자체는 정책을 제한하지 않는다.
+- 프로젝트 내 사용 용도는 두 가지이며, 정책은 라이브러리가 아니라 호출 경로(용도)에 적용한다.
+  1. **사이드채널 알림**: 송신만 허용한다. 수신·검색·읽음 처리는 불가.
+  2. **MCP**: 읽기/쓰기 모두 가능하다. 단, 계정별 R/W 설정(`read`/`write`)으로 제어한다.
+- 수신자 화이트리스트를 서버 설정에 두고 송신이 허용된 모든 경로에 공통 적용한다. 화이트리스트 미설정 시 발송을 거부한다(fail closed).
+- 읽음 처리는 기본 non-mutating(`BODY.PEEK`)이며, 계정 `read`가 켜진 MCP 경로에서 `mark_read=True`일 때만 명시적으로 `\Seen`을 설정한다.
+- MCP 전송은 STDIO와 Streamable HTTP를 모두 지원한다. 자격 증명은 암호화 저장·redaction하고 메일 내용은 불신 데이터로 취급한다.
+- 이 결정은 ADR-006의 "이메일 read-only MCP" 및 "이메일 write 고정 DENY" 문구를 대체한다. 이메일 삭제·이동과 운영 L2는 고정 상위 금지로 유지한다.
+
+### 이유
+
+실제 메일 사용에는 수신 요약뿐 아니라 계정별 제한 발송과 알림용 송신이 필요하다. 라이브러리를 용도 중립적으로 두고 호출 경로에서 정책을 강제하면, 같은 구현으로 사이드채널 알림의 송신 전용과 MCP의 계정별 R/W를 모두 표현하면서 상위 DENY와 화이트리스트를 유지할 수 있다.
+
+### 검증 기준
+
+- 계정 모드(SMTP+IMAP/SMTP만/IMAP만), 사이드채널 송신 전용 거부, 계정별 R/W 허용·거부, 화이트리스트 거부, `BODY.PEEK` 보존과 `mark_read=True`의 명시적 플래그 변경, 자격 증명 비노출·redaction, STDIO/HTTP 기동을 mock 기반으로 검증한다.
+- SRS FR-16·AGENT_SPEC SA·SECURITY 문구가 이 결정과 일치하는지 검토한다.

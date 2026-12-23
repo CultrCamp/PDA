@@ -54,8 +54,8 @@ user input -> orchestrator proposal -> canonicalize+schema validation
  -> revalidate identity, scope, parameters, configuration, time -> execute restricted adapter
  -> redact results -> append audit -> main
 ```
-상위 DENY가 우선한다(서버 운영 변경, 이메일 write, 결제/구매). 실행 시 역할·도구·리소스 범위, effect type, 인증 상태, 설정 버전과 활성 상태를 검증한다. 사용자 요청과 시스템·모델 작업에 별도 운영 확인 단계를 두지 않는다. 동시 중복 실행과 replay를 idempotency key로 차단한다. 내부 알림 Worker의 시스템 SMTP/웹훅은 AI 이메일 도구와 분리한다.
-도구 registry는 read/write 분류와 response schema를 관리한다. MCP 도구·capability 변경은 스키마를 갱신해 반영하고 별도 심사 대기를 두지 않는다. 토큰은 최소권한으로 사용한다. 메일 조회가 read flag를 변경하면 read-only 어댑터로 바꾸거나 해당 작업을 거부한다. 운영 SSH는 고정 method/arg와 제한 계정만 사용하며 PTY/shell/sudo/forwarding은 금지한다. Docker/Podman은 읽기 전용 authorizing proxy나 제한 자격 증명을 사용한다. socket read-only mount만으로 보호된다고 간주하지 않는다. 로그·메트릭에서 비밀과 PII를 제거한다.
+상위 DENY가 우선한다(서버 운영 변경, 이메일 삭제/이동, 결제/구매). 이메일 발송은 계정별 R/W 설정과 화이트리스트로 제한하고, 사이드채널 알림은 송신만 허용한다(ADR-021). 실행 시 역할·도구·리소스 범위, effect type, 인증 상태, 설정 버전과 활성 상태를 검증한다. 사용자 요청과 시스템·모델 작업에 별도 운영 확인 단계를 두지 않는다. 동시 중복 실행과 replay를 idempotency key로 차단한다. 내부 알림 Worker의 시스템 SMTP/웹훅은 AI 이메일 도구와 분리한다.
+도구 registry는 read/write 분류와 response schema를 관리한다. MCP 도구·capability 변경은 스키마를 갱신해 반영하고 별도 심사 대기를 두지 않는다. 토큰은 최소권한으로 사용한다. 메일 조회는 기본적으로 `BODY.PEEK`로 read flag를 보존하고, 읽음 처리는 계정 `read`가 켜진 MCP 경로에서 명시적 요청이 있을 때만 허용한다. 운영 SSH는 고정 method/arg와 제한 계정만 사용하며 PTY/shell/sudo/forwarding은 금지한다. Docker/Podman은 읽기 전용 authorizing proxy나 제한 자격 증명을 사용한다. socket read-only mount만으로 보호된다고 간주하지 않는다. 로그·메트릭에서 비밀과 PII를 제거한다.
 
 캐릭터/묶음/설정 버전과 scope는 서버가 검증한다. 클라이언트·LLM의 character ID만으로 다른 경험/대화·자기 기억·관계를 조회/쓰기하거나 작업 주체를 변경하지 못한다. 자동 성장은 세부 성향에만 적용하고 핵심은 사용자만 명시 편집·버전 변경한다. Director는 감정 엔진 상태를 읽고 표현만 결정하며 핵심/감정/권한 설정의 writer가 아니다. 전환은 target 검증 후 expected version/단일 소유권으로 원자적 수행하고 이전 이벤트를 차단한다. 로컬 출력 취소로 원격 요청 종료를 가정하거나 불명확한 효과를 재실행하지 않는다.
 
