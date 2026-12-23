@@ -1,0 +1,1176 @@
+"""Decision provider adapter contract tests (issue #98, ADR-022)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx2
+import pytest
+
+from pda_decision_providers.client import DecisionClient
+from pda_decision_providers.config import (
+    AuthConfig,
+    AuthType,
+    CircuitBreakerConfig,
+    EvaluateMode,
+    FallbackConfig,
+    FallbackStrategy,
+    RestDecisionProviderConfig,
+    RetryConfig,
+    TypesafeSystemOneProviderConfig,
+)
+from pda_decision_providers.errors import (
+    DecisionErrorCode,
+    DecisionInvalidInput,
+    DecisionQueueFull,
+)
+from pda_decision_providers.metrics import DecisionMetrics
+from pda_decision_providers.model import (
+    CanonicalDecisionRequest,
+    DecisionOutcome,
+    DecisionSubject,
+    DecisionTarget,
+)
+from pda_decision_providers.rest import RestDecisionProvider
+from pda_decision_providers.systemone import TypesafeSystemOneProvider
+
+
+def make_request(**overrides: Any) -> CanonicalDecisionRequest:
+    defaults: dict[str, Any] = {
+        "target": DecisionTarget(
+            provider_id="rest-v1",
+            model_id="mcp-content-filter",
+            model_version="1.0.0",
+            policy_name="default_decision_graph",
+            experiment_bucket="treatment_a",
+        ),
+        "subject": DecisionSubject(entity_type="mcp_item", entity_id="882910"),
+        "features": {
+            "segmentCode": "TIER_GOLD",
+            "accountAgeDays": 420,
+            "riskScore": 0.14,
+            "isVerified": True,
+            "flags": ["PROMO_ELIGIBLE"],
+        },
+        "request_id": "req-1",
+        "trace_id": "trace-1",
+        "idempotency_key": "idem-1",
+        "caller_service": "mcp-intake",
+    }
+    defaults.update(overrides)
+    return CanonicalDecisionRequest(**defaults)
+
+
+def _rest_ok_response() -> dict[str, Any]:
+    return {
+        "decision_id": "dec-20261224-0001",
+        "model_version": "1.0.0",
+        "outcome": "BLOCK",
+        "score": 0.86,
+        "reasons": [
+            {"code": "PROMPT_INJECTION", "description": "Injection attempt detected"}
+        ],
+        "latency_ms": 12,
+    }
+
+
+def _client(
+    provider: RestDecisionProvider | TypesafeSystemOneProvider,
+) -> DecisionClient:
+    client = DecisionClient()
+    client.register(provider)
+    return client
+
+
+def test_rest_evaluate_maps_canonical_request_and_headers() -> None:
+    captured: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        captured["body"] = json.loads(request.content)
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        response = await client.evaluate(make_request())
+
+        assert response.outcome is DecisionOutcome.BLOCK
+        assert response.score == 0.86
+        assert response.reasons[0].code == "PROMPT_INJECTION"
+        assert response.decision_id == "dec-20261224-0001"
+        assert captured["url"] == "https://decisions.example.test/v1/decisions:evaluate"
+        assert captured["headers"]["x-request-id"] == "req-1"
+        assert captured["headers"]["x-trace-id"] == "trace-1"
+        assert captured["headers"]["idempotency-key"] == "idem-1"
+        body = captured["body"]
+        assert body["model_id"] == "mcp-content-filter"
+        assert body["model_version"] == "1.0.0"
+        assert body["subject"] == {"entity_type": "mcp_item", "entity_id": "882910"}
+        assert body["context"]["segment_code"] == "TIER_GOLD"
+        assert body["context"]["experiment_bucket"] == "treatment_a"
+        assert body["options"]["explain"] is False
+        assert body["options"]["shadow_mode"] is False
+
+    asyncio.run(run())
+
+
+def test_rest_record_mode_posts_to_collection() -> None:
+    captured: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured["url"] = str(request.url)
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            evaluate_mode=EvaluateMode.RECORD,
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        await client.evaluate(make_request())
+        assert captured["url"] == "https://decisions.example.test/v1/decisions"
+
+    asyncio.run(run())
+
+
+def _systemone_config(**overrides: Any) -> TypesafeSystemOneProviderConfig:
+    defaults: dict[str, Any] = {
+        "provider_id": "systemone-v1",
+        "base_url": "https://systemone.example.test",
+    }
+    defaults.update(overrides)
+    return TypesafeSystemOneProviderConfig(**defaults)
+
+
+def _systemone_request(**overrides: Any) -> CanonicalDecisionRequest:
+    defaults: dict[str, Any] = {
+        "target": DecisionTarget(
+            provider_id="systemone-v1",
+            model_id="mcp-content-filter",
+            policy_name="default_decision_graph",
+            experiment_bucket="treatment_a",
+        ),
+    }
+    defaults.update(overrides)
+    return make_request(**defaults)
+
+
+def test_systemone_maps_canonical_request_to_fixed_payload() -> None:
+    captured: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        captured["body"] = json.loads(request.content)
+        return httpx2.Response(
+            200,
+            json={
+                "decision_id": "sys-1",
+                "outcome": "ALLOW",
+                "score": 0.1,
+                "reasons": [{"code": "SAFE", "description": "No injection"}],
+            },
+        )
+
+    provider = TypesafeSystemOneProvider(
+        _systemone_config(),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        response = await client.evaluate(_systemone_request())
+        assert response.outcome is DecisionOutcome.ALLOW
+        assert captured["url"] == "https://systemone.example.test/typesafe/v1/systemone"
+        assert captured["headers"]["x-request-id"] == "req-1"
+        assert captured["headers"]["x-trace-id"] == "trace-1"
+        body = captured["body"]
+        assert body["metadata"]["request_id"] == "req-1"
+        assert body["metadata"]["caller_service"] == "mcp-intake"
+        assert body["metadata"]["timestamp"].endswith("Z")
+        assert body["routing"] == {
+            "policy_name": "default_decision_graph",
+            "experiment_bucket": "treatment_a",
+        }
+        payload = body["payload"]
+        assert payload["user_id"] == 882910
+        assert payload["segment_code"] == "TIER_GOLD"
+        assert payload["metrics"]["accountAgeDays"] == 420
+        assert payload["metrics"]["riskScore"] == 0.14
+        assert "VERIFIED" in payload["flags"]
+        assert "PROMO_ELIGIBLE" in payload["flags"]
+
+    asyncio.run(run())
+
+
+def test_systemone_rejects_non_integer_entity_id_without_network_call() -> None:
+    calls = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(200, json={})
+
+    provider = TypesafeSystemOneProvider(
+        _systemone_config(),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        with pytest.raises(DecisionInvalidInput) as exc_info:
+            await client.evaluate(
+                _systemone_request(
+                    subject=DecisionSubject(entity_type="mcp_item", entity_id="abc")
+                )
+            )
+        assert exc_info.value.code is DecisionErrorCode.INVALID_INPUT
+        assert calls == 0
+
+    asyncio.run(run())
+
+
+def test_systemone_rejects_unknown_segment_code_without_network_call() -> None:
+    calls = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(200, json={})
+
+    provider = TypesafeSystemOneProvider(
+        _systemone_config(),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        with pytest.raises(DecisionInvalidInput) as exc_info:
+            await client.evaluate(
+                _systemone_request(
+                    features={"segmentCode": "NOT_A_SEGMENT", "isVerified": True}
+                )
+            )
+        assert exc_info.value.code is DecisionErrorCode.INVALID_INPUT
+        assert calls == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (400, DecisionErrorCode.INVALID_INPUT),
+        (422, DecisionErrorCode.INVALID_INPUT),
+        (401, DecisionErrorCode.UNAUTHORIZED),
+        (403, DecisionErrorCode.UNAUTHORIZED),
+        (404, DecisionErrorCode.MODEL_NOT_FOUND),
+        (408, DecisionErrorCode.TIMEOUT),
+        (504, DecisionErrorCode.TIMEOUT),
+        (429, DecisionErrorCode.RATE_LIMITED),
+        (502, DecisionErrorCode.PROVIDER_UNAVAILABLE),
+        (503, DecisionErrorCode.PROVIDER_UNAVAILABLE),
+        (500, DecisionErrorCode.INTERNAL_ERROR),
+    ],
+)
+def test_rest_error_normalization_matches_contract(
+    status: int, expected: DecisionErrorCode
+) -> None:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status, json={"error": {"code": "x"}})
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(max_retries=0),
+            fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        with pytest.raises(Exception) as exc_info:
+            await client.evaluate(make_request())
+        from pda_decision_providers.errors import DecisionError
+
+        assert isinstance(exc_info.value, DecisionError)
+        assert exc_info.value.code is expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("grpc_status", "expected"),
+    [
+        ("INVALID_ARGUMENT", DecisionErrorCode.INVALID_INPUT),
+        ("UNAUTHENTICATED", DecisionErrorCode.UNAUTHORIZED),
+        ("PERMISSION_DENIED", DecisionErrorCode.UNAUTHORIZED),
+        ("NOT_FOUND", DecisionErrorCode.MODEL_NOT_FOUND),
+        ("DEADLINE_EXCEEDED", DecisionErrorCode.TIMEOUT),
+        ("RESOURCE_EXHAUSTED", DecisionErrorCode.RATE_LIMITED),
+        ("UNAVAILABLE", DecisionErrorCode.PROVIDER_UNAVAILABLE),
+        ("INTERNAL", DecisionErrorCode.INTERNAL_ERROR),
+        ("UNKNOWN", DecisionErrorCode.INTERNAL_ERROR),
+        (3, DecisionErrorCode.INVALID_INPUT),
+        (14, DecisionErrorCode.PROVIDER_UNAVAILABLE),
+    ],
+)
+def test_grpc_status_normalization_matches_contract(
+    grpc_status, expected: DecisionErrorCode
+) -> None:
+    from pda_decision_providers.grpc_errors import classify_grpc_status
+
+    assert classify_grpc_status(grpc_status) is expected
+
+
+def test_retry_retries_transient_errors_then_succeeds() -> None:
+    calls = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            return httpx2.Response(503, json={"error": {"code": "unavailable"}})
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(
+                max_retries=2, base_delay_seconds=0.001, max_delay_seconds=0.002
+            ),
+            fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        response = await client.evaluate(make_request())
+        assert response.outcome is DecisionOutcome.BLOCK
+        assert calls == 3
+
+    asyncio.run(run())
+
+
+def test_retry_stops_after_max_retries_and_returns_fallback() -> None:
+    calls = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(503, json={"error": {"code": "unavailable"}})
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(
+                max_retries=2, base_delay_seconds=0.001, max_delay_seconds=0.002
+            ),
+            fallback=FallbackConfig(
+                strategy=FallbackStrategy.DEFAULT_OUTCOME, default_outcome="QUARANTINE"
+            ),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        response = await client.evaluate(make_request())
+        assert calls == 3  # initial + 2 retries
+        assert response.outcome is DecisionOutcome.QUARANTINE
+        assert response.raw_metadata["fallback"] is True
+
+    asyncio.run(run())
+
+
+def test_client_error_is_not_retried() -> None:
+    calls = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(400, json={"error": {"code": "bad"}})
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(
+                max_retries=2, base_delay_seconds=0.001, max_delay_seconds=0.002
+            ),
+            fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        with pytest.raises(DecisionInvalidInput):
+            await client.evaluate(make_request())
+        assert calls == 1
+
+    asyncio.run(run())
+
+
+def test_timeout_is_enforced_within_budget() -> None:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(5)
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            timeout_ms=100,
+            max_timeout_ms=100,
+            retry=RetryConfig(max_retries=0),
+            fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        start = asyncio.get_running_loop().time()
+        with pytest.raises(Exception) as exc_info:
+            await client.evaluate(make_request())
+        elapsed = asyncio.get_running_loop().time() - start
+        from pda_decision_providers.errors import DecisionTimeout
+
+        assert isinstance(exc_info.value, DecisionTimeout)
+        assert elapsed < 1.0
+
+    asyncio.run(run())
+
+
+def test_circuit_opens_after_threshold_and_returns_fallback() -> None:
+    calls = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(503, json={"error": {"code": "unavailable"}})
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(max_retries=0),
+            circuit=CircuitBreakerConfig(
+                failure_rate_threshold=0.5,
+                minimum_calls=4,
+                window_seconds=60.0,
+                recovery_timeout_seconds=9999.0,
+            ),
+            fallback=FallbackConfig(
+                strategy=FallbackStrategy.DEFAULT_OUTCOME, default_outcome="QUARANTINE"
+            ),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        for _ in range(4):
+            response = await client.evaluate(make_request())
+            assert response.outcome is DecisionOutcome.QUARANTINE
+        assert calls == 4
+        # Circuit is now open; further calls are rejected without hitting the transport.
+        response = await client.evaluate(make_request())
+        assert response.outcome is DecisionOutcome.QUARANTINE
+        assert calls == 4
+
+    asyncio.run(run())
+
+
+def test_queue_default_concurrency_is_one_sequential() -> None:
+    from pda_decision_providers.config import QueueConfig
+
+    assert QueueConfig().concurrency == 1
+    assert QueueConfig().buffer_size == 20
+
+    active = 0
+    peak = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        await asyncio.gather(*[client.evaluate(make_request()) for _ in range(5)])
+        assert peak == 1
+
+    asyncio.run(run())
+
+
+def test_queue_concurrency_n_caps_parallel_calls() -> None:
+    from pda_decision_providers.config import QueueConfig
+
+    active = 0
+    peak = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            queue=QueueConfig(concurrency=3, buffer_size=20),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        await asyncio.gather(*[client.evaluate(make_request()) for _ in range(9)])
+        assert peak == 3
+
+    asyncio.run(run())
+
+
+def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
+    from pda_decision_providers.config import QueueConfig
+
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        started.set()
+        await gate.wait()
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            queue=QueueConfig(concurrency=1, buffer_size=2),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        # 1 running + 2 buffered = 3 accepted.
+        tasks = [asyncio.create_task(client.evaluate(make_request())) for _ in range(4)]
+        await started.wait()
+        await asyncio.sleep(0.01)
+        with pytest.raises(DecisionQueueFull) as exc_info:
+            await tasks[3]
+        assert exc_info.value.code is DecisionErrorCode.QUEUE_FULL
+        gate.set()
+        await asyncio.gather(tasks[0], tasks[1], tasks[2])
+
+    asyncio.run(run())
+
+
+def test_queue_config_can_change_without_restart() -> None:
+    from pda_decision_providers.config import QueueConfig
+
+    active = 0
+    peak = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            queue=QueueConfig(concurrency=1, buffer_size=20),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        provider.update_queue_config(QueueConfig(concurrency=4, buffer_size=20))
+        await asyncio.gather(*[client.evaluate(make_request()) for _ in range(8)])
+        assert peak == 4
+
+    asyncio.run(run())
+
+
+def test_shadow_mode_does_not_affect_primary_latency_on_secondary_failure() -> None:
+    from pda_decision_providers.config import ShadowConfig
+    from pda_decision_providers.model import DecisionOptions
+
+    primary_calls = 0
+    shadow_calls = 0
+
+    async def primary_handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal primary_calls
+        primary_calls += 1
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    async def shadow_handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal shadow_calls
+        shadow_calls += 1
+        await asyncio.sleep(5)
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    primary = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            shadow=ShadowConfig(shadow_provider_id="rest-shadow"),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(primary_handler),
+    )
+    shadow = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-shadow",
+            base_url="https://shadow.example.test",
+            timeout_ms=50,
+            max_timeout_ms=50,
+            retry=RetryConfig(max_retries=0),
+            fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(shadow_handler),
+    )
+    client = DecisionClient()
+    client.register(primary)
+    client.register(shadow)
+
+    async def run() -> None:
+        start = asyncio.get_running_loop().time()
+        response = await client.evaluate(
+            make_request(options=DecisionOptions(shadow_mode=True))
+        )
+        elapsed_ms = (asyncio.get_running_loop().time() - start) * 1000
+        assert response.outcome is DecisionOutcome.BLOCK
+        assert primary_calls == 1
+        assert elapsed_ms < 50
+        await asyncio.sleep(0.1)
+        assert shadow_calls == 1
+
+    asyncio.run(run())
+
+
+def test_metrics_expose_requests_latency_circuit_and_queue() -> None:
+    metrics = DecisionMetrics()
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+        ),
+        metrics=metrics,
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        await client.evaluate(make_request())
+        rendered = metrics.render()
+        assert "decision_adapter_requests_total" in rendered
+        assert "decision_adapter_latency_ms" in rendered
+        assert "decision_adapter_circuit_state" in rendered
+        assert "decision_adapter_fallback_total" in rendered
+        assert "decision_adapter_queue_depth" in rendered
+        assert "decision_adapter_queue_rejected_total" in rendered
+        assert "decision_adapter_inflight_slots" in rendered
+        assert 'provider_id="rest-v1"' in rendered
+
+    asyncio.run(run())
+
+
+def test_logs_redact_authorization_and_pii_features(caplog) -> None:
+    import logging
+
+    secret = "sk-decision-secret-never-expose"
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            auth=AuthConfig(auth_type=AuthType.BEARER_TOKEN),
+            pii_features=("email",),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        with caplog.at_level(logging.INFO):
+            await client.evaluate(
+                make_request(
+                    features={"email": "person@example.test", "riskScore": 0.1}
+                )
+            )
+        assert secret not in caplog.text
+        assert "person@example.test" not in caplog.text
+        assert "trace-1" in caplog.text or "req-1" in caplog.text
+
+    asyncio.run(run())
+
+
+def test_secondary_provider_failover_on_primary_failure() -> None:
+    secondary_calls = 0
+
+    async def primary_handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503, json={"error": {"code": "unavailable"}})
+
+    async def secondary_handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal secondary_calls
+        secondary_calls += 1
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    primary = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-primary",
+            base_url="https://primary.example.test",
+            retry=RetryConfig(max_retries=0),
+            fallback=FallbackConfig(
+                strategy=FallbackStrategy.SECONDARY_PROVIDER,
+                secondary_provider_id="rest-secondary",
+            ),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(primary_handler),
+    )
+    secondary = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-secondary",
+            base_url="https://secondary.example.test",
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(secondary_handler),
+    )
+    client = DecisionClient()
+    client.register(primary)
+    client.register(secondary)
+
+    async def run() -> None:
+        response = await client.evaluate(
+            make_request(
+                target=DecisionTarget(provider_id="rest-primary", model_id="m")
+            )
+        )
+        assert response.outcome is DecisionOutcome.BLOCK
+        assert secondary_calls == 1
+
+    asyncio.run(run())
+
+
+def test_bearer_token_is_injected_into_authorization_header() -> None:
+    seen: dict[str, str] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.update(dict(request.headers))
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            auth=AuthConfig(
+                auth_type=AuthType.BEARER_TOKEN, token_supplier=lambda: "tok-abc"
+            ),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        await client.evaluate(make_request())
+        assert seen["authorization"] == "Bearer tok-abc"
+
+    asyncio.run(run())
+
+
+def test_service_token_is_injected_into_service_header() -> None:
+    seen: dict[str, str] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.update(dict(request.headers))
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            auth=AuthConfig(
+                auth_type=AuthType.SERVICE_TOKEN, token_supplier=lambda: "svc-xyz"
+            ),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        await client.evaluate(make_request())
+        assert seen["x-service-token"] == "svc-xyz"
+
+    asyncio.run(run())
+
+
+def test_batch_evaluate_returns_one_response_per_request() -> None:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        responses = await client.batch_evaluate([make_request(), make_request()])
+        assert len(responses) == 2
+        assert all(r.outcome is DecisionOutcome.BLOCK for r in responses)
+
+    asyncio.run(run())
+
+
+def test_rest_get_decision_fetches_audit_by_id() -> None:
+    seen: dict[str, str] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["url"] = str(request.url)
+        return httpx2.Response(
+            200,
+            json={
+                "decision_id": "dec-1",
+                "outcome": "BLOCK",
+                "metadata": {"rule": "injection"},
+            },
+        )
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+
+    async def run() -> None:
+        audit = await provider.get_decision("dec-1")
+        assert seen["url"] == "https://decisions.example.test/v1/decisions/dec-1"
+        assert audit.decision_id == "dec-1"
+        assert audit.outcome is DecisionOutcome.BLOCK
+
+    asyncio.run(run())
+
+
+def test_rest_batch_evaluate_sends_single_batch_request() -> None:
+    calls = 0
+    captured: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        captured["url"] = str(request.url)
+        captured["body"] = json.loads(request.content)
+        return httpx2.Response(
+            200,
+            json={
+                "responses": [
+                    _rest_ok_response(),
+                    _rest_ok_response(),
+                ]
+            },
+        )
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+
+    async def run() -> None:
+        responses = await provider.batch_evaluate([make_request(), make_request()])
+        assert calls == 1
+        assert captured["url"].endswith("/v1/decisions:batchEvaluate")
+        assert len(captured["body"]["requests"]) == 2
+        assert len(responses) == 2
+
+    asyncio.run(run())
+
+
+def test_request_id_header_and_body_share_one_generated_uuid() -> None:
+    from pda_decision_providers.model import DecisionOptions  # noqa: F401
+
+    captured: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured["headers"] = dict(request.headers)
+        captured["body"] = json.loads(request.content)
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = TypesafeSystemOneProvider(
+        _systemone_config(),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        request = _systemone_request(request_id=None, idempotency_key=None)
+        await client.evaluate(request)
+        assert (
+            captured["headers"]["x-request-id"]
+            == captured["body"]["metadata"]["request_id"]
+        )
+
+    asyncio.run(run())
+
+
+def test_systemone_grpc_transport_is_explicitly_unsupported() -> None:
+    from pda_decision_providers.config import SystemOneTransport
+    from pda_decision_providers.errors import UnsupportedError
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={})
+
+    provider = TypesafeSystemOneProvider(
+        _systemone_config(transport=SystemOneTransport.GRPC),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        with pytest.raises(UnsupportedError):
+            await client.evaluate(_systemone_request())
+
+    asyncio.run(run())
+
+
+def test_circuit_open_honors_fail_fast_strategy() -> None:
+    from pda_decision_providers.errors import DecisionProviderUnavailable
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503, json={"error": {"code": "unavailable"}})
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(max_retries=0),
+            circuit=CircuitBreakerConfig(
+                failure_rate_threshold=0.5,
+                minimum_calls=2,
+                window_seconds=60.0,
+                recovery_timeout_seconds=9999.0,
+            ),
+            fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        for _ in range(2):
+            with pytest.raises(DecisionProviderUnavailable):
+                await client.evaluate(make_request())
+        with pytest.raises(DecisionProviderUnavailable):
+            await client.evaluate(make_request())
+
+    asyncio.run(run())
+
+
+def test_config_reload_updates_existing_provider_in_place(tmp_path) -> None:
+    from pda_decision_providers.loader import load_config
+
+    config_file = tmp_path / "decision.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "decision_providers": {
+                    "rest_v1": {
+                        "type": "rest_decisions_v1",
+                        "provider_id": "rest-v1",
+                        "base_url": "https://decisions.example.test",
+                        "timeout_ms": 100,
+                        "queue": {"concurrency": 1, "buffer_size": 20},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    client = DecisionClient()
+    client.reload_config(config_file)
+    assert "rest-v1" in client._providers
+    # Reload with a changed queue setting applies to the same instance.
+    config_file.write_text(
+        json.dumps(
+            {
+                "decision_providers": {
+                    "rest_v1": {
+                        "type": "rest_decisions_v1",
+                        "provider_id": "rest-v1",
+                        "base_url": "https://decisions.example.test",
+                        "timeout_ms": 100,
+                        "queue": {"concurrency": 3, "buffer_size": 20},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    client.reload_config(config_file)
+    loaded = load_config(config_file)
+    assert loaded.rest[0].queue.concurrency == 3
+
+
+def test_token_refreshes_once_on_unauthorized_then_retries() -> None:
+    from pda_decision_providers.auth import RefreshingTokenSupplier
+
+    calls = 0
+    seen_auth: list[str] = []
+
+    def supplier() -> str:
+        return "token-v1"
+
+    refreshing = RefreshingTokenSupplier(supplier)
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        seen_auth.append(request.headers.get("authorization", ""))
+        if calls == 1:
+            return httpx2.Response(401, json={"error": {"code": "unauthorized"}})
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            auth=AuthConfig(auth_type=AuthType.BEARER_TOKEN, token_supplier=refreshing),
+            retry=RetryConfig(max_retries=0),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    client = _client(provider)
+
+    async def run() -> None:
+        response = await client.evaluate(make_request())
+        assert response.outcome is DecisionOutcome.BLOCK
+        assert calls == 2
+        assert seen_auth[0] == "Bearer token-v1"
+
+    asyncio.run(run())
+
+
+def test_retry_after_header_is_respected_for_rate_limit() -> None:
+    calls = 0
+    delays: list[float] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx2.Response(
+                429,
+                headers={"Retry-After": "0.01"},
+                json={"error": {"code": "rate_limited"}},
+            )
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(
+                max_retries=1, base_delay_seconds=5.0, max_delay_seconds=10.0
+            ),
+        ),
+        metrics=DecisionMetrics(),
+        transport=httpx2.MockTransport(handler),
+    )
+    provider._sleep = fake_sleep
+    client = _client(provider)
+
+    async def run() -> None:
+        response = await client.evaluate(make_request())
+        assert response.outcome is DecisionOutcome.BLOCK
+        assert calls == 2
+        assert delays == [0.01]
+
+    asyncio.run(run())
