@@ -8,4 +8,4 @@ export type CharacterBundle = {
   voice: { character_id: string; provider_id: string | null; voice: string | null; style: string | null };
 };
 
-export type CharacterCardFill = { tone: string; style: string };
+export type CharacterCardFill = { tone: string };

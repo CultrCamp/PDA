@@ -99,7 +99,7 @@ class CharacterCardService:
             raise CharacterCardServiceError(
                 502,
                 "invalid_model_output",
-                "모델 응답을 성격 말투와 말하기 스타일로 해석하지 못했습니다.",
+                "모델 응답을 성격 말투로 해석하지 못했습니다.",
             ) from exc
         except LLMGatewayBusy as exc:
             raise CharacterCardServiceError(
@@ -125,7 +125,7 @@ class CharacterCardService:
             raise CharacterCardServiceError(
                 502,
                 "invalid_model_output",
-                "모델 응답을 성격 말투와 말하기 스타일로 해석하지 못했습니다.",
+                "모델 응답을 성격 말투로 해석하지 못했습니다.",
             )
         try:
             return parse_character_card_fill("".join(chunks))
@@ -133,5 +133,5 @@ class CharacterCardService:
             raise CharacterCardServiceError(
                 502,
                 "invalid_model_output",
-                "모델 응답을 성격 말투와 말하기 스타일로 해석하지 못했습니다.",
+                "모델 응답을 성격 말투로 해석하지 못했습니다.",
             ) from exc
