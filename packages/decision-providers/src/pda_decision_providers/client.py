@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Callable
+from pathlib import Path
 
 from pda_decision_providers.config import (
     RestDecisionProviderConfig,
@@ -17,6 +17,7 @@ from pda_decision_providers.errors import (
     DecisionModelNotFound,
     DecisionProviderUnavailable,
 )
+from pda_decision_providers.loader import DecisionConfig, load_config
 from pda_decision_providers.metrics import DecisionMetrics
 from pda_decision_providers.model import (
     CanonicalDecisionAudit,
@@ -24,13 +25,14 @@ from pda_decision_providers.model import (
     CanonicalDecisionResponse,
     ProviderHealthStatus,
 )
-from pda_decision_providers.provider import DecisionProviderAdapter
+from pda_decision_providers.provider import (
+    DecisionProviderAdapter,
+    FailoverAwareProvider,
+)
 from pda_decision_providers.rest import RestDecisionProvider
 from pda_decision_providers.systemone import TypesafeSystemOneProvider
 
 logger = logging.getLogger(__name__)
-
-type ProviderFactory = Callable[[], DecisionProviderAdapter]
 
 
 class DecisionClient:
@@ -44,7 +46,6 @@ class DecisionClient:
         self._metrics = metrics or DecisionMetrics()
         self._providers: dict[str, DecisionProviderAdapter] = {}
         self._model_routes: dict[str, str] = {}
-        self._factories: dict[str, ProviderFactory] = {}
 
     @property
     def metrics(self) -> DecisionMetrics:
@@ -59,17 +60,6 @@ class DecisionClient:
         self._providers[adapter.provider_id] = adapter
         for model_id in model_ids:
             self._model_routes[model_id] = adapter.provider_id
-
-    def register_factory(
-        self,
-        provider_id: str,
-        factory: ProviderFactory,
-        *,
-        model_ids: tuple[str, ...] = (),
-    ) -> None:
-        self._factories[provider_id] = factory
-        for model_id in model_ids:
-            self._model_routes[model_id] = provider_id
 
     def register_rest(
         self, config: RestDecisionProviderConfig, *, model_ids: tuple[str, ...] = ()
@@ -87,6 +77,42 @@ class DecisionClient:
         adapter = TypesafeSystemOneProvider(config, metrics=self._metrics)
         self.register(adapter, model_ids=model_ids)
         return adapter
+
+    def apply_config(self, config: DecisionConfig) -> None:
+        """Apply a parsed config; update existing providers in place (hot reload)."""
+        routes = dict(config.model_routes)
+        for rest_config in config.rest:
+            existing = self._providers.get(rest_config.provider_id)
+            if isinstance(existing, RestDecisionProvider):
+                existing.update_config(rest_config)
+            else:
+                self.register_rest(
+                    rest_config,
+                    model_ids=tuple(
+                        model
+                        for model, provider in routes.items()
+                        if provider == rest_config.provider_id
+                    ),
+                )
+        for systemone_config in config.systemone:
+            existing = self._providers.get(systemone_config.provider_id)
+            if isinstance(existing, TypesafeSystemOneProvider):
+                existing.update_config(systemone_config)
+            else:
+                self.register_systemone(
+                    systemone_config,
+                    model_ids=tuple(
+                        model
+                        for model, provider in routes.items()
+                        if provider == systemone_config.provider_id
+                    ),
+                )
+        for model_id, provider_id in routes.items():
+            self._model_routes[model_id] = provider_id
+
+    def reload_config(self, path: Path) -> None:
+        """Reload provider configuration from disk without a restart."""
+        self.apply_config(load_config(path))
 
     def _resolve(self, request: CanonicalDecisionRequest) -> DecisionProviderAdapter:
         provider_id = request.target.provider_id
@@ -173,16 +199,14 @@ class DecisionClient:
             pass
 
     def _secondary_provider_id(self, adapter: DecisionProviderAdapter) -> str | None:
-        getter = getattr(adapter, "secondary_provider_id", None)
-        if callable(getter):
-            value = getter()
+        if isinstance(adapter, FailoverAwareProvider):
+            value = adapter.secondary_provider_id()
             return value if isinstance(value, str) and value else None
         return None
 
     def _shadow_provider_id(self, adapter: DecisionProviderAdapter) -> str | None:
-        getter = getattr(adapter, "shadow_provider_id", None)
-        if callable(getter):
-            value = getter()
+        if isinstance(adapter, FailoverAwareProvider):
+            value = adapter.shadow_provider_id()
             return value if isinstance(value, str) and value else None
         return None
 

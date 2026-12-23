@@ -2,27 +2,45 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
+
+type TokenSupplier = Callable[[], str | None]
+
+
+class AuthType(StrEnum):
+    NONE = "none"
+    BEARER_TOKEN = "bearer_token"
+    SERVICE_TOKEN = "service_token"
+    MTLS = "mtls"
+
+
+class FallbackStrategy(StrEnum):
+    DEFAULT_OUTCOME = "default_outcome"
+    SECONDARY_PROVIDER = "secondary_provider"
+    FAIL_FAST = "fail_fast"
+
+
+class EvaluateMode(StrEnum):
+    EVALUATE = "evaluate"
+    RECORD = "record"
+
+
+class SystemOneTransport(StrEnum):
+    HTTP_JSON = "http_json"
+    GRPC = "grpc"
 
 
 @dataclass(frozen=True, slots=True)
 class AuthConfig:
     """Authentication settings for a decision provider."""
 
-    auth_type: str = "none"  # none | bearer_token | service_token | mtls
-    token_supplier: object | None = None
+    auth_type: AuthType = AuthType.NONE
+    token_supplier: TokenSupplier | None = None
     ca_cert_path: str | None = None
     client_cert_path: str | None = None
     client_key_path: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.auth_type not in {
-            "none",
-            "bearer_token",
-            "service_token",
-            "mtls",
-        }:
-            raise ValueError(f"Unknown auth_type: {self.auth_type}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,9 +64,7 @@ class RetryConfig:
 class FallbackConfig:
     """How to behave when the provider fails or the circuit is open."""
 
-    strategy: str = (
-        "default_outcome"  # default_outcome | secondary_provider | fail_fast
-    )
+    strategy: FallbackStrategy = FallbackStrategy.DEFAULT_OUTCOME
     default_outcome: str = "MANUAL_REVIEW"
     secondary_provider_id: str | None = None
 
@@ -77,11 +93,7 @@ class RestDecisionProviderConfig:
     provider_id: str
     base_url: str
     evaluate_path: str = "/v1/decisions"
-    evaluate_mode: str = (
-        "evaluate"  # "record" -> POST /v1/decisions, "evaluate" -> :evaluate
-    )
-    batch_path: str | None = None
-    get_path: str | None = None
+    evaluate_mode: EvaluateMode = EvaluateMode.EVALUATE
     timeout_ms: int = 250
     max_timeout_ms: int = 5000
     auth: AuthConfig = field(default_factory=AuthConfig)
@@ -99,7 +111,7 @@ class TypesafeSystemOneProviderConfig:
     provider_id: str
     base_url: str
     endpoint_path: str = "/typesafe/v1/systemone"
-    transport: str = "http_json"  # "http_json" | "grpc"
+    transport: SystemOneTransport = SystemOneTransport.HTTP_JSON
     timeout_ms: int = 150
     max_timeout_ms: int = 5000
     strict_schema_validation: bool = True

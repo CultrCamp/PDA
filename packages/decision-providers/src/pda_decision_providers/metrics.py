@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 
 
 @dataclass(slots=True)
-class _Counter:
+class _Metric:
     name: str
     help: str
+    kind: str = "gauge"
     values: dict[tuple[tuple[str, str], ...], float] = field(default_factory=dict)
 
     def inc(self, labels: dict[str, str], amount: float = 1.0) -> None:
@@ -24,26 +25,31 @@ class DecisionMetrics:
     """Collects Prometheus-style metrics for decision adapter calls."""
 
     def __init__(self) -> None:
-        self._requests_total = _Counter(
-            "decision_adapter_requests_total", "Total decision adapter requests"
+        self._requests_total = _Metric(
+            "decision_adapter_requests_total",
+            "Total decision adapter requests",
+            "counter",
         )
-        self._latency_ms = _Counter(
+        self._latency_ms = _Metric(
             "decision_adapter_latency_ms", "Decision adapter latency in ms"
         )
-        self._circuit_state = _Counter(
+        self._circuit_state = _Metric(
             "decision_adapter_circuit_state", "Decision adapter circuit state"
         )
-        self._fallback_total = _Counter(
-            "decision_adapter_fallback_total", "Decision adapter fallback occurrences"
+        self._fallback_total = _Metric(
+            "decision_adapter_fallback_total",
+            "Decision adapter fallback occurrences",
+            "counter",
         )
-        self._queue_depth = _Counter(
+        self._queue_depth = _Metric(
             "decision_adapter_queue_depth", "Decision adapter queue depth"
         )
-        self._queue_rejected_total = _Counter(
+        self._queue_rejected_total = _Metric(
             "decision_adapter_queue_rejected_total",
             "Decision adapter rejected queue requests",
+            "counter",
         )
-        self._inflight_slots = _Counter(
+        self._inflight_slots = _Metric(
             "decision_adapter_inflight_slots",
             "Decision adapter inflight slot usage",
         )
@@ -98,24 +104,11 @@ class DecisionMetrics:
             self._inflight_slots,
         ):
             lines.append(f"# HELP {counter.name} {counter.help}")
-            lines.append(f"# TYPE {counter.name} gauge")
+            lines.append(f"# TYPE {counter.name} {counter.kind}")
             for key, value in sorted(counter.values.items()):
                 label_str = ",".join(f'{k}="{v}"' for k, v in key)
                 lines.append(f"{counter.name}{{{label_str}}} {value}")
         return "\n".join(lines) + "\n"
-
-    def snapshot(self) -> dict[str, dict[tuple[tuple[str, str], ...], float]]:
-        return {
-            "decision_adapter_requests_total": dict(self._requests_total.values),
-            "decision_adapter_latency_ms": dict(self._latency_ms.values),
-            "decision_adapter_circuit_state": dict(self._circuit_state.values),
-            "decision_adapter_fallback_total": dict(self._fallback_total.values),
-            "decision_adapter_queue_depth": dict(self._queue_depth.values),
-            "decision_adapter_queue_rejected_total": dict(
-                self._queue_rejected_total.values
-            ),
-            "decision_adapter_inflight_slots": dict(self._inflight_slots.values),
-        }
 
 
 def _state_value(state: str) -> float:

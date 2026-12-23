@@ -1,5 +1,11 @@
 """Decision model provider adapters (ADR-022)."""
 
+from pda_decision_providers.config import (
+    AuthType,
+    EvaluateMode,
+    FallbackStrategy,
+    SystemOneTransport,
+)
 from pda_decision_providers.errors import (
     DecisionError,
     DecisionErrorCode,
@@ -19,6 +25,7 @@ from pda_decision_providers.model import (
 from pda_decision_providers.provider import DecisionProviderAdapter
 
 __all__ = [
+    "AuthType",
     "CanonicalDecisionAudit",
     "CanonicalDecisionRequest",
     "CanonicalDecisionResponse",
@@ -30,6 +37,9 @@ __all__ = [
     "DecisionReason",
     "DecisionSubject",
     "DecisionTarget",
+    "EvaluateMode",
+    "FallbackStrategy",
     "ProviderHealthStatus",
+    "SystemOneTransport",
     "UnsupportedError",
 ]

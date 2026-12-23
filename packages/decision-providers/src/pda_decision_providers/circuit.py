@@ -38,6 +38,10 @@ class CircuitBreaker:
     def state(self) -> CircuitState:
         return self._state
 
+    def update_config(self, config: CircuitBreakerConfig) -> None:
+        """Apply new thresholds without resetting the current circuit state."""
+        self._config = config
+
     def _prune(self, now: float) -> None:
         cutoff = now - self._config.window_seconds
         while self._outcomes and self._outcomes[0][0] < cutoff:

@@ -75,10 +75,10 @@ class RequestQueue:
             try:
                 await waiter
             except asyncio.CancelledError:
-                if not waiter.done():
-                    waiter.cancel()
+                if waiter in self._waiters:
                     self._waiters.remove(waiter)
-                elif waiter.cancelled():
+                    waiter.cancel()
+                elif waiter.done() and not waiter.cancelled():
                     # Slot was handed over just before cancellation; give it back.
                     self._inflight -= 1
                     self._release_waiters()

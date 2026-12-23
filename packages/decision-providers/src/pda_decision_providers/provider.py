@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pda_decision_providers.model import (
     CanonicalDecisionAudit,
@@ -26,3 +26,12 @@ class DecisionProviderAdapter(Protocol):
     async def get_decision(self, decision_id: str) -> CanonicalDecisionAudit: ...
 
     async def health_check(self) -> ProviderHealthStatus: ...
+
+
+@runtime_checkable
+class FailoverAwareProvider(Protocol):
+    """Optional capability: expose failover and shadow routing targets."""
+
+    def secondary_provider_id(self) -> str | None: ...
+
+    def shadow_provider_id(self) -> str | None: ...

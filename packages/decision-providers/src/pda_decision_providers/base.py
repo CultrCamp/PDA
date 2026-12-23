@@ -7,13 +7,14 @@ import logging
 import random
 import time
 from abc import ABC, abstractmethod
-from typing import Any
+from collections.abc import Awaitable, Callable
 
 from pda_decision_providers.circuit import CircuitBreaker, CircuitOpenError
 from pda_decision_providers.config import (
     AuthConfig,
     CircuitBreakerConfig,
     FallbackConfig,
+    FallbackStrategy,
     QueueConfig,
     RetryConfig,
 )
@@ -21,7 +22,7 @@ from pda_decision_providers.errors import (
     DecisionError,
     DecisionErrorCode,
     DecisionInternalError,
-    DecisionInvalidInput,
+    DecisionProviderUnavailable,
     DecisionTimeout,
     UnsupportedError,
 )
@@ -34,7 +35,7 @@ from pda_decision_providers.model import (
     ProviderHealthStatus,
 )
 from pda_decision_providers.queue import RequestQueue
-from pda_decision_providers.redaction import mask_authorization, mask_features
+from pda_decision_providers.redaction import mask_features
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,17 @@ _RETRYABLE = frozenset(
         DecisionErrorCode.RATE_LIMITED,
     }
 )
+# Client-fault codes never count toward the circuit breaker's failure rate.
+_BREAKER_EXEMPT = frozenset(
+    {
+        DecisionErrorCode.INVALID_INPUT,
+        DecisionErrorCode.UNAUTHORIZED,
+        DecisionErrorCode.MODEL_NOT_FOUND,
+        DecisionErrorCode.QUEUE_FULL,
+    }
+)
+
+type Sleep = Callable[[float], Awaitable[None]]
 
 
 class BaseDecisionProvider(ABC):
@@ -67,7 +79,7 @@ class BaseDecisionProvider(ABC):
         metrics: DecisionMetrics,
         pii_features: tuple[str, ...] = (),
         shadow_provider_id: str | None = None,
-        sleep: Any = asyncio.sleep,
+        sleep: Sleep = asyncio.sleep,
     ) -> None:
         self.provider_id = provider_id
         self._timeout_ms = timeout_ms
@@ -99,6 +111,9 @@ class BaseDecisionProvider(ABC):
     def update_retry_config(self, config: RetryConfig) -> None:
         self._retry = config
 
+    def update_circuit_config(self, config: CircuitBreakerConfig) -> None:
+        self._breaker.update_config(config)
+
     async def evaluate(
         self, request: CanonicalDecisionRequest
     ) -> CanonicalDecisionResponse:
@@ -127,7 +142,11 @@ class BaseDecisionProvider(ABC):
                 self._breaker.allow()
             except CircuitOpenError:
                 self._metrics.record_circuit_state(self.provider_id, "open")
-                return await self._fallback_response(request, reason="circuit_open")
+                return await self._fallback_or_raise(
+                    request,
+                    DecisionProviderUnavailable("Circuit breaker is open"),
+                    reason="circuit_open",
+                )
             self._metrics.record_circuit_state(self.provider_id, self._breaker.state)
 
             response = await self._retry_loop(request)
@@ -142,15 +161,13 @@ class BaseDecisionProvider(ABC):
             )
             self._log_request(request, response.outcome)
             return response
-        except DecisionInvalidInput:
-            # Validation errors are client faults; never trip the breaker.
-            raise
         except DecisionError as exc:
-            if exc.code in _RETRYABLE:
+            if exc.code not in _BREAKER_EXEMPT:
                 self._breaker.record_failure()
                 self._metrics.record_circuit_state(
                     self.provider_id, self._breaker.state
                 )
+            if exc.code in _RETRYABLE:
                 return await self._fallback_or_raise(request, exc)
             self._metrics.record_request(
                 provider_id=self.provider_id,
@@ -176,6 +193,9 @@ class BaseDecisionProvider(ABC):
                 await self._sleep(delay)
 
     def _backoff_delay(self, attempt: int, exc: DecisionError) -> float:
+        retry_after = exc.retry_after_seconds
+        if retry_after is not None:
+            return min(retry_after, self._retry.max_delay_seconds)
         base = min(
             self._retry.max_delay_seconds,
             self._retry.base_delay_seconds * (2**attempt),
@@ -206,7 +226,7 @@ class BaseDecisionProvider(ABC):
 
     def secondary_provider_id(self) -> str | None:
         """Provider to fail over to when the fallback strategy is secondary_provider."""
-        if self._fallback.strategy == "secondary_provider":
+        if self._fallback.strategy is FallbackStrategy.SECONDARY_PROVIDER:
             return self._fallback.secondary_provider_id
         return None
 
@@ -215,15 +235,21 @@ class BaseDecisionProvider(ABC):
         return self._shadow_provider_id
 
     async def _fallback_or_raise(
-        self, request: CanonicalDecisionRequest, exc: DecisionError
+        self,
+        request: CanonicalDecisionRequest,
+        exc: DecisionError,
+        *,
+        reason: str | None = None,
     ) -> CanonicalDecisionResponse:
         strategy = self._fallback.strategy
-        if strategy == "fail_fast":
+        if strategy in (
+            FallbackStrategy.FAIL_FAST,
+            FallbackStrategy.SECONDARY_PROVIDER,
+        ):
+            # secondary_provider is handled by DecisionClient, which re-raises
+            # and fails over; fail_fast propagates the error to the caller.
             raise exc
-        if strategy == "secondary_provider":
-            # Handled by DecisionClient; re-raise so the client can fail over.
-            raise exc
-        return await self._fallback_response(request, reason=str(exc.code))
+        return await self._fallback_response(request, reason=reason or str(exc.code))
 
     async def _fallback_response(
         self, request: CanonicalDecisionRequest, *, reason: str
@@ -268,9 +294,6 @@ class BaseDecisionProvider(ABC):
                 "error_code": error_code,
             },
         )
-
-    def _masked_headers(self, headers: dict[str, str]) -> dict[str, str]:
-        return mask_authorization(headers)
 
     # -- subclass hooks ----------------------------------------------------
 

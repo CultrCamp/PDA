@@ -13,7 +13,12 @@ _IDEMPOTENCY_HEADER = "Idempotency-Key"
 _CALLER_SERVICE_HEADER = "X-Caller-Service"
 
 
-def ensure_request_id(request: CanonicalDecisionRequest) -> str:
+def resolve_request_id(request: CanonicalDecisionRequest) -> str:
+    """Return the request's ID, generating a UUID v4 only when absent.
+
+    Callers resolve this once per attempt and reuse it for both the header
+    and the body so the two never diverge.
+    """
     return request.request_id or str(uuid4())
 
 
@@ -32,12 +37,13 @@ def format_timestamp(value: datetime) -> str:
 def build_common_headers(
     request: CanonicalDecisionRequest,
     *,
+    request_id: str,
     include_idempotency: bool,
     include_caller_service: bool = False,
     default_caller_service: str | None = None,
 ) -> dict[str, str]:
     headers = {
-        _REQUEST_ID_HEADER: ensure_request_id(request),
+        _REQUEST_ID_HEADER: request_id,
         "Accept": "application/json",
         "Content-Type": "application/json",
     }

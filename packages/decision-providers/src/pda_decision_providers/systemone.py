@@ -2,35 +2,34 @@
 
 from __future__ import annotations
 
-import math
-from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
 import httpx2
 
-from pda_decision_providers.auth import auth_headers
+from pda_decision_providers.auth import auth_headers, build_tls_context
 from pda_decision_providers.base import BaseDecisionProvider
-from pda_decision_providers.config import TypesafeSystemOneProviderConfig
+from pda_decision_providers.config import (
+    SystemOneTransport,
+    TypesafeSystemOneProviderConfig,
+)
 from pda_decision_providers.errors import (
-    DecisionError,
-    DecisionErrorCode,
     DecisionInvalidInput,
     DecisionProviderUnavailable,
     DecisionTimeout,
-    error_for_code,
+    UnsupportedError,
 )
 from pda_decision_providers.headers import (
     build_common_headers,
     ensure_timestamp,
     format_timestamp,
+    resolve_request_id,
 )
+from pda_decision_providers.mapping import http_error, parse_decision_response
 from pda_decision_providers.metrics import DecisionMetrics
 from pda_decision_providers.model import (
     CanonicalDecisionRequest,
     CanonicalDecisionResponse,
-    DecisionOutcome,
-    DecisionReason,
     ProviderHealthStatus,
 )
 
@@ -46,15 +45,6 @@ _ALLOWED_SEGMENTS = frozenset(
 )
 
 _INT64_MAX = (1 << 63) - 1
-
-
-class SegmentCode(StrEnum):
-    TIER_BRONZE = "TIER_BRONZE"
-    TIER_SILVER = "TIER_SILVER"
-    TIER_GOLD = "TIER_GOLD"
-    TIER_PLATINUM = "TIER_PLATINUM"
-    STANDARD = "STANDARD"
-    PREMIUM = "PREMIUM"
 
 
 def parse_int64(value: str) -> int:
@@ -75,7 +65,9 @@ def validate_segment(value: Any) -> str:
     return value
 
 
-def build_systemone_body(request: CanonicalDecisionRequest) -> dict[str, Any]:
+def build_systemone_body(
+    request: CanonicalDecisionRequest, *, request_id: str | None = None
+) -> dict[str, Any]:
     features = dict(request.features)
     user_id = parse_int64(request.subject.entity_id)
 
@@ -88,7 +80,8 @@ def build_systemone_body(request: CanonicalDecisionRequest) -> dict[str, Any]:
         if key == "isVerified":
             if not isinstance(value, bool):
                 raise DecisionInvalidInput("features.isVerified must be a boolean")
-            flags.append("VERIFIED") if value else None
+            if value:
+                flags.append("VERIFIED")
             continue
         metrics[key] = value
 
@@ -100,7 +93,9 @@ def build_systemone_body(request: CanonicalDecisionRequest) -> dict[str, Any]:
     flags.extend(raw_flags)
 
     timestamp = ensure_timestamp(request)
-    metadata_request_id = request.request_id or request.idempotency_key or str(uuid4())
+    metadata_request_id = (
+        request_id or request.request_id or request.idempotency_key or str(uuid4())
+    )
     body: dict[str, Any] = {
         "metadata": {
             "request_id": metadata_request_id,
@@ -119,46 +114,6 @@ def build_systemone_body(request: CanonicalDecisionRequest) -> dict[str, Any]:
         },
     }
     return body
-
-
-def _parse_reasons(payload: dict[str, Any]) -> tuple[DecisionReason, ...]:
-    raw = payload.get("reasons")
-    if not isinstance(raw, list):
-        return ()
-    reasons: list[DecisionReason] = []
-    for item in raw:
-        if isinstance(item, dict) and isinstance(item.get("code"), str):
-            reasons.append(
-                DecisionReason(
-                    code=item["code"],
-                    description=str(item.get("description", "")),
-                )
-            )
-    return tuple(reasons)
-
-
-def parse_systemone_response(
-    payload: dict[str, Any], *, provider_id: str, model_version: str | None
-) -> CanonicalDecisionResponse:
-    try:
-        outcome = DecisionOutcome(payload["outcome"])
-        score = float(payload.get("score", 0.0))
-    except (KeyError, ValueError, TypeError) as exc:
-        raise DecisionProviderUnavailable(
-            "Decision provider returned an invalid response"
-        ) from exc
-    if not math.isfinite(score):
-        raise DecisionProviderUnavailable("Decision provider returned non-finite score")
-    return CanonicalDecisionResponse(
-        decision_id=str(payload.get("decision_id") or payload.get("decisionId") or ""),
-        provider_id=provider_id,
-        model_version=payload.get("model_version", model_version),
-        outcome=outcome,
-        score=score,
-        reasons=_parse_reasons(payload),
-        latency_ms=int(payload.get("latency_ms", 0)),
-        raw_metadata=payload.get("metadata", {}) or {},
-    )
 
 
 class TypesafeSystemOneProvider(BaseDecisionProvider):
@@ -184,37 +139,52 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
         )
         self._config = config
         self._transport = transport
+        self._tls = build_tls_context(config.auth)
+
+    def update_config(self, config: TypesafeSystemOneProviderConfig) -> None:
+        """Apply new endpoint/limits/resilience settings without a restart."""
+        self._config = config
+        self._timeout_ms = config.timeout_ms
+        self._max_timeout_ms = config.max_timeout_ms
+        self._shadow_provider_id = config.shadow.shadow_provider_id
+        self.update_queue_config(config.queue)
+        self.update_retry_config(config.retry)
+        self.update_fallback_config(config.fallback)
+        self.update_circuit_config(config.circuit)
 
     def _url(self) -> str:
         return f"{self._config.base_url.rstrip('/')}{self._config.endpoint_path}"
 
-    def _headers(self, request: CanonicalDecisionRequest) -> dict[str, str]:
+    def _headers(
+        self, request: CanonicalDecisionRequest, *, request_id: str
+    ) -> dict[str, str]:
         headers = build_common_headers(
             request,
+            request_id=request_id,
             include_idempotency=False,
             include_caller_service=False,
         )
         headers.update(auth_headers(self._auth))
         return headers
 
-    async def _send(
-        self, request: CanonicalDecisionRequest, *, socket_timeout: float
-    ) -> CanonicalDecisionResponse:
-        if request.target.policy_name is None:
-            raise DecisionInvalidInput(
-                "target.policy_name is required for SystemOne routing"
-            )
-        body = build_systemone_body(request)
-        headers = self._headers(request)
-        timeout = httpx2.Timeout(timeout=socket_timeout, connect=socket_timeout)
+    def _client(self, socket_timeout: float) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(
+            timeout=httpx2.Timeout(timeout=socket_timeout, connect=socket_timeout),
+            follow_redirects=False,
+            trust_env=False,
+            transport=self._transport,
+            verify=self._tls if self._tls is not None else True,
+        )
+
+    async def _post(
+        self,
+        headers: dict[str, str],
+        body: dict[str, Any],
+        socket_timeout: float,
+    ) -> httpx2.Response:
         try:
-            async with httpx2.AsyncClient(
-                timeout=timeout,
-                follow_redirects=False,
-                trust_env=False,
-                transport=self._transport,
-            ) as client:
-                response = await client.post(self._url(), headers=headers, json=body)
+            async with self._client(socket_timeout) as client:
+                return await client.post(self._url(), headers=headers, json=body)
         except httpx2.TimeoutException as exc:
             raise DecisionTimeout("Decision provider request timed out") from exc
         except httpx2.HTTPError as exc:
@@ -222,8 +192,27 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
                 "Decision provider transport failed"
             ) from exc
 
+    async def _send(
+        self, request: CanonicalDecisionRequest, *, socket_timeout: float
+    ) -> CanonicalDecisionResponse:
+        if self._config.transport is SystemOneTransport.GRPC:
+            raise UnsupportedError(
+                "Native gRPC transport is not available in this build"
+            )
+        if request.target.policy_name is None:
+            raise DecisionInvalidInput(
+                "target.policy_name is required for SystemOne routing"
+            )
+        request_id = resolve_request_id(request)
+        body = build_systemone_body(request, request_id=request_id)
+        headers = self._headers(request, request_id=request_id)
+        response = await self._post(headers, body, socket_timeout)
+        if response.status_code in (401, 403):
+            self._refresh_token()
+            headers = self._headers(request, request_id=request_id)
+            response = await self._post(headers, body, socket_timeout)
         if response.status_code != 200:
-            raise _http_error(response)
+            raise http_error(response)
         try:
             payload = response.json()
         except ValueError as exc:
@@ -234,30 +223,17 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
             raise DecisionProviderUnavailable(
                 "Decision provider returned a non-object response"
             )
-        return parse_systemone_response(
+        return parse_decision_response(
             payload,
             provider_id=self.provider_id,
             model_version=request.target.model_version,
         )
 
+    def _refresh_token(self) -> None:
+        supplier = self._auth.token_supplier
+        refresh = getattr(supplier, "refresh", None)
+        if callable(refresh):
+            refresh()
+
     async def _health(self) -> ProviderHealthStatus:
         return ProviderHealthStatus(provider_id=self.provider_id, healthy=True)
-
-
-def _http_error(response: httpx2.Response) -> DecisionError:
-    status = response.status_code
-    if status in (400, 422):
-        code = DecisionErrorCode.INVALID_INPUT
-    elif status in (401, 403):
-        code = DecisionErrorCode.UNAUTHORIZED
-    elif status == 404:
-        code = DecisionErrorCode.MODEL_NOT_FOUND
-    elif status in (408, 504):
-        code = DecisionErrorCode.TIMEOUT
-    elif status == 429:
-        code = DecisionErrorCode.RATE_LIMITED
-    elif status in (502, 503):
-        code = DecisionErrorCode.PROVIDER_UNAVAILABLE
-    else:
-        code = DecisionErrorCode.INTERNAL_ERROR
-    return error_for_code(code, f"Decision provider returned HTTP {status}")

@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import ssl
 
-from pda_decision_providers.config import AuthConfig
+from pda_decision_providers.config import AuthConfig, AuthType, TokenSupplier
 from pda_decision_providers.errors import DecisionUnauthorized
-
-type TokenSupplier = Callable[[], str | None]
 
 
 def auth_headers(auth: AuthConfig) -> dict[str, str]:
@@ -17,16 +15,29 @@ def auth_headers(auth: AuthConfig) -> dict[str, str]:
     request then proceeds unauthenticated and the provider decides.
     """
     supplier = auth.token_supplier
-    if not callable(supplier):
+    if supplier is None:
         return {}
     token = supplier()
     if token is None or not str(token).strip():
         return {}
-    if auth.auth_type == "bearer_token":
+    if auth.auth_type is AuthType.BEARER_TOKEN:
         return {"Authorization": f"Bearer {token}"}
-    if auth.auth_type == "service_token":
+    if auth.auth_type is AuthType.SERVICE_TOKEN:
         return {"X-Service-Token": str(token)}
     return {}
+
+
+def build_tls_context(auth: AuthConfig) -> ssl.SSLContext | None:
+    """Build an mTLS client SSL context when configured, else ``None``."""
+    if auth.auth_type is not AuthType.MTLS:
+        return None
+    context = ssl.create_default_context(cafile=auth.ca_cert_path)
+    if auth.client_cert_path:
+        context.load_cert_chain(
+            certfile=auth.client_cert_path,
+            keyfile=auth.client_key_path,
+        )
+    return context
 
 
 class RefreshingTokenSupplier:
