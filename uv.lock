@@ -9,6 +9,7 @@ members = [
     "pda-api",
     "pda-emotion",
     "pda-memory",
+    "pda-notifications",
     "pda-persistence",
     "pda-providers",
     "pda-security",
@@ -299,6 +300,7 @@ dependencies = [
     { name = "pda-api" },
     { name = "pda-emotion" },
     { name = "pda-memory" },
+    { name = "pda-notifications" },
     { name = "pda-providers" },
     { name = "pda-worker" },
 ]
@@ -318,6 +320,7 @@ requires-dist = [
     { name = "pda-api", editable = "apps/api" },
     { name = "pda-emotion", editable = "packages/emotion" },
     { name = "pda-memory", editable = "packages/memory" },
+    { name = "pda-notifications", editable = "packages/notifications" },
     { name = "pda-providers", editable = "packages/providers" },
     { name = "pda-worker", editable = "apps/worker" },
 ]
@@ -400,6 +403,21 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+
+[[package]]
+name = "pda-notifications"
+version = "0.1.0"
+source = { editable = "packages/notifications" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cryptography", specifier = ">=49,<50" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+]
 
 [[package]]
 name = "pda-persistence"

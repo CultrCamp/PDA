@@ -1,0 +1,382 @@
+"""Seam: notification API - auth, policy, push subscriptions, test delivery, deep links."""
+
+from __future__ import annotations
+
+import base64
+from datetime import UTC, datetime
+from typing import cast
+from uuid import UUID, uuid4
+
+import httpx2
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from pda_api.main import create_app
+from pda_notifications.model import NotificationCreate, PushSubscriptionInput
+from pda_notifications.push import PushDispatcher
+from pda_notifications.service import NotificationService
+from pda_notifications.store import InMemoryNotificationStore
+from pda_notifications.webpush import generate_vapid_keys
+
+ORIGIN = "http://testserver"
+
+
+def _receiver_keys() -> tuple[str, str]:
+    private = ec.generate_private_key(ec.SECP256R1())
+    public = private.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    return b64(public), b64(b"\x05" * 16)
+
+
+def _client(
+    *, vapid=None, transport: httpx2.AsyncBaseTransport | None = None
+) -> tuple[TestClient, UUID, InMemoryNotificationStore]:
+    owner_id = uuid4()
+
+    async def authorize(_request):
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    store = InMemoryNotificationStore()
+    service = NotificationService(store)
+    app.state.notification_store = store
+    app.state.notifications = service
+    if vapid is not None:
+        app.state.vapid_keys = vapid
+        app.state.push_dispatcher = PushDispatcher(
+            service,
+            vapid=vapid,
+            subject="mailto:owner@example.invalid",
+            transport=transport,
+        )
+    return TestClient(app, base_url=ORIGIN), owner_id, store
+
+
+def test_notifications_require_authentication_and_origin() -> None:
+    with TestClient(create_app()) as anonymous:
+        assert anonymous.get("/api/v1/notifications").status_code == 401
+        assert anonymous.get("/api/v1/settings/notifications").status_code == 401
+        assert anonymous.get("/api/v1/push/vapid").status_code == 401
+        assert anonymous.post("/api/v1/notifications/test", json={}).status_code == 401
+
+    client, _owner, _store = _client()
+    with client:
+        # POST without matching Origin is rejected with 403.
+        assert client.post("/api/v1/notifications/test", json={}).status_code == 403
+
+
+def test_notification_inbox_flow_policy_dedup_and_deliveries() -> None:
+    client, owner_id, store = _client()
+    headers = {"Origin": ORIGIN}
+    with client:
+        initial = client.get("/api/v1/settings/notifications")
+        assert initial.status_code == 200
+        body = initial.json()
+        assert body["version"] == 0
+        assert body["renotify_seconds"] == 300
+        assert sorted(body["quiet_exempt"]) == ["CRITICAL", "HIGH"]
+
+        updated = client.put(
+            "/api/v1/settings/notifications",
+            headers=headers,
+            json={
+                "expected_version": 0,
+                "quiet_hours": {"enabled": True, "start": "23:00", "end": "06:30"},
+                "quiet_exempt": ["CRITICAL"],
+                "renotify_seconds": 120,
+                "renotify_limit": 2,
+                "push_opt_in": ["LOW"],
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["version"] == 1
+        assert updated.json()["quiet_hours"]["start"] == "23:00:00"
+
+        stale = client.put(
+            "/api/v1/settings/notifications",
+            headers=headers,
+            json={"expected_version": 0},
+        )
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "notification_policy_conflict"
+
+        # Test notification is created immediately (ADR-017) and listed in the inbox.
+        created = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={
+                "severity": "CRITICAL",
+                "summary": "synthetic alert",
+                "deep_link": "/app/inbox/notifications/1",
+            },
+        )
+        assert created.status_code == 201, created.text
+        notification = created.json()["notification"]
+        assert notification["status"] == "unread"
+        assert created.json()["routing"]["push_allowed"] is True
+        assert created.json()["routing"]["require_ack"] is True
+        assert created.json()["push"] == {"sent": 0, "failed": 0, "deactivated": 0}
+
+        listed = client.get("/api/v1/notifications")
+        assert listed.status_code == 200
+        assert [item["id"] for item in listed.json()["items"]] == [notification["id"]]
+
+        filtered = client.get("/api/v1/notifications", params={"severity": "LOW"})
+        assert filtered.json()["items"] == []
+
+        read = client.post(
+            f"/api/v1/notifications/{notification['id']}/read", headers=headers
+        )
+        assert read.status_code == 200 and read.json()["status"] == "read"
+        read_again = client.post(
+            f"/api/v1/notifications/{notification['id']}/read", headers=headers
+        )
+        assert read_again.json()["read_at"] == read.json()["read_at"]
+
+        acked = client.post(
+            f"/api/v1/notifications/{notification['id']}/ack", headers=headers
+        )
+        assert acked.status_code == 200 and acked.json()["status"] == "acked"
+
+        detail = client.get(f"/api/v1/notifications/{notification['id']}")
+        assert detail.status_code == 200
+        assert detail.json()["deliveries"] == []
+        assert detail.json()["notification"]["summary"] == "synthetic alert"
+
+        # Dedup: same dedup_key returns the same notification.
+        import asyncio
+
+        async def dedup_check():
+            first = await store.create(
+                owner_id,
+                NotificationCreate(
+                    severity="HIGH",
+                    type="t",
+                    source_ref="r",
+                    summary="a",
+                    dedup_key="same",
+                ),
+                datetime.now(UTC),
+            )
+            second = await store.create(
+                owner_id,
+                NotificationCreate(
+                    severity="HIGH",
+                    type="t",
+                    source_ref="r",
+                    summary="b",
+                    dedup_key="same",
+                ),
+                datetime.now(UTC),
+            )
+            return first, second
+
+        first, second = asyncio.run(dedup_check())
+        assert first[0].id == second[0].id
+
+        missing = client.post(f"/api/v1/notifications/{uuid4()}/read", headers=headers)
+        assert missing.status_code == 404
+
+
+def test_push_subscription_lifecycle_and_generic_payload_dispatch() -> None:
+    vapid = generate_vapid_keys()
+    sent_bodies: list[bytes] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        sent_bodies.append(request.content)
+        return httpx2.Response(201)
+
+    client, _owner_id, _store = _client(
+        vapid=vapid, transport=httpx2.MockTransport(handler)
+    )
+    headers = {"Origin": ORIGIN}
+    p256dh, auth = _receiver_keys()
+    with client:
+        vapid_view = client.get("/api/v1/push/vapid")
+        assert vapid_view.status_code == 200
+        assert vapid_view.json()["configured"] is True
+        assert vapid_view.json()["public_key"]
+
+        bad = client.post(
+            "/api/v1/push/subscriptions",
+            headers=headers,
+            json={
+                "device_id": "device-1",
+                "endpoint": "http://insecure.example.test/push",
+                "p256dh": p256dh,
+                "auth": auth,
+            },
+        )
+        assert bad.status_code == 422
+
+        bad_key = client.post(
+            "/api/v1/push/subscriptions",
+            headers=headers,
+            json={
+                "device_id": "device-1",
+                "endpoint": "https://push.example.test/send/1",
+                "p256dh": "not-a-key",
+                "auth": auth,
+            },
+        )
+        assert bad_key.status_code == 422
+
+        subscribed = client.post(
+            "/api/v1/push/subscriptions",
+            headers=headers,
+            json={
+                "device_id": "device-1",
+                "endpoint": "https://push.example.test/send/1",
+                "p256dh": p256dh,
+                "auth": auth,
+            },
+        )
+        assert subscribed.status_code == 201, subscribed.text
+        subscription = subscribed.json()
+        assert subscription["active"] is True
+
+        rotated = client.post(
+            "/api/v1/push/subscriptions/rotate",
+            headers=headers,
+            json={
+                "device_id": "device-1",
+                "endpoint": "https://push.example.test/send/rotated",
+                "p256dh": p256dh,
+                "auth": auth,
+            },
+        )
+        assert rotated.status_code == 200, rotated.text
+        assert rotated.json()["id"] == subscription["id"]
+        assert rotated.json()["endpoint"].endswith("/rotated")
+
+        listed = client.get("/api/v1/push/subscriptions")
+        assert len(listed.json()["items"]) == 1
+
+        # Test notification dispatches an encrypted generic payload.
+        created = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "HIGH", "summary": "secret summary text"},
+        )
+        assert created.status_code == 201, created.text
+        result = created.json()
+        assert result["push"]["sent"] == 1
+        assert result["notification"]["delivered_at"] is not None
+        assert len(sent_bodies) == 1
+        assert b"secret summary text" not in sent_bodies[0]
+
+        detail = client.get(f"/api/v1/notifications/{result['notification']['id']}")
+        deliveries = detail.json()["deliveries"]
+        assert len(deliveries) == 1
+        assert deliveries[0]["status"] == "sent"
+        assert deliveries[0]["channel"] == "push"
+
+        # Quiet hours suppress NORMAL push but keep the inbox entry.
+        client.put(
+            "/api/v1/settings/notifications",
+            headers=headers,
+            json={
+                "expected_version": 1,
+                "quiet_hours": {"enabled": True, "start": "00:00", "end": "23:59"},
+                "quiet_exempt": [],
+            },
+        )
+        from datetime import datetime as _dt
+
+        quiet_now = _dt.now(UTC).replace(hour=12)
+        # The routing decision for NORMAL during quiet hours defers push.
+        from pda_notifications.policy import (
+            NotificationPolicy,
+            QuietHours,
+            decide_routing,
+        )
+
+        policy = NotificationPolicy(
+            quiet_hours=QuietHours(enabled=True, start="00:00", end="23:59"),
+            quiet_exempt=frozenset(),
+        )
+        decision = decide_routing("NORMAL", policy, now=quiet_now)
+        assert decision.push_allowed is False
+        assert decision.deferred_by_quiet_hours is True
+        assert "inbox" in decision.channels
+
+        # Permanent 410 deactivates the subscription and is not recorded as sent.
+        async def gone(_request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(410)
+
+        app = cast(FastAPI, client.app)
+        app.state.push_dispatcher = PushDispatcher(
+            app.state.notifications,
+            vapid=vapid,
+            subject="mailto:owner@example.invalid",
+            transport=httpx2.MockTransport(gone),
+        )
+        failed = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "CRITICAL", "summary": "alert"},
+        )
+        assert failed.status_code == 201
+        assert failed.json()["push"]["deactivated"] == 1
+        assert failed.json()["notification"]["delivered_at"] is None
+        subs = client.get("/api/v1/push/subscriptions").json()["items"]
+        assert subs[0]["active"] is False
+
+        deleted = client.delete(
+            f"/api/v1/push/subscriptions/{subscription['id']}", headers=headers
+        )
+        assert deleted.status_code == 200
+        assert client.get("/api/v1/push/subscriptions").json()["items"] == []
+        assert (
+            client.delete(
+                f"/api/v1/push/subscriptions/{subscription['id']}", headers=headers
+            ).status_code
+            == 404
+        )
+
+
+def test_deep_link_allowlist_and_unsupported_endpoint_rejection() -> None:
+    client, _owner, _store = _client()
+    headers = {"Origin": ORIGIN}
+    with client:
+        for link in (
+            "https://evil.example/x",
+            "//evil.example/x",
+            "javascript:alert(1)",
+        ):
+            response = client.post(
+                "/api/v1/notifications/test",
+                headers=headers,
+                json={"severity": "LOW", "summary": "x", "deep_link": link},
+            )
+            assert response.status_code == 422, link
+        ok = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={
+                "severity": "SILENT",
+                "summary": "x",
+                "deep_link": "/app/inbox/notifications/abc",
+            },
+        )
+        assert ok.status_code == 201
+        routing = ok.json()["routing"]
+        assert routing["channels"] == ["inbox"]
+        assert routing["push_silent"] is True
+
+
+def test_push_subscription_input_validates_endpoint() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        PushSubscriptionInput(
+            device_id="d",
+            endpoint="http://example.test/x",
+            p256dh="a",
+            auth="b",
+        )

@@ -130,6 +130,9 @@ notifications:
   channels: [webpush]
   backup_channels: [] # optional SMTP, webhook, MQTT
   quiet_hours: {enabled: false}
+  # Web Push VAPID (RFC 8292): server .env
+  # PDA_VAPID_KEYS_REF=./deploy/.smoke-secrets/vapid-keys.json (0600, git-excluded; auto-created)
+  # PDA_VAPID_SUBJECT=mailto:owner@example.invalid (mailto: or https: only)
 watchdog:
   enabled: false # enable in Distributed profile
   heartbeat_interval_seconds: 60

@@ -19,6 +19,7 @@ import { detectBlockedSlot } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
+import { InboxView } from "./InboxView.tsx";
 import { MemoryView } from "./MemoryView";
 import { KnowledgeView, useKnowledgeCharacter } from "./KnowledgeView";
 import { idleMotionFromPlan } from "./emotion.ts";
@@ -673,6 +674,16 @@ export function App() {
         지식
       </a>
       <a
+        href="/app/inbox"
+        className="nav-item nav-inbox"
+        aria-current={
+          route.kind === "inbox" || route.kind === "notification" ? "page" : undefined
+        }
+        onClick={handleNavClick("/app/inbox")}
+      >
+        인박스
+      </a>
+      <a
         href="/app"
         className="nav-item nav-chat"
         aria-current={route.kind === "companion" ? "page" : undefined}
@@ -711,6 +722,12 @@ export function App() {
       >
         {route.kind === "memories" ? (
           <MemoryView />
+        ) : route.kind === "inbox" || route.kind === "notification" ? (
+          <InboxView
+            notificationId={
+              route.kind === "notification" ? route.notificationId : undefined
+            }
+          />
         ) : route.kind === "knowledge" ? (
           knowledgeCharacter?.error ? (
             <p role="alert" data-async-state={knowledgeCharacter.error.state}>{knowledgeCharacter.error.message}</p>
@@ -917,6 +934,7 @@ export function App() {
 
       <PwaStatusPanel
         open={pwaPanelOpen}
+        swRegistration={swRegistrationRef.current}
         onClose={() => setPwaPanelOpen(false)}
         installInfo={installInfo}
         onInstall={handleInstallPwa}

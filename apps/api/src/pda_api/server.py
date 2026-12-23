@@ -36,6 +36,8 @@ from pda_emotion import EmotionEngine
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
+from pda_notifications.push import PushDispatcher
+from pda_notifications.service import NotificationService
 from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
@@ -44,11 +46,16 @@ from pda_persistence.env_config import (
     ServerEnvConfig,
     build_redis_client,
     ensure_key_ring,
+    ensure_vapid_keys,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
 from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.migrations import apply_migrations
+from pda_persistence.notifications import (
+    PostgresNotificationPolicyStore,
+    PostgresNotificationStore,
+)
 from pda_persistence.personality import PostgresPersonalityStore
 from pda_persistence.providers import (
     PostgresProviderStore,
@@ -339,6 +346,21 @@ def create_env_app(
                     resolve_provider=resolve_active_embedding,
                 )
                 tool_store = PostgresToolStore(pool)
+                vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
+                notification_store = PostgresNotificationStore(pool, chat_cipher)
+                notification_service = NotificationService(notification_store)
+                app.state.notification_store = notification_store
+                app.state.notifications = notification_service
+                app.state.notification_policy_store = PostgresNotificationPolicyStore(
+                    pool
+                )
+                app.state.vapid_keys = vapid_keys
+                app.state.vapid_subject = config.vapid_subject
+                app.state.push_dispatcher = PushDispatcher(
+                    notification_service,
+                    vapid=vapid_keys,
+                    subject=config.vapid_subject,
+                )
                 emotion_engine = EmotionEngine(PostgresEmotionStore(pool))
                 memory_engine = MemoryEngine(PostgresMemoryStore(pool))
                 personality_engine = PersonalityEngine(
@@ -448,6 +470,11 @@ def create_env_app(
                     app.state.providers_store = None
                     app.state.character_card_service = None
                     app.state.tools.repository = None
+                    app.state.notification_store = None
+                    app.state.notifications = None
+                    app.state.notification_policy_store = None
+                    app.state.vapid_keys = None
+                    app.state.push_dispatcher = None
             finally:
                 if redis_client is not None:
                     await redis_client.aclose()
@@ -560,6 +587,7 @@ def main() -> None:
                 str(ROOT / "packages/agent-runtime/src"),
                 str(ROOT / "packages/emotion/src"),
                 str(ROOT / "packages/memory/src"),
+                str(ROOT / "packages/notifications/src"),
                 str(ROOT / "packages/persistence/src"),
                 str(ROOT / "packages/providers/src"),
                 str(ROOT / "packages/security/src"),

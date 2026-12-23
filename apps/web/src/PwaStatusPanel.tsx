@@ -1,6 +1,12 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { InstallSupportInfo } from "./pwa";
 import type { RealtimeTransport, TransportPreference } from "./realtime";
+import {
+  listPushSubscriptions,
+  readPushSupport,
+  subscribeForWebPush,
+} from "./notifications.ts";
+import type { PushSubscriptionView } from "./notifications.ts";
 
 export interface PwaStatusPanelProps {
   readonly open: boolean;
@@ -20,11 +26,11 @@ export interface PwaStatusPanelProps {
   readonly lastEventSeq: number;
   readonly backendMode: "normal" | "degraded" | "unknown";
   readonly onResync: () => void;
+  readonly swRegistration?: ServiceWorkerRegistration | null;
 }
 
 function readNotificationPermission(): "granted" | "denied" | "default" | "unsupported" {
-  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
-  return Notification.permission;
+  return readPushSupport().permission;
 }
 
 export function PwaStatusPanel({
@@ -45,9 +51,59 @@ export function PwaStatusPanel({
   lastEventSeq,
   backendMode,
   onResync,
+  swRegistration = null,
 }: PwaStatusPanelProps) {
   const drawerRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const [subscriptions, setSubscriptions] = useState<PushSubscriptionView[]>([]);
+  const [pushFeedback, setPushFeedback] = useState("");
+  const [pushBusy, setPushBusy] = useState(false);
+  const pushSupport = readPushSupport();
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void listPushSubscriptions(controller.signal).then(
+      (page) => {
+        if (!controller.signal.aborted) setSubscriptions(page.items);
+      },
+      () => {
+        // Subscription list is optional in isolated fixtures.
+      },
+    );
+    return () => controller.abort();
+  }, [open]);
+
+  async function onEnablePush() {
+    setPushBusy(true);
+    try {
+      const deviceId =
+        typeof window !== "undefined" && window.localStorage.getItem("pda-device-id")
+          ? (window.localStorage.getItem("pda-device-id") as string)
+          : (() => {
+              const generated =
+                typeof crypto !== "undefined" && "randomUUID" in crypto
+                  ? crypto.randomUUID()
+                  : `device-${Date.now()}`;
+              window.localStorage.setItem("pda-device-id", generated);
+              return generated;
+            })();
+      const saved = await subscribeForWebPush(swRegistration, deviceId);
+      setSubscriptions((previous) => [
+        ...previous.filter((item) => item.device_id !== saved.device_id),
+        saved,
+      ]);
+      setPushFeedback("이 기기의 Web Push 구독이 등록되었습니다.");
+    } catch (reason) {
+      setPushFeedback(
+        reason instanceof Error
+          ? reason.message
+          : "Web Push를 구독하지 못했습니다. 인박스에서 알림을 확인할 수 있습니다.",
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -149,6 +205,39 @@ export function PwaStatusPanel({
         </div>
 
         <div className="pwa-section">
+          <h3>알림 및 Web Push</h3>
+          <p className="pwa-guidance" data-notification-permission={notificationPermission}>
+            {notificationPermission === "granted"
+              ? "브라우저 알림이 허용되어 있습니다."
+              : notificationPermission === "denied"
+                ? "알림 권한이 거부되어 있습니다."
+                : notificationPermission === "unsupported"
+                  ? "이 브라우저 환경에서는 웹 알림이 지원되지 않습니다."
+                  : "알림 권한이 아직 설정되지 않았습니다."}
+          </p>
+          <p className="pwa-note">{pushSupport.reason}</p>
+          <p className="pwa-note">
+            {subscriptions.length > 0
+              ? `등록된 기기 구독 ${subscriptions.length}개 (활성 ${
+                  subscriptions.filter((item) => item.active).length
+                }개)`
+              : "등록된 Web Push 구독이 없습니다."}
+          </p>
+          <button
+            type="button"
+            disabled={pushBusy || !pushSupport.supported}
+            onClick={() => void onEnablePush()}
+          >
+            {pushBusy ? "구독 중…" : "이 기기에서 Web Push 켜기"}
+          </button>
+          {pushFeedback && <p className="pwa-feedback">{pushFeedback}</p>}
+          <p className="pwa-note">
+            알림이 거부되었거나 오프라인·미지원 환경에서는 인박스(
+            <a href="/app/inbox">/app/inbox</a>)에서 항상 알림을 확인할 수 있습니다.
+          </p>
+        </div>
+
+        <div className="pwa-section">
           <h3>실시간 스트림 및 동기화</h3>
           <dl className="pwa-kv">
             <dt>네트워크</dt>
@@ -203,18 +292,6 @@ export function PwaStatusPanel({
           </button>
         </div>
 
-        <div className="pwa-section">
-          <h3>알림 권한 상태</h3>
-          <p className="pwa-guidance" data-notification-permission={notificationPermission}>
-            {notificationPermission === "granted"
-              ? "브라우저 알림이 허용되어 있습니다."
-              : notificationPermission === "denied"
-                ? "알림 권한이 거부되어 있습니다."
-                : notificationPermission === "unsupported"
-                  ? "이 브라우저 환경에서는 웹 알림이 지원되지 않습니다."
-                  : "알림 권한이 아직 설정되지 않았습니다."}
-          </p>
-        </div>
       </section>
     </div>
   );
