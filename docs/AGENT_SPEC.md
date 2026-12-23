@@ -36,7 +36,7 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 ### SA — Secretary
 - **목적:** 일정/할 일/리마인더/이메일 조회/개인 지식/스마트홈 업무.
 - **입력:** 사용자 요청 또는 설정된 proactive event, timezone, accessible resource scopes.
-- **도구:** 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 문서/WebDAV, 스마트홈, 이메일 read-only). 각 MCP는 widget capability로 화면 템플릿/가이드라인을 제공할 수 있다. 송신/삭제/이동/read state 변화 금지.
+- **도구:** 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 문서/WebDAV, 스마트홈, 이메일 R/W). 각 MCP는 widget capability로 화면 템플릿/가이드라인을 제공할 수 있다. 이메일은 계정별 R/W 설정 범위에서 조회·검색·요약·읽음 처리·발송이 가능하고, 화이트리스트를 적용한다. 삭제·이동은 금지.
 - **행동:** 대상/시간/반복 의미가 모호하면 필요한 값을 질문한다. 설정된 범위의 작업은 대상 리소스와 실행 인수를 검증한 뒤 실행한다. 외부 결제/구매는 금지하며 불명확한 외부 효과는 재실행하지 않는다.
 - **출력:** task_result/status, data summaries, proposal + needed policy, action_receipt, follow_up. 외부 effect idempotency and no retry on unknown.
 
@@ -79,7 +79,7 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 | Memory | memories/provenance | memory proposal, domain service validates |
 | Emotion | validated state snapshot | emotion proposal, engine validates |
 | Proactive | schedules/incidents/behavior-context | notification/job proposal, policy validates |
-서버 변경·이메일 write·결제/구매 모두 DENY. 외부 서비스 write는 SRS policy exactly 적용. 역할 분리/도구 응답 schema 및 policy version을 실행마다 기록.
+서버 변경·이메일 삭제/이동·결제/구매는 DENY. 이메일 발송은 계정별 R/W 설정과 화이트리스트로 제한하고, 사이드채널 알림은 송신만 허용한다. 외부 서비스 write는 SRS policy exactly 적용. 역할 분리/도구 응답 schema 및 policy version을 실행마다 기록.
 
 ## 4. 실행 루프
 1. 사용자 요청 또는 정규화된 event intake, source/actor/temporary/trace ID, origin character/bundle version/generation 고정.
