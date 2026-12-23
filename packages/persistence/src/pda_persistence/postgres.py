@@ -1060,10 +1060,11 @@ class PostgresChat:
                 stale_active = await connection.fetchrow(
                     """SELECT c.id, c.persona_id, c.character_id
                        FROM conversation c
-                       LEFT JOIN message m ON m.conversation_id = c.id
                        WHERE c.owner_id = $1 AND c.active
-                       GROUP BY c.id
-                       HAVING COALESCE(MAX(m.created_at), c.created_at) <= $2
+                         AND COALESCE(
+                             (SELECT MAX(m.created_at) FROM message m
+                              WHERE m.conversation_id = c.id), c.created_at
+                         ) <= $2
                        FOR UPDATE OF c""",
                     owner_id,
                     cutoff_archive,
