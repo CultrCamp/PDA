@@ -4,6 +4,7 @@
     "servers": {
       "serena": {
         "type": "local",
+        "codemode": false,
         "command": [
           "serena",
           "start-mcp-server",
