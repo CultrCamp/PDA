@@ -21,7 +21,7 @@ def test_postgres_emotion_ownership_idempotency_and_restart(postgres_dsn: str) -
 
 async def exercise(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, MIGRATIONS_DIR) == list(range(1, 19))
+    assert await apply_migrations(url, MIGRATIONS_DIR) == list(range(1, 20))
 
     owner_id, persona_id = uuid4(), uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)

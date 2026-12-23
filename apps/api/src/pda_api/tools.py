@@ -16,6 +16,7 @@ from pda_security.tools import (
     TOOL_ERROR_MESSAGES,
     ExecutionReceipt,
     Identifier,
+    MailSendPolicy,
     Principal,
     ToolCall,
     ToolError,
@@ -40,13 +41,15 @@ def install_tools(
     auth: AuthService,
     store: ToolStore | None = None,
     registry: ToolRegistry | None = None,
+    mail_send: MailSendPolicy | None = None,
 ) -> ToolService:
     existing = getattr(app.state, "tools", None)
     if isinstance(existing, ToolService):
         existing.repository = store
         existing.registry = registry or ToolRegistry()
+        existing.mail_send = mail_send
         return existing
-    service = ToolService(store, registry or ToolRegistry())
+    service = ToolService(store, registry or ToolRegistry(), mail_send=mail_send)
     app.state.tools = service
 
     async def principal(request: Request, *, revalidate: bool = False) -> Principal:
@@ -110,7 +113,9 @@ def install_tools(
             body.arguments,
             idempotency_key,
         )
-        _, normalized, _ = service.resolve(body.tool_id, body.arguments, call.principal)
+        _, normalized, _ = await service.resolve_async(
+            body.tool_id, body.arguments, call.principal
+        )
         return ToolProposal(
             **call.model_dump(), normalized_arguments=normalized.model_dump(mode="json")
         )

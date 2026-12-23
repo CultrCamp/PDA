@@ -8,6 +8,7 @@ members = [
     "pda-agent-runtime",
     "pda-api",
     "pda-emotion",
+    "pda-mail",
     "pda-memory",
     "pda-notifications",
     "pda-persistence",
@@ -299,6 +300,7 @@ dependencies = [
     { name = "pda-agent-runtime" },
     { name = "pda-api" },
     { name = "pda-emotion" },
+    { name = "pda-mail" },
     { name = "pda-memory" },
     { name = "pda-notifications" },
     { name = "pda-providers" },
@@ -319,6 +321,7 @@ requires-dist = [
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-api", editable = "apps/api" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-notifications", editable = "packages/notifications" },
     { name = "pda-providers", editable = "packages/providers" },
@@ -358,6 +361,7 @@ dependencies = [
     { name = "fido2" },
     { name = "pda-agent-runtime" },
     { name = "pda-emotion" },
+    { name = "pda-mail" },
     { name = "pda-memory" },
     { name = "pda-persistence" },
     { name = "pda-providers" },
@@ -373,6 +377,7 @@ requires-dist = [
     { name = "fido2", specifier = ">=2.3,<3" },
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-persistence", editable = "packages/persistence" },
     { name = "pda-providers", editable = "packages/providers" },
@@ -386,6 +391,17 @@ requires-dist = [
 name = "pda-emotion"
 version = "0.3.0"
 source = { editable = "packages/emotion" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+
+[[package]]
+name = "pda-mail"
+version = "0.1.0"
+source = { editable = "packages/mail" }
 dependencies = [
     { name = "pydantic" },
 ]
@@ -427,6 +443,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "cryptography" },
     { name = "pda-emotion" },
+    { name = "pda-mail" },
     { name = "pda-memory" },
     { name = "pda-security" },
     { name = "pydantic" },
@@ -438,6 +455,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.32,<1" },
     { name = "cryptography", specifier = ">=49,<50" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-security", editable = "packages/security" },
     { name = "pydantic", specifier = ">=2.13,<3" },
