@@ -293,7 +293,7 @@ wheels = [
 
 [[package]]
 name = "pda"
-version = "0.1.0"
+version = "0.3.0"
 source = { virtual = "." }
 dependencies = [
     { name = "pda-agent-runtime" },
@@ -336,7 +336,7 @@ dev = [
 
 [[package]]
 name = "pda-agent-runtime"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/agent-runtime" }
 dependencies = [
     { name = "pda-memory" },
@@ -351,7 +351,7 @@ requires-dist = [
 
 [[package]]
 name = "pda-api"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "apps/api" }
 dependencies = [
     { name = "fastapi" },
@@ -384,7 +384,7 @@ requires-dist = [
 
 [[package]]
 name = "pda-emotion"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/emotion" }
 dependencies = [
     { name = "pydantic" },
@@ -395,7 +395,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
 
 [[package]]
 name = "pda-memory"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/memory" }
 dependencies = [
     { name = "pydantic" },
@@ -406,7 +406,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
 
 [[package]]
 name = "pda-notifications"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/notifications" }
 dependencies = [
     { name = "cryptography" },
@@ -421,7 +421,7 @@ requires-dist = [
 
 [[package]]
 name = "pda-persistence"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/persistence" }
 dependencies = [
     { name = "asyncpg" },
@@ -446,7 +446,7 @@ requires-dist = [
 
 [[package]]
 name = "pda-providers"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/providers" }
 dependencies = [
     { name = "httpx2" },
@@ -457,7 +457,7 @@ requires-dist = [{ name = "httpx2", specifier = ">=2,<3" }]
 
 [[package]]
 name = "pda-security"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/security" }
 dependencies = [
     { name = "pydantic" },
@@ -468,7 +468,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
 
 [[package]]
 name = "pda-worker"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "apps/worker" }
 dependencies = [
     { name = "pda-agent-runtime" },
