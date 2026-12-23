@@ -2,7 +2,6 @@
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -12,10 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from pda_mail.model import (
-    MailAccess,
     MailAccountCreate,
-    MailAccountMode,
     MailAccountUpdate,
+    MailAccountView,
     MailConflict,
     MailMissing,
     MailUnavailable,
@@ -41,28 +39,6 @@ MailAccountCreateRequest = MailAccountCreate
 MailAccountUpdateRequest = MailAccountUpdate
 
 
-class MailAccountView(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: UUID
-    label: str
-    mode: MailAccountMode
-    enabled: bool
-    access: MailAccess
-    smtp_host: str | None
-    smtp_port: int | None
-    smtp_tls: bool
-    smtp_username_set: bool
-    smtp_password_set: bool
-    imap_host: str | None
-    imap_port: int | None
-    imap_tls: bool
-    imap_username_set: bool
-    imap_password_set: bool
-    created_at: datetime
-    updated_at: datetime
-
-
 class MailAccountList(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[MailAccountView]
@@ -79,30 +55,10 @@ class AllowlistAddRequest(BaseModel):
 
 
 def _view(account) -> MailAccountView:
-    return MailAccountView(
-        id=account.id,
-        label=account.label,
-        mode=account.mode,
-        enabled=account.enabled,
-        access=account.access,
-        smtp_host=account.smtp_host,
-        smtp_port=account.smtp_port,
-        smtp_tls=account.smtp_tls,
-        smtp_username_set=account.smtp_username_set,
-        smtp_password_set=account.smtp_password_set,
-        imap_host=account.imap_host,
-        imap_port=account.imap_port,
-        imap_tls=account.imap_tls,
-        imap_username_set=account.imap_username_set,
-        imap_password_set=account.imap_password_set,
-        created_at=account.created_at,
-        updated_at=account.updated_at,
-    )
+    return MailAccountView.from_account(account)
 
 
-def install_mail(
-    app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]
-) -> MailAccountService:
+def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) -> None:
     if getattr(app.state, "mail", None) is None:
         app.state.mail = InMemoryMailStore()
 
@@ -219,8 +175,6 @@ def install_mail(
         except ValueError:
             raise HTTPException(422) from None
         return AllowlistView(addresses=addresses)
-
-    return app.state.mail
 
 
 __all__ = [

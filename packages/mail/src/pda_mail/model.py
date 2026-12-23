@@ -196,8 +196,32 @@ class MailAccount(BaseModel):
     updated_at: datetime
 
 
-class MailAccountView(MailAccount):
-    """Public API view; never includes plaintext credentials."""
+class MailAccountView(BaseModel):
+    """Public API view; never includes plaintext credentials or owner_id."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: UUID
+    label: str
+    mode: MailAccountMode
+    enabled: bool
+    access: MailAccess
+    smtp_host: str | None = None
+    smtp_port: int | None = None
+    smtp_tls: bool = True
+    smtp_username_set: bool = False
+    smtp_password_set: bool = False
+    imap_host: str | None = None
+    imap_port: int | None = None
+    imap_tls: bool = True
+    imap_username_set: bool = False
+    imap_password_set: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_account(cls, account: MailAccount) -> MailAccountView:
+        return cls(**account.model_dump(exclude={"owner_id"}))
 
 
 @dataclass(frozen=True, slots=True)

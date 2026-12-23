@@ -198,15 +198,6 @@ class ToolService:
         self._check_binding(call, principal, tool, validated, decision)
         return tool, validated
 
-    async def authorize_mail_send(
-        self, tool_id: str, arguments: dict[str, JsonValue], principal: Principal
-    ) -> None:
-        """Usage-path check used by non-tool callers such as sidechannel alerts."""
-        tool, validated = self._validate(tool_id, arguments)
-        await self.policy.evaluate_async(
-            tool.definition, validated, principal, mail_send=self.mail_send
-        )
-
     async def check_async(
         self,
         call: ToolCall,

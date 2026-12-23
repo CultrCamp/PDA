@@ -1,4 +1,8 @@
-"""In-memory mail account store with the same AEAD encryption contract as PostgreSQL."""
+"""In-memory mail account store used by unit tests and unconfigured apps.
+
+Secrets are kept in process memory only (no encryption at rest); tests that
+verify ciphertext at rest exercise ``PostgresMailStore``.
+"""
 
 from __future__ import annotations
 
@@ -16,16 +20,12 @@ from pda_mail.model import (
     MailMissing,
     validate_update_mode,
 )
-from pda_persistence.settings import ChatCipher
 
 
 class InMemoryMailStore:
     """Owner-scoped synthetic adapter used by unit tests and unconfigured apps."""
 
-    def __init__(self, cipher: ChatCipher | None = None) -> None:
-        # The in-memory store keeps secrets in process memory only; tests that
-        # check ciphertext at rest exercise PostgresMailStore.
-        self._cipher = cipher
+    def __init__(self) -> None:
         self._accounts: dict[UUID, dict[UUID, MailAccount]] = {}
         self._secrets: dict[UUID, MailAccountSecrets] = {}
         self._allowlist: dict[UUID, set[str]] = {}

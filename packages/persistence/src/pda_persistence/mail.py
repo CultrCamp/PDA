@@ -25,13 +25,6 @@ from pda_mail.model import (
 )
 from pda_persistence.settings import ChatCipher
 
-_ENCRYPTED_FIELDS = (
-    "smtp_username",
-    "smtp_password",
-    "imap_username",
-    "imap_password",
-)
-
 
 def _binding(owner_id: UUID, account_id: UUID, field: str) -> bytes:
     # Bind owner, account, and field so ciphertexts cannot be swapped between rows.
