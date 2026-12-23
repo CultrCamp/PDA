@@ -6,6 +6,7 @@ dependencies = ["pda-agent-runtime", "pda-api", "pda-emotion", "pda-memory", "pd
 
 [dependency-groups]
 dev = [
+    "fakeredis>=2.42.0",
     "httpx2>=2,<3",
     "pytest>=9,<10",
     "ruff>=0.15,<1",

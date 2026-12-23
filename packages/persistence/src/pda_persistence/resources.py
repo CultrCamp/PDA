@@ -66,18 +66,6 @@ async def open_chat(
         versions = await pool.fetch(
             "SELECT version FROM schema_version ORDER BY version"
         )
-        if [row["version"] for row in versions] != [
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11,
-        ]:
+        if [row["version"] for row in versions] != list(range(1, 17)):
             raise RuntimeError("Unsupported primary chat schema")
         yield PostgresChat(pool, cipher), Wakeup(redis, settings.owner_id)
