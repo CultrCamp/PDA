@@ -1,5 +1,5 @@
 # Architecture Decision Record — AI Companion
-버전 1.6 / 2026-12-23 KST. Accepted = 사용자 확정 방향; 구현 상세 예시는 검증 후 조정한다. 2026-12-23 레이아웃 프리셋과 Catppuccin 기반 컬러 스킨·커스텀 스킨 결정(ADR-018)을 추가했다. 2026-12-22 데이터소스별 독립 MCP와 위젯 엔진 결정(ADR-015/016), 사용자 책임·즉시 사용·활성/비활성 제어(ADR-017)을 추가하고 모니터링·MCP 관련 이슈(#15~19, #22~29)를 대체했다. 같은 날 TTS 음성·말하기 스타일의 캐릭터 소유 결정을 ADR-013에 추가했다. 요구사항 ID는 SRS.md와 대응한다. CSI 인터뷰 Q1~Q38 및 최종 합의에 따라 ADR-013/014를 Accepted로 추가하고 ADR-001/003/005/007의 관련 결정을 갱신했다. 구현·성능 검증 완료를 의미하지 않는다.
+버전 1.7 / 2026-12-24 KST. Accepted = 사용자 확정 방향; 구현 상세 예시는 검증 후 조정한다. 2026-12-24 MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층 결정(ADR-022)과 메일 송수신 라이브러리와 용도별 정책 결정(ADR-021)을 추가했다. 2026-12-23 레이아웃 프리셋과 Catppuccin 기반 컬러 스킨·커스텀 스킨 결정(ADR-018)을 추가했다. 2026-12-22 데이터소스별 독립 MCP와 위젯 엔진 결정(ADR-015/016), 사용자 책임·즉시 사용·활성/비활성 제어(ADR-017)을 추가하고 모니터링·MCP 관련 이슈(#15~19, #22~29)를 대체했다. 같은 날 TTS 음성·말하기 스타일의 캐릭터 소유 결정을 ADR-013에 추가했다. 요구사항 ID는 SRS.md와 대응한다. CSI 인터뷰 Q1~Q38 및 최종 합의에 따라 ADR-013/014를 Accepted로 추가하고 ADR-001/003/005/007의 관련 결정을 갱신했다. 구현·성능 검증 완료를 의미하지 않는다.
 
 번호 배정: 원본 작업 폴더의 별도 승인 결정에서 ADR-011/012를 이미 사용하고 있어 이번 캐릭터/CSI 결정은 ADR-013/014로 배정한다. 기존 결정 번호나 원본 작업 폴더의 파일을 덮어쓰지 않는다. 이번 작업은 해당 별도 변경 전체를 병합하는 작업이 아니다.
 
@@ -404,3 +404,41 @@ Desktop(16:9), Foldable(4:3), Mobile PWA(9:16) 구현 시 6대 영역 역할(사
 
 - 계정 모드(SMTP+IMAP/SMTP만/IMAP만), 사이드채널 송신 전용 거부, 계정별 R/W 허용·거부, 화이트리스트 거부, `BODY.PEEK` 보존과 `mark_read=True`의 명시적 플래그 변경, 자격 증명 비노출·redaction, STDIO/HTTP 기동을 mock 기반으로 검증한다.
 - SRS FR-16·AGENT_SPEC SA·SECURITY 문구가 이 결정과 일치하는지 검토한다.
+
+## ADR-022: MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층 (FR-11/16, NFR-05/13)
+
+**상태**: Accepted / 2026-12-24 사용자 요청. 요구사항 원문은 [decision-model-provider-requirements.md](decision-model-provider-requirements.md). 런타임 구현·검증 완료를 뜻하지 않는다.
+
+### 문제
+
+MCP 데이터소스(메일, web-fetch, 문서, 검색, 위젯 설명, tool result 등)에서 LLM으로 들어오는 데이터에는 프롬프트 인젝션, 보안에 위험한 명령 지시, 스팸이 섞일 수 있다. 지금은 이를 그대로 LLM 컨텍스트에 넣는다. 또 필터에 쓰려는 디시전 모델 엔진은 `/v1/decisions` 리소스 지향 REST와 `/typesafe/v1/systemone` 타입 안전 RPC라는 서로 다른 프로토콜을 사용해, 호출자가 엔진별 경로·스키마·에러 코드 차이를 매번 처리해야 한다.
+
+### 결정 사항
+
+- **디시전 모델 프로바이더 어댑터 계층 도입**: 이기종 디시전 모델 API를 단일 내부 인터페이스(`DecisionClient`, Canonical Model)로 추상화하는 독립 패키지(예: `packages/decision-providers`)를 둔다. 기존 AI Provider(llm/stt/tts/embedding/vision) 계약(ADR-003/012)과 분리한다. 디시전 모델은 모델 추론이 아니라 판정 도메인이기 때문이다.
+- **단일 진입점과 OCP**: 호출자는 `DecisionClient`를 통해서만 의사결정을 요청하고 구체 어댑터에 직접 의존하지 않는다. 어댑터는 `evaluate`, `batchEvaluate`, 선택적 `getDecision`, `healthCheck` 공통 계약을 구현한다. 신규 엔진은 어댑터 등록과 설정 추가만으로 확장하고 호출부·코어 라우터를 수정하지 않는다.
+- **두 어댑터**: `RestDecisionProvider`(`/v1/decisions` 계열: `POST /v1/decisions`, `POST /v1/decisions:evaluate`, `:batchEvaluate`, `GET /v1/decisions/{id}`)와 `TypesafeSystemOneProvider`(`/typesafe/v1/systemone`: HTTP/JSON 트랜스코딩 또는 네이티브 gRPC `typesafe.v1.SystemOne/Decide`)를 구현한다. 경계 변환(Anti-Corruption Layer)은 어댑터 내부에서 완결해 엔진 응답·에러 구조가 코어로 새지 않게 한다.
+- **필드 매핑과 타입 변환**: Canonical 필드를 각 프로바이더 규격으로 매핑한다(요구사항 문서 §4.2 표를 계약으로 채택). `subject.entityId`의 String→Int64 파싱·검증을 SystemOne 어댑터에서 필수 수행한다. `features.*`는 REST에서 `context.*`(snake_case), SystemOne에서 고정 스키마(`payload.*`, `segment_code`/`metrics`/`flags`)로 구조화한다.
+- **정적 스키마 사전 검증**: TypesafeSystemOneProvider는 원격 전송 전 Protobuf/JSON Schema로 필수 필드·자료형·enum을 검증하고, 불일치 시 원격 호출 없이 `DECISION_INVALID_INPUT`을 즉시 반환한다.
+- **헤더·멱등성·버전 라우팅**: `X-Request-Id`·`X-Trace-Id` 자동 주입·전파, `/v1/decisions` 호출 시 `Idempotency-Key` 생성·전달, `requestId` 미입력 시 UUID v4 생성, `timestamp`는 ISO-8601 UTC(`Z`) 강제. `modelVersion`/`policyName`/`experimentBucket`을 프로바이더 규격 본문으로 매핑한다.
+- **에러 정규화**: HTTP 4xx/5xx·gRPC 상태 코드를 표준 내부 에러 코드(`DECISION_INVALID_INPUT`, `DECISION_UNAUTHORIZED`, `DECISION_MODEL_NOT_FOUND`, `DECISION_TIMEOUT`, `DECISION_RATE_LIMITED`, `DECISION_PROVIDER_UNAVAILABLE`, `DECISION_INTERNAL_ERROR`)로 일원화한다(요구사항 문서 §4.3 표 채택).
+- **복원력·타임아웃**: 프로바이더 단위 독립 서킷 브레이커(최근 1분 실패율 50% 이상·최소 20건 기준 개방), 일시적 장애(`DECISION_PROVIDER_UNAVAILABLE`, `DECISION_RATE_LIMITED`)에 한해 최대 2회 지수 백오프+jitter 재시도, 클라이언트 오류 즉시 실패. 폴백은 기본 안전 의사결정 반환 / 보조 프로바이더 페일오버 / 명시적 예외 전파(Fail-Fast) 중 설정 선택. `options.timeoutMs`는 프로바이더 최대 상한으로 클램핑해 하위 네트워크 클라이언트 데드라인에 버퍼(예: +20ms)와 함께 전파한다.
+- **요청 큐·동시성·버퍼**: 디시전 프로바이더로 들어오는 요청은 내부 리퀘스트 큐로 처리한다. 큐는 프로바이더별 **동시성(concurrency)** 과 **버퍼 크기(buffer size)** 설정으로 제어한다. **기본 동시성은 1, 기본 버퍼 크기는 20**이다. 동시성은 동시 실행 호출(worker 슬롯) 수의 상한이며 기본 1이면 순차 실행된다. 버퍼 크기는 대기 중인 요청 수의 상한이며, 버퍼가 가득 찬 상태의 추가 요청은 무한정 쌓지 않고 명확한 에러(`DECISION_QUEUE_FULL`)로 거부한다. 두 값은 코드 외부 설정으로 분리해 무중단으로 조정한다. 큐 처리량·대기열 길이·거부 건수·슬롯 사용량을 메트릭으로 노출한다.
+- **섀도우 모드**: 네이티브 `shadow_mode` 지원 시 그대로 전달, 미지원 시 비동기 복제 호출 후 로그·메트릭에만 기록하고 주 응답 지연에 영향을 주지 않는다. 운영 경로로 예외를 전파하지 않는다.
+- **인증·설정·관측성**: 프로바이더별 인증(Bearer, Service Token, mTLS) 독립 설정과 만료 토큰 자동 갱신, 비밀은 write-only 암호화 secret 참조로 관리한다. 엔드포인트·타임아웃·재시도·서킷 임계치·모델 매핑을 코드 외부 설정으로 분리하고 설정 리로드를 지원한다. `decision_adapter_requests_total`, `decision_adapter_latency_ms`, `decision_adapter_circuit_state`, `decision_adapter_fallback_total`, 큐 지표(`decision_adapter_queue_depth`, `decision_adapter_queue_rejected_total`, `decision_adapter_inflight_slots`)을 태그와 함께 노출한다. 디버그·감사 로그에서 `Authorization` 헤더와 지정 PII `features` 필드를 마스킹·해싱한다.
+- **필터 정책 소비 경계**: 어댑터 계층은 판정 결과(outcome, score, reasons)만 제공한다. MCP 데이터를 통과·차단·격리하는 정책 적용은 호출자(향후 MCP intake 지점)가 담당한다. 이번 결정은 판정 계층과 그 계약까지 정의하고, MCP intake 지점 실제 연결은 후속 이슈로 남긴다.
+- **기존 불변식 유지**: 단일 LLM Gateway·단일 슬롯(ADR-003), 상위 DENY(ADR-006), 외부 데이터 불신(ADR-006/016), 사용자 책임·즉시 사용(ADR-017)을 완화하지 않는다. 디시전 모델 호출은 AI Provider 슬롯과 별개 경로로 동작하며 LLM 요청 슬롯을 점유하지 않는다.
+
+### 이유와 대안
+
+외부 MCP 데이터를 LLM에 넣기 전에 판정 계층으로 걸러 프롬프트 인젝션·위험 명령·스팸 위험을 낮춘다. 이기종 엔진을 단일 Canonical 계약 뒤로 숨겨 호출부를 안정시키고 엔진 교체·추가를 설정만으로 가능하게 한다. 대안으로 기존 AI Provider 레지스트리에 decision capability를 추가하는 방식을 검토했으나, AI Provider를 모델 추론 기능으로 한정한 ADR-003/012 경계와 슬롯 불변식을 흐리므로 독립 패키지로 분리한다.
+
+### 검증 기준
+
+요구사항 문서 §6의 검증·인수 기준을 따른다: 매핑 단위 테스트(필수·선택 필드, `entityId` String→Int64, 헤더 주입 100% 일치), 스키마 단위 테스트(원격 호출 0회, `DECISION_INVALID_INPUT` 즉시 반환), 모의 서버 통합 테스트(에러 정규화 매핑표 100% 준수·타임아웃 준수), 복원력 테스트(재시도·서킷 개방/반개방·폴백·복구 후 닫힘), 큐·동시성 테스트(기본 동시성 1의 순차 처리, 동시성 N에서 동시 실행 호출 수가 N을 넘지 않음, 기본 버퍼 20의 수용 한계와 버퍼 가득 찬 상태의 명확한 거부 에러, 동시성·버퍼 설정 변경의 무중단 반영), 섀도우 모드 테스트(보조 장애 시 주 응답 지연 증가 5ms 이하), 보안·로깅 테스트(민감정보 평문 노출 0건, 모든 요청 로그에 `traceId`·`requestId` 포함). 테스트 seam은 `DecisionClient` Canonical 경계 하나로 제한한다. 실제 디시전 엔진·외부 서비스 실연동은 사용자 허용 범위에서만 수행하고 CI는 Mock을 사용한다.
+
+### 범위 밖
+
+- MCP 데이터소스·통합 자체의 구현과 MCP intake 지점에 필터를 실제로 연결하는 작업.
+- 기존 AI Provider 레지스트리·테이블 확장과 필터 판정 결과 UI.
+- 디시전 모델 자체의 학습·튜닝·프롬프트 설계.
