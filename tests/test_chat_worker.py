@@ -1,0 +1,1161 @@
+import asyncio
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from uuid import UUID, uuid4
+
+import pytest
+
+from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
+from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.main_agent import MainAgent
+from pda_persistence.chat import (
+    ChatRole,
+    ChatUnavailable,
+    EventType,
+    Turn,
+    WorkerStatus,
+)
+from pda_persistence.postgres import Claim, PostgresChat
+from pda_providers.llm import (
+    CancelResult,
+    LLMCapabilities,
+    LLMCompleted,
+    LLMEvent,
+    LLMProviderError,
+    LLMRateLimited,
+    LLMRequest,
+    LLMTextDelta,
+)
+from pda_providers.mock_llm import MockLLMProvider
+from pda_worker.chat import ChatWorker
+
+
+class _FakeStore:
+    def __init__(
+        self,
+        *,
+        fail_heartbeat: bool = False,
+        claim_result: Claim | None = None,
+        history: list[tuple[ChatRole, str]] | None = None,
+    ) -> None:
+        self.calls: list[tuple[str, object]] = []
+        self._fail_heartbeat = fail_heartbeat
+        self._claim_result = claim_result
+        self._history = history or []
+        self.deltas: list[str] = []
+        self.voices: list[str] = []
+        self.finished: list[tuple[EventType, str | None, str | None]] = []
+
+    @asynccontextmanager
+    async def worker_lock(self) -> AsyncGenerator[bool]:
+        yield True
+
+    async def record_worker_heartbeat(
+        self, worker_id: UUID, status: WorkerStatus
+    ) -> None:
+        self.calls.append(("heartbeat", status))
+        if self._fail_heartbeat:
+            raise ChatUnavailable
+
+    async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
+        self.calls.append(("claim", owner_id))
+        return self._claim_result
+
+    async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
+        return list(self._history)
+
+    async def delta(self, claim: Claim, text: str) -> bool:
+        self.deltas.append(text)
+        return True
+
+    async def voice(self, claim: Claim, text: str) -> bool:
+        self.voices.append(text)
+        return True
+
+    async def renew_lease(self, claim: Claim) -> bool:
+        return False
+
+    async def finish(
+        self,
+        claim: Claim,
+        event_type: EventType,
+        *,
+        reply: str | None = None,
+        code: str | None = None,
+    ) -> None:
+        self.finished.append((event_type, reply, code))
+
+
+class _UnconfirmedCancelProvider:
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({"mock-text"}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        if False:
+            yield  # pragma: no cover
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        return CancelResult.UNCONFIRMED
+
+
+class _UnconfirmedCancelStreamingProvider:
+    """Models an OpenAI-compatible provider whose cancel is always UNCONFIRMED."""
+
+    def __init__(
+        self, deltas: tuple[str, ...], *, hold_after_deltas: float = 0.0
+    ) -> None:
+        self._deltas = deltas
+        self._hold_after_deltas = hold_after_deltas
+        self._cancelled: dict[UUID, bool] = {}
+        self.cancel_calls: list[UUID] = []
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({"mock-text"}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        request_id = request.request_id
+        self._cancelled[request_id] = False
+        try:
+            for text in self._deltas:
+                yield LLMTextDelta(request_id, text)
+                if self._cancelled[request_id]:
+                    raise LLMProviderError(
+                        "Local stream closed; remote termination unconfirmed"
+                    )
+            if self._hold_after_deltas:
+                await asyncio.sleep(self._hold_after_deltas)
+                if self._cancelled[request_id]:
+                    raise LLMProviderError(
+                        "Local stream closed; remote termination unconfirmed"
+                    )
+        finally:
+            self._cancelled.pop(request_id, None)
+        yield LLMCompleted(request_id)
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        self.cancel_calls.append(request_id)
+        if request_id in self._cancelled:
+            self._cancelled[request_id] = True
+        return CancelResult.UNCONFIRMED
+
+
+class _QueuedCancelStore(_FakeStore):
+    """Claims queued turns and reports durable cancellation after N deltas."""
+
+    def __init__(
+        self,
+        claims: list[Claim],
+        *,
+        cancel_after_deltas: dict[UUID, int] | None = None,
+    ) -> None:
+        super().__init__()
+        self._queue = list(claims)
+        self._cancel_after = dict(cancel_after_deltas or {})
+        self._delta_calls: dict[UUID, int] = {}
+        self.cancel_requested: set[UUID] = set()
+        self.delivered: list[str] = []
+
+    async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
+        self.calls.append(("claim", owner_id))
+        if not self._queue:
+            return None
+        return self._queue.pop(0)
+
+    async def delta(self, claim: Claim, text: str) -> bool:
+        calls = self._delta_calls.get(claim.turn.id, 0) + 1
+        self._delta_calls[claim.turn.id] = calls
+        threshold = self._cancel_after.get(claim.turn.id)
+        if threshold is not None and calls > threshold:
+            self.cancel_requested.add(claim.turn.id)
+            return False
+        self.delivered.append(text)
+        return True
+
+    async def renew_lease(self, claim: Claim) -> bool:
+        return claim.turn.id in self.cancel_requested
+
+
+def _running_claim() -> Claim:
+    return Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=2,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+    )
+
+
+def test_worker_passes_the_personality_base_to_the_gateway(tmp_path: Path) -> None:
+    class RecordingProvider(MockLLMProvider):
+        request: LLMRequest | None = None
+
+        async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+            self.request = request
+            async for event in super().stream(request):
+                yield event
+
+    async def exercise():
+        prompt = "A librarian from the moon. Background: collects stories."
+        claim = replace(_running_claim(), system_prompt=prompt)
+        store = _FakeStore(claim_result=claim, history=[("user", "Hello")])
+        provider = RecordingProvider(model="mock-text", deltas=("Hello.",))
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(
+            tmp_path / "personality-slot", subscription_id=owner
+        )
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        assert provider.request is not None
+        assert any(
+            message.role == "system" and prompt in message.text
+            for message in provider.request.messages
+        )
+        assert provider.request.messages[-1].text == "Hello"
+        assert store.finished == [("chat.completed", "Hello.", None)]
+
+    asyncio.run(exercise())
+
+
+def test_worker_streams_chat_stores_chat_and_emits_voice_for_jsonc_reply(
+    tmp_path: Path,
+) -> None:
+    async def exercise():
+        claim = replace(_running_claim(), system_prompt="")
+        store = _FakeStore(claim_result=claim, history=[("user", "Hello")])
+        provider = MockLLMProvider(
+            model="mock-text",
+            deltas=(
+                '{"chat": "안녕',
+                '하세요", "voice": "안녕하세요", "widget": []}',
+            ),
+        )
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(tmp_path / "jsonc-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        assert "".join(store.deltas) == "안녕하세요"
+        assert "".join(store.voices) == "안녕하세요"
+        assert store.finished == [("chat.completed", "안녕하세요", None)]
+
+    asyncio.run(exercise())
+
+
+def test_worker_plain_text_fallback_still_completes_with_text(tmp_path: Path) -> None:
+    async def exercise():
+        claim = _running_claim()
+        store = _FakeStore(claim_result=claim, history=[("user", "Hello")])
+        provider = MockLLMProvider(model="mock-text", deltas=("plain ", "reply"))
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(tmp_path / "plain-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        assert "".join(store.deltas) == "plain reply"
+        assert "".join(store.voices) == "plain reply"
+        assert store.finished == [("chat.completed", "plain reply", None)]
+
+    asyncio.run(exercise())
+
+
+def _fresh_slot_worker(
+    directory: Path,
+    store: _FakeStore,
+    *,
+    owner_id: UUID,
+    provider: object,
+    timeout_seconds: float = 2,
+    lease_renew_interval_seconds: float = 2.0,
+) -> ChatWorker:
+    gateway = LLMGateway(
+        cast(MockLLMProvider, provider),
+        slot_store=LLMSlotStore(directory, subscription_id=owner_id),
+        timeout_seconds=timeout_seconds,
+    )
+    return ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(gateway, "mock-text"),
+        owner_id,
+        lease_renew_interval_seconds=lease_renew_interval_seconds,
+    )
+
+
+def _make_worker(
+    tmp_path: Path,
+    store: _FakeStore,
+    *,
+    owner_id: UUID,
+    provider: object | None = None,
+    hold_slot: bool = False,
+    lease_renew_interval_seconds: float = 2.0,
+) -> ChatWorker:
+    slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner_id)
+    if hold_slot:
+        with slot_store.locked() as slot:
+            assert slot is not None
+            assert slot.claim(uuid4())
+    llm = provider or MockLLMProvider(model="mock-text", deltas=("ok",))
+    gateway = LLMGateway(
+        cast(MockLLMProvider, llm),
+        slot_store=slot_store,
+        timeout_seconds=2,
+    )
+    return ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(gateway, "mock-text"),
+        owner_id,
+        lease_renew_interval_seconds=lease_renew_interval_seconds,
+    )
+
+
+def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks(
+    tmp_path: Path,
+) -> None:
+    class ExpiringStore(_FakeStore):
+        deadline = 0.0
+        renewals = 0
+
+        async def claim(self, owner_id, worker_id):
+            self.deadline = asyncio.get_running_loop().time() + 0.03
+            return await super().claim(owner_id, worker_id)
+
+        def check_lease(self):
+            if asyncio.get_running_loop().time() >= self.deadline:
+                raise ChatUnavailable
+
+        async def renew_lease(self, claim):
+            self.check_lease()
+            self.renewals += 1
+            self.deadline = asyncio.get_running_loop().time() + 0.03
+            return False
+
+        async def delta(self, claim, text):
+            self.check_lease()
+            return True
+
+        async def voice(self, claim, text):
+            self.check_lease()
+            return True
+
+        async def finish(self, claim, event_type, *, reply=None, code=None):
+            self.check_lease()
+            await super().finish(claim, event_type, reply=reply, code=code)
+
+    class SlowProvider(MockLLMProvider):
+        async def stream(self, request):
+            async for event in super().stream(request):
+                await asyncio.sleep(0.06)
+                yield event
+
+    owner_id = uuid4()
+    claim = Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=2,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+    )
+    store = ExpiringStore(claim_result=claim, history=[("user", "synthetic")])
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=SlowProvider(model="mock-text", deltas=("first", "second")),
+        lease_renew_interval_seconds=0.005,
+    )
+    assert asyncio.run(worker.tick()) is True
+    assert store.finished == [("chat.completed", "firstsecond", None)]
+    assert store.renewals >= 2
+
+
+def test_lease_loss_closes_upstream_without_finishing_or_releasing_unknown_slot(
+    tmp_path: Path,
+) -> None:
+    closed = []
+
+    class FailingLease(_FakeStore):
+        async def renew_lease(self, claim):
+            raise ChatUnavailable
+
+    class HangingProvider(MockLLMProvider):
+        async def stream(self, request):
+            try:
+                await asyncio.Future()
+                if False:
+                    yield
+            finally:
+                closed.append(True)
+
+    owner_id = uuid4()
+    claim = Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=2,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+    )
+    store = FailingLease(claim_result=claim, history=[("user", "synthetic")])
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=HangingProvider(model="mock-text", deltas=()),
+        lease_renew_interval_seconds=0.005,
+    )
+    with pytest.raises(ChatUnavailable):
+        asyncio.run(worker.tick())
+    assert closed == [True]
+    assert store.finished == []
+    state = LLMSlotStore(tmp_path / "slot", subscription_id=owner_id).state()
+    assert state.lifecycle_state == "unknown"
+    assert state.request_id == claim.request_id
+
+
+def test_cancelled_stream_drains_to_completion_releases_slot_and_next_tick_completes(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+    first_claim, second_claim = _running_claim(), _running_claim()
+    store = _QueuedCancelStore(
+        [first_claim, second_claim],
+        cancel_after_deltas={first_claim.turn.id: 1},
+    )
+    slot_dir = tmp_path / "slot"
+    LLMSlotStore.initialize(slot_dir, subscription_id=owner_id)
+
+    first_provider = _UnconfirmedCancelStreamingProvider(
+        ("첫 조각 ", "둘째 조각 "), hold_after_deltas=0.05
+    )
+    first_worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=first_provider,
+        lease_renew_interval_seconds=0.005,
+    )
+    assert asyncio.run(first_worker.tick()) is True
+    assert store.finished == [("chat.cancelled", None, None)]
+    assert store.delivered == ["첫 조각 "]
+    assert first_provider.cancel_calls == []
+    released = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+    assert released.lifecycle_state == "idle"
+    assert released.request_id is None
+
+    # Every worker tick creates a fresh gateway/provider against the durable slot.
+    next_provider = _UnconfirmedCancelStreamingProvider(("다음 응답",))
+    next_worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=next_provider,
+    )
+    assert asyncio.run(next_worker.tick()) is True
+    assert store.finished == [
+        ("chat.cancelled", None, None),
+        ("chat.completed", "다음 응답", None),
+    ]
+    assert store.delivered == ["첫 조각 ", "다음 응답"]
+    assert next_provider.cancel_calls == []
+    final = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+    assert final.lifecycle_state == "idle"
+    assert final.request_id is None
+
+
+def test_cancel_drain_still_applies_timeout_and_holds_unknown_slot(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+    claim = _running_claim()
+    store = _QueuedCancelStore(
+        [claim],
+        cancel_after_deltas={claim.turn.id: 1},
+    )
+    slot_dir = tmp_path / "slot"
+    LLMSlotStore.initialize(slot_dir, subscription_id=owner_id)
+    provider = _UnconfirmedCancelStreamingProvider(
+        ("첫 조각 ", "둘째 조각 "), hold_after_deltas=5
+    )
+    worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=provider,
+        timeout_seconds=0.05,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+
+    assert store.finished == [("chat.failed", None, "reply_failed")]
+    assert provider.cancel_calls == []
+    state = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+    assert state.lifecycle_state == "unknown"
+    assert state.request_id == claim.request_id
+    assert state.unknown_reason == "timeout"
+
+    # Timeout still requires explicit operator release; the next tick stays blocked.
+    blocked_worker = _fresh_slot_worker(
+        slot_dir,
+        store,
+        owner_id=owner_id,
+        provider=_UnconfirmedCancelStreamingProvider(("다음 응답",)),
+    )
+    assert asyncio.run(blocked_worker.tick()) is False
+    assert store.finished == [("chat.failed", None, "reply_failed")]
+
+
+def test_worker_records_ready_heartbeat_before_claiming(tmp_path: Path) -> None:
+    owner_id = uuid4()
+    store = _FakeStore()
+    worker = _make_worker(tmp_path, store, owner_id=owner_id)
+
+    assert asyncio.run(worker.tick()) is False
+    assert store.calls == [("heartbeat", "ready"), ("claim", owner_id)]
+
+
+def test_worker_does_not_claim_when_ready_heartbeat_fails(tmp_path: Path) -> None:
+    owner_id = uuid4()
+    store = _FakeStore(fail_heartbeat=True)
+    worker = _make_worker(tmp_path, store, owner_id=owner_id)
+
+    with pytest.raises(ChatUnavailable):
+        asyncio.run(worker.tick())
+
+    assert store.calls == [("heartbeat", "ready")]
+
+
+def test_worker_records_blocked_heartbeat_without_claiming_when_slot_held(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    owner_id = uuid4()
+    store = _FakeStore()
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=_UnconfirmedCancelProvider(),
+        hold_slot=True,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(worker.tick()) is False
+    assert store.calls == [("heartbeat", "blocked")]
+    state = LLMSlotStore(tmp_path / "slot", subscription_id=owner_id).state()
+    assert state.lifecycle_state == "unknown"
+    blocked_logs = [
+        record.message
+        for record in caplog.records
+        if "chat_worker_blocked" in record.message
+    ]
+    assert len(blocked_logs) == 1
+    assert "reason=unknown" in blocked_logs[0]
+    assert f"request_id={state.request_id}" in blocked_logs[0]
+    assert f"owner_epoch={state.owner_epoch}" in blocked_logs[0]
+    assert "unknown_reason=unconfirmed_after_restart" in blocked_logs[0]
+
+
+def test_worker_failure_log_redacts_user_message_text(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    owner_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+    )
+    secret_text = "합성 비밀 사용자 입력 sk-secret-12345"
+    store = _FakeStore(claim_result=claim, history=[("user", secret_text)])
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(worker.tick()) is True
+
+    assert store.finished == [("chat.failed", None, "reply_failed")]
+    assert any(str(turn.trace_id) in record.message for record in caplog.records)
+    assert all(secret_text not in record.message for record in caplog.records)
+    assert all("sk-secret-12345" not in record.message for record in caplog.records)
+
+
+def test_failed_reply_records_finish_and_log_when_lease_renewal_is_unavailable(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class FailingRenew(_FakeStore):
+        async def renew_lease(self, claim):
+            raise ChatUnavailable
+
+    class BusyGateway:
+        active_request_id = None
+
+        def stream(self, request):
+            raise LLMGatewayBusy("slot held")
+
+    owner_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+    )
+    store = FailingRenew(claim_result=claim, history=[("user", "synthetic")])
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(cast(LLMGateway, BusyGateway()), "mock-text"),
+        owner_id,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(worker.tick()) is True
+
+    assert store.finished == [("chat.failed", None, "provider_busy")]
+    assert any(
+        f"chat_failed code=provider_busy trace_id={turn.trace_id}" in record.message
+        for record in caplog.records
+    )
+
+
+def test_failed_reply_logs_and_fails_closed_when_finish_loses_lease(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class LostLease(_FakeStore):
+        async def renew_lease(self, claim):
+            raise ChatUnavailable
+
+        async def finish(self, claim, event_type, *, reply=None, code=None):
+            raise ChatUnavailable
+
+    owner_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+    )
+    store = LostLease(claim_result=claim, history=[("user", "synthetic")])
+    worker = _make_worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        provider=MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
+    )
+
+    with caplog.at_level(logging.WARNING), pytest.raises(ChatUnavailable):
+        asyncio.run(worker.tick())
+
+    assert store.finished == []
+    assert any(
+        f"chat_failed code=reply_failed trace_id={turn.trace_id}" in record.message
+        for record in caplog.records
+    )
+
+
+def test_worker_applies_emotion_once_after_successful_turn(tmp_path: Path) -> None:
+    from pda_emotion import EmotionEngine, InMemoryEmotionStore
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+    )
+    store = _FakeStore(claim_result=claim, history=[("user", "정말 고마워!")])
+    engine = EmotionEngine(InMemoryEmotionStore(persona_id=persona_id))
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("반가워요",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "emotion-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        emotion=engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    history = asyncio.run(engine.history(persona_id))
+    assert len(history) == 1
+    assert history[0].source == "emotion_role"
+    assert history[0].context_ref == turn.id
+    assert history[0].validated_delta["valence"] > 0
+
+    # Retrying the same turn with the same deterministic event ID is idempotent.
+    assert asyncio.run(worker.tick()) is True
+    assert len(asyncio.run(engine.history(persona_id))) == 1
+
+
+def test_worker_does_not_apply_emotion_after_failed_turn(tmp_path: Path) -> None:
+    from pda_emotion import EmotionEngine, InMemoryEmotionStore
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+    )
+    store = _FakeStore(claim_result=claim, history=[("user", "고마워")])
+    engine = EmotionEngine(InMemoryEmotionStore(persona_id=persona_id))
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "emotion-fail-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        emotion=engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    assert asyncio.run(engine.history(persona_id)) == []
+
+
+def test_worker_applies_memory_and_personality_after_successful_turn(
+    tmp_path: Path,
+) -> None:
+    from pda_memory import (
+        InMemoryMemoryStore,
+        InMemoryPersonalityStore,
+        MemoryEngine,
+        MemoryQuery,
+        PersonalityEngine,
+    )
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    character_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+        character_id=character_id,
+    )
+    store = _FakeStore(
+        claim_result=claim,
+        history=[("user", "저는 재즈를 좋아해요. 고마워!")],
+    )
+    memory_engine = MemoryEngine(InMemoryMemoryStore())
+    personality_engine = PersonalityEngine(
+        InMemoryPersonalityStore(persona_id=persona_id)
+    )
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("좋아요!",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "memory-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        memory=memory_engine,
+        personality=personality_engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    memories = asyncio.run(
+        memory_engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
+        )
+    )
+    assert [item.content for item in memories] == ["저는 재즈를 좋아해요."]
+    assert memories[0].fact_kind == "explicit"
+    assert memories[0].sources[0].turn_id == turn.id
+    state = asyncio.run(personality_engine.current(owner_id, character_id))
+    assert state.version == 2
+    assert "재즈" in state.traits.tastes
+    assert "warm" in state.traits.tone_tags
+    assert state.traits.relationship.warmth > 0.5
+
+    # The personality experience event is idempotent for the same turn.
+    assert asyncio.run(worker.tick()) is True
+    assert asyncio.run(personality_engine.current(owner_id, character_id)).version == 2
+
+
+def test_worker_does_not_apply_memory_or_personality_after_failed_turn(
+    tmp_path: Path,
+) -> None:
+    from pda_memory import (
+        InMemoryMemoryStore,
+        InMemoryPersonalityStore,
+        MemoryEngine,
+        MemoryQuery,
+        PersonalityEngine,
+    )
+
+    owner_id = uuid4()
+    persona_id = uuid4()
+    character_id = uuid4()
+    turn = Turn(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        state="running",
+        trace_id=uuid4(),
+        version=2,
+    )
+    claim = Claim(
+        turn=turn,
+        request_id=uuid4(),
+        worker_id=uuid4(),
+        input_sequence=1,
+        core_version=1,
+        tone="concise",
+        persona_id=persona_id,
+        character_id=character_id,
+    )
+    store = _FakeStore(
+        claim_result=claim,
+        history=[("user", "저는 재즈를 좋아해요. 고마워!")],
+    )
+    memory_engine = MemoryEngine(InMemoryMemoryStore())
+    personality_engine = PersonalityEngine(
+        InMemoryPersonalityStore(persona_id=persona_id)
+    )
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=(), failure=LLMRateLimited),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "memory-fail-slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner_id,
+        memory=memory_engine,
+        personality=personality_engine,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    assert (
+        asyncio.run(
+            memory_engine.search(
+                owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
+            )
+        )
+        == []
+    )
+    assert (
+        asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
+    )
+
+
+def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
+    tmp_path: Path,
+) -> None:
+    class RecordingProvider(MockLLMProvider):
+        request: LLMRequest | None = None
+
+        async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+            self.request = request
+            async for event in super().stream(request):
+                yield event
+
+    async def exercise() -> None:
+        owner = uuid4()
+        character_id = uuid4()
+        persona_id = uuid4()
+        searches: list[tuple[UUID, object, UUID | None]] = []
+        memory_applied: list[bool] = []
+        personality_contexts: list[Any] = []
+        emotion_temporary: list[bool] = []
+
+        class FakeMemory:
+            async def search(
+                self, owner_id: UUID, query: object, *, allowed_character_id=None
+            ):
+                searches.append((owner_id, query, allowed_character_id))
+                return [SimpleNamespace(content="User prefers synthetic tea.")]
+
+            async def apply(
+                self,
+                owner_id: UUID,
+                proposal: object,
+                *,
+                actor: str,
+                temporary: bool = False,
+            ):
+                memory_applied.append(temporary)
+                return SimpleNamespace(applied=False, reason="temporary")
+
+        class FakePersonality:
+            async def experience(
+                self,
+                owner_id: UUID,
+                character_id: UUID,
+                event_id: UUID,
+                proposal: object,
+                *,
+                context: object,
+            ):
+                personality_contexts.append(context)
+                return SimpleNamespace(applied=False, reason="not_eligible")
+
+        class FakeEmotion:
+            async def apply(
+                self,
+                persona_id: UUID,
+                event_id: UUID,
+                proposal: object,
+                *,
+                source: str,
+                context_ref: UUID | None,
+                temporary: bool = False,
+            ):
+                emotion_temporary.append(temporary)
+                return SimpleNamespace(applied=False, reason="temporary")
+
+        claim = replace(
+            _running_claim(),
+            owner_id=owner,
+            persona_id=persona_id,
+            character_id=character_id,
+            ephemeral=True,
+            temporary=True,
+            recall_existing_memories=True,
+        )
+        store = _FakeStore(
+            claim_result=claim, history=[("user", "I like synthetic tea.")]
+        )
+        provider = RecordingProvider(model="mock-text", deltas=("Hello.",))
+        gateway = LLMGateway(
+            provider,
+            slot_store=LLMSlotStore.initialize(
+                tmp_path / "temporary-slot", subscription_id=owner
+            ),
+            timeout_seconds=2,
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(gateway, "mock-text"),
+            owner,
+            emotion=cast(Any, FakeEmotion()),
+            memory=cast(Any, FakeMemory()),
+            personality=cast(Any, FakePersonality()),
+        )
+        assert await worker.tick()
+        assert len(searches) == 1
+        assert searches[0][2] == character_id
+        assert memory_applied == [True]
+        assert personality_contexts[0].temporary is True
+        assert emotion_temporary == [True]
+        assert provider.request is not None
+        assert any(
+            message.role == "system" and "User prefers synthetic tea." in message.text
+            for message in provider.request.messages
+        )
+
+        # Recall toggle off: existing memories are not looked up for the turn.
+        searches.clear()
+        claim_off = replace(claim, recall_existing_memories=False)
+        store_off = _FakeStore(
+            claim_result=claim_off, history=[("user", "I like synthetic tea.")]
+        )
+        provider_off = RecordingProvider(model="mock-text", deltas=("Hello.",))
+        gateway_off = LLMGateway(
+            provider_off,
+            slot_store=LLMSlotStore.initialize(
+                tmp_path / "temporary-off-slot", subscription_id=owner
+            ),
+            timeout_seconds=2,
+        )
+        worker_off = ChatWorker(
+            cast(PostgresChat, store_off),
+            MainAgent(gateway_off, "mock-text"),
+            owner,
+            emotion=cast(Any, FakeEmotion()),
+            memory=cast(Any, FakeMemory()),
+            personality=cast(Any, FakePersonality()),
+        )
+        assert await worker_off.tick()
+        assert searches == []
+        assert provider_off.request is not None
+        assert not any(
+            "User prefers synthetic tea." in message.text
+            for message in provider_off.request.messages
+        )
+
+    asyncio.run(exercise())
+
+
+def test_chat_logging_is_disabled_when_env_unset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv("PDA_CHAT_LOGGING", raising=False)
+    claim = _running_claim()
+    store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
+    owner = uuid4()
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("raw response",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "logging-off-slot", subscription_id=owner
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner,
+    )
+    with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+        assert asyncio.run(worker.tick()) is True
+    assert "chat_request" not in caplog.text
+    assert "chat_response" not in caplog.text
+
+
+def test_chat_logging_logs_raw_request_and_response_when_env_set(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("PDA_CHAT_LOGGING", "1")
+    claim = _running_claim()
+    store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
+    owner = uuid4()
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("raw response",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "logging-on-slot", subscription_id=owner
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner,
+    )
+    with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+        assert asyncio.run(worker.tick()) is True
+    request_records = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("chat_request")
+    ]
+    response_records = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("chat_response")
+    ]
+    assert len(request_records) == 1
+    assert len(response_records) == 1
+    assert "raw request" in request_records[0].getMessage()
+    assert "raw response" in response_records[0].getMessage()

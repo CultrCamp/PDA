@@ -1,11 +1,13 @@
 # 구현 로드맵 및 완료 기준
-v1.0 / 2026-12-19 KST. 단계 번호는 기능 출시 순서이며 상호 의존되는 보안/저장/확장 인터페이스 선행. 일정과 인력은 미확정이므로 예상 기간을 임의 확정하지 않는다.
+v1.1 / 2026-12-21 KST. 단계 번호는 기능 출시 순서이며 상호 의존되는 보안/저장/확장 인터페이스 선행. 일정과 인력은 미확정이므로 예상 기간을 임의 확정하지 않는다.
+
+2026-12-21 사용자 승인으로 [CSI 연구 명세](PDA_CSI_Research_Specification.md)와 ADR-013/014를 반영했다. 이는 계획/요구사항 갱신이며 어느 Phase의 완료도 선언하지 않는다. CSI의 P0~P5는 아래 제품 Phase 및 큐 우선순위 P0~P6와 구별하는 연구 산출물 단계다. 현재 CSI 검증 증거는 공식 문서 조사까지이며 실제 합성·청취·지연·실기기 검증은 pending이다.
 
 | 단계 | 핵심 결과 |
 |---|---|
 | Phase 1 | 웹 아바타·대화·PWA·인증과 기반 구조 |
-| Phase 2 | 음성·감정·행동 |
-| Phase 3 | 장기 기억·인격·지식 |
+| Phase 2 | CSI 음성 표현·감정·행동 |
+| Phase 3 | 캐릭터 묶음 관리·장기 기억·인격·지식 |
 | Phase 4 | 서버 감시·알림 |
 | Phase 5 | 전문 역할·MCP·개인 비서 |
 | Phase 6 | 능동적 행동·멀티모달 |
@@ -13,33 +15,39 @@ v1.0 / 2026-12-19 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 
 ## Phase 1 — Vertical Slice 및 기반
 - 저장소, vendor commit 및 에셋 허가 검증, React/Vite 및 FastAPI 초기화. provider/agent/policy/persistence interface, 실제 스키마 version, durable job/event/outbox 기초. config secret ref, mock adapters.
-- Live2D adapter 초기 render/idle/표정 테스트, 텍스트 대화 스트리밍, Coral 구독 중앙 slot, 사용자 대화 컨텍스트. 설정/모델 capability.
-- Passkey, 최초 token, 세션 관리 및 복구, OIDC RP(연결 허용 계정, 다중 IdP 설정) 및 CF Access 외부 경로 검증. enforce/disabled 서버 명시 구성. 단일 사용자/인격 제한.
+- Live2D adapter 초기 render/idle/표정 테스트, 텍스트 대화 스트리밍, OpenAI-compatible 중앙 slot, 사용자 대화 컨텍스트. 설정/모델 capability.
+- Passkey, 최초 token, 세션 관리 및 복구, OIDC RP(연결 허용 계정, 다중 IdP 설정) 및 CF Access 외부 경로 검증. enforce/disabled 서버 명시 구성. 단일 사용자·서버 전체 활성 캐릭터 1개 제한.
+- `character_id` 및 구성 버전, Live2D·성격·음성 1:1:1 결합과 공유/캐릭터별 scope 기초. 하나의 초기 캐릭터로 vertical slice를 검증하고 여러 묶음의 생성·전환 UI는 Phase 3에서 완성한다. 동기화된 DATA_MODEL의 계약을 실제 구현 브랜치에 적용할 migration/rollback을 검토한다.
 - 기본 PWA install/service worker, 반응형 화면, REST/WS/SSE, Docker Compose 기본, telemetry baseline, Git CI.
-**Exit:** 실제 vendor render 또는 사용자 제공 허용 에셋 render; mock + 허용된 Coral 계정 통신, 동시 1요청 테스트, Passkey/OIDC/CF 경로 및 disabled 검증, 기본 PWA 설치·대화 재연결, secrets 없음.
+**Exit:** 실제 vendor render 또는 사용자 제공 허용 에셋 render; mock + 허용된 OpenAI-compatible 소스 통신, 동시 1요청 테스트, Passkey/OIDC/CF 경로 및 disabled 검증, 기본 PWA 설치·대화 재연결, secrets 없음. 전역 단일 활성 캐릭터와 결합 버전/scope 기초 검증.
 
 ## Phase 2 — 음성/감정
-- OpenAI STT/TTS adapters, independent Provider capability and mock, voice selection, VAD/wake-word, PTT/continuous, sentence stream, barge-in ID, AudioWorklet/lip-sync.
-- 감정 상태 VAD·Energy/Affection/Familiarity, 검증·감쇠·영속, 캐릭터 표현 mapping, 사용자 강도. 모드별 오디오/화면 fallback.
-**Exit:** 세 음성 입력 모드, 발화 중단, late chunk 차단, mic denied, 모바일 활성 상태 및 bg 제한 명시, 감정 delta/범위/재시작 테스트.
+- OpenAI STT adapter, 독립 TTS Provider capability/mock, 캐릭터별 음성 선택, VAD/wake-word, PTT/continuous, 문장/자연스러운 구절 스트리밍, barge-in ID, AudioWorklet/lip-sync.
+- 감정 상태 VAD·Energy/Affection/Familiarity, 검증·감쇠·영속. 감정 엔진이 모든 상태를 관리하고 Director는 표현만 조정한다. Valence [-1,1], Arousal/Dominance [0,1] 유지. 모드별 오디오/화면 fallback.
+- CSI P0~P3: QwenCloud `qwen-audio-3.1-tts-flash` 사양/리전/한국어 음성·기능 조합 확인, Speech IR/스키마, Character Speech Profile, Resolver/Compiler, Qwen 및 Basic Adapter. 고급 표현 활용과 적용/근사/생략 보고. 메타데이터 오류 폴백, 원문 단어 보존, 검증된 지시 템플릿, 상황별 비언어 발성 제한. DSP 기본 OFF. 기존 제공/권한 확보 음성부터 검증하고 복제·음성 설계는 후속 기능으로 둔다.
+- CSI P4: 공유 발화 연출 계획과 표현 손실 정보를 사용한 음성/Live2D 재생 클록 동기화. 발화별 캐릭터/설정/매핑 버전 고정, 큐 상한/backpressure, 취소/지연 이벤트 폐기, 일부 재생 후 실패 시 중단·남은 텍스트·중단 표시, 자동 반복 방지.
+- CSI P5: 한국어·한영 혼용·숫자·약어에서 같은 음성/문장/감정의 기본 TTS / 캐릭터 기본 표현 / 캐릭터+감정·의도 블라인드 비교. 사용자 본인의 캐릭터성 판단을 핵심으로 정확도·자연스러움·의미 보존 검증. 다른 엔진 1개 이상에 같은 IR/프로파일 적용 및 표현 손실 보고. 응답 전체 첫 음성/TTS 구간/barge-in 정지 지연을 분리 측정하고 파일럿 후 합격 수치 확정.
+**Exit:** 세 음성 입력 모드, 발화 중단, late chunk 차단, mic denied, 모바일 활성 상태 및 bg 제한 명시, 감정 delta/범위/재시작 테스트. CSI 스키마/매핑·원문 보존·폴백·취소/장애·중복 재생 방지의 mock/contract 테스트 통과. 실합성/청취 검증에서 SRS NFR-11 충족. 인터페이스만 동작하고 캐릭터성 개선이 없으면 CSI 연구 목표 미달이며, 미실시 실검증은 pending으로 표시한다. 캐릭터 전환의 완전한 검증은 Phase 3에서 수행한다.
 
 ## Phase 3 — 기억 및 지식
-- 5 기억 계층/6 유형, 단일 인격·다중 avatar, core/persona versions, 원문 TTL/임시, 사용자 CRUD/export/delete, provenance.
+- 5 기억 계층/6 유형, 복수 캐릭터 묶음 저장·단일 활성, 고정 character ID와 core/성격/Live2D/음성 구성 버전, 원문 TTL/임시, 사용자 CRUD/export/delete, provenance.
 - pgvector+FTS hybrid, 영역 ACL, Embedding adapter local/API, 인덱스 버전·증분·충돌.
-- 캐릭터 패키지 검증·매핑, 상세 설정, 기억·지식 화면.
-**Exit:** TTL 삭제 후 추출 기억 유지, 임시 대화 비지속, cross-area 접근 차단, 동일 인격 외형 전환, memory gold-set 조회·충돌·삭제 검증.
+- 공유 사용자 정보/선호·일정/할 일·개인 지식·인프라 정보와 캐릭터별 성격 변화·감정·관계·자기 기억 분리. 대화·일화의 출처/원래 캐릭터 보존 및 다른 캐릭터 자동 조회 기본 차단. 복제는 설정만 복사하고 경험은 초기화한다. 기존 데이터 소유권을 추측하여 공유/복제하지 않는다.
+- 캐릭터 묶음 생성·검증·전환·모든 기기 동기화, 설정 복제와 패키지 가져오기/내보내기, 기억·지식 화면. 전환 대상 사전 로딩/검증 실패 시 기존 묶음 유지, 성공 시 이전 답변·음성·연출 중단 및 지연 이벤트 폐기, 외부 업무 자동 재실행 금지. 일반 설정은 다음 발화부터 적용한다.
+- CSI 사용자 설정: 모델 독립 표현 조절/종류별 발성 opt-out, 고급 선언형 매핑·스키마 검증·미리 듣기, 캐릭터별 주/설정된 대체 바인딩 및 미지원 표시. 내보내기에 기억·자격 증명 제외, 권한 확인 자산만 포함하고 나머지는 참조. 설정 가져오기로 임의 코드/플러그인 실행 금지.
+**Exit:** TTL 삭제 후 추출 기억 유지, 임시 대화 비지속, cross-area 및 캐릭터별 접근 차단, memory gold-set 조회·충돌·삭제 검증. SRS NFR-12: 1:1:1 결합과 전역 단일 활성, 정상/실패/동시 기기 전환, 설정 버전 고정, 이전 음성/연출 혼입·중복 재생 없음, 전환/모델 업데이트 시 기존 기억 보존, 복제 시 경험 미복사, 패키지 개인정보/자격 증명 제외 검증. NFR-11과 통합하여 CSI 전체 검증.
 
 ## Phase 4 — 모니터링 및 알림
-- Prometheus/Alertmanager, SSH template restricted, Docker/Podman reader, HTTP(S)/TLS/DNS/TCP/ICMP/MQTT, inventory/deps.
-- rule engine, incident coalescing/dedup/recovery, 즉시 기본 alert without LLM, AI 요약 및 원인 근거. 서버 dashboard.
+- 데이터소스별 독립 MCP(Prometheus/Alertmanager, SSH template restricted·Docker/Podman reader, HTTP(S)/TLS, DNS/TCP/ICMP/MQTT), inventory/deps. 각 MCP는 widget capability로 상태 화면 템플릿/가이드라인 제공.
+- rule engine, incident coalescing/dedup/recovery, 즉시 기본 alert without LLM, AI 요약 및 원인 근거. 위젯 엔진 기반 서버 dashboard(ADR-015/016).
 - Web Push/VAPID, websocket/inbox, SMTP/Webhook/MQTT 채널, 중요도·quiet/ack/fallback 및 다중 기기.
 **Exit:** 오류·복구·연쇄/중복, LLM offline alert, 운영 write deny, SSH escaping/resource scope, ack/retry/deep link 테스트.
 
 ## Phase 5 — 전문 에이전트, 개인 비서
-- 6 specialist roles + Main, scoped tools/prompt manifests, tool registry, state machine, checkpoints, approval binding/tool audit. MCP STDIO/Streamable HTTP + remote auth.
-- CalDAV/VTODO, mail read-only MCP, WebDAV, 웹 검색, weather, MQTT/Matterbridge, schedule/task/reminder, approval & ops UI.
+- 6 specialist roles + Main, scoped tools/prompt manifests, tool registry, state machine, checkpoints, activation checks/tool audit. 단일 MCP 관리자 + MCP별 widget capability, MCP STDIO/Streamable HTTP + remote auth(ADR-016).
+- 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 메일 read-only, 문서/WebDAV, 검색·날씨, 스마트홈, Knowledge Base), 위젯 엔진·structured content parts 응답(ADR-015), execution results & ops UI.
 - 우선순위 P0~P6, fairness, quotas and fallback; 필요 시 split job.
-**Exit:** 업무·툴 정상 요청, 승인 변조/재사용/권한 누락 차단, 메일 read state 불변, L2 검사, MCP 외부 인젝션 방어, 순서·cancel·retry·idempotency 테스트.
+**Exit:** 업무·툴 정상 요청, 인수 변조/중복 실행/권한 누락 차단, 메일 read state 불변, L2 검사, MCP 외부 인젝션 방어, 순서·cancel·retry·idempotency 테스트.
 
 ## Phase 6 — 능동성 및 멀티모달
 - 규칙 + AI proactive decision, briefing/interest/안부/제안, quiet/caps, user opt-out. 실시간 알림 및 5 UI 모드, Multi-device sync 완성.
@@ -50,7 +58,7 @@ v1.0 / 2026-12-19 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 - PG/Redis 외부 deployment, SQLite encrypted emergency store/actor/journal, mode transition and replay, auth failure handling.
 - 외부 VPS heartbeat watchdog/독립 채널, 인터넷 단절 모드, Backup/Restore, config import/export, profile setup, ARM64/AMD64 build/smoke.
 - Prometheus/Grafana dashboard, OpenTelemetry, usage/cost soft/hard/unlimited, dead-letter 및 operational UX.
-- Private repo 유지 릴리스 검수. 공개 전 source/asset license, source-offer 검토, secret/PII/Git history scan, SBOM, migration/rollback, reproducible setup. 공개 여부는 사용자 결정.
+- Private repo 유지 릴리스 검증. 공개 전 source/asset license, source-offer 검토, secret/PII/Git history scan, SBOM, migration/rollback, reproducible setup. 공개 여부는 사용자 결정.
 **Exit:** 장애 전환+복구 fault suite, 비상 일치성, no LLM alert, authentication fail-closed, backup restore with tombstone, architecture smoke, provider quotas, documentation, license check.
 
 ## 전 단계 공통 DoD
@@ -58,16 +66,58 @@ v1.0 / 2026-12-19 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 2. 타입/정적 검사, unit/integration, API/Provider contract, 적용 E2E 통과. 테스트 fixture는 synthetic.
 3. 보안 invariant test(권한·secret·인젝션·TTL) 적용. 외부 부작용 없이 테스트.
 4. 저장소 변경 및 migration/rollback 검토; 로그와 metric, UX 오류 처리 확인.
-5. 버전/라이선스/ARM64 호환 확인. 사용자 승인 없는 live deploy 금지.
-6. 실기기/PWA/CF/real API 테스트는 환경 준비 후 별도 수동 검수.
+5. 버전/라이선스/ARM64 호환 확인. 문서·구현 작업만으로 live deploy를 수행하지 않는다.
+6. 실기기/PWA/CF/real API 테스트는 환경 준비 후 별도 수동 검증.
 
-## Epic 검수 매트릭스
-| 검수 항목 | 단계 | 관련 FR |
+## Epic 검증 매트릭스
+| 검증 항목 | 단계 | 관련 FR |
 |---|---:|---|
 | 단일 사용자, 인증, OIDC, 배포 경계 | 1,7 | 12,26,27 |
 | 텍스트 스트림, 구독 slot, 독립 Provider | 1,2,5 | 06,08,09,14 |
 | 감정/메모리/지식/외형 | 2,3 | 03,04,10,15,21,22 |
+| CSI 캐릭터 표현·교차 엔진·청취/지연 검증 (NFR-11) | 2,3 | 03,04,06,13,15,21,23 |
+| 캐릭터 1:1:1 결합·전역 전환·기억 경계 (NFR-12) | 1,2,3 | 03,04,10,13,15,21,22 |
 | 서버 L2, 데이터 소스, notification | 4 | 01,07,18 |
-| 개인 비서, MCP, approval | 5 | 02,11,16 |
+| 개인 비서, MCP, 실행 결과 | 5 | 02,11,16 |
 | 능동, 화면, 멀티모달 | 6 | 05,13,17 |
 | local failover, observability, launch | 7 | 19,20,23,24,25,26 |
+
+## #11 선행 구현 범위
+Phase 2/3의 감정·기억 구현과 독립적으로 캐릭터 구성 등록을 제공한다. FR-03/13/21·NFR-12·ADR-013을 따르며 전환·복제·패키지는 별도다. Phase 전체 완료를 의미하지 않는다. 검증/rollback: issue-11-handoff.md.
+현재 캐릭터 등록/조회/대화 경로에 캐릭터 카드(저장 필드 `system_prompt`)를 추가하고 성격 말투/캐릭터 카드의 사용자 편집·저장을 제공한다. 캐릭터 카드 내용을 기반으로 기존 등록 LLM의 중립 컨텍스트가 성격 말투 입력을 채우는 기능을 제공하며, 말하기 스타일 채우기는 provider별 적용 방법 연구가 완료될 때까지 비활성화한다(ADR-020, #87). Phase 2/3의 중립 보정·감정/성격 엔진 연동은 #10·#12에 요구사항을 추가하고 이번에는 구현하지 않는다. 기존 등록 LLM의 중립 컨텍스트 사용은 확정되었으며 실제 호출/비용 테스트는 사용자가 지정한 테스트 범위에서 수행한다.
+
+## #56 Personality 베이스 선행 범위
+
+## 2026-12-21 문서 변경 검증 기록
+
+- 변경: CSI 인터뷰 Q1~Q38 및 최종 승인 반영. FR-03/04/06/08/10/13/15/21/22/23, NFR-11/12, ADR-013/014와 연결한다.
+- 변경 범위: 연구 명세·SRS·ADR·본 ROADMAP. 다른 분야 문서/코드/DB는 이번 변경에 포함하지 않는다.
+- 검증: `git diff --check` 통과. PowerShell here-string을 `node`에 전달한 문서 검사에서 4문서의 상대 링크/앵커 8개, JSON 예제 1개와 VAD 범위, Q1~Q38 누락/중복, 코드 fence·공백·충돌 마커·과거 규범 문구 검사 통과. 네 문서의 결정 정합성을 수동 검토했다. 런타임 테스트 결과를 뜻하지 않는다.
+- migration/rollback: 실행된 DB/config migration 없음. 문서 변경은 해당 diff를 되돌려 롤백 가능하며, 신규 데이터 모델 구현 전 별도 migration/rollback 검토가 필요하다.
+- 미검증: 실제 제공자 기능 조합·합성 품질·교차 엔진·음성 유사성·청취 개선·지연 수치·실기기/ARM64. 어느 Phase도 완료로 변경하지 않는다.
+- 다음 과제(최초 기록): 관련 분야 문서 동기화는 아래 후속 기록에서 완료했다. CSI P0에서 실제 계정·리전별 지원표와 비용을 확인한다. 실제 API 테스트는 제공된 자격 증명과 사용자가 지정한 테스트 범위에서만 수행한다.
+
+### 관련 명세 동기화 후속 기록
+
+- 사용자 추가 승인에 따라 DATA_MODEL/AGENT_SPEC/IA/SECURITY/DEPLOYMENT, AGENTS 및 도메인 지침을 동일한 캐릭터/CSI 계약으로 갱신했다. 기존 다른 승인 결정의 번호와 충돌하지 않도록 신규 ADR은 013/014로 배정했다.
+- GitHub 기존 음성(#8)/감정(#10)/기억(#12~14) 기반을 재사용하고 새 기능은 데모/검증 가능한 수직 슬라이스로 분할한다. 기존 #11을 자유 외형 교체 대신 최소 캐릭터 결합 등록/조회로 재작성하고, 그 범위에 불필요한 #10 blocker를 제거하는 안을 준비했다. 기존 #11의 전환/복제/패키지 범위는 신규 티켓으로 분리한다. 부모/자식 없는 독립 이슈임을 확인했으며 #11→#12→#13→#14 및 #37→#38→#40의 실제 관계를 검토해 전이적 blocker 중복을 피한다. 승인 후 ready-for-agent 라벨과 네이티브 blocking 관계로 게시한다. 승인 전 신규 이슈를 발행하거나 기존 이슈를 변경하지 않는다.
+- 문서 동기화만으로 실제 구현 계약·정상/비상 schema·롤백을 완료 처리하지 않는다. 다음은 실제 구현 브랜치의 데이터 매핑/호환 이행, CSI P0 근거표·파일럿 및 실검증이다. 어느 Phase의 exit도 변경하지 않는다.
+- 검증 결과: `git diff --check` 통과. PowerShell here-string → `node`로 11문서·상대 링크/앵커 37개·JSON 예제 2개/VAD·표 30개·Q1~Q38·ADR ID/과거 규범을 검사해 통과했다. 티켓 초안 12건의 형식/작업 수·의존성 비순환을 검사했으며 GitHub 조회만 수행했다. 런타임/외부 API 테스트·DB/config migration은 없고 문서 diff로 롤백 가능하다.
+- 게시 결과(후속 승인): [#11](https://github.com/CultrCamp/PDA/issues/11)을 최소 캐릭터 결합 등록/조회로 갱신하고 기존 #10 blocker를 제거했다. 신규 [#45](https://github.com/CultrCamp/PDA/issues/45)~[#55](https://github.com/CultrCamp/PDA/issues/55) 11건을 생성했다. 12건의 ready-for-agent·네이티브 blocked-by·제목/본문·OPEN 및 독립 이슈 상태를 재조회해 승인안과 대조했다. 전체 번호/직접 의존성은 [CSI 게시 결과](PDA_CSI_Research_Specification.md#214-승인된-티켓-게시-결과)에 기록한다. 기존 부모/다른 이슈는 변경하지 않았고 구현/실검증 완료를 선언하지 않는다. 문서 diff 롤백은 외부 이슈를 자동 롤백하지 않는다.
+
+### 2026-12-22 위젯 엔진·데이터소스 MCP 변경 기록
+
+- 변경: 데이터소스별 독립 MCP, 단일 MCP 관리자 + `widget_enabled` capability, 위젯 엔진(structured content parts, Jinja2 샌드박스 렌더, 가이드라인/모델 생성 경로)을 ADR-015/016으로 추가하고 SRS/AGENT_SPEC/IA/DATA_MODEL/SECURITY/ROADMAP를 동기화했다.
+- 이슈: #17~19, #22~29 9건을 ADR-015/016 링크 코멘트와 함께 닫고, [#58](https://github.com/CultrCamp/PDA/issues/58) MCP 관리자·widget capability, [#59](https://github.com/CultrCamp/PDA/issues/59) structured 응답·위젯 엔진, [#60](https://github.com/CultrCamp/PDA/issues/60) 데이터소스별 독립 MCP 어댑터, [#61](https://github.com/CultrCamp/PDA/issues/61) 필요한 MCP 목록 이슈를 생성했다. #15·16은 이미 닫혀 있다.
+- 검증 범위: 문서 변경이며 런타임/DB migration과 위젯/보안 테스트 실행은 포함하지 않는다. 실제 구현·검증은 신규 이슈에서 수행한다.
+- 롤백: 문서 diff 되돌리기로 가능하며 GitHub 이슈 닫기/생성은 자동 롤백되지 않는다.
+
+## 운영 원칙 동기화 (2026-12-22)
+
+종류를 불문하고 등록·설정·활성화 후 즉시 사용·테스트한다. 사용자 직접 조작과 시스템·모델의 능동 작업에 별도 운영 확인 단계를 두지 않는다. 현행 계약은 ADR-017과 SRS FR-16이며, 과거 기록의 확인 대기 조건은 적용하지 않는다. 코드·DB·API의 기존 차단 경로 이행은 아직 완료되지 않았다.
+
+- 변경 범위: FR-02/06/11/13/16/21, NFR-05, ADR-006/013/014/015/016/017. SRS·보안·화면·에이전트·데이터·배포·CSI·자산 명세와 관련 인계 문서를 동기화했다. 승인 화면·API·이벤트·상태·음성 바인딩 확인 조건을 설계 계약에서 제거했다.
+- 검증: `git diff --check` 통과. 변경한 Markdown 21개의 로컬 링크·앵커 신규 오류, 코드 fence, JSON 예제 2개, 충돌 마커와 이전 운영 확인 상태 식별자를 임시 Python 검사로 확인했다. 새 정책 문장은 한국어 윤문 light 경로의 의미·구조 검사도 통과했다. 애플리케이션 코드는 변경하지 않아 실행 테스트는 수행하지 않았다.
+- Migration/rollback: DB·설정·프로세스 변경 없음. 문서 diff를 되돌려 롤백할 수 있다.
+- 미완료 및 다음 과제: 기존 런타임의 확인 토큰·상태·차단 경로와 정상/비상 schema의 호환 이행, 회귀 검증은 별도 구현이 필요하다. 문서 변경으로 제품 Phase나 관련 기능 이슈를 완료 처리하지 않는다.
+- develop 병합 충돌 해결: 공식 명칭 `캐릭터 카드`, 호환 저장 필드 `system_prompt`, 중립 모델의 성격 말투·말하기 스타일 입력 채우기 설명을 보존했다. 새 인계 문서의 확인 대기 조건도 제거했다. 최신 develop 대비 변경은 Markdown 22개이며 애플리케이션 코드는 동일하다. 문서 링크·앵커·fence·JSON 예제·충돌 마커·이전 운영 확인 상태 식별자·개인정보 검사를 통과했다.

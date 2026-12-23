@@ -1,0 +1,570 @@
+import asyncio
+import json
+import time
+from dataclasses import replace
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from pda_api.tools import install_tools
+from pda_persistence.tools import MemoryToolStore
+from pda_security.tools import (
+    Effect,
+    Policy,
+    RegisteredTool,
+    ToolArguments,
+    ToolAudit,
+    ToolCall,
+    ToolDefinition,
+    ToolRegistry,
+)
+from test_auth import ORIGIN, Authenticator, fixture, setup
+
+
+class Arguments(ToolArguments):
+    value: str
+
+
+def tool_fixture(effect, mode="enforce", *, enabled=True):
+    app, auth_store, token = fixture(mode=mode, attempt_limit=200)
+    calls = []
+
+    async def invoke(arguments, context):
+        calls.append((arguments.model_dump(), context))
+        return {"accepted": True}
+
+    registry = ToolRegistry(
+        [
+            RegisteredTool(
+                ToolDefinition(
+                    tool_id="fixture",
+                    effect=effect,
+                    argument_type=Arguments,
+                    roles=frozenset({"owner"}),
+                    resources=frozenset({"doc-1"}),
+                    enabled=enabled,
+                ),
+                invoke,
+            )
+        ]
+    )
+    store = MemoryToolStore()
+    service = install_tools(app, app.state.auth, store, registry)
+    return app, auth_store, token, service, store, calls
+
+
+def tool_post(client, path="", body=None, key=None):
+    return client.post(
+        "/api/v1/tools/calls" + path,
+        json=body
+        or {
+            "tool_id": "fixture",
+            "arguments": {"resource_id": "doc-1", "value": "synthetic"},
+        },
+        headers={
+            "Origin": ORIGIN,
+            "X-CSRF-Token": client.cookies.get("__Host-pda-csrf", ""),
+            "Idempotency-Key": str(key or uuid4()),
+        },
+    )
+
+
+def prepared(client):
+    proposal = tool_post(client).json()
+    return proposal["id"], {
+        "tool_id": "fixture",
+        "arguments": proposal["normalized_arguments"],
+    }
+
+
+def legacy_waiting_call(proposal_json: dict) -> dict:
+    """Build the exact JSON a v1 approval-waiting call persisted before 0015."""
+    legacy = {
+        **proposal_json,
+        "schema_version": 1,
+        "decision": "confirm",
+        "status": "waiting_approval",
+        "approval": {
+            "id": str(uuid4()),
+            "expires_at": time.time() + 300,
+            "approved_at": time.time(),
+            "consumed_at": None,
+        },
+    }
+    for key in ("normalized_arguments",):
+        legacy.pop(key, None)
+    return legacy
+
+
+@pytest.mark.parametrize("mode", ["enforce", "disabled"])
+@pytest.mark.parametrize(
+    "effect",
+    [
+        Effect.SERVER_WRITE,
+        Effect.EMAIL_WRITE,
+        Effect.PAYMENT,
+        Effect.SHELL,
+        Effect.DOCKER_SOCKET,
+    ],
+)
+def test_immutable_denials_block_registered_adapters_even_when_auth_disabled(
+    mode, effect
+):
+    app, _, token, _, _, calls = tool_fixture(effect, mode)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        if mode == "disabled":
+            client.cookies.clear()
+        response = tool_post(client)
+        assert response.status_code == 403
+        assert response.json()["code"] == "immutable_deny"
+        assert calls == []
+
+
+@pytest.mark.parametrize("mode", ["enforce", "disabled"])
+@pytest.mark.parametrize(
+    "effect",
+    [
+        Effect.TASK_DELETE,
+        Effect.DOCUMENT_WRITE,
+        Effect.MESSAGE_SEND,
+        Effect.CALENDAR_WRITE,
+        Effect.SMART_HOME_WRITE,
+    ],
+)
+def test_allowed_writes_are_ready_immediately_and_run_only_once(mode, effect):
+    app, _, token, _, store, calls = tool_fixture(effect, mode)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        if mode == "disabled":
+            client.cookies.clear()
+        proposal = tool_post(client)
+        assert proposal.status_code == 201
+        body = proposal.json()
+        assert body["schema_version"] == 2
+        assert body["decision"] == "allow"
+        assert body["status"] == "ready"
+        assert "approval" not in body
+        call_id = body["id"]
+        assert tool_post(client, f"/{call_id}/approval").status_code == 404
+        payload = {
+            "tool_id": "fixture",
+            "arguments": body["normalized_arguments"],
+        }
+        receipt = tool_post(client, f"/{call_id}/execution", payload)
+        assert receipt.status_code == 200
+        assert receipt.json()["status"] == "succeeded"
+        again = tool_post(client, f"/{call_id}/execution", payload)
+        assert again.status_code == 409
+        assert again.json()["code"] == "tool_call_already_claimed"
+        assert len(calls) == 1
+        assert [event.event for event in store.audit].count("claimed") == 1
+        assert all(event.schema_version == 2 for event in store.audit)
+        if mode == "disabled":
+            assert all(event.actor_id is None for event in store.audit)
+
+
+@pytest.mark.parametrize("mode", ["enforce", "disabled"])
+def test_execution_requires_exact_call_arguments_and_rejects_tokens(mode):
+    app, _, token, _, store, calls = tool_fixture(Effect.DOCUMENT_WRITE, mode)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        if mode == "disabled":
+            client.cookies.clear()
+        call_id, body = prepared(client)
+        changed = {**body, "arguments": {"resource_id": "doc-1", "value": "changed"}}
+        response = tool_post(client, f"/{call_id}/execution", changed)
+        assert response.status_code == 403
+        assert response.json()["code"] == "tool_arguments_changed"
+        # The removed approval token field is rejected by strict request validation.
+        assert (
+            tool_post(
+                client,
+                f"/{call_id}/execution",
+                {**body, "approval_token": "forged"},
+            ).status_code
+            == 422
+        )
+        other_id = tool_post(client).json()["id"]
+        assert tool_post(client, f"/{other_id}/execution", body).status_code == 200
+        assert len(calls) == 1
+        assert tool_post(client, f"/{call_id}/execution", body).status_code == 200
+        assert len(calls) == 2
+        assert tool_post(client, f"/{call_id}/execution", body).status_code == 409
+        assert len(calls) == 2
+        assert all("synthetic" not in event.model_dump_json() for event in store.audit)
+
+
+def test_disabled_tool_is_denied_until_reenabled_then_runs_immediately():
+    app, _, token, service, _, calls = tool_fixture(Effect.TASK_DELETE, enabled=False)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        denied = tool_post(client)
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "tool_disabled"
+        tool = service.registry.tools["fixture"]
+        service.registry = ToolRegistry(
+            [
+                replace(
+                    tool,
+                    definition=tool.definition.model_copy(update={"enabled": True}),
+                )
+            ]
+        )
+        proposal = tool_post(client)
+        assert proposal.status_code == 201
+        assert proposal.json()["status"] == "ready"
+        call_id = proposal.json()["id"]
+        body = {
+            "tool_id": "fixture",
+            "arguments": proposal.json()["normalized_arguments"],
+        }
+        assert tool_post(client, f"/{call_id}/execution", body).status_code == 200
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "change", ["policy", "definition", "deny", "expiry", "session"]
+)
+def test_execution_rechecks_current_authority_and_binding(change, monkeypatch):
+    app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, device).status_code == 200
+        call_id, body = prepared(client)
+        if change == "policy":
+            service.policy = Policy(version=2)
+        elif change in ("definition", "deny"):
+            tool = service.registry.tools["fixture"]
+            definition = tool.definition.model_copy(
+                update={"effect": Effect.SERVER_WRITE}
+                if change == "deny"
+                else {"revision": 2}
+            )
+            service.registry = ToolRegistry([replace(tool, definition=definition)])
+        elif change == "expiry":
+            later = time.time() + 301
+            monkeypatch.setattr("pda_security.service.time.time", lambda: later)
+        else:
+            from test_auth import post
+
+            assert post(client, "rotate").status_code == 200
+        assert tool_post(client, f"/{call_id}/execution", body).status_code in (
+            403,
+            409,
+        )
+        assert calls == []
+
+
+@pytest.mark.parametrize("mode", ["enforce", "disabled"])
+def test_tool_scope_input_identity_and_database_outage_fail_closed(mode):
+    app, auth_store, token, _, store, calls = tool_fixture(Effect.SERVER_READ, mode)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        if mode == "disabled":
+            client.cookies.clear()
+        wrong_scope = {
+            "tool_id": "fixture",
+            "arguments": {"resource_id": "other", "value": "synthetic"},
+        }
+        assert (
+            tool_post(client, body=wrong_scope).json()["code"]
+            == "resource_scope_denied"
+        )
+        extra = {
+            "tool_id": "fixture",
+            "effect": "server_read",
+            "role": "owner",
+            "arguments": {"resource_id": "doc-1", "value": "x"},
+        }
+        assert tool_post(client, body=extra).status_code == 422
+        assert (
+            tool_post(
+                client, body={"tool_id": "unregistered", "arguments": {}}
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                "/api/v1/tools/calls",
+                json={"tool_id": "fixture", "arguments": {}},
+                headers={
+                    "Origin": "https://evil.test",
+                    "Idempotency-Key": str(uuid4()),
+                },
+            ).status_code
+            == 403
+        )
+        store.available = False
+        assert tool_post(client).status_code == 503
+        store.available = True
+        auth_store.available = False
+        assert tool_post(client).status_code == 503
+        assert calls == []
+
+
+def test_idempotency_deduplicates_proposals_and_rejects_changed_arguments():
+    app, _, token, _, _, calls = tool_fixture(Effect.SERVER_READ)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        key = uuid4()
+        first = tool_post(client, key=key).json()
+        assert tool_post(client, key=key).json()["id"] == first["id"]
+        assert (
+            tool_post(
+                client,
+                key=key,
+                body={
+                    "tool_id": "fixture",
+                    "arguments": {"resource_id": "doc-1", "value": "different"},
+                },
+            ).status_code
+            == 409
+        )
+        assert (
+            tool_post(client, f"/{first['id']}/execution").json()["status"]
+            == "succeeded"
+        )
+        assert tool_post(client, f"/{first['id']}/execution").status_code == 409
+        assert len(calls) == 1
+        stored = client.get(f"/api/v1/tools/calls/{first['id']}")
+        assert stored.status_code == 200
+        assert stored.json()["status"] == "succeeded"
+
+
+def test_unverified_mail_reads_are_denied_while_verified_mcp_reads_are_allowed():
+    app, _, token, service, _, calls = tool_fixture(Effect.EMAIL_READ)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        response = tool_post(client)
+        assert response.status_code == 403
+        assert response.json()["code"] == "mail_read_state_not_verified"
+        assert calls == []
+        tool = service.registry.tools["fixture"]
+        service.registry = ToolRegistry(
+            [
+                replace(
+                    tool,
+                    definition=tool.definition.model_copy(
+                        update={"transport": "mcp", "mail_read_state_preserved": True}
+                    ),
+                )
+            ]
+        )
+        proposal = tool_post(client)
+        assert proposal.status_code == 201
+        assert proposal.json()["status"] == "ready"
+
+
+@pytest.mark.parametrize("failure", ["exception", "timeout"])
+def test_uncertain_remote_effect_is_not_reexecuted(failure):
+    app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    tool = service.registry.tools["fixture"]
+
+    async def uncertain(arguments, context):
+        calls.append((arguments, context))
+        if failure == "timeout":
+            await asyncio.sleep(0.1)
+            return {"too_late": True}
+        raise OSError("external secret detail must not be logged")
+
+    service.registry = ToolRegistry([replace(tool, invoke=uncertain)])
+    service.timeout = 0.01
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        call_id, body = prepared(client)
+        receipt = tool_post(client, f"/{call_id}/execution", body)
+        assert receipt.json()["status"] == "unknown"
+        assert "secret" not in receipt.text
+        assert tool_post(client, f"/{call_id}/execution", body).status_code == 409
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize("mode", ["enforce", "disabled"])
+def test_rate_limit_does_not_release_effects(mode):
+    app, _, token, _, _, calls = tool_fixture(Effect.DOCUMENT_WRITE, mode)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        if mode == "disabled":
+            client.cookies.clear()
+        assert tool_post(client).status_code == 201
+        settings = app.state.auth.settings
+        app.state.auth.settings = settings.model_copy(update={"attempt_limit": 1})
+        assert tool_post(client).status_code == 429
+        assert calls == []
+
+
+@pytest.mark.parametrize("change", ["role", "scope", "disabled"])
+def test_server_registry_changes_are_rechecked(change):
+    app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        call_id, body = prepared(client)
+        tool = service.registry.tools["fixture"]
+        update = (
+            {"roles": frozenset()}
+            if change == "role"
+            else {"resources": frozenset()}
+            if change == "scope"
+            else {"enabled": False}
+        )
+        service.registry = ToolRegistry(
+            [replace(tool, definition=tool.definition.model_copy(update=update))]
+        )
+        response = tool_post(client, f"/{call_id}/execution", body)
+        assert response.status_code == 403
+        assert calls == []
+
+
+@pytest.mark.parametrize("mode", ["enforce", "disabled"])
+def test_explicit_user_write_is_ready_without_extra_approval_when_disabled(mode):
+    app, _, token, _, _, calls = tool_fixture(Effect.CALENDAR_WRITE, mode)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        if mode == "disabled":
+            client.cookies.clear()
+        proposal = tool_post(client).json()
+        assert proposal["status"] == "ready"
+        assert proposal["decision"] == "allow"
+        call_id = proposal["id"]
+        body = {
+            "tool_id": "fixture",
+            "arguments": proposal["normalized_arguments"],
+        }
+        receipt = tool_post(client, f"/{call_id}/execution", body)
+        assert receipt.status_code == 200
+        assert receipt.json()["status"] == "succeeded"
+        assert len(calls) == 1
+
+
+def test_legacy_v1_waiting_approval_record_is_readable_but_never_executed():
+    app, _, token, _, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        proposal = tool_post(client).json()
+        call_id = proposal["id"]
+        stored = ToolCall.model_validate(legacy_waiting_call(proposal))
+        assert stored.schema_version == 1
+        assert stored.status == "waiting_approval"
+        assert stored.legacy_obsolete is True
+        assert str(stored.idempotency_key) == proposal["idempotency_key"]
+        assert stored.request_hash == proposal["request_hash"]
+
+        async def downgrade_to_v1() -> None:
+            async with store.transaction(stored.id, stored.principal.owner_id) as tx:
+                tx.call = stored
+
+        asyncio.run(downgrade_to_v1())
+        fetched = client.get(f"/api/v1/tools/calls/{call_id}")
+        assert fetched.status_code == 200
+        assert fetched.json()["idempotency_key"] == proposal["idempotency_key"]
+        body = {
+            "tool_id": "fixture",
+            "arguments": proposal["normalized_arguments"],
+        }
+        response = tool_post(client, f"/{call_id}/execution", body)
+        assert response.status_code == 409
+        assert response.json()["code"] == "legacy_approval_record_obsolete"
+        assert calls == []
+
+
+def test_legacy_v1_records_keep_idempotency_and_terminal_statuses():
+    raw_waiting = {
+        "schema_version": 1,
+        "id": str(uuid4()),
+        "principal": {
+            "owner_id": str(uuid4()),
+            "session_id": None,
+            "mode": "disabled",
+            "authenticated": False,
+            "role": "owner",
+            "source": "user",
+        },
+        "trace": {
+            "correlation_id": str(uuid4()),
+            "request_id": str(uuid4()),
+            "job_id": str(uuid4()),
+        },
+        "tool_id": "fixture",
+        "resource_id": "doc-1",
+        "arguments_hash": "a" * 64,
+        "definition_hash": "b" * 64,
+        "policy_version": 1,
+        "idempotency_key": str(uuid4()),
+        "request_hash": "c" * 64,
+        "decision": "confirm",
+        "status": "waiting_approval",
+        "created_at": 1.0,
+        "expires_at": 2.0,
+        "approval": {
+            "id": str(uuid4()),
+            "expires_at": 2.0,
+            "approved_at": 1.5,
+            "consumed_at": None,
+        },
+    }
+    parsed = ToolCall.model_validate_json(json.dumps(raw_waiting))
+    assert parsed.schema_version == 1
+    assert parsed.status == "waiting_approval"
+    assert parsed.legacy_obsolete is True
+    assert parsed.decision == "allow"
+    assert str(parsed.idempotency_key) == raw_waiting["idempotency_key"]
+    assert parsed.request_hash == raw_waiting["request_hash"]
+    assert "approval" not in parsed.model_dump(mode="json")
+    assert "status" not in parsed.binding()
+
+    for status in ("ready", "running", "succeeded", "unknown", "blocked"):
+        raw = {**raw_waiting, "status": status}
+        raw.pop("approval")
+        legacy = ToolCall.model_validate_json(json.dumps(raw))
+        assert legacy.status == status
+        assert legacy.legacy_obsolete is False
+        assert legacy.schema_version == 1
+        assert str(legacy.idempotency_key) == raw["idempotency_key"]
+
+    new_call = ToolCall.model_validate(
+        {key: value for key, value in raw_waiting.items() if key != "approval"}
+        | {"schema_version": 2, "status": "ready", "decision": "allow"}
+    )
+    assert new_call.schema_version == 2
+    assert ToolCall.model_validate_json(new_call.model_dump_json()).status == "ready"
+
+
+def test_legacy_v1_audit_events_are_accepted_for_reads():
+    base = {
+        "schema_version": 1,
+        "event_id": str(uuid4()),
+        "call_id": None,
+        "trace": {
+            "correlation_id": str(uuid4()),
+            "request_id": str(uuid4()),
+            "job_id": str(uuid4()),
+        },
+        "owner_id": str(uuid4()),
+        "actor_id": None,
+        "session_id": None,
+        "mode": "enforce",
+        "tool_id": "fixture",
+        "resource_hash": None,
+        "arguments_hash": None,
+        "policy_version": 1,
+        "event": "proposed",
+        "code": "allow",
+        "at": 1.0,
+    }
+    audit = ToolAudit.model_validate(base)
+    assert audit.schema_version == 1
+    assert audit.event == "proposed"
+    assert (
+        ToolAudit.model_validate(
+            {**base, "schema_version": 2, "event": "denied"}
+        ).schema_version
+        == 2
+    )
+    # v1 approve() logged "approved"; legacy reads keep it, v2 creation forbids it.
+    legacy_approved = ToolAudit.model_validate({**base, "event": "approved"})
+    assert legacy_approved.event == "approved"
+    assert legacy_approved.schema_version == 1
+    with pytest.raises(ValueError):
+        ToolAudit.model_validate({**base, "schema_version": 2, "event": "approved"})

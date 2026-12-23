@@ -1,0 +1,413 @@
+import asyncio
+import logging
+import math
+import os
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+from pda_agent_runtime.llm_gateway import LLMGatewayBusy
+from pda_agent_runtime.llm_slot import LLMSlotUnavailable
+from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.reply_format import ReplyDelta, ReplyStreamParser
+from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
+from pda_memory import (
+    MemoryEngine,
+    MemoryQuery,
+    MemoryRole,
+    MemoryTurnContext,
+    PersonalityEngine,
+    PersonalityExperienceContext,
+    PersonalityExperienceRole,
+)
+from pda_persistence.chat import ChatRole, ChatUnavailable
+from pda_persistence.postgres import Claim, PostgresChat
+from pda_persistence.resources import Wakeup
+from pda_providers.llm import LLMProviderError
+
+logger = logging.getLogger(__name__)
+
+
+def _chat_logging_enabled() -> bool:
+    value = os.environ.get("PDA_CHAT_LOGGING")
+    if value is None:
+        return False
+    return value.strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+class ChatWorker:
+    def __init__(
+        self,
+        store: PostgresChat,
+        main: MainAgent,
+        owner_id: UUID,
+        *,
+        lease_renew_interval_seconds: float = 2.0,
+        emotion: EmotionEngine | None = None,
+        emotion_role: EmotionRole | None = None,
+        memory: MemoryEngine | None = None,
+        memory_role: MemoryRole | None = None,
+        personality: PersonalityEngine | None = None,
+        personality_role: PersonalityExperienceRole | None = None,
+    ) -> None:
+        self._store = store
+        self._main = main
+        self._owner_id = owner_id
+        self._worker_id = uuid4()
+        self._emotion = emotion
+        self._emotion_role = emotion_role or EmotionRole()
+        self._memory = memory
+        self._memory_role = memory_role or MemoryRole()
+        self._personality = personality
+        self._personality_role = personality_role or PersonalityExperienceRole()
+        if (
+            not math.isfinite(lease_renew_interval_seconds)
+            or not 0 < lease_renew_interval_seconds <= 2
+        ):
+            raise ValueError("Lease renewal interval must be in (0, 2] seconds")
+        self._lease_renew_interval_seconds = lease_renew_interval_seconds
+
+    async def tick(self) -> bool:
+        async with self._store.worker_lock() as acquired:
+            if not acquired:
+                return False
+            previous = self._main.gateway.active_request_id
+            if previous is not None:
+                await self._main.gateway.confirm_termination(previous)
+                remaining = self._main.gateway.active_request_id
+                if remaining is not None:
+                    await self._store.record_worker_heartbeat(
+                        self._worker_id, "blocked"
+                    )
+                    reason = "slot_held"
+                    owner_epoch: int | None = None
+                    unknown_reason: str | None = None
+                    slot_state_getter = getattr(self._main.gateway, "slot_state", None)
+                    if callable(slot_state_getter):
+                        try:
+                            slot_state = slot_state_getter()
+                        except LLMSlotUnavailable:
+                            slot_state = None
+                        if slot_state is not None:
+                            reason = slot_state.lifecycle_state
+                            owner_epoch = slot_state.owner_epoch
+                            unknown_reason = slot_state.unknown_reason
+                    logging.getLogger(__name__).warning(
+                        "chat_worker_blocked reason=%s request_id=%s owner_epoch=%s unknown_reason=%s",
+                        reason,
+                        remaining,
+                        owner_epoch,
+                        unknown_reason,
+                    )
+                    return False
+            await self._store.record_worker_heartbeat(self._worker_id, "ready")
+            claim = await self._store.claim(self._owner_id, self._worker_id)
+            if claim is None:
+                return False
+            await self._process(claim)
+            return True
+
+    async def run(self, wakeup: Wakeup) -> None:
+        while True:
+            try:
+                if await self.tick():
+                    continue
+            except ChatUnavailable:
+                logging.getLogger(__name__).warning("chat_worker_storage_unavailable")
+            await wakeup.wait()
+
+    async def _process(self, claim: Claim) -> None:
+        try:
+            reply, history = await self._maintained_reply(claim)
+            # The renewal task is stopped before finalization. Refresh once more
+            # so finish has a full lease and cannot race a background renewal.
+            await self._renew_lease(claim)
+            if reply is None:
+                await self._store.finish(claim, "chat.cancelled")
+            else:
+                await self._store.finish(claim, "chat.completed", reply=reply)
+                await self._apply_emotion(claim, history, reply)
+                await self._apply_memory(claim, history, reply)
+                await self._apply_personality(claim, history, reply)
+        except (LLMProviderError, LLMGatewayBusy, ValueError) as exc:
+            code = (
+                "provider_busy" if isinstance(exc, LLMGatewayBusy) else "reply_failed"
+            )
+            logging.getLogger(__name__).warning(
+                "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
+                code,
+                claim.turn.trace_id,
+                claim.turn.id,
+                claim.request_id,
+            )
+            try:
+                await self._renew_lease(claim)
+            except ChatUnavailable:
+                # Lease refresh failure must not skip the failure record.
+                # finish() still fences on the persisted lease/owner and raises
+                # ChatUnavailable if ownership is really lost (fail-closed).
+                pass
+            await self._store.finish(claim, "chat.failed", code=code)
+
+    async def _renew_lease(self, claim: Claim) -> bool:
+        try:
+            async with asyncio.timeout(2):
+                return await self._store.renew_lease(claim)
+        except TimeoutError as exc:
+            raise ChatUnavailable from exc
+
+    async def _maintained_reply(
+        self, claim: Claim
+    ) -> tuple[str | None, list[tuple[ChatRole, str]]]:
+        captured: list[list[tuple[ChatRole, str]]] = []
+        parser = ReplyStreamParser()
+        cancelled = False
+
+        async def emit(deltas: tuple[ReplyDelta, ...] | list[ReplyDelta]) -> bool:
+            nonlocal cancelled
+            for delta in deltas:
+                if cancelled:
+                    return False
+                if delta.field == "chat":
+                    accepted = await self._store.delta(claim, delta.text)
+                else:
+                    publish_voice = getattr(self._store, "voice", None)
+                    accepted = (
+                        True
+                        if publish_voice is None
+                        else await publish_voice(claim, delta.text)
+                    )
+                if not accepted:
+                    cancelled = True
+                    return False
+            return True
+
+        async def publish_delta(text: str) -> bool:
+            return await emit(parser.feed(text))
+
+        async def reply() -> str | None:
+            history = await self._store.context(claim)
+            captured.append(history)
+            memory_context = await self._memory_context(claim)
+            log_chat = _chat_logging_enabled()
+            if log_chat:
+                request_text = next(
+                    (text for role, text in reversed(history) if role == "user"),
+                    "",
+                )
+                logger.info(
+                    "chat_request trace_id=%s job_id=%s text=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    request_text,
+                )
+            raw = await self._main.reply(
+                claim.request_id,
+                claim.core_version,
+                claim.tone,
+                history,
+                publish_delta,
+                system_prompt=claim.system_prompt,
+                personality_expression=claim.personality_expression,
+                memory_context=memory_context,
+            )
+            if raw is None:
+                return None
+            if log_chat:
+                logger.info(
+                    "chat_response trace_id=%s job_id=%s text=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    raw,
+                )
+            finish = parser.finish()
+            if not await emit(finish.deltas):
+                return None
+            return finish.content.chat
+
+        async def renew() -> None:
+            while True:
+                await asyncio.sleep(self._lease_renew_interval_seconds)
+                # Cancellation is enforced by the delta publisher; renewal only
+                # extends the lease. Never close/cancel the upstream stream here:
+                # drain it to completion so the slot is released only when the
+                # provider confirms termination.
+                await self._renew_lease(claim)
+
+        work = asyncio.create_task(reply())
+        renewal = asyncio.create_task(renew())
+        try:
+            done, _ = await asyncio.wait(
+                (work, renewal), return_when=asyncio.FIRST_COMPLETED
+            )
+            if renewal in done:
+                await renewal
+            return await work, captured[-1] if captured else []
+        finally:
+            work.cancel()
+            renewal.cancel()
+            # Cleanup also closes a cancelled upstream stream. Gateway alone
+            # records its termination/unknown state; this never frees its slot.
+            await asyncio.gather(work, renewal, return_exceptions=True)
+
+    async def _memory_context(self, claim: Claim) -> str:
+        """Recall existing memories only when temporary mode allows it."""
+        if (
+            self._memory is None
+            or not claim.temporary
+            or not claim.recall_existing_memories
+        ):
+            return ""
+        try:
+            records = await self._memory.search(
+                self._owner_id,
+                MemoryQuery(limit=5),
+                allowed_character_id=claim.character_id,
+            )
+        except Exception:  # noqa: BLE001 - recall failure must not break chat.
+            logging.getLogger(__name__).warning(
+                "memory_recall_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return ""
+        return "\n".join(f"- {record.content}" for record in records)
+
+    async def _apply_emotion(
+        self,
+        claim: Claim,
+        history: list[tuple[ChatRole, str]],
+        reply: str,
+    ) -> None:
+        if self._emotion is None or claim.persona_id is None:
+            return
+        user_text = next(
+            (text for role, text in reversed(history) if role == "user"), ""
+        )
+        proposal = self._emotion_role.propose(
+            TurnEmotionContext(user_text=user_text, assistant_text=reply)
+        )
+        event_id = uuid5(NAMESPACE_URL, f"pda:emotion:{claim.turn.id}")
+        try:
+            outcome = await self._emotion.apply(
+                claim.persona_id,
+                event_id,
+                proposal,
+                source="emotion_role",
+                context_ref=claim.turn.id,
+                temporary=claim.temporary,
+            )
+        except Exception:  # noqa: BLE001 - emotion failure must not break chat completion.
+            logging.getLogger(__name__).warning(
+                "emotion_update_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return
+        if claim.temporary:
+            # Temporary mode keeps only session-local expression, never durable emotion.
+            store_expression = getattr(self._store, "ephemeral_expression", None)
+            if callable(store_expression):
+                try:
+                    await store_expression(
+                        claim,
+                        outcome.snapshot.expression.model_dump(mode="json"),
+                    )
+                except Exception:  # noqa: BLE001 - expression is best effort.
+                    logging.getLogger(__name__).warning(
+                        "temporary_expression_failed trace_id=%s job_id=%s",
+                        claim.turn.trace_id,
+                        claim.turn.id,
+                    )
+        if not outcome.applied:
+            logging.getLogger(__name__).info(
+                "emotion_update_skipped reason=%s trace_id=%s job_id=%s",
+                outcome.reason,
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+
+    async def _apply_memory(
+        self,
+        claim: Claim,
+        history: list[tuple[ChatRole, str]],
+        reply: str,
+    ) -> None:
+        if self._memory is None:
+            return
+        user_text = next(
+            (text for role, text in reversed(history) if role == "user"), ""
+        )
+        if not user_text.strip():
+            return
+        context = MemoryTurnContext(
+            character_id=claim.character_id,
+            conversation_id=claim.turn.conversation_id,
+            turn_id=claim.turn.id,
+            user_text=user_text,
+            assistant_text=reply,
+        )
+        try:
+            proposals = self._memory_role.propose(context)
+            for proposal in proposals:
+                await self._memory.apply(
+                    self._owner_id,
+                    proposal,
+                    actor="memory_role",
+                    temporary=claim.temporary,
+                )
+        except Exception:  # noqa: BLE001 - memory failure must not break chat completion.
+            logging.getLogger(__name__).warning(
+                "memory_update_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+
+    async def _apply_personality(
+        self,
+        claim: Claim,
+        history: list[tuple[ChatRole, str]],
+        reply: str,
+    ) -> None:
+        if (
+            self._personality is None
+            or claim.character_id is None
+            or claim.persona_id is None
+        ):
+            return
+        user_text = next(
+            (text for role, text in reversed(history) if role == "user"), ""
+        )
+        if not user_text.strip():
+            return
+        context = PersonalityExperienceContext(
+            turn_id=claim.turn.id,
+            conversation_id=claim.turn.conversation_id,
+            user_text=user_text,
+            assistant_text=reply,
+            status="completed",
+            temporary=claim.temporary,
+            context="general",
+        )
+        proposal = self._personality_role.propose(user_text, reply)
+        event_id = uuid5(NAMESPACE_URL, f"pda:personality:{claim.turn.id}")
+        try:
+            outcome = await self._personality.experience(
+                self._owner_id,
+                claim.character_id,
+                event_id,
+                proposal,
+                context=context,
+            )
+        except Exception:  # noqa: BLE001 - personality growth must not break chat.
+            logging.getLogger(__name__).warning(
+                "personality_update_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return
+        if not outcome.applied:
+            logging.getLogger(__name__).info(
+                "personality_update_skipped reason=%s trace_id=%s job_id=%s",
+                outcome.reason,
+                claim.turn.trace_id,
+                claim.turn.id,
+            )

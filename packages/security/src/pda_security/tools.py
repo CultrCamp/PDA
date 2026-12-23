@@ -1,0 +1,314 @@
+"""Server-owned tool definitions and immutable policy (FR-01/12/16)."""
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Annotated, Literal, Protocol
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
+
+type Identifier = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
+]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ToolArguments(Model):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    resource_id: Identifier
+
+
+class Effect(StrEnum):
+    SERVER_READ = "server_read"
+    SERVER_WRITE = "server_write"
+    EMAIL_READ = "email_read"
+    EMAIL_WRITE = "email_write"
+    PAYMENT = "payment"
+    SHELL = "shell"
+    DOCKER_SOCKET = "docker_socket"
+    CALENDAR_READ = "calendar_read"
+    CALENDAR_WRITE = "calendar_write"
+    TASK_READ = "task_read"
+    TASK_WRITE = "task_write"
+    TASK_DELETE = "task_delete"
+    REMINDER_WRITE = "reminder_write"
+    DOCUMENT_READ = "document_read"
+    DOCUMENT_WRITE = "document_write"
+    SMART_HOME_READ = "smart_home_read"
+    SMART_HOME_WRITE = "smart_home_write"
+    MESSAGE_SEND = "message_send"
+
+
+class ToolDefinition(Model):
+    tool_id: Identifier
+    effect: Effect
+    argument_type: type[ToolArguments]
+    roles: frozenset[str] = frozenset()
+    resources: frozenset[str] = frozenset()
+    revision: int = Field(default=1, gt=0)
+    enabled: bool = True
+    transport: Literal["native", "mcp"] = "native"
+    mail_read_state_preserved: bool = False
+
+    def fingerprint(self) -> str:
+        return content_hash(
+            {
+                "id": self.tool_id,
+                "effect": self.effect,
+                "revision": self.revision,
+                "roles": sorted(self.roles),
+                "resources": sorted(self.resources),
+                "enabled": self.enabled,
+                "transport": self.transport,
+                "mail_read_state_preserved": self.mail_read_state_preserved,
+                "schema": self.argument_type.model_json_schema(),
+            }
+        )
+
+
+class Principal(Model):
+    owner_id: UUID
+    session_id: UUID | None
+    mode: Literal["enforce", "disabled"]
+    authenticated: bool
+    role: str = "owner"
+    source: Literal["user", "agent"] = "user"
+
+
+class Trace(Model):
+    correlation_id: UUID
+    request_id: UUID
+    job_id: UUID
+
+
+@dataclass(frozen=True)
+class RegisteredTool:
+    definition: ToolDefinition
+    invoke: Callable[[ToolArguments, Trace], Awaitable[dict[str, JsonValue]]]
+
+
+class ToolRegistry:
+    def __init__(self, tools: Sequence[RegisteredTool] = ()) -> None:
+        entries = {item.definition.tool_id: item for item in tools}
+        if len(entries) != len(tools):
+            raise ValueError("Duplicate tool IDs")
+        self.tools: Mapping[str, RegisteredTool] = MappingProxyType(entries)
+
+
+class ToolError(RuntimeError):
+    def __init__(self, code: str, status: int = 403) -> None:
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+class ToolUnavailable(ToolError):
+    def __init__(self) -> None:
+        super().__init__("tool_storage_unavailable", 503)
+
+
+# ADR-017: technical errors report cause and remedy instead of approval waits.
+# The work-order list is covered plus additional codes the ToolService can raise,
+# so every ToolError surfaces an actionable Korean message.
+TOOL_ERROR_MESSAGES: dict[str, str] = {
+    "immutable_deny": "서버 변경, 이메일 변경, 결제, 셸, Docker 소켓 도구는 정책상 항상 거부됩니다.",
+    "tool_disabled": "비활성화된 도구입니다. 도구를 활성화한 뒤 다시 시도해 주세요.",
+    "tool_scope_denied": "현재 역할로는 이 도구를 사용할 수 없습니다. 서버 도구 범위를 확인해 주세요.",
+    "resource_scope_denied": "허용된 리소스 범위를 벗어난 요청입니다. 대상 리소스 범위를 확인해 주세요.",
+    "mail_read_state_not_verified": "이메일 조회는 read-state를 변경하지 않는 MCP 도구만 허용됩니다.",
+    "tool_arguments_changed": "요청된 인수 또는 리소스가 호출 생성 시점과 다릅니다. 새 호출을 생성해 주세요.",
+    "tool_call_expired": "호출 유효 시간이 지났습니다. 새 호출을 생성해 주세요.",
+    "tool_call_already_claimed": "이미 실행되었거나 실행 중인 호출입니다. 중복 실행하지 않습니다.",
+    "idempotency_conflict": "같은 Idempotency-Key로 다른 요청이 접수되었습니다. 요청 인수를 확인해 주세요.",
+    "legacy_approval_record_obsolete": "과거 승인 대기 호출은 더 이상 실행할 수 없습니다. 새 호출을 생성해 주세요.",
+    "policy_changed": "도구 정책이 변경되었습니다. 새 호출을 생성해 주세요.",
+    "tool_definition_changed": "도구 정의가 변경되었습니다. 새 호출을 생성해 주세요.",
+    "invalid_arguments": "도구 인수 형식이 올바르지 않습니다. 인수 스키마를 확인해 주세요.",
+    "unknown_tool": "등록되지 않은 도구입니다. 도구 ID를 확인해 주세요.",
+    "tool_storage_unavailable": "도구 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    "tool_call_missing": "요청한 도구 호출을 찾을 수 없습니다.",
+    "principal_changed": "인증 상태가 변경되었습니다. 다시 인증한 뒤 시도해 주세요.",
+    "policy_missing": "이 도구 효과에 대한 정책이 없습니다.",
+    "tool_call_state_conflict": "도구 호출 상태가 실행 완료 처리와 충돌합니다.",
+}
+TOOL_ERROR_FALLBACK = "도구 정책 또는 실행 상태를 확인해 주세요."
+
+
+IMMUTABLE_DENY = frozenset(
+    {
+        Effect.SERVER_WRITE,
+        Effect.EMAIL_WRITE,
+        Effect.PAYMENT,
+        Effect.SHELL,
+        Effect.DOCKER_SOCKET,
+    }
+)
+ALLOW = frozenset(
+    {
+        Effect.SERVER_READ,
+        Effect.EMAIL_READ,
+        Effect.CALENDAR_READ,
+        Effect.CALENDAR_WRITE,
+        Effect.TASK_READ,
+        Effect.TASK_WRITE,
+        Effect.TASK_DELETE,
+        Effect.REMINDER_WRITE,
+        Effect.DOCUMENT_READ,
+        Effect.DOCUMENT_WRITE,
+        Effect.SMART_HOME_READ,
+        Effect.SMART_HOME_WRITE,
+        Effect.MESSAGE_SEND,
+    }
+)
+
+
+class Policy:
+    def __init__(self, version: int = 1) -> None:
+        if version < 1:
+            raise ValueError("Invalid policy version")
+        self.version = version
+
+    def evaluate(
+        self, definition: ToolDefinition, arguments: ToolArguments, principal: Principal
+    ) -> Literal["allow"]:
+        if definition.effect in IMMUTABLE_DENY:
+            raise ToolError("immutable_deny")
+        if not definition.enabled:
+            raise ToolError("tool_disabled", 403)
+        if principal.role not in definition.roles:
+            raise ToolError("tool_scope_denied")
+        if arguments.resource_id not in definition.resources:
+            raise ToolError("resource_scope_denied")
+        if definition.effect == Effect.EMAIL_READ and (
+            definition.transport != "mcp" or not definition.mail_read_state_preserved
+        ):
+            raise ToolError("mail_read_state_not_verified")
+        if definition.effect in ALLOW:
+            return "allow"
+        raise ToolError("policy_missing")
+
+
+class ExecutionReceipt(Model):
+    call_id: UUID
+    status: Literal["succeeded", "unknown"]
+    result: dict[str, JsonValue] | None
+
+
+def canonical(value: object) -> bytes:
+    return json.dumps(
+        value,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
+
+
+def content_hash(value: object) -> str:
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+class ToolCall(Model):
+    """Tool call state. New calls are schema v2; v1 records remain readable."""
+
+    schema_version: Literal[1, 2] = 2
+    id: UUID
+    principal: Principal
+    trace: Trace
+    tool_id: Identifier
+    resource_id: Identifier
+    arguments_hash: str
+    definition_hash: str
+    policy_version: int
+    idempotency_key: UUID
+    request_hash: str
+    decision: Literal["allow"] = "allow"
+    status: Literal[
+        "ready", "running", "succeeded", "unknown", "blocked", "waiting_approval"
+    ] = "ready"
+    created_at: float
+    expires_at: float
+
+    @property
+    def legacy_obsolete(self) -> bool:
+        return self.status == "waiting_approval"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        data = dict(value)
+        version = data.get("schema_version", 2)
+        if version != 1:
+            return data
+        # v1 approval fields are obsolete: drop them so stored JSONB still
+        # parses, while preserving idempotency_key, request_hash and status.
+        data.pop("approval", None)
+        if data.get("decision") == "confirm":
+            data["decision"] = "allow"
+        return data
+
+    @model_validator(mode="after")
+    def _waiting_approval_is_legacy_only(self) -> ToolCall:
+        # New v2 calls are always ready; only v1 records may still say
+        # waiting_approval and they are refused at execute().
+        if self.status == "waiting_approval" and self.schema_version != 1:
+            raise ValueError("waiting_approval is only valid in schema_version 1")
+        return self
+
+    def binding(self) -> dict:
+        return self.model_dump(mode="json", exclude={"status"})
+
+
+class ToolAudit(Model):
+    schema_version: Literal[1, 2] = 2
+    event_id: UUID
+    call_id: UUID | None
+    trace: Trace
+    owner_id: UUID
+    actor_id: UUID | None
+    session_id: UUID | None
+    mode: Literal["enforce", "disabled"]
+    tool_id: str
+    resource_hash: str | None
+    arguments_hash: str | None
+    policy_version: int
+    event: Literal["proposed", "claimed", "succeeded", "unknown", "denied", "approved"]
+    code: str
+    at: float
+
+    @model_validator(mode="after")
+    def _approved_only_in_legacy(self) -> ToolAudit:
+        # v1 approve() logged "approved"; v2 records must never use it.
+        if self.event == "approved" and self.schema_version != 1:
+            raise ValueError("approved event is only valid in schema_version 1")
+        return self
+
+
+class ToolTransaction(BaseModel):
+    call: ToolCall
+    audit: list[ToolAudit] = Field(default_factory=list)
+
+
+class ToolStore(Protocol):
+    async def create(self, call: ToolCall, audit: ToolAudit) -> ToolCall: ...
+    def transaction(self, call_id: UUID, owner_id: UUID): ...
+    async def record(self, audit: ToolAudit) -> None: ...
+
+
+class PrincipalReader(Protocol):
+    async def __call__(self, *, revalidate: bool = False) -> Principal: ...

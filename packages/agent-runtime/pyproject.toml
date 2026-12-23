@@ -1,0 +1,13 @@
+[project]
+name = "pda-agent-runtime"
+version = "0.1.0"
+requires-python = ">=3.15,<3.16"
+dependencies = ["pda-memory", "pda-providers"]
+
+[tool.uv.sources]
+pda-memory = { workspace = true }
+pda-providers = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"
