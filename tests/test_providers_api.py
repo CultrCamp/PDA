@@ -358,7 +358,12 @@ def test_unified_provider_crud_write_only_secret_and_guards(tmp_path: Path) -> N
             assert secret_value not in listed.text
             assert len(listed.json()["items"]) == 1
             assert listed.json()["items"][0]["capability"]["schema_version"] == 1
-            assert listed.json()["implemented_capabilities"] == ["llm", "stt", "tts"]
+            assert listed.json()["implemented_capabilities"] == [
+                "llm",
+                "stt",
+                "tts",
+                "embedding",
+            ]
             assert listed.json()["personal_single_slot_enforced"] is True
 
             audits = await store.list_audit(owner_id)
@@ -421,7 +426,7 @@ def test_explicit_server_side_connectivity_test_and_multi_model_binding(
             result = test_ok.json()
             assert result["status"] == "ok"
             assert set(result["models"]) == {"qwen-2.5", "whisper-1", "bge-m3"}
-            assert result["implemented_capabilities"] == ["llm", "stt"]
+            assert result["implemented_capabilities"] == ["llm", "stt", "embedding"]
             assert result["supports_streaming"] is True
             assert result["supports_remote_cancel"] is False
             assert seen_auth == ["Bearer sk-good-123"]

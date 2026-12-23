@@ -468,3 +468,53 @@ class NeutralCalibrationRecord(_Model):
     error_code: str | None = None
     created_at: datetime
     completed_at: datetime | None = None
+
+
+KnowledgeArea = MemoryArea
+KnowledgeScope = MemoryScope
+KnowledgeConflictKind = Literal["contradicts", "supersedes", "merges", "related"]
+ConflictResolutionState = Literal["open", "resolved", "dismissed"]
+EmbeddingSpaceState = Literal["building", "ready", "active", "failed", "retired"]
+TargetKind = Literal["host", "service", "container", "database", "network", "endpoint"]
+DependencyKind = Literal["depends_on", "routes_to", "backs_up", "monitors", "hosted_on"]
+DeletionEntityType = Literal[
+    "memory",
+    "conversation",
+    "message",
+    "character",
+    "knowledge_document",
+    "knowledge_chunk",
+    "target",
+]
+
+
+class KnowledgeAccessDenied(Exception):
+    """The requested knowledge is outside the authorized scope."""
+
+
+class KnowledgeConflict(Exception):
+    """A concurrent operation or lifecycle precondition prevented the change."""
+
+
+class KnowledgeMissing(Exception):
+    """The requested entity does not exist for the owner."""
+
+
+class KnowledgeUnavailable(Exception):
+    """Knowledge storage or retrieval is unavailable."""
+
+
+class KnowledgeValidationError(ValueError):
+    """The requested knowledge change violates a domain invariant."""
+
+
+class TemporaryConversationForbidden(KnowledgeAccessDenied):
+    """Temporary conversation content cannot be persisted."""
+
+
+class EmbeddingSpaceSwitchError(KnowledgeConflict):
+    """The replacement index cannot become active."""
+
+
+class EmbeddingSpacePendingChunks(EmbeddingSpaceSwitchError):
+    pass

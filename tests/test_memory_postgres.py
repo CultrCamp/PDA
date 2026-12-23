@@ -24,7 +24,7 @@ def test_postgres_memory_round_trip_scope_merge_tombstone_export(
 
 async def exercise(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, Path("migrations")) == list(range(1, 17))
+    assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
     owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)
     async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
@@ -250,7 +250,7 @@ def test_postgres_personality_history_calibration_and_claim_expression(
 
 async def exercise_personality(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, Path("migrations")) == list(range(1, 17))
+    assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
     owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)
     async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:

@@ -27,7 +27,7 @@ ALL_AI_CAPABILITIES: tuple[AICapability, ...] = (
     "embedding",
     "vision",
 )
-IMPLEMENTED_CAPABILITIES: tuple[AICapability, ...] = ("llm", "stt", "tts")
+IMPLEMENTED_CAPABILITIES: tuple[AICapability, ...] = ("llm", "stt", "tts", "embedding")
 
 
 class ProviderNotFound(LookupError):
