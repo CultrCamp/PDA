@@ -49,6 +49,12 @@ def _voice_registry_enabled() -> bool:
     return os.environ.get("PDA_PREVIEW_VOICE_REGISTRY", "0") == "1"
 
 
+def _auth_disabled() -> bool:
+    # Opt-in for E2E specs that do not exercise Passkey (already covered by
+    # auth.spec.ts): start with a pre-registered owner and auth disabled.
+    return os.environ.get("PDA_PREVIEW_AUTH_DISABLED", "0") == "1"
+
+
 def _synthetic_provider_transport() -> httpx2.MockTransport:
     async def handler(request: httpx2.Request) -> httpx2.Response:
         if str(request.url) == "https://compat.example.test/v1/models":
@@ -153,18 +159,28 @@ def preview():
                     await task
 
     app = create_app(origin=ORIGIN, lifespan=lifespan)
-    service = install_auth(
-        app,
-        AuthSettings(origin=ORIGIN, attempt_limit=200),
-        auth_store,
-    )
+    if _auth_disabled():
+        # Pre-register the single owner so authorized routes work without a session.
+        auth_store.state.owner_id = auth_store.state.pending_owner_id
+        service = install_auth(
+            app,
+            AuthSettings(origin=ORIGIN, mode="disabled", attempt_limit=200),
+            auth_store,
+        )
+    else:
+        service = install_auth(
+            app,
+            AuthSettings(origin=ORIGIN, attempt_limit=200),
+            auth_store,
+        )
     install_providers(
         app,
         store=provider_store,
         settings=ProviderAPISettings(),
         transport=_synthetic_provider_transport(),
     )
-    asyncio.run(service.bootstrap(TOKEN, 4102444800))
+    if not _auth_disabled():
+        asyncio.run(service.bootstrap(TOKEN, 4102444800))
     install_pwa_static_routes(
         app,
         dist_path=ROOT / "apps/web/dist",

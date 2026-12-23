@@ -73,6 +73,9 @@ class ServerEnvConfig(BaseModel):
     tool_timeout_seconds: PositiveFloat = 10.0
     ephemeral_ttl_seconds: PositiveInt = 1800
 
+    vapid_keys_ref: Path = Path("./deploy/.smoke-secrets/vapid-keys.json")
+    vapid_subject: str = "mailto:owner@example.invalid"
+
     @model_validator(mode="after")
     def _validate(self) -> ServerEnvConfig:
         if not self.postgres_dsn.strip():
@@ -160,6 +163,12 @@ class ServerEnvConfig(BaseModel):
             ephemeral_ttl_seconds=int(
                 get("PDA_EPHEMERAL_TTL_SECONDS", "1800") or "1800"
             ),
+            vapid_keys_ref=Path(
+                get("PDA_VAPID_KEYS_REF", "./deploy/.smoke-secrets/vapid-keys.json")
+                or "./deploy/.smoke-secrets/vapid-keys.json"
+            ),
+            vapid_subject=get("PDA_VAPID_SUBJECT", "mailto:owner@example.invalid")
+            or "mailto:owner@example.invalid",
         )
 
     @classmethod
@@ -188,6 +197,49 @@ def build_redis_client(config: ServerEnvConfig) -> Redis | None:
             socket_timeout=2,
         )
     return None
+
+
+def ensure_vapid_keys(path: Path):
+    """Read an existing VAPID key pair or create one atomically with 0o600 permissions."""
+    import base64
+    from json import loads
+
+    from pda_notifications.webpush import VapidKeys, generate_vapid_keys
+
+    if path.is_file():
+        raw = loads(path.read_bytes())
+        private = base64.urlsafe_b64decode(
+            raw["private_key"] + "=" * (-len(raw["private_key"]) % 4)
+        )
+        public = base64.urlsafe_b64decode(
+            raw["public_key"] + "=" * (-len(raw["public_key"]) % 4)
+        )
+        return VapidKeys.from_private_bytes(private, public)
+    keys = generate_vapid_keys()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "private_key": base64.urlsafe_b64encode(keys.private_key_bytes())
+            .rstrip(b"=")
+            .decode("ascii"),
+            "public_key": base64.urlsafe_b64encode(keys.public_key)
+            .rstrip(b"=")
+            .decode("ascii"),
+        }
+    )
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileExistsError:
+        pass
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return ensure_vapid_keys(path)
 
 
 def ensure_key_ring(path: Path, active_version: int) -> ChatCipher:

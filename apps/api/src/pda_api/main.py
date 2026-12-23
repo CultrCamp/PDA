@@ -311,6 +311,8 @@ def create_app(
         body = Error(code=code, message=message, trace_id=request.state.trace_id)
         return JSONResponse(body.model_dump(mode="json"), status_code=status)
 
+    app.state.error_response = error
+
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, _exc: RequestValidationError) -> Response:
         return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
@@ -446,12 +448,14 @@ def create_app(
 
     from pda_api.characters import install_characters
     from pda_api.memories import install_memories
+    from pda_api.notifications import install_notifications
     from pda_api.personality import install_personality
 
     install_characters(app, owner)
     install_memories(app, owner)
     install_knowledge(app, owner)
     install_personality(app, owner)
+    install_notifications(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
@@ -867,6 +871,12 @@ def create_app(
         async def frames() -> AsyncIterator[str]:
             nonlocal cursor
             subscription = speech_output.hub.subscribe(owner_id)
+            notification_hub = getattr(app.state, "notification_hub", None)
+            notification_subscription = (
+                notification_hub.subscribe(owner_id)
+                if notification_hub is not None
+                else None
+            )
             try:
                 batch = initial
                 deadline = asyncio.get_running_loop().time() + 30.0
@@ -890,6 +900,13 @@ def create_app(
                             f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
                             "\n\n"
                         )
+                    if notification_subscription is not None:
+                        for item in notification_subscription.drain():
+                            had_events = True
+                            yield (
+                                f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
+                                "\n\n"
+                            )
                     if not had_events:
                         yield ": keepalive\n\n"
                     if len(batch) < 100:
@@ -900,6 +917,8 @@ def create_app(
                         return
             finally:
                 speech_output.hub.unsubscribe(owner_id, subscription)
+                if notification_hub is not None and notification_subscription is not None:
+                    notification_hub.unsubscribe(owner_id, notification_subscription)
 
         return StreamingResponse(
             frames(),
@@ -918,11 +937,15 @@ def create_app(
             return
         owner_id: UUID | None = None
         subscription: SpeechSubscription | None = None
+        notification_hub = getattr(app.state, "notification_hub", None)
+        notification_subscription = None
         try:
             owner_id = await auth.authorize(socket)
             await socket.accept()
             cursor = after
             subscription = speech_output.hub.subscribe(owner_id)
+            if notification_hub is not None:
+                notification_subscription = notification_hub.subscribe(owner_id)
             while True:
                 if await auth.authorize(socket, revalidate=True) != owner_id:
                     await socket.close(code=1008)
@@ -937,6 +960,10 @@ def create_app(
                 ephemeral = subscription.drain()
                 for item in ephemeral:
                     await socket.send_json(item)
+                if notification_subscription is not None:
+                    for item in notification_subscription.drain():
+                        ephemeral.append(item)
+                        await socket.send_json(item)
                 if not batch and not ephemeral:
                     await socket.send_json({"type": "keepalive"})
                 if len(batch) < 100:
@@ -949,6 +976,12 @@ def create_app(
         finally:
             if owner_id is not None and subscription is not None:
                 speech_output.hub.unsubscribe(owner_id, subscription)
+            if (
+                owner_id is not None
+                and notification_hub is not None
+                and notification_subscription is not None
+            ):
+                notification_hub.unsubscribe(owner_id, notification_subscription)
 
     from pda_api.voice import install_voice
 

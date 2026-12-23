@@ -127,7 +127,7 @@ async def test_postgres_encrypted_knowledge_search_switch_and_delete(
     from pda_persistence.settings import ChatCipher
 
     url = postgres_dsn
-    assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
+    assert await apply_migrations(url, Path("migrations")) == list(range(1, 19))
     owner_id, other_owner, persona_id, character_id = (uuid4() for _ in range(4))
     now = datetime.now(UTC)
     async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:

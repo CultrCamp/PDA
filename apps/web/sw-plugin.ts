@@ -93,6 +93,68 @@ self.addEventListener("message", (event) => {
   }
 });
 
+// Web Push payloads are generic (notification id + severity + deep link only;
+// never summary text). Tapping a notification opens an allowlisted same-origin
+// path; anything else falls back to the inbox.
+function safeDeepLink(value) {
+  if (typeof value !== "string") return "/app/inbox";
+  if (!value.startsWith("/") || value.startsWith("//")) return "/app/inbox";
+  if (value.includes("\\\\") || /[\\u0000-\\u001f]/.test(value)) return "/app/inbox";
+  return value;
+}
+
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = {};
+  }
+  if (!data || data.type !== "pda.notification") return;
+  const severity = typeof data.severity === "string" ? data.severity : "NORMAL";
+  const notificationId = typeof data.notification_id === "string" ? data.notification_id : "";
+  const deepLink = safeDeepLink(data.deep_link);
+  const title =
+    severity === "CRITICAL"
+      ? "긴급 알림"
+      : severity === "HIGH"
+        ? "중요 알림"
+        : "새 알림";
+  const body =
+    severity === "CRITICAL"
+      ? "긴급 알림이 도착했습니다. 앱을 열어 확인해 주세요."
+      : "새 알림이 도착했습니다. 인박스에서 확인해 주세요.";
+  event.waitUntil(
+    self.registration
+      .showNotification(title, {
+        body,
+        tag: notificationId || undefined,
+        data: { notification_id: notificationId, deep_link: deepLink },
+        requireInteraction: severity === "CRITICAL",
+      })
+      .catch(() => {
+        // Permission may have been revoked; the durable inbox remains the source of truth.
+      }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const target = safeDeepLink(data.deep_link);
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of clients) {
+        if (new URL(client.url).origin !== self.location.origin) continue;
+        client.navigate(target).catch(() => {});
+        return client.focus();
+      }
+      return self.clients.openWindow(target);
+    })(),
+  );
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;

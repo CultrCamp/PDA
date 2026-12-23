@@ -1,0 +1,229 @@
+import { chatRequest, ChatRequestError } from "./chat.ts";
+import { readPushSupport, urlBase64ToUint8Array } from "./notificationPolicy.ts";
+export {
+  isAllowlistedDeepLink,
+  readPushSupport,
+  urlBase64ToUint8Array,
+} from "./notificationPolicy.ts";
+export type { PushPermissionState, PushSupport } from "./notificationPolicy.ts";
+
+export type Severity = "CRITICAL" | "HIGH" | "NORMAL" | "LOW" | "SILENT";
+export type NotificationStatus = "unread" | "read" | "acked";
+
+export type Notification = {
+  id: string;
+  owner_id: string;
+  severity: Severity;
+  type: string;
+  source_ref: string;
+  summary: string;
+  dedup_key: string;
+  deep_link: string | null;
+  status: NotificationStatus;
+  created_at: string;
+  read_at: string | null;
+  ack_at: string | null;
+  delivered_at: string | null;
+  renotify_count: number;
+};
+
+export type DeliveryRecord = {
+  id: string;
+  notification_id: string;
+  owner_id: string;
+  channel: string;
+  destination_ref: string | null;
+  attempt: number;
+  status: string;
+  provider_id: string | null;
+  sent_at: string | null;
+  retry_at: string | null;
+  error_redacted: string | null;
+};
+
+export type QuietHours = {
+  enabled: boolean;
+  start: string;
+  end: string;
+};
+
+export type NotificationPolicyView = {
+  quiet_hours: QuietHours;
+  quiet_exempt: Severity[];
+  renotify_seconds: number;
+  renotify_limit: number;
+  push_opt_in: Severity[];
+  version: number;
+};
+
+export type NotificationPolicyInput = {
+  expected_version: number;
+  quiet_hours: QuietHours;
+  quiet_exempt: Severity[];
+  renotify_seconds: number;
+  renotify_limit: number;
+  push_opt_in: Severity[];
+};
+
+export type NotificationDetail = {
+  notification: Notification;
+  deliveries: DeliveryRecord[];
+  routing: {
+    severity: Severity;
+    channels: string[];
+    require_ack: boolean;
+    push_silent: boolean;
+    push_allowed: boolean;
+    deferred_by_quiet_hours: boolean;
+    generic_payload: boolean;
+    renotify_seconds: number | null;
+  };
+};
+
+export type PushSubscriptionView = {
+  id: string;
+  device_id: string;
+  endpoint: string;
+  active: boolean;
+  last_error: string | null;
+  failure_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type VapidView = {
+  public_key: string;
+  configured: boolean;
+};
+
+export async function readNotifications(
+  signal: AbortSignal,
+  filters?: { status?: NotificationStatus; severity?: Severity; after?: number },
+): Promise<{ items: Notification[]; next_cursor: number | null }> {
+  const params = new URLSearchParams();
+  if (filters?.status) params.set("status", filters.status);
+  if (filters?.severity) params.set("severity", filters.severity);
+  if (filters?.after !== undefined) params.set("after", String(filters.after));
+  const query = params.toString();
+  return chatRequest(`/notifications${query ? `?${query}` : ""}`, { signal });
+}
+
+export async function readNotificationDetail(
+  id: string,
+  signal: AbortSignal,
+): Promise<NotificationDetail> {
+  return chatRequest(`/notifications/${encodeURIComponent(id)}`, { signal });
+}
+
+export async function markNotificationRead(id: string): Promise<Notification> {
+  return chatRequest(`/notifications/${encodeURIComponent(id)}/read`, { method: "POST" });
+}
+
+export async function ackNotification(id: string): Promise<Notification> {
+  return chatRequest(`/notifications/${encodeURIComponent(id)}/ack`, { method: "POST" });
+}
+
+export async function readNotificationPolicy(
+  signal: AbortSignal,
+): Promise<NotificationPolicyView> {
+  return chatRequest("/settings/notifications", { signal });
+}
+
+export async function saveNotificationPolicy(
+  input: NotificationPolicyInput,
+): Promise<NotificationPolicyView> {
+  return chatRequest("/settings/notifications", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function readVapid(signal: AbortSignal): Promise<VapidView> {
+  return chatRequest("/push/vapid", { signal });
+}
+
+export async function listPushSubscriptions(
+  signal: AbortSignal,
+): Promise<{ items: PushSubscriptionView[] }> {
+  return chatRequest("/push/subscriptions", { signal });
+}
+
+export async function subscribePush(input: {
+  device_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}): Promise<PushSubscriptionView> {
+  return chatRequest("/push/subscriptions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deletePushSubscription(id: string): Promise<{ deleted: boolean }> {
+  return chatRequest(`/push/subscriptions/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function sendTestNotification(input: {
+  severity?: Severity;
+  summary?: string;
+  deep_link?: string;
+}): Promise<{
+  notification: Notification;
+  routing: NotificationDetail["routing"];
+  push: { sent: number; failed: number; deactivated: number };
+}> {
+  return chatRequest("/notifications/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function subscribeForWebPush(
+  registration: ServiceWorkerRegistration | null,
+  deviceId: string,
+): Promise<PushSubscriptionView> {
+  const support = readPushSupport();
+  if (!support.supported) {
+    throw new Error(support.reason);
+  }
+  if (!registration) {
+    throw new Error("Service Worker가 등록되지 않아 Web Push를 구독할 수 없습니다.");
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    throw new Error("알림 권한이 허용되지 않았습니다. 인박스에서 알림을 확인할 수 있습니다.");
+  }
+  const controller = new AbortController();
+  const vapid = await readVapid(controller.signal);
+  if (!vapid.configured || !vapid.public_key) {
+    throw new Error("서버에 VAPID 키가 설정되지 않아 Web Push를 구독할 수 없습니다.");
+  }
+  const existing = await registration.pushManager.getSubscription();
+  const subscription =
+    existing ??
+    (await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(vapid.public_key),
+    }));
+  const json = subscription.toJSON();
+  const keys = json.keys ?? {};
+  if (!json.endpoint || !keys.p256dh || !keys.auth) {
+    throw new Error("브라우저가 Push 구독 정보를 제공하지 않았습니다.");
+  }
+  return subscribePush({
+    device_id: deviceId,
+    endpoint: json.endpoint,
+    p256dh: keys.p256dh,
+    auth: keys.auth,
+  });
+}
+
+export function describeError(reason: unknown): string {
+  if (reason instanceof ChatRequestError) return `${reason.code}: ${reason.message}`;
+  if (reason instanceof Error) return reason.message;
+  return "알림 정보를 불러오지 못했습니다.";
+}

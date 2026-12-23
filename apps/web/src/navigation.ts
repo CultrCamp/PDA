@@ -38,6 +38,8 @@ export type AppRoute =
   | { kind: "history" }
   | { kind: "memories" }
   | { kind: "knowledge" }
+  | { kind: "inbox" }
+  | { kind: "notification"; notificationId: string }
   | { kind: "conversation"; conversationId: string };
 
 export function parseAppRoute(pathname: string): AppRoute {
@@ -49,6 +51,16 @@ export function parseAppRoute(pathname: string): AppRoute {
   }
   if (pathname === "/app/knowledge" || pathname === "/knowledge") {
     return { kind: "knowledge" };
+  }
+  if (pathname === "/app/inbox" || pathname === "/inbox") {
+    return { kind: "inbox" };
+  }
+  const notificationMatch = /^\/(?:app\/)?inbox\/notifications\/([^/]+)$/.exec(pathname);
+  if (notificationMatch) {
+    return {
+      kind: "notification",
+      notificationId: decodeURIComponent(notificationMatch[1]),
+    };
   }
   const match = /^\/(?:app\/)?chat\/([^/]+)$/.exec(pathname);
   if (match) {
