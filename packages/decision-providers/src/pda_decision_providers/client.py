@@ -1,0 +1,210 @@
+"""Unified decision entry point (ADR-022, FR-01/OCP)."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+from collections.abc import Callable
+
+from pda_decision_providers.config import (
+    RestDecisionProviderConfig,
+    TypesafeSystemOneProviderConfig,
+)
+from pda_decision_providers.errors import (
+    DecisionError,
+    DecisionErrorCode,
+    DecisionModelNotFound,
+    DecisionProviderUnavailable,
+)
+from pda_decision_providers.metrics import DecisionMetrics
+from pda_decision_providers.model import (
+    CanonicalDecisionAudit,
+    CanonicalDecisionRequest,
+    CanonicalDecisionResponse,
+    ProviderHealthStatus,
+)
+from pda_decision_providers.provider import DecisionProviderAdapter
+from pda_decision_providers.rest import RestDecisionProvider
+from pda_decision_providers.systemone import TypesafeSystemOneProvider
+
+logger = logging.getLogger(__name__)
+
+type ProviderFactory = Callable[[], DecisionProviderAdapter]
+
+
+class DecisionClient:
+    """Routes canonical decision requests to registered provider adapters."""
+
+    def __init__(
+        self,
+        *,
+        metrics: DecisionMetrics | None = None,
+    ) -> None:
+        self._metrics = metrics or DecisionMetrics()
+        self._providers: dict[str, DecisionProviderAdapter] = {}
+        self._model_routes: dict[str, str] = {}
+        self._factories: dict[str, ProviderFactory] = {}
+
+    @property
+    def metrics(self) -> DecisionMetrics:
+        return self._metrics
+
+    def register(
+        self,
+        adapter: DecisionProviderAdapter,
+        *,
+        model_ids: tuple[str, ...] = (),
+    ) -> None:
+        self._providers[adapter.provider_id] = adapter
+        for model_id in model_ids:
+            self._model_routes[model_id] = adapter.provider_id
+
+    def register_factory(
+        self,
+        provider_id: str,
+        factory: ProviderFactory,
+        *,
+        model_ids: tuple[str, ...] = (),
+    ) -> None:
+        self._factories[provider_id] = factory
+        for model_id in model_ids:
+            self._model_routes[model_id] = provider_id
+
+    def register_rest(
+        self, config: RestDecisionProviderConfig, *, model_ids: tuple[str, ...] = ()
+    ) -> RestDecisionProvider:
+        adapter = RestDecisionProvider(config, metrics=self._metrics)
+        self.register(adapter, model_ids=model_ids)
+        return adapter
+
+    def register_systemone(
+        self,
+        config: TypesafeSystemOneProviderConfig,
+        *,
+        model_ids: tuple[str, ...] = (),
+    ) -> TypesafeSystemOneProvider:
+        adapter = TypesafeSystemOneProvider(config, metrics=self._metrics)
+        self.register(adapter, model_ids=model_ids)
+        return adapter
+
+    def _resolve(self, request: CanonicalDecisionRequest) -> DecisionProviderAdapter:
+        provider_id = request.target.provider_id
+        adapter = self._providers.get(provider_id)
+        if adapter is None:
+            routed = self._model_routes.get(request.target.model_id)
+            if routed is not None:
+                adapter = self._providers.get(routed)
+        if adapter is None:
+            raise DecisionProviderUnavailable(
+                f"No decision provider registered for {provider_id!r}"
+            )
+        return adapter
+
+    async def evaluate(
+        self, request: CanonicalDecisionRequest
+    ) -> CanonicalDecisionResponse:
+        adapter = self._resolve(request)
+        response = await self._evaluate_with_failover(adapter, request)
+        if request.options.shadow_mode:
+            self._spawn_shadow(adapter, request)
+        return response
+
+    async def _evaluate_with_failover(
+        self,
+        adapter: DecisionProviderAdapter,
+        request: CanonicalDecisionRequest,
+    ) -> CanonicalDecisionResponse:
+        try:
+            return await adapter.evaluate(request)
+        except DecisionError as exc:
+            if exc.code is DecisionErrorCode.QUEUE_FULL:
+                raise
+            secondary_id = self._secondary_provider_id(adapter)
+            if secondary_id is None:
+                raise
+            secondary = self._providers.get(secondary_id)
+            if secondary is None:
+                raise
+            fallback = dataclasses.replace(
+                request,
+                target=dataclasses.replace(request.target, provider_id=secondary_id),
+            )
+            return await secondary.evaluate(fallback)
+
+    def _spawn_shadow(
+        self,
+        adapter: DecisionProviderAdapter,
+        request: CanonicalDecisionRequest,
+    ) -> None:
+        shadow_id = self._shadow_provider_id(adapter)
+        if shadow_id is None:
+            return
+        shadow = self._providers.get(shadow_id)
+        if shadow is None:
+            return
+        shadow_request = dataclasses.replace(
+            request,
+            target=dataclasses.replace(request.target, provider_id=shadow_id),
+            options=dataclasses.replace(request.options, shadow_mode=False),
+        )
+
+        async def _run() -> None:
+            try:
+                result = await shadow.evaluate(shadow_request)
+                logger.info(
+                    "decision_shadow_result trace_id=%s request_id=%s "
+                    "shadow_provider_id=%s outcome=%s",
+                    request.trace_id,
+                    request.request_id,
+                    shadow_id,
+                    result.outcome,
+                )
+            except Exception:  # noqa: BLE001 - shadow must never affect primary
+                logger.debug(
+                    "decision_shadow_failed request_id=%s shadow_provider_id=%s",
+                    request.request_id,
+                    shadow_id,
+                )
+
+        try:
+            asyncio.get_running_loop().create_task(_run())
+        except RuntimeError:
+            pass
+
+    def _secondary_provider_id(self, adapter: DecisionProviderAdapter) -> str | None:
+        getter = getattr(adapter, "secondary_provider_id", None)
+        if callable(getter):
+            value = getter()
+            return value if isinstance(value, str) and value else None
+        return None
+
+    def _shadow_provider_id(self, adapter: DecisionProviderAdapter) -> str | None:
+        getter = getattr(adapter, "shadow_provider_id", None)
+        if callable(getter):
+            value = getter()
+            return value if isinstance(value, str) and value else None
+        return None
+
+    async def batch_evaluate(
+        self, requests: list[CanonicalDecisionRequest]
+    ) -> list[CanonicalDecisionResponse]:
+        return [await self.evaluate(request) for request in requests]
+
+    async def get_decision(self, decision_id: str) -> CanonicalDecisionAudit:
+        for adapter in self._providers.values():
+            try:
+                return await adapter.get_decision(decision_id)
+            except DecisionError as exc:
+                if exc.code is DecisionErrorCode.INVALID_INPUT:
+                    continue
+                raise
+        raise DecisionModelNotFound(f"Decision {decision_id!r} not found")
+
+    async def health_check(self, provider_id: str) -> ProviderHealthStatus:
+        adapter = self._providers.get(provider_id)
+        if adapter is None:
+            raise DecisionProviderUnavailable(
+                f"No decision provider registered for {provider_id!r}"
+            )
+        return await adapter.health_check()

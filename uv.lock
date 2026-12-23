@@ -7,6 +7,7 @@ members = [
     "pda",
     "pda-agent-runtime",
     "pda-api",
+    "pda-decision-providers",
     "pda-emotion",
     "pda-memory",
     "pda-notifications",
@@ -298,6 +299,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "pda-agent-runtime" },
     { name = "pda-api" },
+    { name = "pda-decision-providers" },
     { name = "pda-emotion" },
     { name = "pda-memory" },
     { name = "pda-notifications" },
@@ -318,6 +320,7 @@ dev = [
 requires-dist = [
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-api", editable = "apps/api" },
+    { name = "pda-decision-providers", editable = "packages/decision-providers" },
     { name = "pda-emotion", editable = "packages/emotion" },
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-notifications", editable = "packages/notifications" },
@@ -381,6 +384,17 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.58,<1" },
     { name = "websockets", specifier = ">=14,<17" },
 ]
+
+[[package]]
+name = "pda-decision-providers"
+version = "0.3.0"
+source = { editable = "packages/decision-providers" }
+dependencies = [
+    { name = "httpx2" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "httpx2", specifier = ">=2,<3" }]
 
 [[package]]
 name = "pda-emotion"

@@ -1,0 +1,283 @@
+"""Shared resilience layer for decision provider adapters (ADR-022)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import time
+from abc import ABC, abstractmethod
+from typing import Any
+
+from pda_decision_providers.circuit import CircuitBreaker, CircuitOpenError
+from pda_decision_providers.config import (
+    AuthConfig,
+    CircuitBreakerConfig,
+    FallbackConfig,
+    QueueConfig,
+    RetryConfig,
+)
+from pda_decision_providers.errors import (
+    DecisionError,
+    DecisionErrorCode,
+    DecisionInternalError,
+    DecisionInvalidInput,
+    DecisionTimeout,
+    UnsupportedError,
+)
+from pda_decision_providers.metrics import DecisionMetrics
+from pda_decision_providers.model import (
+    CanonicalDecisionAudit,
+    CanonicalDecisionRequest,
+    CanonicalDecisionResponse,
+    DecisionOutcome,
+    ProviderHealthStatus,
+)
+from pda_decision_providers.queue import RequestQueue
+from pda_decision_providers.redaction import mask_authorization, mask_features
+
+logger = logging.getLogger(__name__)
+
+_TIMEOUT_BUFFER_SECONDS = 0.02
+_RETRYABLE = frozenset(
+    {
+        DecisionErrorCode.PROVIDER_UNAVAILABLE,
+        DecisionErrorCode.RATE_LIMITED,
+    }
+)
+
+
+class BaseDecisionProvider(ABC):
+    """Implements queue, circuit breaker, retry, timeout, fallback and metrics.
+
+    Subclasses implement :meth:`_send` and :meth:`_health`.
+    """
+
+    def __init__(
+        self,
+        *,
+        provider_id: str,
+        timeout_ms: int,
+        max_timeout_ms: int,
+        retry: RetryConfig,
+        circuit: CircuitBreakerConfig,
+        fallback: FallbackConfig,
+        queue: QueueConfig,
+        auth: AuthConfig,
+        metrics: DecisionMetrics,
+        pii_features: tuple[str, ...] = (),
+        shadow_provider_id: str | None = None,
+        sleep: Any = asyncio.sleep,
+    ) -> None:
+        self.provider_id = provider_id
+        self._timeout_ms = timeout_ms
+        self._max_timeout_ms = max_timeout_ms
+        self._retry = retry
+        self._fallback = fallback
+        self._auth = auth
+        self._metrics = metrics
+        self._pii_features = pii_features
+        self._shadow_provider_id = shadow_provider_id
+        self._sleep = sleep
+        self._breaker = CircuitBreaker(circuit)
+        self._queue = RequestQueue(
+            queue,
+            on_change=lambda depth, inflight, rejected: metrics.record_queue(
+                provider_id, depth=depth, inflight=inflight, rejected=rejected
+            ),
+        )
+
+    # -- public contract ---------------------------------------------------
+
+    def update_queue_config(self, config: QueueConfig) -> None:
+        """Apply concurrency/buffer settings without dropping queued work."""
+        self._queue.update_config(config)
+
+    def update_fallback_config(self, config: FallbackConfig) -> None:
+        self._fallback = config
+
+    def update_retry_config(self, config: RetryConfig) -> None:
+        self._retry = config
+
+    async def evaluate(
+        self, request: CanonicalDecisionRequest
+    ) -> CanonicalDecisionResponse:
+        return await self._queue.submit(lambda: self._evaluate_guarded(request))
+
+    async def batch_evaluate(
+        self, requests: list[CanonicalDecisionRequest]
+    ) -> list[CanonicalDecisionResponse]:
+        return [await self.evaluate(request) for request in requests]
+
+    async def get_decision(self, decision_id: str) -> CanonicalDecisionAudit:
+        raise UnsupportedError("get_decision is not supported by this provider")
+
+    async def health_check(self) -> ProviderHealthStatus:
+        return await self._health()
+
+    # -- resilience pipeline ----------------------------------------------
+
+    async def _evaluate_guarded(
+        self, request: CanonicalDecisionRequest
+    ) -> CanonicalDecisionResponse:
+        start = time.perf_counter()
+        model_id = request.target.model_id
+        try:
+            try:
+                self._breaker.allow()
+            except CircuitOpenError:
+                self._metrics.record_circuit_state(self.provider_id, "open")
+                return await self._fallback_response(request, reason="circuit_open")
+            self._metrics.record_circuit_state(self.provider_id, self._breaker.state)
+
+            response = await self._retry_loop(request)
+            self._breaker.record_success()
+            self._metrics.record_circuit_state(self.provider_id, self._breaker.state)
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            self._metrics.record_request(
+                provider_id=self.provider_id,
+                model_id=model_id,
+                outcome=response.outcome,
+                latency_ms=latency_ms,
+            )
+            self._log_request(request, response.outcome)
+            return response
+        except DecisionInvalidInput:
+            # Validation errors are client faults; never trip the breaker.
+            raise
+        except DecisionError as exc:
+            if exc.code in _RETRYABLE:
+                self._breaker.record_failure()
+                self._metrics.record_circuit_state(
+                    self.provider_id, self._breaker.state
+                )
+                return await self._fallback_or_raise(request, exc)
+            self._metrics.record_request(
+                provider_id=self.provider_id,
+                model_id=model_id,
+                outcome="error",
+                error_code=str(exc.code),
+            )
+            self._log_request(request, "error", error_code=str(exc.code))
+            raise
+
+    async def _retry_loop(
+        self, request: CanonicalDecisionRequest
+    ) -> CanonicalDecisionResponse:
+        attempt = 0
+        while True:
+            try:
+                return await self._send_with_timeout(request)
+            except DecisionError as exc:
+                if exc.code not in _RETRYABLE or attempt >= self._retry.max_retries:
+                    raise
+                delay = self._backoff_delay(attempt, exc)
+                attempt += 1
+                await self._sleep(delay)
+
+    def _backoff_delay(self, attempt: int, exc: DecisionError) -> float:
+        base = min(
+            self._retry.max_delay_seconds,
+            self._retry.base_delay_seconds * (2**attempt),
+        )
+        jitter = base * self._retry.jitter * random.random()
+        return base + jitter
+
+    async def _send_with_timeout(
+        self, request: CanonicalDecisionRequest
+    ) -> CanonicalDecisionResponse:
+        budget_ms = self._clamp_timeout(request)
+        socket_timeout = budget_ms / 1000 + _TIMEOUT_BUFFER_SECONDS
+        try:
+            return await asyncio.wait_for(
+                self._send(request, socket_timeout=socket_timeout),
+                timeout=budget_ms / 1000,
+            )
+        except TimeoutError as exc:
+            raise DecisionTimeout("Decision provider call timed out") from exc
+
+    def _clamp_timeout(self, request: CanonicalDecisionRequest) -> int:
+        requested = request.options.timeout_ms
+        if requested is None:
+            return min(self._timeout_ms, self._max_timeout_ms)
+        return min(requested, self._max_timeout_ms, self._timeout_ms)
+
+    # -- fallback ----------------------------------------------------------
+
+    def secondary_provider_id(self) -> str | None:
+        """Provider to fail over to when the fallback strategy is secondary_provider."""
+        if self._fallback.strategy == "secondary_provider":
+            return self._fallback.secondary_provider_id
+        return None
+
+    def shadow_provider_id(self) -> str | None:
+        """Provider that receives a duplicate call when shadow mode is enabled."""
+        return self._shadow_provider_id
+
+    async def _fallback_or_raise(
+        self, request: CanonicalDecisionRequest, exc: DecisionError
+    ) -> CanonicalDecisionResponse:
+        strategy = self._fallback.strategy
+        if strategy == "fail_fast":
+            raise exc
+        if strategy == "secondary_provider":
+            # Handled by DecisionClient; re-raise so the client can fail over.
+            raise exc
+        return await self._fallback_response(request, reason=str(exc.code))
+
+    async def _fallback_response(
+        self, request: CanonicalDecisionRequest, *, reason: str
+    ) -> CanonicalDecisionResponse:
+        self._metrics.record_fallback(self.provider_id, self._fallback.strategy)
+        try:
+            outcome = DecisionOutcome(self._fallback.default_outcome)
+        except ValueError as exc:
+            raise DecisionInternalError("Fallback default outcome is invalid") from exc
+        return CanonicalDecisionResponse(
+            decision_id=f"fallback-{request.request_id or 'local'}",
+            provider_id=self.provider_id,
+            model_version=request.target.model_version,
+            outcome=outcome,
+            score=0.0,
+            raw_metadata={"fallback": True, "reason": reason},
+        )
+
+    # -- logging -----------------------------------------------------------
+
+    def _log_request(
+        self,
+        request: CanonicalDecisionRequest,
+        outcome: str,
+        *,
+        error_code: str = "",
+    ) -> None:
+        logger.info(
+            "decision_request trace_id=%s request_id=%s provider_id=%s outcome=%s "
+            "error_code=%s features=%s",
+            request.trace_id,
+            request.request_id,
+            self.provider_id,
+            outcome,
+            error_code,
+            mask_features(request.features, self._pii_features),
+            extra={
+                "trace_id": request.trace_id,
+                "request_id": request.request_id,
+                "provider_id": self.provider_id,
+                "outcome": outcome,
+                "error_code": error_code,
+            },
+        )
+
+    def _masked_headers(self, headers: dict[str, str]) -> dict[str, str]:
+        return mask_authorization(headers)
+
+    # -- subclass hooks ----------------------------------------------------
+
+    @abstractmethod
+    async def _send(
+        self, request: CanonicalDecisionRequest, *, socket_timeout: float
+    ) -> CanonicalDecisionResponse: ...
+
+    @abstractmethod
+    async def _health(self) -> ProviderHealthStatus: ...
