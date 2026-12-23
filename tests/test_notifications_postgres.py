@@ -31,7 +31,7 @@ def test_postgres_notification_store_roundtrip_encryption_and_policy(
 
 
 async def exercise(dsn: str) -> None:
-    assert await apply_migrations(dsn, Path("migrations")) == list(range(1, 19))
+    assert await apply_migrations(dsn, Path("migrations")) == list(range(1, 20))
     owner_id = uuid4()
     now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
     cipher = ChatCipher({1: bytes(range(32))}, 1)

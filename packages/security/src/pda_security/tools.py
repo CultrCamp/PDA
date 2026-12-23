@@ -37,6 +37,8 @@ class Effect(StrEnum):
     SERVER_WRITE = "server_write"
     EMAIL_READ = "email_read"
     EMAIL_WRITE = "email_write"
+    EMAIL_DELETE = "email_delete"
+    EMAIL_MOVE = "email_move"
     PAYMENT = "payment"
     SHELL = "shell"
     DOCKER_SOCKET = "docker_socket"
@@ -124,7 +126,14 @@ class ToolUnavailable(ToolError):
 # The work-order list is covered plus additional codes the ToolService can raise,
 # so every ToolError surfaces an actionable Korean message.
 TOOL_ERROR_MESSAGES: dict[str, str] = {
-    "immutable_deny": "서버 변경, 이메일 변경, 결제, 셸, Docker 소켓 도구는 정책상 항상 거부됩니다.",
+    "immutable_deny": "서버 변경, 이메일 삭제·이동, 결제, 셸, Docker 소켓 도구는 정책상 항상 거부됩니다.",
+    "mail_account_access_denied": "이 메일 계정의 R/W 설정에서 허용되지 않은 작업입니다. 계정 설정을 확인해 주세요.",
+    "mail_policy_read_not_allowed": "이 메일 계정은 읽기가 꺼져 있어 조회·검색·읽음 처리를 할 수 없습니다.",
+    "mail_policy_write_not_allowed": "이 메일 계정은 쓰기가 꺼져 있어 발송할 수 없습니다.",
+    "mail_account_disabled": "비활성화된 메일 계정입니다.",
+    "mail_account_mode_not_supported": "계정 모드에서 지원하지 않는 작업입니다.",
+    "mail_recipient_not_allowed": "수신자가 메일 화이트리스트에 없어 발송할 수 없습니다. 화이트리스트를 확인해 주세요.",
+    "mail_allowlist_empty": "수신자 화이트리스트가 비어 있어 발송할 수 없습니다. 화이트리스트를 먼저 설정해 주세요.",
     "tool_disabled": "비활성화된 도구입니다. 도구를 활성화한 뒤 다시 시도해 주세요.",
     "tool_scope_denied": "현재 역할로는 이 도구를 사용할 수 없습니다. 서버 도구 범위를 확인해 주세요.",
     "resource_scope_denied": "허용된 리소스 범위를 벗어난 요청입니다. 대상 리소스 범위를 확인해 주세요.",
@@ -147,10 +156,13 @@ TOOL_ERROR_MESSAGES: dict[str, str] = {
 TOOL_ERROR_FALLBACK = "도구 정책 또는 실행 상태를 확인해 주세요."
 
 
+# ADR-021: mail send is allowed only through account R/W + allowlist checks in the
+# policy layer; mail delete/move and server/ops changes remain immutable denies.
 IMMUTABLE_DENY = frozenset(
     {
         Effect.SERVER_WRITE,
-        Effect.EMAIL_WRITE,
+        Effect.EMAIL_DELETE,
+        Effect.EMAIL_MOVE,
         Effect.PAYMENT,
         Effect.SHELL,
         Effect.DOCKER_SOCKET,
@@ -160,6 +172,7 @@ ALLOW = frozenset(
     {
         Effect.SERVER_READ,
         Effect.EMAIL_READ,
+        Effect.EMAIL_WRITE,
         Effect.CALENDAR_READ,
         Effect.CALENDAR_WRITE,
         Effect.TASK_READ,
@@ -173,6 +186,17 @@ ALLOW = frozenset(
         Effect.MESSAGE_SEND,
     }
 )
+
+
+class MailSendPolicy(Protocol):
+    """Usage-path check for mail send: account R/W, enabled state, and allowlist."""
+
+    async def authorize_send(
+        self,
+        principal: Principal,
+        definition: ToolDefinition,
+        arguments: ToolArguments,
+    ) -> None: ...
 
 
 class Policy:
@@ -199,6 +223,22 @@ class Policy:
         if definition.effect in ALLOW:
             return "allow"
         raise ToolError("policy_missing")
+
+    async def evaluate_async(
+        self,
+        definition: ToolDefinition,
+        arguments: ToolArguments,
+        principal: Principal,
+        *,
+        mail_send: MailSendPolicy | None = None,
+    ) -> Literal["allow"]:
+        """Same decision as ``evaluate`` plus usage-path checks that need stored state."""
+        decision = self.evaluate(definition, arguments, principal)
+        if definition.effect == Effect.EMAIL_WRITE:
+            if mail_send is None:
+                raise ToolError("mail_account_access_denied")
+            await mail_send.authorize_send(principal, definition, arguments)
+        return decision
 
 
 class ExecutionReceipt(Model):
