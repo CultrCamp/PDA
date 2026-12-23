@@ -10,7 +10,7 @@ import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
@@ -158,10 +158,6 @@ class PushSubscriptionPage(_Input):
     items: list[PushSubscriptionView]
 
 
-class PushSubscriptionRotateInput(_Input):
-    device_id: str = Field(min_length=1, max_length=200)
-
-
 class VapidView(_Input):
     public_key: str
     configured: bool
@@ -185,9 +181,7 @@ class NotificationTestResult(_Input):
     push: dict[str, int]
 
 
-def _parse_time(value: str) -> Any:
-    from datetime import time
-
+def _parse_time(value: str) -> time:
     hours, minutes = value.split(":", 1)
     return time(int(hours), int(minutes))
 
@@ -449,25 +443,16 @@ def install_notifications(
 
     @app.post("/api/v1/push/subscriptions/rotate")
     async def rotate_push_subscription(
-        request: Request, body: PushSubscriptionRotateInput, owner_id: Owner
+        request: Request, body: PushSubscriptionInput, owner_id: Owner
     ) -> PushSubscriptionView:
-        svc = service(request)
-        existing = [
-            item
-            for item in await svc.list_subscriptions(owner_id)
-            if item.device_id == body.device_id
-        ]
-        if not existing:
-            raise NotificationMissing
-        saved = await svc.subscribe(
-            owner_id,
-            PushSubscriptionInput(
-                device_id=existing[0].device_id,
-                endpoint=existing[0].endpoint,
-                p256dh=existing[0].p256dh,
-                auth=existing[0].auth,
-            ),
-        )
+        """Replace the stored endpoint/keys for a device (browser re-subscribe)."""
+        from starlette.exceptions import HTTPException
+
+        try:
+            build_subscription_keys(body.p256dh, body.auth)
+        except ValueError:
+            raise HTTPException(422) from None
+        saved = await service(request).subscribe(owner_id, body)
         return _subscription_view(saved)
 
     @app.delete("/api/v1/push/subscriptions/{subscription_id}")
@@ -532,10 +517,3 @@ def install_notifications(
     ) -> list[DeliveryRecord]:
         await apply_policy(request, owner_id)
         return await service(request).list_deliveries(owner_id, notification_id)
-
-
-def notification_realtime_events(
-    hub: NotificationEventHub, owner_id: UUID, subscription: _HubSubscription
-) -> list[dict[str, Any]]:
-    del hub
-    return subscription.drain()

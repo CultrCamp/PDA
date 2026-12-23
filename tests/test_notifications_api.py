@@ -242,10 +242,16 @@ def test_push_subscription_lifecycle_and_generic_payload_dispatch() -> None:
         rotated = client.post(
             "/api/v1/push/subscriptions/rotate",
             headers=headers,
-            json={"device_id": "device-1"},
+            json={
+                "device_id": "device-1",
+                "endpoint": "https://push.example.test/send/rotated",
+                "p256dh": p256dh,
+                "auth": auth,
+            },
         )
-        assert rotated.status_code == 200
+        assert rotated.status_code == 200, rotated.text
         assert rotated.json()["id"] == subscription["id"]
+        assert rotated.json()["endpoint"].endswith("/rotated")
 
         listed = client.get("/api/v1/push/subscriptions")
         assert len(listed.json()["items"]) == 1
