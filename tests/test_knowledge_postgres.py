@@ -131,9 +131,7 @@ async def test_postgres_encrypted_knowledge_search_switch_and_delete(
     owner_id, other_owner, persona_id, character_id = (uuid4() for _ in range(4))
     now = datetime.now(UTC)
     async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-        await pool.executemany(
-            "INSERT INTO owner (id) VALUES ($1)", [(owner_id,), (other_owner,)]
-        )
+        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
         await pool.execute(
             "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
             persona_id,
@@ -173,9 +171,11 @@ async def test_postgres_encrypted_knowledge_search_switch_and_delete(
                     {"title": "Reference", "body": "Reference", **metadata}
                 ),
             )
-        await indexing.create_document(
+        other_grant = ScopedSearchGrant.for_context(
             other_owner,
-            KnowledgeDocumentInput(title="Reference", body="Reference"),
+            character_id,
+            ("knowledge",),
+            as_of=now,
         )
         grant = ScopedSearchGrant.for_context(
             owner_id,
@@ -184,6 +184,7 @@ async def test_postgres_encrypted_knowledge_search_switch_and_delete(
             as_of=now,
         )
         query = KoreanAwareTokenizer().parse_query("reference")
+        assert await store.search_fts(other_grant, query, 1) == ()
         assert [
             candidate.document_id
             for candidate in await store.search_fts(grant, query, 1)
@@ -241,6 +242,7 @@ async def test_postgres_encrypted_knowledge_search_switch_and_delete(
         assert (
             await store.switch_active_space_atomic(owner_id, first.id, now)
         ).state == "active"
+        assert await store.search_vectors(other_grant, first.id, (1.0, 0.0), 2, 1) == ()
         vector_hits = await store.search_vectors(grant, first.id, (1.0, 0.0), 2, 1)
         assert [hit.document_id for hit in vector_hits] == [doc.id]
         second = await build_space()
