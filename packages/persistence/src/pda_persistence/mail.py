@@ -19,6 +19,8 @@ from pda_mail.model import (
     MailAccountUpdateRecord,
     MailConflict,
     MailCredentials,
+    MailEndpoint,
+    MailEndpointUpdate,
     MailMissing,
     MailUnavailable,
     validate_update_mode,
@@ -40,6 +42,16 @@ def _pack_credentials(username: str | None, password: str | None) -> str:
 def _unpack_credentials(payload: str) -> MailCredentials:
     data = json.loads(payload)
     return MailCredentials(username=data.get("username"), password=data.get("password"))
+
+
+def _endpoint_from_row(row: asyncpg.Record, prefix: str) -> MailEndpoint:
+    return MailEndpoint(
+        host=row[f"{prefix}_host"],
+        port=row[f"{prefix}_port"],
+        tls=row[f"{prefix}_tls"],
+        username_set=row[f"{prefix}_username_cipher"] is not None,
+        password_set=row[f"{prefix}_password_cipher"] is not None,
+    )
 
 
 class PostgresMailStore:
@@ -67,16 +79,8 @@ class PostgresMailStore:
             access=MailAccess(
                 read=bool(row["access_read"]), write=bool(row["access_write"])
             ),
-            smtp_host=row["smtp_host"],
-            smtp_port=row["smtp_port"],
-            smtp_tls=row["smtp_tls"],
-            smtp_username_set=row["smtp_username_cipher"] is not None,
-            smtp_password_set=row["smtp_password_cipher"] is not None,
-            imap_host=row["imap_host"],
-            imap_port=row["imap_port"],
-            imap_tls=row["imap_tls"],
-            imap_username_set=row["imap_username_cipher"] is not None,
-            imap_password_set=row["imap_password_cipher"] is not None,
+            smtp=_endpoint_from_row(row, "smtp"),
+            imap=_endpoint_from_row(row, "imap"),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -139,18 +143,10 @@ class PostgresMailStore:
         account_id = uuid4()
         now = datetime.now(UTC)
         smtp_cipher, smtp_version = self._encrypt_pair(
-            owner_id,
-            account_id,
-            "smtp",
-            record.smtp_username,
-            record.smtp_password,
+            owner_id, account_id, "smtp", record.smtp.username, record.smtp.password
         )
         imap_cipher, imap_version = self._encrypt_pair(
-            owner_id,
-            account_id,
-            "imap",
-            record.imap_username,
-            record.imap_password,
+            owner_id, account_id, "imap", record.imap.username, record.imap.password
         )
         async with self._connection() as connection:
             try:
@@ -178,14 +174,14 @@ class PostgresMailStore:
                     record.enabled,
                     record.access.read,
                     record.access.write,
-                    record.smtp_host,
-                    record.smtp_port,
-                    record.smtp_tls,
+                    record.smtp.host,
+                    record.smtp.port,
+                    record.smtp.tls,
                     smtp_cipher,
                     smtp_version,
-                    record.imap_host,
-                    record.imap_port,
-                    record.imap_tls,
+                    record.imap.host,
+                    record.imap.port,
+                    record.imap.tls,
                     imap_cipher,
                     imap_version,
                     now,
@@ -194,6 +190,25 @@ class PostgresMailStore:
                 raise MailConflict("mail_account_label_conflict") from None
         assert row is not None
         return self._account_from_row(row)
+
+    def _merged_pair(
+        self,
+        owner_id: UUID,
+        account_id: UUID,
+        field: str,
+        current: tuple[bytes | None, int | None],
+        patch: MailEndpointUpdate,
+    ) -> tuple[bytes | None, int | None]:
+        if patch.clear_credentials:
+            current = (None, None)
+        if patch.username is None and patch.password is None:
+            return current
+        existing = self._decrypt_pair(
+            owner_id, account_id, field, current[0], current[1]
+        )
+        username = patch.username if patch.username is not None else existing.username
+        password = patch.password if patch.password is not None else existing.password
+        return self._encrypt_pair(owner_id, account_id, field, username, password)
 
     async def update_account(
         self, owner_id: UUID, account_id: UUID, record: MailAccountUpdateRecord
@@ -209,61 +224,27 @@ class PostgresMailStore:
             current = self._account_from_row(row)
             new_mode: MailAccountMode = record.mode or current.mode
             smtp_host = (
-                record.smtp_host if record.smtp_host is not None else current.smtp_host
+                record.smtp.host if record.smtp.host is not None else current.smtp.host
             )
             imap_host = (
-                record.imap_host if record.imap_host is not None else current.imap_host
+                record.imap.host if record.imap.host is not None else current.imap.host
             )
             validate_update_mode(new_mode, smtp_host=smtp_host, imap_host=imap_host)
 
-            smtp_pair: tuple[bytes | None, int | None] = (
-                row["smtp_username_cipher"],
-                row["smtp_username_key_version"],
+            smtp_pair = self._merged_pair(
+                owner_id,
+                account_id,
+                "smtp",
+                (row["smtp_username_cipher"], row["smtp_username_key_version"]),
+                record.smtp,
             )
-            imap_pair: tuple[bytes | None, int | None] = (
-                row["imap_username_cipher"],
-                row["imap_username_key_version"],
+            imap_pair = self._merged_pair(
+                owner_id,
+                account_id,
+                "imap",
+                (row["imap_username_cipher"], row["imap_username_key_version"]),
+                record.imap,
             )
-
-            if record.clear_smtp_credentials:
-                smtp_pair = (None, None)
-            elif record.smtp_username is not None or record.smtp_password is not None:
-                existing = self._decrypt_pair(
-                    owner_id, account_id, "smtp", smtp_pair[0], smtp_pair[1]
-                )
-                username = (
-                    record.smtp_username
-                    if record.smtp_username is not None
-                    else existing.username
-                )
-                password = (
-                    record.smtp_password
-                    if record.smtp_password is not None
-                    else existing.password
-                )
-                smtp_pair = self._encrypt_pair(
-                    owner_id, account_id, "smtp", username, password
-                )
-
-            if record.clear_imap_credentials:
-                imap_pair = (None, None)
-            elif record.imap_username is not None or record.imap_password is not None:
-                existing = self._decrypt_pair(
-                    owner_id, account_id, "imap", imap_pair[0], imap_pair[1]
-                )
-                username = (
-                    record.imap_username
-                    if record.imap_username is not None
-                    else existing.username
-                )
-                password = (
-                    record.imap_password
-                    if record.imap_password is not None
-                    else existing.password
-                )
-                imap_pair = self._encrypt_pair(
-                    owner_id, account_id, "imap", username, password
-                )
             smtp_username_cipher, smtp_username_version = smtp_pair
             imap_username_cipher, imap_username_version = imap_pair
 
@@ -294,21 +275,21 @@ class PostgresMailStore:
                     if record.access is not None
                     else current.access.write,
                     smtp_host,
-                    record.smtp_port
-                    if record.smtp_port is not None
-                    else current.smtp_port,
-                    record.smtp_tls
-                    if record.smtp_tls is not None
-                    else current.smtp_tls,
+                    record.smtp.port
+                    if record.smtp.port is not None
+                    else current.smtp.port,
+                    record.smtp.tls
+                    if record.smtp.tls is not None
+                    else current.smtp.tls,
                     smtp_username_cipher,
                     smtp_username_version,
                     imap_host,
-                    record.imap_port
-                    if record.imap_port is not None
-                    else current.imap_port,
-                    record.imap_tls
-                    if record.imap_tls is not None
-                    else current.imap_tls,
+                    record.imap.port
+                    if record.imap.port is not None
+                    else current.imap.port,
+                    record.imap.tls
+                    if record.imap.tls is not None
+                    else current.imap.tls,
                     imap_username_cipher,
                     imap_username_version,
                     now,

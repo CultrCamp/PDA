@@ -86,27 +86,28 @@ class MailAccess(BaseModel):
     write: bool = False
 
 
-class _AccountFields(BaseModel):
+class MailEndpoint(BaseModel):
+    """Public endpoint summary; credentials are reported only as set/unset flags."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host: str | None = None
+    port: int | None = None
+    tls: bool = True
+    username_set: bool = False
+    password_set: bool = False
+
+
+class _EndpointInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    label: str = Field(min_length=1, max_length=64)
-    mode: MailAccountMode = "smtp_imap"
-    enabled: bool = True
-    access: MailAccess = Field(default_factory=MailAccess)
-    smtp_host: str | None = Field(default=None, min_length=1, max_length=255)
-    smtp_port: int | None = Field(default=None, ge=1, le=65535)
-    smtp_tls: bool = True
-    smtp_username: str | None = Field(default=None, min_length=1, max_length=255)
-    smtp_password: str | None = Field(default=None, min_length=1, max_length=1024)
-    imap_host: str | None = Field(default=None, min_length=1, max_length=255)
-    imap_port: int | None = Field(default=None, ge=1, le=65535)
-    imap_tls: bool = True
-    imap_username: str | None = Field(default=None, min_length=1, max_length=255)
-    imap_password: str | None = Field(default=None, min_length=1, max_length=1024)
+    host: str | None = Field(default=None, min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    tls: bool = True
+    username: str | None = Field(default=None, min_length=1, max_length=255)
+    password: str | None = Field(default=None, min_length=1, max_length=1024)
 
-    @field_validator(
-        "label", "smtp_host", "imap_host", "smtp_username", "imap_username"
-    )
+    @field_validator("host", "username")
     @classmethod
     def _strip(cls, value: str | None) -> str | None:
         if value is None:
@@ -116,23 +117,66 @@ class _AccountFields(BaseModel):
             raise ValueError("blank_value")
         return stripped
 
-    def requires_smtp(self) -> bool:
-        return self.mode in ("smtp_imap", "smtp")
 
-    def requires_imap(self) -> bool:
-        return self.mode in ("smtp_imap", "imap")
-
-    def check_mode(self) -> None:
-        if self.requires_smtp() and self.smtp_host is None:
-            raise ValueError("smtp_host_required")
-        if self.requires_imap() and self.imap_host is None:
-            raise ValueError("imap_host_required")
+class MailEndpointCreate(_EndpointInput):
+    pass
 
 
-class MailAccountCreate(_AccountFields):
+class _EndpointPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str | None = Field(default=None, min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    tls: bool | None = None
+    username: str | None = Field(default=None, min_length=1, max_length=255)
+    password: str | None = Field(default=None, min_length=1, max_length=1024)
+    clear_credentials: bool = False
+
+    @field_validator("host", "username")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("blank_value")
+        return stripped
+
+
+class MailEndpointUpdate(_EndpointPatch):
+    pass
+
+
+def _require_hosts(
+    mode: MailAccountMode, smtp_host: str | None, imap_host: str | None
+) -> None:
+    if mode in ("smtp_imap", "smtp") and smtp_host is None:
+        raise ValueError("smtp_host_required")
+    if mode in ("smtp_imap", "imap") and imap_host is None:
+        raise ValueError("imap_host_required")
+
+
+class MailAccountCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=64)
+    mode: MailAccountMode = "smtp_imap"
+    enabled: bool = True
+    access: MailAccess = Field(default_factory=MailAccess)
+    smtp: MailEndpointCreate = Field(default_factory=MailEndpointCreate)
+    imap: MailEndpointCreate = Field(default_factory=MailEndpointCreate)
+
+    @field_validator("label")
+    @classmethod
+    def _strip_label(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("blank_value")
+        return stripped
+
     @model_validator(mode="after")
     def _check_mode(self) -> MailAccountCreate:
-        self.check_mode()
+        _require_hosts(self.mode, self.smtp.host, self.imap.host)
         return self
 
 
@@ -145,24 +189,12 @@ class MailAccountUpdate(BaseModel):
     mode: MailAccountMode | None = None
     enabled: bool | None = None
     access: MailAccess | None = None
-    smtp_host: str | None = Field(default=None, min_length=1, max_length=255)
-    smtp_port: int | None = Field(default=None, ge=1, le=65535)
-    smtp_tls: bool | None = None
-    smtp_username: str | None = Field(default=None, min_length=1, max_length=255)
-    smtp_password: str | None = Field(default=None, min_length=1, max_length=1024)
-    clear_smtp_credentials: bool = False
-    imap_host: str | None = Field(default=None, min_length=1, max_length=255)
-    imap_port: int | None = Field(default=None, ge=1, le=65535)
-    imap_tls: bool | None = None
-    imap_username: str | None = Field(default=None, min_length=1, max_length=255)
-    imap_password: str | None = Field(default=None, min_length=1, max_length=1024)
-    clear_imap_credentials: bool = False
+    smtp: MailEndpointUpdate = Field(default_factory=MailEndpointUpdate)
+    imap: MailEndpointUpdate = Field(default_factory=MailEndpointUpdate)
 
-    @field_validator(
-        "label", "smtp_host", "imap_host", "smtp_username", "imap_username"
-    )
+    @field_validator("label")
     @classmethod
-    def _strip(cls, value: str | None) -> str | None:
+    def _strip_label(cls, value: str | None) -> str | None:
         if value is None:
             return None
         stripped = value.strip()
@@ -171,53 +203,30 @@ class MailAccountUpdate(BaseModel):
         return stripped
 
 
-class MailAccount(BaseModel):
-    """Stored account view without any credential material."""
+class MailAccountSettings(BaseModel):
+    """Shared account fields; ``smtp``/``imap`` carry each service's endpoint."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: UUID
+    label: str
+    mode: MailAccountMode
+    enabled: bool
+    access: MailAccess
+    smtp: MailEndpoint
+    imap: MailEndpoint
+    created_at: datetime
+    updated_at: datetime
+
+
+class MailAccount(MailAccountSettings):
+    """Stored account without any credential material."""
+
     owner_id: UUID
-    label: str
-    mode: MailAccountMode
-    enabled: bool
-    access: MailAccess
-    smtp_host: str | None = None
-    smtp_port: int | None = None
-    smtp_tls: bool = True
-    smtp_username_set: bool = False
-    smtp_password_set: bool = False
-    imap_host: str | None = None
-    imap_port: int | None = None
-    imap_tls: bool = True
-    imap_username_set: bool = False
-    imap_password_set: bool = False
-    created_at: datetime
-    updated_at: datetime
 
 
-class MailAccountView(BaseModel):
+class MailAccountView(MailAccountSettings):
     """Public API view; never includes plaintext credentials or owner_id."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    id: UUID
-    label: str
-    mode: MailAccountMode
-    enabled: bool
-    access: MailAccess
-    smtp_host: str | None = None
-    smtp_port: int | None = None
-    smtp_tls: bool = True
-    smtp_username_set: bool = False
-    smtp_password_set: bool = False
-    imap_host: str | None = None
-    imap_port: int | None = None
-    imap_tls: bool = True
-    imap_username_set: bool = False
-    imap_password_set: bool = False
-    created_at: datetime
-    updated_at: datetime
 
     @classmethod
     def from_account(cls, account: MailAccount) -> MailAccountView:
@@ -232,6 +241,14 @@ class MailCredentials:
     def __repr__(self) -> str:  # never leak credentials through repr/logging
         return "MailCredentials(username=***, password=***)"
 
+    @property
+    def username_set(self) -> bool:
+        return self.username is not None
+
+    @property
+    def password_set(self) -> bool:
+        return self.password is not None
+
 
 @dataclass(frozen=True, slots=True)
 class MailAccountSecrets:
@@ -245,16 +262,8 @@ class MailAccountCreateRecord:
     mode: MailAccountMode
     enabled: bool
     access: MailAccess
-    smtp_host: str | None
-    smtp_port: int | None
-    smtp_tls: bool
-    smtp_username: str | None
-    smtp_password: str | None
-    imap_host: str | None
-    imap_port: int | None
-    imap_tls: bool
-    imap_username: str | None
-    imap_password: str | None
+    smtp: MailEndpointCreate
+    imap: MailEndpointCreate
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,18 +272,8 @@ class MailAccountUpdateRecord:
     mode: MailAccountMode | None = None
     enabled: bool | None = None
     access: MailAccess | None = None
-    smtp_host: str | None = None
-    smtp_port: int | None = None
-    smtp_tls: bool | None = None
-    smtp_username: str | None = None
-    smtp_password: str | None = None
-    clear_smtp_credentials: bool = False
-    imap_host: str | None = None
-    imap_port: int | None = None
-    imap_tls: bool | None = None
-    imap_username: str | None = None
-    imap_password: str | None = None
-    clear_imap_credentials: bool = False
+    smtp: MailEndpointUpdate = field(default_factory=MailEndpointUpdate)
+    imap: MailEndpointUpdate = field(default_factory=MailEndpointUpdate)
 
 
 class MailRepository(Protocol):

@@ -415,8 +415,8 @@ def mail_fixture(
                     "mode": mode,
                     "enabled": enabled,
                     "access": {"read": access_read, "write": access_write},
-                    "smtp_host": "smtp.example.test",
-                    "imap_host": "imap.example.test",
+                    "smtp": {"host": "smtp.example.test"},
+                    "imap": {"host": "imap.example.test"},
                 }
             ),
         )

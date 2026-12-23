@@ -25,16 +25,20 @@ def _account_body(**overrides: object) -> dict[str, object]:
     body: dict[str, object] = {
         "label": "work",
         "mode": "smtp_imap",
-        "smtp_host": "smtp.example.test",
-        "smtp_port": 587,
-        "smtp_tls": True,
-        "smtp_username": "sender@example.test",
-        "smtp_password": "smtp-plaintext-secret",
-        "imap_host": "imap.example.test",
-        "imap_port": 993,
-        "imap_tls": True,
-        "imap_username": "sender@example.test",
-        "imap_password": "imap-plaintext-secret",
+        "smtp": {
+            "host": "smtp.example.test",
+            "port": 587,
+            "tls": True,
+            "username": "sender@example.test",
+            "password": "smtp-plaintext-secret",
+        },
+        "imap": {
+            "host": "imap.example.test",
+            "port": 993,
+            "tls": True,
+            "username": "sender@example.test",
+            "password": "imap-plaintext-secret",
+        },
         "access": {"read": True, "write": False},
     }
     body.update(overrides)
@@ -73,8 +77,9 @@ def test_mail_account_crud_stores_mode_access_and_never_exposes_credentials() ->
         assert body["mode"] == "smtp_imap"
         assert body["enabled"] is True
         assert body["access"] == {"read": True, "write": False}
-        assert body["smtp_username_set"] and body["smtp_password_set"]
-        assert body["imap_username_set"] and body["imap_password_set"]
+        assert body["smtp"]["host"] == "smtp.example.test"
+        assert body["smtp"]["username_set"] and body["smtp"]["password_set"]
+        assert body["imap"]["username_set"] and body["imap"]["password_set"]
         assert "smtp-plaintext-secret" not in created.text
         assert "imap-plaintext-secret" not in created.text
         account_id = body["id"]
@@ -90,7 +95,6 @@ def test_mail_account_crud_stores_mode_access_and_never_exposes_credentials() ->
                 "enabled": False,
                 "access": {"read": False, "write": True},
                 "mode": "smtp",
-                "imap_host": None,
             },
             headers=headers,
         )
@@ -111,14 +115,14 @@ def test_mail_account_mode_validation_and_duplicate_label_conflict() -> None:
     with client:
         missing_imap = client.post(
             "/api/v1/mail/accounts",
-            json=_account_body(mode="imap", smtp_host=None),
+            json=_account_body(mode="imap", smtp={"host": None}),
             headers=headers,
         )
         assert missing_imap.status_code == 201
 
         missing_host = client.post(
             "/api/v1/mail/accounts",
-            json=_account_body(label="other", mode="smtp_imap", imap_host=None),
+            json=_account_body(label="other", mode="smtp_imap", imap={"host": None}),
             headers=headers,
         )
         assert missing_host.status_code == 422
@@ -163,7 +167,9 @@ def test_mail_allowlist_is_normalized_and_rejects_malformed_addresses() -> None:
             assert rejected.status_code == 422
 
         removed = client.delete(
-            "/api/v1/mail/allowlist/OPS@Example.Test", headers=headers
+            "/api/v1/mail/allowlist",
+            params={"address": "OPS@Example.Test"},
+            headers=headers,
         )
         assert removed.status_code == 200
         assert removed.json() == {"addresses": []}

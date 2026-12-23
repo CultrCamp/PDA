@@ -17,6 +17,8 @@ from pda_mail.model import (
     MailAccountUpdateRecord,
     MailConflict,
     MailCredentials,
+    MailEndpoint,
+    MailEndpointUpdate,
     MailMissing,
     validate_update_mode,
 )
@@ -56,25 +58,50 @@ class InMemoryMailStore:
             mode=record.mode,
             enabled=record.enabled,
             access=record.access,
-            smtp_host=record.smtp_host,
-            smtp_port=record.smtp_port,
-            smtp_tls=record.smtp_tls,
-            smtp_username_set=record.smtp_username is not None,
-            smtp_password_set=record.smtp_password is not None,
-            imap_host=record.imap_host,
-            imap_port=record.imap_port,
-            imap_tls=record.imap_tls,
-            imap_username_set=record.imap_username is not None,
-            imap_password_set=record.imap_password is not None,
+            smtp=MailEndpoint(
+                host=record.smtp.host,
+                port=record.smtp.port,
+                tls=record.smtp.tls,
+                username_set=record.smtp.username is not None,
+                password_set=record.smtp.password is not None,
+            ),
+            imap=MailEndpoint(
+                host=record.imap.host,
+                port=record.imap.port,
+                tls=record.imap.tls,
+                username_set=record.imap.username is not None,
+                password_set=record.imap.password is not None,
+            ),
             created_at=now,
             updated_at=now,
         )
         bucket[account_id] = account
         self._secrets[account_id] = MailAccountSecrets(
-            smtp=MailCredentials(record.smtp_username, record.smtp_password),
-            imap=MailCredentials(record.imap_username, record.imap_password),
+            smtp=MailCredentials(record.smtp.username, record.smtp.password),
+            imap=MailCredentials(record.imap.username, record.imap.password),
         )
         return account
+
+    def _merge_endpoint(
+        self, current: MailEndpoint, patch: MailEndpointUpdate
+    ) -> MailEndpoint:
+        return current.model_copy(
+            update={
+                "host": patch.host if patch.host is not None else current.host,
+                "port": patch.port if patch.port is not None else current.port,
+                "tls": patch.tls if patch.tls is not None else current.tls,
+            }
+        )
+
+    def _merge_credentials(
+        self, current: MailCredentials, patch: MailEndpointUpdate
+    ) -> MailCredentials:
+        if patch.clear_credentials:
+            current = MailCredentials(None, None)
+        return MailCredentials(
+            patch.username if patch.username is not None else current.username,
+            patch.password if patch.password is not None else current.password,
+        )
 
     async def update_account(
         self, owner_id: UUID, account_id: UUID, record: MailAccountUpdateRecord
@@ -89,38 +116,24 @@ class InMemoryMailStore:
         ):
             raise MailConflict("mail_account_label_conflict")
         new_mode: MailAccountMode = record.mode or current.mode
-        smtp_host = (
-            record.smtp_host if record.smtp_host is not None else current.smtp_host
-        )
-        imap_host = (
-            record.imap_host if record.imap_host is not None else current.imap_host
-        )
-        validate_update_mode(new_mode, smtp_host=smtp_host, imap_host=imap_host)
+        smtp = self._merge_endpoint(current.smtp, record.smtp)
+        imap = self._merge_endpoint(current.imap, record.imap)
+        validate_update_mode(new_mode, smtp_host=smtp.host, imap_host=imap.host)
         secrets = self._secrets.get(account_id, MailAccountSecrets())
-        smtp = secrets.smtp
-        imap = secrets.imap
-        if record.clear_smtp_credentials:
-            smtp = MailCredentials(None, None)
-        elif record.smtp_username is not None or record.smtp_password is not None:
-            smtp = MailCredentials(
-                record.smtp_username
-                if record.smtp_username is not None
-                else smtp.username,
-                record.smtp_password
-                if record.smtp_password is not None
-                else smtp.password,
-            )
-        if record.clear_imap_credentials:
-            imap = MailCredentials(None, None)
-        elif record.imap_username is not None or record.imap_password is not None:
-            imap = MailCredentials(
-                record.imap_username
-                if record.imap_username is not None
-                else imap.username,
-                record.imap_password
-                if record.imap_password is not None
-                else imap.password,
-            )
+        smtp_credentials = self._merge_credentials(secrets.smtp, record.smtp)
+        imap_credentials = self._merge_credentials(secrets.imap, record.imap)
+        smtp = smtp.model_copy(
+            update={
+                "username_set": smtp_credentials.username is not None,
+                "password_set": smtp_credentials.password is not None,
+            }
+        )
+        imap = imap.model_copy(
+            update={
+                "username_set": imap_credentials.username is not None,
+                "password_set": imap_credentials.password is not None,
+            }
+        )
         updated = current.model_copy(
             update={
                 "label": record.label if record.label is not None else current.label,
@@ -131,33 +144,15 @@ class InMemoryMailStore:
                 "access": (
                     record.access if record.access is not None else current.access
                 ),
-                "smtp_host": smtp_host,
-                "smtp_port": (
-                    record.smtp_port
-                    if record.smtp_port is not None
-                    else current.smtp_port
-                ),
-                "smtp_tls": (
-                    record.smtp_tls if record.smtp_tls is not None else current.smtp_tls
-                ),
-                "smtp_username_set": smtp.username is not None,
-                "smtp_password_set": smtp.password is not None,
-                "imap_host": imap_host,
-                "imap_port": (
-                    record.imap_port
-                    if record.imap_port is not None
-                    else current.imap_port
-                ),
-                "imap_tls": (
-                    record.imap_tls if record.imap_tls is not None else current.imap_tls
-                ),
-                "imap_username_set": imap.username is not None,
-                "imap_password_set": imap.password is not None,
+                "smtp": smtp,
+                "imap": imap,
                 "updated_at": datetime.now(UTC),
             }
         )
         bucket[account_id] = updated
-        self._secrets[account_id] = MailAccountSecrets(smtp=smtp, imap=imap)
+        self._secrets[account_id] = MailAccountSecrets(
+            smtp=smtp_credentials, imap=imap_credentials
+        )
         return updated
 
     async def delete_account(self, owner_id: UUID, account_id: UUID) -> None:

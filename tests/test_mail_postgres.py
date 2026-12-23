@@ -13,6 +13,8 @@ from pda_mail.model import (
     MailAccountCreateRecord,
     MailAccountUpdateRecord,
     MailConflict,
+    MailEndpointCreate,
+    MailEndpointUpdate,
     MailMissing,
 )
 from pda_persistence.mail import PostgresMailStore
@@ -41,21 +43,25 @@ async def exercise(dsn: str) -> None:
                 mode="smtp_imap",
                 enabled=True,
                 access=MailAccess(read=True, write=False),
-                smtp_host="smtp.example.test",
-                smtp_port=587,
-                smtp_tls=True,
-                smtp_username="sender@example.test",
-                smtp_password="smtp-plaintext-secret",
-                imap_host="imap.example.test",
-                imap_port=993,
-                imap_tls=True,
-                imap_username="sender@example.test",
-                imap_password="imap-plaintext-secret",
+                smtp=MailEndpointCreate(
+                    host="smtp.example.test",
+                    port=587,
+                    tls=True,
+                    username="sender@example.test",
+                    password="smtp-plaintext-secret",
+                ),
+                imap=MailEndpointCreate(
+                    host="imap.example.test",
+                    port=993,
+                    tls=True,
+                    username="sender@example.test",
+                    password="imap-plaintext-secret",
+                ),
             ),
         )
         assert created.access == MailAccess(read=True, write=False)
-        assert created.smtp_username_set and created.smtp_password_set
-        assert created.imap_username_set and created.imap_password_set
+        assert created.smtp.username_set and created.smtp.password_set
+        assert created.imap.username_set and created.imap.password_set
 
         raw = await pool.fetchrow(
             """SELECT smtp_username_cipher, smtp_password_cipher,
@@ -86,14 +92,14 @@ async def exercise(dsn: str) -> None:
             MailAccountUpdateRecord(
                 enabled=False,
                 access=MailAccess(read=False, write=True),
-                clear_imap_credentials=True,
+                imap=MailEndpointUpdate(clear_credentials=True),
             ),
         )
         assert updated.enabled is False
         assert updated.access == MailAccess(read=False, write=True)
-        assert updated.imap_username_set is False
-        assert updated.imap_password_set is False
-        assert updated.smtp_password_set is True
+        assert updated.imap.username_set is False
+        assert updated.imap.password_set is False
+        assert updated.smtp.password_set is True
         rotated = await store.read_secrets(owner_id, created.id)
         assert rotated.smtp.password == "smtp-plaintext-secret"
         assert rotated.imap.username is None and rotated.imap.password is None
@@ -106,16 +112,8 @@ async def exercise(dsn: str) -> None:
                     mode="smtp",
                     enabled=True,
                     access=MailAccess(),
-                    smtp_host="smtp.example.test",
-                    smtp_port=None,
-                    smtp_tls=True,
-                    smtp_username=None,
-                    smtp_password=None,
-                    imap_host=None,
-                    imap_port=None,
-                    imap_tls=True,
-                    imap_username=None,
-                    imap_password=None,
+                    smtp=MailEndpointCreate(host="smtp.example.test"),
+                    imap=MailEndpointCreate(),
                 ),
             )
             raise AssertionError("expected MailConflict")

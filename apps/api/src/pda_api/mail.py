@@ -166,7 +166,7 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
             raise HTTPException(422) from None
         return AllowlistView(addresses=addresses)
 
-    @app.delete("/api/v1/mail/allowlist/{address}")
+    @app.delete("/api/v1/mail/allowlist")
     async def remove_mail_allowlist(
         request: Request, address: str, owner_id: Owner
     ) -> AllowlistView:

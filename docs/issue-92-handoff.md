@@ -8,14 +8,14 @@
 
 - `migrations/0019_mail_accounts.sql`: `mail_account`(mode 3종, enabled, access_read/write, SMTP/IMAP host·port·tls, 자격 증명 cipher+key_version, 모드별 host CHECK, owner별 label unique), `mail_recipient_allowlist`(owner_id, normalized address PK).
 - `packages/mail` (`pda_mail`):
-  - `model.py`: `MailAccount`, `MailAccountCreate/Update`, `MailAccountView`, `MailAccess`, `MailRepository` Protocol, `normalize_recipient`(소문자·주소만, display name/목록/와일드카드 거부), `MailMissing/MailConflict/MailUnavailable`.
+  - `model.py`: `MailAccount`, `MailAccountSettings`(공유 필드), `MailAccountView`, `MailAccountCreate/Update`(`smtp`/`imap` 엔드포인트 그룹: `MailEndpointCreate`/`MailEndpointUpdate`), `MailAccess`, `MailRepository` Protocol, `normalize_recipient`(소문자·주소만, display name/목록/와일드카드 거부), `MailMissing/MailConflict/MailUnavailable`.
   - `policy.py`: `RecipientWhitelist`(정규화 집합, 비어 있으면 `mail_allowlist_empty` fail closed), `MailAccessPolicy`(sidechannel은 SEND만, MCP는 계정 R/W·mode·enabled·allowlist 판정), `MailOperation`, `MailUsage`, `MailPolicyDenied`.
   - `service.py`: `MailAccountService` CRUD·allowlist·`policy_for()`.
 - `packages/persistence/src/pda_persistence/mail.py`: `PostgresMailStore` (`ChatCipher`로 `{username,password}` JSON을 owner/account/field 바인딩으로 암호화, 공개 view엔 credential 미노출).
 - `packages/persistence/src/pda_persistence/mail_memory.py`: 테스트/미설정 앱용 `InMemoryMailStore`.
 - `packages/security/src/pda_security/tools.py`: ADR-021 반영 — `Effect.EMAIL_DELETE`/`EMAIL_MOVE` 추가 후 `IMMUTABLE_DENY`, `EMAIL_WRITE`는 `ALLOW`. `MailSendPolicy` Protocol + `Policy.evaluate_async`. 메일 정책 오류 코드·메시지 추가.
 - `packages/security/src/pda_security/service.py`: `resolve_async`, `check_async`, `authorize_mail_send` 추가, `prepare/execute` async 경로.
-- `apps/api/src/pda_api/mail.py`: `/api/v1/mail/accounts` GET/POST, `/{id}` GET/PATCH/DELETE; `/api/v1/mail/allowlist` GET/POST, `/{address}` DELETE. 인증·origin 검증.
+- `apps/api/src/pda_api/mail.py`: `/api/v1/mail/accounts` GET/POST, `/{id}` GET/PATCH/DELETE; `/api/v1/mail/allowlist` GET/POST, DELETE(`?address=`). 인증·origin 검증.
 - `apps/api/src/pda_api/mail_policy.py`: `MailPolicyBridge` (`MailSendPolicy` 구현: account R/W + 화이트리스트 검증).
 - `apps/api/src/pda_api/server.py`: `PostgresMailStore` 주입, `MailPolicyBridge` 연결.
 - `apps/api/src/pda_api/main.py`: `install_mail(app, owner)`.

@@ -31,12 +31,16 @@ def _create(**overrides: object) -> MailAccountCreate:
     data: dict[str, object] = {
         "label": "work",
         "mode": "smtp_imap",
-        "smtp_host": "smtp.example.test",
-        "smtp_username": "sender@example.test",
-        "smtp_password": "smtp-secret",
-        "imap_host": "imap.example.test",
-        "imap_username": "sender@example.test",
-        "imap_password": "imap-secret",
+        "smtp": {
+            "host": "smtp.example.test",
+            "username": "sender@example.test",
+            "password": "smtp-secret",
+        },
+        "imap": {
+            "host": "imap.example.test",
+            "username": "sender@example.test",
+            "password": "imap-secret",
+        },
         "access": {"read": True, "write": True},
     }
     data.update(overrides)
@@ -79,19 +83,19 @@ def test_normalize_recipient_rejects_malformed_or_multi_addresses(raw):
 @pytest.mark.parametrize("mode", ["smtp_imap", "smtp", "imap"])
 def test_account_mode_requires_matching_hosts(mode):
     if mode == "smtp":
-        _create(mode="smtp", imap_host=None)
+        _create(mode="smtp", imap={"host": None})
         with pytest.raises(ValidationError):
-            _create(mode="smtp", smtp_host=None)
+            _create(mode="smtp", smtp={"host": None})
     elif mode == "imap":
-        _create(mode="imap", smtp_host=None)
+        _create(mode="imap", smtp={"host": None})
         with pytest.raises(ValidationError):
-            _create(mode="imap", imap_host=None)
+            _create(mode="imap", imap={"host": None})
     else:
         _create(mode="smtp_imap")
         with pytest.raises(ValidationError):
-            _create(mode="smtp_imap", imap_host=None)
+            _create(mode="smtp_imap", imap={"host": None})
         with pytest.raises(ValidationError):
-            _create(mode="smtp_imap", smtp_host=None)
+            _create(mode="smtp_imap", smtp={"host": None})
 
 
 def test_account_service_stores_access_and_never_returns_credentials():
@@ -103,7 +107,7 @@ def test_account_service_stores_access_and_never_returns_credentials():
             _create(access={"read": True, "write": False}),
         )
         assert created.access == MailAccess(read=True, write=False)
-        assert created.smtp_password_set and created.imap_password_set
+        assert created.smtp.password_set and created.imap.password_set
         dumped = created.model_dump_json()
         assert "smtp-secret" not in dumped and "imap-secret" not in dumped
         secrets = await service.read_secrets(owner_id, created.id)
