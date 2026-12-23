@@ -119,6 +119,8 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | 테이블 | 필드 |
 |---|---|
 | integration | kind(mcp_stdio/mcp_http/native), enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 데이터소스별 독립 MCP, 단일 MCP 관리자 |
+| mail_account | owner_id, label, mode(smtp_imap/smtp/imap), enabled, access_read, access_write, smtp/imap host·port·tls, username_cipher, password_cipher, created_at/updated_at |
+| mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |
 | widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline_cipher, template_hash, params_schema, placement, enabled |
 | message_part | message_id, position, part_type(text/widget), text_or_ref_cipher, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |

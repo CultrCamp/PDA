@@ -8,6 +8,7 @@ dependencies = [
     "pydantic>=2.13,<3",
     "redis>=8.2,<9",
     "pda-emotion",
+    "pda-mail",
     "pda-memory",
     "pda-security",
 ]

@@ -28,11 +28,13 @@ from redis.exceptions import RedisError
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.character_card import CharacterCardService
+from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_mail.service import MailAccountService
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
@@ -50,6 +52,7 @@ from pda_persistence.env_config import (
 )
 from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
+from pda_persistence.mail import PostgresMailStore
 from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.migrations import apply_migrations
 from pda_persistence.notifications import (
@@ -346,6 +349,11 @@ def create_env_app(
                     resolve_provider=resolve_active_embedding,
                 )
                 tool_store = PostgresToolStore(pool)
+                mail_store = PostgresMailStore(pool, chat_cipher)
+                app.state.mail = mail_store
+                app.state.tools.mail_send = MailPolicyBridge(
+                    MailAccountService(mail_store)
+                )
                 vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
                 notification_store = PostgresNotificationStore(pool, chat_cipher)
                 notification_service = NotificationService(notification_store)
@@ -470,6 +478,8 @@ def create_env_app(
                     app.state.providers_store = None
                     app.state.character_card_service = None
                     app.state.tools.repository = None
+                    app.state.tools.mail_send = None
+                    app.state.mail = None
                     app.state.notification_store = None
                     app.state.notifications = None
                     app.state.notification_policy_store = None

@@ -8,6 +8,7 @@ from pydantic import JsonValue, ValidationError
 
 from pda_security.tools import (
     ExecutionReceipt,
+    MailSendPolicy,
     Policy,
     Principal,
     PrincipalReader,
@@ -34,12 +35,14 @@ class ToolService:
         ttl: int = 300,
         timeout: float = 10,
         policy: Policy | None = None,
+        mail_send: MailSendPolicy | None = None,
     ) -> None:
         if ttl <= 0 or timeout <= 0 or not math.isfinite(timeout):
             raise ValueError("Invalid tool call TTL")
         self.repository, self.registry = store, registry
         self.ttl, self.policy = ttl, policy or Policy()
         self.timeout = timeout
+        self.mail_send = mail_send
 
     @property
     def store(self) -> ToolStore:
@@ -47,9 +50,9 @@ class ToolService:
             raise ToolUnavailable
         return self.repository
 
-    def resolve(
-        self, tool_id: str, arguments: dict[str, JsonValue], principal: Principal
-    ) -> tuple[RegisteredTool, ToolArguments, Literal["allow"]]:
+    def _validate(
+        self, tool_id: str, arguments: dict[str, JsonValue]
+    ) -> tuple[RegisteredTool, ToolArguments]:
         tool = self.registry.tools.get(tool_id)
         if tool is None:
             raise ToolError("unknown_tool", 404)
@@ -61,6 +64,21 @@ class ToolService:
             validated = tool.definition.argument_type.model_validate_json(encoded)
         except ValidationError, ValueError:
             raise ToolError("invalid_arguments", 422) from None
+        return tool, validated
+
+    async def resolve_async(
+        self, tool_id: str, arguments: dict[str, JsonValue], principal: Principal
+    ) -> tuple[RegisteredTool, ToolArguments, Literal["allow"]]:
+        tool, validated = self._validate(tool_id, arguments)
+        decision = await self.policy.evaluate_async(
+            tool.definition, validated, principal, mail_send=self.mail_send
+        )
+        return tool, validated, decision
+
+    def resolve(
+        self, tool_id: str, arguments: dict[str, JsonValue], principal: Principal
+    ) -> tuple[RegisteredTool, ToolArguments, Literal["allow"]]:
+        tool, validated = self._validate(tool_id, arguments)
         decision = self.policy.evaluate(tool.definition, validated, principal)
         return tool, validated, decision
 
@@ -102,7 +120,9 @@ class ToolService:
     ) -> ToolCall:
         principal = await reader()
         try:
-            tool, validated, decision = self.resolve(tool_id, arguments, principal)
+            tool, validated, decision = await self.resolve_async(
+                tool_id, arguments, principal
+            )
             args_hash = content_hash(validated.model_dump(mode="json"))
             material = {
                 "principal": principal.model_dump(mode="json"),
@@ -140,6 +160,29 @@ class ToolService:
             )
             raise
 
+    def _check_binding(
+        self,
+        call: ToolCall,
+        principal: Principal,
+        tool: RegisteredTool,
+        validated: ToolArguments,
+        decision: Literal["allow"],
+    ) -> None:
+        if call.principal != principal:
+            raise ToolError("principal_changed")
+        if call.expires_at <= time.time():
+            raise ToolError("tool_call_expired", 409)
+        if (
+            call.tool_id != tool.definition.tool_id
+            or call.arguments_hash != content_hash(validated.model_dump(mode="json"))
+            or call.resource_id != validated.resource_id
+        ):
+            raise ToolError("tool_arguments_changed")
+        if call.policy_version != self.policy.version or call.decision != decision:
+            raise ToolError("policy_changed", 409)
+        if call.definition_hash != tool.definition.fingerprint():
+            raise ToolError("tool_definition_changed", 409)
+
     def check(
         self,
         call: ToolCall,
@@ -152,16 +195,33 @@ class ToolService:
         if call.expires_at <= time.time():
             raise ToolError("tool_call_expired", 409)
         tool, validated, decision = self.resolve(tool_id, arguments, principal)
-        if (
-            call.tool_id != tool_id
-            or call.arguments_hash != content_hash(validated.model_dump(mode="json"))
-            or call.resource_id != validated.resource_id
-        ):
-            raise ToolError("tool_arguments_changed")
-        if call.policy_version != self.policy.version or call.decision != decision:
-            raise ToolError("policy_changed", 409)
-        if call.definition_hash != tool.definition.fingerprint():
-            raise ToolError("tool_definition_changed", 409)
+        self._check_binding(call, principal, tool, validated, decision)
+        return tool, validated
+
+    async def authorize_mail_send(
+        self, tool_id: str, arguments: dict[str, JsonValue], principal: Principal
+    ) -> None:
+        """Usage-path check used by non-tool callers such as sidechannel alerts."""
+        tool, validated = self._validate(tool_id, arguments)
+        await self.policy.evaluate_async(
+            tool.definition, validated, principal, mail_send=self.mail_send
+        )
+
+    async def check_async(
+        self,
+        call: ToolCall,
+        principal: Principal,
+        tool_id: str,
+        arguments: dict[str, JsonValue],
+    ) -> tuple[RegisteredTool, ToolArguments]:
+        if call.principal != principal:
+            raise ToolError("principal_changed")
+        if call.expires_at <= time.time():
+            raise ToolError("tool_call_expired", 409)
+        tool, validated, decision = await self.resolve_async(
+            tool_id, arguments, principal
+        )
+        self._check_binding(call, principal, tool, validated, decision)
         return tool, validated
 
     async def execute(
@@ -179,7 +239,9 @@ class ToolService:
                     raise ToolError("principal_changed")
                 if tx.call.legacy_obsolete:
                     raise ToolError("legacy_approval_record_obsolete", 409)
-                tool, validated = self.check(tx.call, principal, tool_id, arguments)
+                tool, validated = await self.check_async(
+                    tx.call, principal, tool_id, arguments
+                )
                 if tx.call.status != "ready":
                     raise ToolError("tool_call_already_claimed", 409)
                 tx.call = tx.call.model_copy(
@@ -214,7 +276,7 @@ class ToolService:
         call = tx.call
         try:
             current = await reader(revalidate=True)
-            tool, validated = self.check(call, current, tool_id, arguments)
+            tool, validated = await self.check_async(call, current, tool_id, arguments)
         except asyncio.CancelledError:
             await self.finish(call, "blocked")
             raise

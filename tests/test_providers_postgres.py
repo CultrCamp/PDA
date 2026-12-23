@@ -39,7 +39,7 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
     for path in sorted(Path("migrations").glob("*.sql"))[:5]:
         (legacy / path.name).write_bytes(path.read_bytes())
     assert await apply_migrations(url, legacy) == [1, 2, 3, 4, 5]
-    assert await apply_migrations(url, Path("migrations")) == list(range(6, 19))
+    assert await apply_migrations(url, Path("migrations")) == list(range(6, 20))
     assert await apply_migrations(url, Path("migrations")) == []
 
     cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
@@ -386,7 +386,7 @@ async def _exercise_typecast_constraint_forward_migration(
         assert "typecast" not in before
     finally:
         await connection.close()
-    assert await apply_migrations(url, Path("migrations")) == list(range(9, 19))
+    assert await apply_migrations(url, Path("migrations")) == list(range(9, 20))
     connection = await asyncpg.connect(url)
     try:
         after = await connection.fetchval(

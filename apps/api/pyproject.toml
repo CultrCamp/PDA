@@ -7,6 +7,7 @@ dependencies = [
     "uvicorn>=0.58,<1",
     "pda-agent-runtime",
     "pda-emotion",
+    "pda-mail",
     "pda-memory",
     "pda-persistence",
     "pda-providers",
@@ -19,6 +20,7 @@ dependencies = [
 [tool.uv.sources]
 pda-agent-runtime = { workspace = true }
 pda-emotion = { workspace = true }
+pda-mail = { workspace = true }
 pda-memory = { workspace = true }
 pda-persistence = { workspace = true }
 pda-providers = { workspace = true }
