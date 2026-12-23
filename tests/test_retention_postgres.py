@@ -31,7 +31,7 @@ async def exercise(dsn: str) -> None:
     try:
         await admin.execute(f"CREATE DATABASE {database}")
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == list(range(1, 17))
+        assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
         owner_id, persona_id = uuid4(), uuid4()
         now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
         cipher = ChatCipher({1: bytes(range(32))}, 1)

@@ -20,6 +20,7 @@ import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
 import { MemoryView } from "./MemoryView";
+import { KnowledgeView, useKnowledgeCharacter } from "./KnowledgeView";
 import { idleMotionFromPlan } from "./emotion.ts";
 import { readEmotionState } from "./emotionApi.ts";
 import type { EmotionSnapshot } from "./emotion.ts";
@@ -47,6 +48,7 @@ type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "di
 export function App() {
   const pathname = usePathname();
   const route = parseAppRoute(pathname);
+  const knowledgeCharacter = useKnowledgeCharacter(route.kind === "knowledge");
 
   const [conversation, setConversation] = useState<Conversation>();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -663,6 +665,14 @@ export function App() {
         기억
       </a>
       <a
+        href="/app/knowledge"
+        className="nav-item nav-knowledge"
+        aria-current={route.kind === "knowledge" ? "page" : undefined}
+        onClick={handleNavClick("/app/knowledge")}
+      >
+        지식
+      </a>
+      <a
         href="/app"
         className="nav-item nav-chat"
         aria-current={route.kind === "companion" ? "page" : undefined}
@@ -701,6 +711,14 @@ export function App() {
       >
         {route.kind === "memories" ? (
           <MemoryView />
+        ) : route.kind === "knowledge" ? (
+          knowledgeCharacter?.error ? (
+            <p role="alert" data-async-state={knowledgeCharacter.error.state}>{knowledgeCharacter.error.message}</p>
+          ) : knowledgeCharacter ? (
+            <KnowledgeView key={knowledgeCharacter.id ?? "shared"} activeCharacterId={knowledgeCharacter.id} />
+          ) : (
+            <p role="status" data-async-state="loading">활성 캐릭터를 확인하는 중입니다.</p>
+          )
         ) : route.kind === "history" || route.kind === "conversation" ? (
           <HistoryView
             conversationId={route.kind === "conversation" ? route.conversationId : undefined}

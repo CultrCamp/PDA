@@ -8,8 +8,14 @@ from typing import Protocol
 import httpx2
 
 from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.embedding import (
+    EmbeddingProvider,
+    UnsupportedEmbeddingModel,
+    UnsupportedOnDeviceEmbeddingError,
+)
 from pda_providers.llm import LLMProvider, UnsupportedLLMModel
 from pda_providers.openai_compatible import OpenAICompatibleLLMProvider
+from pda_providers.openai_embedding import OpenAICompatibleEmbeddingProvider
 from pda_providers.openai_speech import (
     OpenAICompatibleSTTProvider,
     OpenAICompatibleTTSProvider,
@@ -33,6 +39,10 @@ class AdapterContext:
 class ProviderAdapter(Protocol):
     def create_llm(self, context: AdapterContext) -> LLMProvider: ...
 
+    def create_embedding(
+        self, context: AdapterContext, model: str, dimensions: int
+    ) -> EmbeddingProvider: ...
+
     def create_stt(
         self, context: AdapterContext, model: str, capabilities: SpeechCapabilities
     ) -> STTProvider: ...
@@ -46,6 +56,17 @@ class OpenAICompatibleAdapter:
     def create_llm(self, context: AdapterContext) -> LLMProvider:
         return OpenAICompatibleLLMProvider(
             context.config,
+            api_key_supplier=context.api_key_supplier,
+            transport=context.transport,
+        )
+
+    def create_embedding(
+        self, context: AdapterContext, model: str, dimensions: int
+    ) -> EmbeddingProvider:
+        return OpenAICompatibleEmbeddingProvider(
+            context.config,
+            model,
+            dimensions,
             api_key_supplier=context.api_key_supplier,
             transport=context.transport,
         )
@@ -77,6 +98,11 @@ class TypecastAdapter:
     def create_llm(self, context: AdapterContext) -> LLMProvider:
         raise UnsupportedLLMModel("TypeCast provides TTS only")
 
+    def create_embedding(
+        self, context: AdapterContext, model: str, dimensions: int
+    ) -> EmbeddingProvider:
+        raise UnsupportedEmbeddingModel("TypeCast provides TTS only")
+
     def create_stt(
         self, context: AdapterContext, model: str, capabilities: SpeechCapabilities
     ) -> STTProvider:
@@ -92,6 +118,13 @@ class TypecastAdapter:
             transport=context.transport,
             capabilities=capabilities,
         )
+
+
+class OnDeviceAdapter:
+    def create_embedding(
+        self, context: AdapterContext, model: str, dimensions: int
+    ) -> EmbeddingProvider:
+        raise UnsupportedOnDeviceEmbeddingError("On-device embeddings are unavailable")
 
 
 ADAPTERS: MappingProxyType[str, ProviderAdapter] = MappingProxyType(

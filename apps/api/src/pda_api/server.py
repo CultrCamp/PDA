@@ -9,6 +9,7 @@ import secrets
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -33,6 +34,8 @@ from pda_api.providers import install_providers
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_memory import MemoryEngine, PersonalityEngine
+from pda_memory.hybrid import HybridSearchEngine
+from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
 from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
@@ -43,18 +46,44 @@ from pda_persistence.env_config import (
     ensure_key_ring,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore
+from pda_persistence.knowledge_store import PostgresKnowledgeStore
 from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.migrations import apply_migrations
 from pda_persistence.personality import PostgresPersonalityStore
-from pda_persistence.providers import PostgresProviderStore
+from pda_persistence.providers import (
+    PostgresProviderStore,
+    ProviderNotFound,
+    ProviderUnavailable,
+)
 from pda_persistence.resources import Wakeup
 from pda_persistence.retention import PostgresRetentionStore
 from pda_persistence.routing import RoutingChat
 from pda_persistence.tools import PostgresToolStore
+from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.embedding import (
+    EmbeddingCapabilities,
+    EmbeddingProvider,
+    EmbeddingProviderError,
+    EmbeddingRequest,
+    EmbeddingResult,
+)
 from pda_worker.runtime import DynamicProviderChatWorker
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
+
+
+@dataclass(frozen=True)
+class _RegisteredEmbeddingProvider:
+    provider_id: UUID
+    adapter: EmbeddingProvider
+
+    def capabilities(self) -> EmbeddingCapabilities:
+        return replace(self.adapter.capabilities(), provider_id=str(self.provider_id))
+
+    async def embed(self, request: EmbeddingRequest) -> EmbeddingResult:
+        return await self.adapter.embed(request)
 
 
 class _AutoProvisionRoutingChat(RoutingChat):
@@ -243,6 +272,72 @@ def create_env_app(
                 provider_store = PostgresProviderStore(pool, provider_cipher)
                 repaired = await provider_store.migrate_capability_settings()
                 logger.info("provider_capability_config_ready repaired=%s", repaired)
+                knowledge_store = PostgresKnowledgeStore(pool, chat_cipher)
+
+                async def resolve_embedding(
+                    owner_id: UUID, dimensions: int, space: EmbeddingSpace | None
+                ) -> EmbeddingProvider | None:
+                    try:
+                        providers = await provider_store.list_providers(owner_id)
+                        for item in sorted(
+                            providers,
+                            key=lambda item: (
+                                not item.is_default,
+                                item.fallback_order,
+                                item.id,
+                            ),
+                        ):
+                            model = item.capability_models.get("embedding")
+                            if not (
+                                item.enabled
+                                and "embedding" in item.capabilities
+                                and model
+                            ):
+                                continue
+                            if space is not None and (
+                                space.provider_id,
+                                space.model,
+                            ) != (str(item.id), model):
+                                continue
+                            secret = await provider_store.read_secret(owner_id, item.id)
+                            connection = ProviderConnectionConfig(
+                                base_url=item.endpoint,
+                                timeout_seconds=item.timeout_seconds,
+                                connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                            )
+                            adapter = get_adapter(item.adapter_type).create_embedding(
+                                AdapterContext(connection, lambda key=secret: key),
+                                model,
+                                dimensions,
+                            )
+                            return _RegisteredEmbeddingProvider(item.id, adapter)
+                    except (
+                        EmbeddingProviderError,
+                        ProviderNotFound,
+                        ProviderUnavailable,
+                        ValueError,
+                    ):
+                        return None
+                    return None
+
+                async def resolve_active_embedding(
+                    space: EmbeddingSpace,
+                ) -> EmbeddingProvider | None:
+                    return await resolve_embedding(
+                        space.owner_id, space.dimensions, space
+                    )
+
+                app.state.embedding_provider_resolver = resolve_embedding
+                app.state.knowledge_service = KnowledgeIndexingService(
+                    knowledge_store,
+                    chat_cipher,
+                    resolve_provider=resolve_active_embedding,
+                )
+                app.state.hybrid_search = HybridSearchEngine(
+                    knowledge_store,
+                    chat_cipher,
+                    resolve_provider=resolve_active_embedding,
+                )
                 tool_store = PostgresToolStore(pool)
                 emotion_engine = EmotionEngine(PostgresEmotionStore(pool))
                 memory_engine = MemoryEngine(PostgresMemoryStore(pool))

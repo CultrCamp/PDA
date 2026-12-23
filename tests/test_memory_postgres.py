@@ -31,7 +31,7 @@ async def exercise(dsn: str) -> None:
     try:
         await admin.execute(f"CREATE DATABASE {database}")
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == list(range(1, 17))
+        assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
         owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
         now = datetime(2026, 12, 22, tzinfo=UTC)
         async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
@@ -264,7 +264,7 @@ async def exercise_personality(dsn: str) -> None:
     try:
         await admin.execute(f"CREATE DATABASE {database}")
         url = str(httpx2.URL(dsn).copy_with(path=f"/{database}"))
-        assert await apply_migrations(url, Path("migrations")) == list(range(1, 17))
+        assert await apply_migrations(url, Path("migrations")) == list(range(1, 18))
         owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
         now = datetime(2026, 12, 22, tzinfo=UTC)
         async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:

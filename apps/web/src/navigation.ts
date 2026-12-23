@@ -37,6 +37,7 @@ export type AppRoute =
   | { kind: "companion" }
   | { kind: "history" }
   | { kind: "memories" }
+  | { kind: "knowledge" }
   | { kind: "conversation"; conversationId: string };
 
 export function parseAppRoute(pathname: string): AppRoute {
@@ -45,6 +46,9 @@ export function parseAppRoute(pathname: string): AppRoute {
   }
   if (pathname === "/app/memories" || pathname === "/memories") {
     return { kind: "memories" };
+  }
+  if (pathname === "/app/knowledge" || pathname === "/knowledge") {
+    return { kind: "knowledge" };
   }
   const match = /^\/(?:app\/)?chat\/([^/]+)$/.exec(pathname);
   if (match) {

@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
 from pda_emotion import (
@@ -35,6 +36,8 @@ from pda_emotion import (
     InMemoryEmotionStore,
     RelationshipState,
 )
+from pda_memory.hybrid import HybridSearchEngine
+from pda_memory.knowledge import KnowledgeIndexingService
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -243,6 +246,9 @@ def create_app(
     *,
     authorize: Authorize | None = None,
     origin: str | None = None,
+    knowledge_service: KnowledgeIndexingService | None = None,
+    hybrid_search: HybridSearchEngine | None = None,
+    embedding_provider_resolver: EmbeddingProviderResolver | None = None,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
@@ -271,6 +277,9 @@ def create_app(
     )
     speech_output = SpeechOutputService(app)
     app.state.speech_output = speech_output
+    app.state.knowledge_service = knowledge_service
+    app.state.hybrid_search = hybrid_search
+    app.state.embedding_provider_resolver = embedding_provider_resolver
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Any) -> Response:
@@ -441,6 +450,7 @@ def create_app(
 
     install_characters(app, owner)
     install_memories(app, owner)
+    install_knowledge(app, owner)
     install_personality(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:

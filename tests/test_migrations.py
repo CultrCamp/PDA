@@ -34,6 +34,7 @@ def test_discover_migrations_orders_repository_sql_files() -> None:
         14,
         15,
         16,
+        17,
     ]
     assert [migration.path.name for migration in migrations] == [
         "0001_base.sql",
@@ -52,6 +53,7 @@ def test_discover_migrations_orders_repository_sql_files() -> None:
         "0014_personality_history.sql",
         "0015_tool_policy_immediate.sql",
         "0016_retention_ephemeral.sql",
+        "0017_knowledge_hybrid_search.sql",
     ]
 
 
