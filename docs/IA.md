@@ -57,7 +57,7 @@
 | 할 일 | 목록, 완료, 마감, 우선순위, 수정/삭제 | 연동 출처 및 오류 |
 | 작업 | 작업 목록(상태·다음 트리거·마지막 실행), 채팅·폼 생성, 정의·권한 편집, 작업 공간, 실행 타임라인(단계·도구 호출·판정 이유·마일스톤·예산), 일시정지/재개·일회성 승인 응답, 템플릿 | 실행/대기/일시정지/실패/예산 소진, 권한 거부·승인 대기, 버전 고정, 템플릿 적용 |
 | 서버 | 대상 건강, 최신 지표, 의존성·인시던트 | 정상/주의/장애/알 수 없음·마지막 수집 시간 |
-| 인시던트 | 근거, 시간, 영향, AI 요약, 해결 제안 | 구분된 확인 사실/추론, 수동 확인·복구 |
+| 인시던트 | 근거, 시간, 영향, AI 요약, 해결 제안 | 확인 사실과 원인 후보·신뢰도·미해결 질문, 수동 확인과 실제 복구 구분 |
 | 기억 | 공유/캐릭터·영역/유형별 검색, 상세 출처/신뢰도, 고정·수정·삭제 | 현재 조회 범위·원래 캐릭터, 충돌/만료/인덱스 지연, 임시 모드 설정; 다른 캐릭터 자동 조회 기본 차단 |
 | 지식 | 문서 등록/검색/출처, 색인 상태 | 보안·권한·최신성 |
 
@@ -71,7 +71,7 @@
 
 명시적인 지시는 채팅에 초안 카드로 보여 주고 바로 활성화한다. 트리거나 권한처럼 누락 시 위험한 항목만 한 번 묻는다. 반복 의도가 불분명하면 등록을 제안하고 사용자가 수락할 때 생성한다. 템플릿을 적용할 때는 권한과 트리거를 보여 준다.
 
-목록과 상세에는 사용자 시간대의 다음 실행 시각을 표시한다. 상세에서 진행 메모·발견·다음 단계·참조를 열고 타임라인과 함께 실행별·일일 예산 사용량을 확인한다. 예산이 소진되면 일시정지 이유와 증액·재개 방법을 안내한다. 채팅에서도 최근 실행을 조회하거나 작업을 멈추고 재개할 수 있다. 편집 화면은 진행 중인 버전과 다음 실행에 적용할 버전을 구분한다. 사용자는 실행을 취소하거나 완료 근거를 확인한 뒤 작업을 다시 열 수 있다([#154](https://github.com/CultrCamp/PDA/issues/154)). 보고 등급과 채널은 작업별로 지정한다([#156](https://github.com/CultrCamp/PDA/issues/156)).
+목록과 상세에는 사용자 시간대의 다음 실행 시각을 표시한다. 상세에서 진행 메모·발견·다음 단계·참조를 열고 타임라인과 함께 실행별·일일 예산 사용량을 확인한다. 예산이 소진되면 일시정지 이유와 증액·재개 방법을 안내한다. 채팅에서도 최근 실행을 조회하거나 작업을 멈추고 재개할 수 있다. 편집 화면은 진행 중인 버전과 다음 실행에 적용할 버전을 구분한다. 사용자는 실행을 취소하거나 완료 근거를 확인한 뒤 작업을 다시 열 수 있다([#154](https://github.com/CultrCamp/PDA/issues/154)). 인박스·채팅·타임라인에서 같은 요청에 응답하면 다른 화면에도 응답과 재개 결과를 표시한다([#158](https://github.com/CultrCamp/PDA/issues/158)). 보고 등급과 채널은 작업별로 지정한다([#156](https://github.com/CultrCamp/PDA/issues/156)).
 
 ## 3. 모드별 표시 계약
 | 모드 | 데스크톱 | 모바일 |
@@ -91,7 +91,7 @@ Mini는 OS 전역 always-on-top 창을 보장하지 않는다. Ambient의 화면
 | Appearance | 레이아웃 팩, 내장·커스텀 컬러 스킴 선택·추가·수정·삭제, 파생 토큰 오버라이드, 기본값 복원 | 즉시 적용·전역 저장 및 동기화·잘못된 값 기본값 폴백·`{SCHEME_NAME}/{PALETTE_NAME}` 표기·입력 검증·WCAG 2.2 AA 대비 경고·키보드/모바일 |
 | Licenses | 프로젝트·웹/서버 런타임 라이브러리·내장 컬러 스킴·번들 캐릭터 자산·업스트림 고지 조회, 라이선스 전문 펼치기, 출처 링크 열기 | 인증 서비스 장애 시에도 정적 표시·런타임 외부 요청 없음·매니페스트와 의존성/자산 정합성·키보드/모바일/컬러 스킴 토큰 |
 | Character Speech | 표현력·따뜻함·장난기·절제·속도·비언어 발성 빈도/종류별 OFF, 감정별 보정, 주/대체 바인딩, 고급 매핑 | 모델 독립 항목과 검증된 선언형 매핑, 원문 보존·DSP 기본 OFF·손실/필수 조건, 즉시 적용·선택적 미리 듣기, 일반 수정은 다음 발화 |
-| Speech Evaluation | 같은 음성/문장의 기본 TTS·캐릭터 기본·캐릭터+감정/의도 블라인드 비교, 한국어/한영 혼용·숫자·약어 | 사용자 캐릭터성 판단·자연스러움/의미 보존, 지연 구간별 p50/p95·실험 버전·비용, 미검증 표시; 파일럿 후 합격 수치 확정 |
+| Speech Evaluation | 같은 음성/문장의 기본 TTS·캐릭터 기본·캐릭터+감정/의도를 무작위 순서로 블라인드 비교, 한국어/한영 혼용·숫자·약어 | 사용자 캐릭터성 판단·자연스러움/의미 보존, 지연 구간별 p50/p95·실험 버전·비용, 미검증 표시; 파일럿 후 합격 수치 확정 |
 | Providers | OpenAI-compatible 소스, 독립 CSI TTS 소스, Decision Provider(REST `/v1/decisions`·SystemOne `/typesafe/v1/systemone`) 등록(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 설정 파일로 분리). Decision Provider 연결 검사는 어댑터 설정 검증과 Base URL 연결 확인이며 판정 평가 호출은 아니다 |
 | Integrations | 데이터소스별 MCP(일반/번들 구분), STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, widget_enabled, tools·위젯 템플릿/가이드라인. 번들 MCP(시계·달력·일정·이메일)는 기본 제공·등록 불필요, 활성/비활성만 | 등록→발견→활성화→즉시 사용; widget ON/OFF와 자동 반영된 템플릿/가이드라인 표시; 번들 MCP는 기본 목록에 표시 |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |
@@ -99,14 +99,14 @@ Mini는 OS 전역 always-on-top 창을 보장하지 않는다. Ambient의 화면
 | Automation | schedule/timezone, events, quiet hours, priorities, caps | 다음 실행 시간, 반복/중지, 재알림 |
 | Notification | 기기별 구독 등록·갱신·삭제, 등급별 전달 채널과 대체 경로 | 테스트 발송, 영구 실패로 비활성화된 구독, 민감내용 옵션 |
 | Memory | 공유/캐릭터 범위, TTL, 임시 mode recall, retention, search/reindex, export/delete | 삭제 범위·원문/기억·설정 패키지/개인 백업 분리, 출처 접근권·충돌 확인 |
-| Security | Passkey 등록/철회, OIDC IdP Discovery/JWKS 및 연결, session revoke, recovery | 신규 계정 생성 없음, 인증 mode read-only 표시, disabled 경고 |
+| Security | Passkey 등록/철회, OIDC IdP Discovery/JWKS 및 연결, session revoke, recovery | 보안 변경 전 재인증, 미연결 계정 거부, IdP 장애 시 등록된 Passkey·복구 안내, 인증 모드 표시와 disabled 경고 |
 | Operations | provider latency/errors, job queue, incident, worker, usage, quota, audit | 정량 데이터와 estimated cost 구분, 비밀/원문 미표시 |
-| Backup | backup job, snapshot age, emergency state, restore/export, conflict view | 실행 결과·최신성/RPO 표시, 복구 검증 및 실패 유지 |
+| Backup | backup job, snapshot age, emergency state, restore/export, conflict view | 비상 스냅샷과 정기 백업별 복구 시점·소요 시간, 충돌·실패와 재동기화 상태 |
 
 ### 설정 화면 세부 동작
 
 - **캐릭터** ([#10](https://github.com/CultrCamp/PDA/issues/10), [#11](https://github.com/CultrCamp/PDA/issues/11), [#12](https://github.com/CultrCamp/PDA/issues/12), [#56](https://github.com/CultrCamp/PDA/issues/56), [#87](https://github.com/CultrCamp/PDA/issues/87)) 모델 선택 항목에 모델명·원작자·라이선스를 함께 표시한다. 등록·상세에서 캐릭터 카드와 성격 말투를 따로 편집한다. 카드로 채우는 항목은 성격 말투뿐이다. 음성과 말하기 스타일은 캐릭터 음성 설정에서 직접 선택·입력한다. 성격 이력에서 원문·보정안·적용 버전을 구분하고 복원할 수 있다.
-- **화면 설정** ([#83](https://github.com/CultrCamp/PDA/issues/83), [#85](https://github.com/CultrCamp/PDA/issues/85), [#131](https://github.com/CultrCamp/PDA/issues/131)) PC에서 `default`는 왼쪽 탐색 메뉴, `topbar`는 상단 메뉴와 전체 폭 패널, `split`은 아바타와 대화의 좌우 분할을 제공한다. 모바일은 하단 메뉴를 유지하고 분할 화면을 세로로 배치한다. 알 수 없는 레이아웃은 `default`로 연다. 스킴별로 팔레트를 묶고 내장 프리셋 복사, 필수 토큰 편집, 파생값 확인·개별 및 전체 초기화, 미리보기를 제공한다. 중복·예약 이름과 대비 경고는 해당 입력에 연결한다.
+- **화면 설정** ([#83](https://github.com/CultrCamp/PDA/issues/83), [#85](https://github.com/CultrCamp/PDA/issues/85), [#131](https://github.com/CultrCamp/PDA/issues/131)) PC에서 `default`는 왼쪽 탐색 메뉴, `topbar`는 상단 메뉴와 전체 폭 패널, `split`은 아바타와 대화의 좌우 분할을 제공한다. 모바일은 하단 메뉴를 유지하고 분할 화면을 세로로 배치한다. 알 수 없는 레이아웃은 `default`로 연다. 스킴별로 팔레트를 묶고 내장 프리셋 복사, 필수 토큰 편집, 파생값 확인·개별 및 전체 초기화, 미리보기를 제공한다. 중복·예약 이름과 대비 경고는 해당 입력에 연결한다. 형식 오류는 저장을 막고 사용자 스킴의 대비 경고는 저장 후에도 표시한다. 기존 스킨은 변환 상태를 표시하며 설정에서 출처와 고지를 열 수 있다([#137](https://github.com/CultrCamp/PDA/issues/137), [#139](https://github.com/CultrCamp/PDA/issues/139)).
 - **메일** ([#92](https://github.com/CultrCamp/PDA/issues/92)) 연동 설정에서 계정별 SMTP·IMAP 사용 여부와 활성 상태, 읽기·쓰기 설정을 조회·수정한다. 수신자 허용 목록이 비면 발송할 수 없다고 안내한다. 저장된 비밀번호는 표시하지 않는다.
 - **운영** ([#41](https://github.com/CultrCamp/PDA/issues/41), [#108](https://github.com/CultrCamp/PDA/issues/108)) Provider별 대기 건수와 사용 중인 슬롯 수, 큐 포화로 거부한 요청 수를 구분한다. 비용은 과금 단위·가격표 버전과 함께 표시한다.
 - **라이선스** ([#142](https://github.com/CultrCamp/PDA/issues/142)) 고지 기준일과 프로젝트 소스 제공 안내를 표시한다.
@@ -124,10 +124,12 @@ Mini는 OS 전역 always-on-top 창을 보장하지 않는다. Ambient의 화면
 10. 패키지: 기억·경험·자격 증명 없는 설정과 권한 확인 자산/참조만 내보내기→가져오기 검사/preview→명시 적용. 기본 패키지를 개인 데이터 백업/복원으로 표시하지 않는다.
 11. 작업: 채팅 또는 폼으로 작업 정의·트리거·권한·예산 설정→활성화→수동·스케줄·이벤트 트리거→durable job 실행→도구 호출마다 auto-permission 판정과 이유 기록→단계 건너뛰기·일회성 승인은 인박스·채팅·타임라인에서 응답→마일스톤·완료 시 장기기억 저장과 보고→타임라인·알림으로 확인.
 
+12. 일반 설정을 가져올 때는 버전과 호환성을 검사하고 비밀값을 가린 변경 내역을 보여 준다. 적용 결과와 오류를 표시하며 설치용 YAML 및 개인 백업과 구분한다([#35](https://github.com/CultrCamp/PDA/issues/35)).
+
 ## 6. UI 상태 및 접근성
 모든 비동기 기능은 loading/success/empty/error/permission denied/stale/degraded 상태를 제공. 위젯 part는 렌더 완료 전까지 로딩 상태를 표시하고 렌더 실패·타임아웃 시 위젯을 생략한 텍스트만 표시한다. 음성 없이 모든 기능 접근 가능. 키보드 탐색, focus, 명도 대비, 버튼 레이블, 모션 감소와 음소거 지원. 스트리밍 partial과 최종을 명확히 구분, 연결 끊김 시 재접속·재생/재실행 중복 방지.
 보이스 출력 토글은 "보이스 재생" ↔ "보이스 생성하지 않음" 두 상태를 표시하며, 텍스트 입력 턴과 음성 턴에 동일하게 적용한다. 토글 상태는 세션 범위로 유지하고 새로고침 시 기본 "보이스 재생"으로 돌아간다. "보이스 생성하지 않음"으로 끄면 진행 중인 재생과 현재 턴의 남은 음성 합성을 즉시 중지하고, 이후 턴은 서버가 TTS 생성을 건너뛴다. 텍스트 턴의 음성은 해당 응답의 실시간 이벤트 스트림으로 임시 전달되며 대화 이력·커서 재생·백업에 포함하지 않는다(오디오 비영속).
 응답 텍스트의 LaTeX 수식($...$, $$...$$)은 KaTeX로 렌더링하고, 잘못된 수식은 원문을 표시한다.
 PWA service worker는 민감 API 응답과 비밀을 캐시하지 않음, 신규 버전 stale cache 파기, 알림 거부 시 인박스 사용. 설치/Push 기능이 브라우저 환경에서 지원되지 않으면 제한 표시.
 
-표현 손실/미지원 상세는 설정·미리 듣기에서 확인하고 필수 조건 미충족이나 음성 중단은 대화 화면에도 표시한다. 설정된 대체 음성이 없으면 텍스트를 제공한다. 일부 재생 실패 후 전체 문장을 자동 반복하지 않는다. 재접속/재시작 시 일시 음성·연출을 이력에서 재생하지 않는다. 캐릭터 선택/전환/종류별 발성 OFF/평가도 키보드로 조작 가능해야 한다. 실제 합성·미리 듣기에는 사용자 허용 범위와 Provider 예산을 적용한다.
+설정과 미리 듣기에서는 모델·음성·언어·리전 조합별로 문서 근거, 실측 여부, 미확인 항목을 구분한다. 적용·근사·생략한 표현과 매핑 버전을 표시한다([#47](https://github.com/CultrCamp/PDA/issues/47), [#48](https://github.com/CultrCamp/PDA/issues/48)). 필수 조건 미충족이나 음성 중단은 대화 화면에도 표시한다. 설정된 대체 음성이 없으면 텍스트를 제공한다. 일부 재생 실패 후 전체 문장을 자동 반복하지 않는다. 재접속/재시작 시 일시 음성·연출을 이력에서 재생하지 않는다. 캐릭터 선택/전환/종류별 발성 OFF/평가도 키보드로 조작 가능해야 한다. 실제 합성·미리 듣기에는 사용자 허용 범위와 Provider 예산을 적용한다.
