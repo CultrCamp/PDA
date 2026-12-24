@@ -54,7 +54,6 @@ class MainTurnResult:
     content: ReplyContent
     raw: str
     intermediate_chat: str = ""
-    intermediate_voice: str = ""
 
 
 class MainAgent:
@@ -217,7 +216,6 @@ class MainAgent:
         )
         definitions = tools.definitions if tools is not None else ()
         intermediate_chat: list[str] = []
-        intermediate_voice: list[str] = []
         executed_tool_calls = 0
 
         for step in range(self._max_model_steps):
@@ -291,8 +289,6 @@ class MainAgent:
                     return None
                 if finish.content.chat:
                     intermediate_chat.append(finish.content.chat)
-                if finish.content.voice:
-                    intermediate_voice.append(finish.content.voice)
                 if step + 1 >= self._max_model_steps:
                     raise ToolLoopError("model_step_limit_exceeded")
                 if check_cancelled is not None and await check_cancelled():
@@ -314,6 +310,8 @@ class MainAgent:
                     content = await tools.execute(call, request_id=attempt_request_id)
                     executed_tool_calls += 1
                     messages.append(LLMMessage("tool", content, tool_call_id=call.id))
+                if check_cancelled is not None and await check_cancelled():
+                    return None
                 continue
 
             if not raw.strip():
@@ -325,7 +323,6 @@ class MainAgent:
                 content=finish.content,
                 raw=raw,
                 intermediate_chat="".join(intermediate_chat),
-                intermediate_voice="".join(intermediate_voice),
             )
 
         raise ToolLoopError("model_step_limit_exceeded")

@@ -429,6 +429,74 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
     asyncio.run(exercise())
 
 
+def test_tool_catalog_skips_pda_source_profile_integrations() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            command_allowlist=frozenset({"pda-source"}),
+            transport_factory=lambda _: MockMCPTransport(
+                tools=[{"name": "mail.read"}],
+                results={
+                    "mail.read": {
+                        "source": "mail",
+                        "resource": "inbox",
+                        "data": {},
+                    }
+                },
+            ),
+        )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="mail",
+                kind=IntegrationKind.MCP_STDIO,
+                command="pda-source",
+                args=("mail",),
+            ),
+        )
+        # pda-source profiles require SourcePolicy; generic catalog must not
+        # expose them without that wrapper.
+        assert await build_owner_tools(manager, owner) == []
+
+    asyncio.run(exercise())
+
+
+def test_catalog_failure_falls_back_to_no_tools_without_failing_turn(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class _BrokenManager:
+        async def list_integrations(self, owner_id: UUID):
+            del owner_id
+            raise RuntimeError("integration store unavailable")
+
+    async def exercise() -> None:
+        owner = uuid4()
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "안녕")])
+        provider = _ScriptedProvider([{"deltas": ("안녕하세요.",)}])
+        service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry([build_widget_render_tool(WidgetEngine(), owner)]),
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(_gateway(tmp_path, owner, provider), MODEL),
+            owner,
+            tool_service=service,
+            mcp_manager=cast(MCPManager, _BrokenManager()),
+        )
+        with caplog.at_level(logging.WARNING):
+            assert await worker.tick() is True
+        assert store.finished == [("chat.completed", "안녕하세요.", None)]
+        assert any(
+            "chat_tool_catalog_failed" in record.getMessage()
+            for record in caplog.records
+        )
+
+    asyncio.run(exercise())
+
+
 class _ValueArguments(ToolArguments):
     value: str = ""
 

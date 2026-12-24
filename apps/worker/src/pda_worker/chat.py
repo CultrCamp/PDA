@@ -217,14 +217,22 @@ class ChatWorker:
             role="owner",
             source="agent",
         )
-        return await build_chat_tool_session(
-            self._tool_service,
-            owner_id,
-            principal=principal,
-            correlation_id=claim.turn.trace_id,
-            job_id=claim.turn.id,
-            mcp_manager=self._mcp_manager,
-        )
+        try:
+            return await build_chat_tool_session(
+                self._tool_service,
+                owner_id,
+                principal=principal,
+                correlation_id=claim.turn.trace_id,
+                job_id=claim.turn.id,
+                mcp_manager=self._mcp_manager,
+            )
+        except Exception:  # noqa: BLE001 - catalog failure falls back to no tools.
+            logger.warning(
+                "chat_tool_catalog_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return None
 
     async def _maintained_reply(
         self, claim: Claim

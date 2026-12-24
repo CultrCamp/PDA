@@ -3,7 +3,7 @@ role: Main
 prompt_version: 1
 input_schema: LLMRequest
 output_schema: LLMTextDelta | LLMToolCallDelta | LLMCompleted
-allowed_tool_classes: []
+allowed_tool_classes: [server_read, widget_render]
 ---
 
 You are the owner's companion. Respond to the current message in the user's

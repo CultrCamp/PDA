@@ -112,7 +112,6 @@ class ChatToolEntry:
     tool_id: str
     resource_id: str
     audit_namespace: Literal["tool", "widget"]
-    registered: RegisteredTool
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,15 +266,6 @@ class ChatToolSession:
                 server_arguments,
                 key,
             )
-        except ToolError as exc:
-            self._log(
-                trace=trace,
-                call=call,
-                tool_id=entry.tool_id,
-                outcome="denied",
-                code=exc.code,
-            )
-            return _error_content(call.name, exc.code)
         except ToolUnavailable:
             self._log(
                 trace=trace,
@@ -285,6 +275,15 @@ class ChatToolSession:
                 code="tool_storage_unavailable",
             )
             return _error_content(call.name, "tool_storage_unavailable")
+        except ToolError as exc:
+            self._log(
+                trace=trace,
+                call=call,
+                tool_id=entry.tool_id,
+                outcome="denied",
+                code=exc.code,
+            )
+            return _error_content(call.name, exc.code)
 
         if record.status != "ready":
             code = (
@@ -319,15 +318,6 @@ class ChatToolSession:
                 entry.tool_id,
                 server_arguments,
             )
-        except ToolError as exc:
-            self._log(
-                trace=trace,
-                call=call,
-                tool_id=entry.tool_id,
-                outcome="denied",
-                code=exc.code,
-            )
-            return _error_content(call.name, exc.code)
         except ToolUnavailable:
             self._log(
                 trace=trace,
@@ -337,6 +327,15 @@ class ChatToolSession:
                 code="tool_storage_unavailable",
             )
             return _error_content(call.name, "tool_storage_unavailable")
+        except ToolError as exc:
+            self._log(
+                trace=trace,
+                call=call,
+                tool_id=entry.tool_id,
+                outcome="denied",
+                code=exc.code,
+            )
+            return _error_content(call.name, exc.code)
 
         if receipt.status == "succeeded":
             result = receipt.result if isinstance(receipt.result, dict) else {}
@@ -398,7 +397,7 @@ def _success_content(alias: str, result: dict[str, JsonValue]) -> str:
 def _error_content(alias: str, code: str, *, outcome_unknown: bool = False) -> str:
     payload: dict[str, object] = {
         "untrusted_data": False,
-        "tool": alias,
+        "tool": alias[:64],
         "status": "error",
         "code": code,
     }
@@ -454,7 +453,6 @@ async def build_chat_tool_session(
             tool_id=definition.tool_id,
             resource_id=resource_id,
             audit_namespace=definition.audit_namespace,
-            registered=registered,
         )
         definitions.append(
             LLMToolDefinition(

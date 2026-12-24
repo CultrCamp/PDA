@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
 from pda_mcp.manager import MCPManager
-from pda_mcp.model import Integration, IntegrationTool
+from pda_mcp.model import Integration, IntegrationKind, IntegrationTool
 from pda_mcp.registry import MCPToolArguments
 from pda_security.tools import (
     Effect,
@@ -38,6 +39,16 @@ def _tool_ids(integration: Integration, item: IntegrationTool) -> tuple[str, str
     if _valid_identifier(integration.label):
         return f"{integration.label}.{item.name}", integration.label
     return f"{integration.id}.{item.name}", str(integration.id)
+
+
+def _is_source_profile(integration: Integration) -> bool:
+    """Bundled pda-source profiles require SourcePolicy; never treat as generic MCP."""
+    if integration.kind is not IntegrationKind.MCP_STDIO:
+        return False
+    return Path(integration.command or "").name.lower() in {
+        "pda-source",
+        "pda-source.exe",
+    }
 
 
 def _invoke(
@@ -74,7 +85,7 @@ async def build_owner_tools(
     """
     registered: list[RegisteredTool] = []
     for integration in await manager.list_integrations(owner_id):
-        if not integration.enabled:
+        if not integration.enabled or _is_source_profile(integration):
             continue
         tools = await manager.list_tools(owner_id, integration.id)
         for item in tools:
