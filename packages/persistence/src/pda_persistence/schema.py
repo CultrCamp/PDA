@@ -618,6 +618,77 @@ Index(
     postgresql_where=text("expired_at IS NULL"),
 )
 
+message_part = Table(
+    "message_part",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "message_id",
+        _uuid(),
+        ForeignKey("message.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("position", Integer, nullable=False),
+    Column("part_type", Text, nullable=False),
+    Column("text_or_ref_cipher", _BYTEA, nullable=True),
+    Column("key_version", Integer, nullable=True),
+    Column("rendered_html_cipher", _BYTEA, nullable=True),
+    Column("source_spec_cipher", _BYTEA, nullable=True),
+    Column("data_cipher", _BYTEA, nullable=True),
+    Column("widget_version", Integer, nullable=True),
+    Column(
+        "fetched_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("render_status", Text, nullable=True),
+    UniqueConstraint(
+        "message_id", "position", name="message_part_message_id_position_key"
+    ),
+    CheckConstraint(
+        "part_type IN ('text', 'widget')", name="message_part_type_check"
+    ),
+    CheckConstraint("position >= 0", name="message_part_position_check"),
+    CheckConstraint(
+        "(part_type = 'widget') = (render_status IS NOT NULL)",
+        name="message_part_render_status_check",
+    ),
+)
+
+widget_instance = Table(
+    "widget_instance",
+    metadata,
+    Column(
+        "message_part_id",
+        _uuid(),
+        ForeignKey("message_part.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("widget_id", Text, nullable=True),
+    Column("template_hash", Text, nullable=False),
+    Column("render_mode", Text, nullable=False),
+    Column("placement", Text, nullable=False, server_default=text("'inline'")),
+    Column("sanitized_html_cipher", _BYTEA, nullable=False),
+    Column("source_cipher", _BYTEA, nullable=True),
+    Column("data_cipher", _BYTEA, nullable=True),
+    Column("key_version", Integer, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    CheckConstraint(
+        "render_mode IN ('template', 'guideline', 'generated')",
+        name="widget_instance_render_mode_check",
+    ),
+    CheckConstraint(
+        "placement IN ('inline', 'screen')",
+        name="widget_instance_placement_check",
+    ),
+)
+
 chat_outbox = Table(
     "chat_outbox",
     metadata,
@@ -646,11 +717,12 @@ chat_outbox = Table(
     CheckConstraint("schema_version = 1", name="chat_outbox_schema_version_check"),
     CheckConstraint(
         "type IN ('chat.queued', 'chat.started', 'chat.delta', 'chat.voice', "
-        "'chat.completed', 'chat.failed', 'chat.cancelled')",
+        "'chat.part', 'chat.completed', 'chat.failed', 'chat.cancelled')",
         name="chat_outbox_type_check",
     ),
     CheckConstraint(
-        "(type IN ('chat.delta', 'chat.voice')) = (content_cipher IS NOT NULL)",
+        "(type IN ('chat.delta', 'chat.voice', 'chat.part')) = "
+        "(content_cipher IS NOT NULL)",
         name="chat_outbox_content_check",
     ),
     CheckConstraint(

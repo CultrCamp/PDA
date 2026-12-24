@@ -54,6 +54,53 @@ test("assistant reply renders LaTeX math while preserving surrounding plain text
   await expect(caption.locator(".caption-text")).toContainText("로 알려져 있습니다.");
 });
 
+test("widget parts render on both devices, in dedicated screen placement, and after reload", async ({
+  page,
+  browser,
+  baseURL,
+  httpCredentials,
+}) => {
+  const phone = await browser.newContext({ ...devices["Pixel 7"], baseURL, httpCredentials });
+  try {
+    const mobile = await phone.newPage();
+    await Promise.all([page.goto("/"), mobile.goto("/")]);
+    await expect(page.getByRole("status")).toHaveText("연결됨");
+    await send(page, "/widget");
+
+    for (const client of [page, mobile]) {
+      const caption = client.getByRole("region", { name: "에이전트 응답" });
+      await expect(caption.locator(".widget-frame[data-widget-placement='inline']")).toHaveCount(1);
+      await expect(
+        caption.frameLocator(".widget-frame iframe").locator(".inline-widget"),
+      ).toHaveText("위젯 데이터");
+      await expect(
+        client.locator(".widget-screen .widget-frame[data-widget-placement='screen']"),
+      ).toHaveCount(1);
+      await expect(
+        client
+          .locator(".widget-screen")
+          .frameLocator("iframe")
+          .locator(".screen-widget"),
+      ).toHaveText("전용 화면 데이터");
+    }
+
+    // Reloading fetches stored parts for history replay on the second device.
+    await mobile.reload();
+    await expect(mobile.getByRole("status")).toHaveText("연결됨");
+    await expect(
+      mobile.getByRole("region", { name: "에이전트 응답" }).locator(".widget-frame"),
+    ).toHaveCount(1);
+    await expect(
+      mobile
+        .getByRole("region", { name: "에이전트 응답" })
+        .frameLocator("iframe")
+        .locator(".inline-widget"),
+    ).toHaveText("위젯 데이터");
+  } finally {
+    await phone.close();
+  }
+});
+
 async function send(page: Page, text: string) {
   await page.getByRole("textbox", { name: "메시지" }).fill(text);
   await page.getByRole("button", { name: "보내기" }).click();

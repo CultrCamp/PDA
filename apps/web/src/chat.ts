@@ -22,6 +22,23 @@ export type Conversation = {
   ephemeral?: boolean;
 };
 
+export type TextPart = {
+  type: "text";
+  text: string;
+};
+
+export type WidgetPart = {
+  type: "widget";
+  widget_id?: string | null;
+  mode: "template" | "guideline" | "generated";
+  placement: "inline" | "screen";
+  html: string;
+  template_hash: string;
+  widget_version: number;
+};
+
+export type MessagePart = TextPart | WidgetPart;
+
 export type Message = {
   id: string;
   conversation_id?: string | null;
@@ -35,6 +52,7 @@ export type Message = {
   version?: number;
   expires_at?: string | null;
   expired?: boolean;
+  parts?: MessagePart[];
 };
 
 export type EphemeralStatus = {
@@ -68,6 +86,7 @@ export type ChatEventEnvelope = {
 export type ChatEvent = ChatEventEnvelope &
   (
     | { type: "chat.delta" | "chat.voice"; payload: { text: string } }
+    | { type: "chat.part"; payload: { part: WidgetPart } }
     | { type: "chat.failed"; payload: { code: string } }
     | {
         type: "chat.queued" | "chat.started" | "chat.completed" | "chat.cancelled";

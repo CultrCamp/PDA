@@ -41,6 +41,7 @@ EXPECTED_ORDER = [
     "0018_notifications.sql",
     "0019_mail_accounts.sql",
     "0020_mcp_integrations.sql",
+    "0021_chat_parts_widgets.sql",
 ]
 
 

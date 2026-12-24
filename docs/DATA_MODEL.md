@@ -125,8 +125,8 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |
 | widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline_cipher, template_hash, params_schema, placement, enabled |
-| message_part | message_id, position, part_type(text/widget), text_or_ref_cipher, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |
-| widget_instance | message_part_id, widget_id(optional), template_hash, render_mode, sanitized_html_cipher, source_cipher, data_cipher, created_at |
+| message_part | id, message_id, position, part_type(text/widget), text_or_ref_cipher, key_version, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |
+| widget_instance | message_part_id, widget_id(optional), template_hash, render_mode(template/guideline/generated), placement(inline/screen), sanitized_html_cipher, source_cipher, data_cipher, key_version, created_at |
 | policy_rule | role, tool_id, resource_scope, decision, immutable, version |
 | job | kind, origin_character_id(nullable), scope_kind(owner_shared/character), generation_id(nullable), bundle_version(nullable), priority_base/effective, status, idempotency_key unique, due_at, attempts, lease_owner/epoch, deadline, budget, checkpoint_ref, created_at |
 | job_attempt | job_id, attempt_no unique per job, worker_id, started/ended, error_code, usage |

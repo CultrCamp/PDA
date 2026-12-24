@@ -17,6 +17,7 @@ from pda_persistence.chat import (
     TurnState,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore, EphemeralStatus
+from pda_persistence.parts import StoredPart
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.settings import ChatCipher
 
@@ -168,11 +169,14 @@ class RoutingChat(PostgresChat):
         *,
         reply: str | None = None,
         code: str | None = None,
+        parts: tuple[StoredPart, ...] = (),
     ) -> None:
         if claim.ephemeral:
-            await self.ephemeral.finish(claim, event_type, reply=reply, code=code)
+            await self.ephemeral.finish(
+                claim, event_type, reply=reply, code=code, parts=parts
+            )
             return
-        await super().finish(claim, event_type, reply=reply, code=code)
+        await super().finish(claim, event_type, reply=reply, code=code, parts=parts)
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
         result = await super().cleanup_expired(owner_id, now)

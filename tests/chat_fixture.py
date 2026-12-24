@@ -55,6 +55,21 @@ class SmokeProvider:
             )
         elif scenario == "/slow":
             deltas = ("응답 중… ",) * 18
+        elif scenario == "/widget":
+            deltas = (
+                '{"version":1,"chat":"위젯 응답","voice":"위젯 응답","parts":[',
+                '{"type":"text","text":"위젯 응답"},',
+                (
+                    '{"type":"widget","mode":"generated","template":'
+                    '"<p class=\\"inline-widget\\">{{ value }}</p>",'
+                    '"data":{"value":"위젯 데이터"},"placement":"inline"},'
+                ),
+                (
+                    '{"type":"widget","mode":"generated","template":'
+                    '"<p class=\\"screen-widget\\">{{ value }}</p>",'
+                    '"data":{"value":"전용 화면 데이터"},"placement":"screen"}]}'
+                ),
+            )
         else:
             deltas = ("모의 응답입니다. ", "메시지를 받았어요.")
         provider = MockLLMProvider(

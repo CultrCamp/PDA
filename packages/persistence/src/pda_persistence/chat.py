@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from pda_persistence.parts import MessagePart, WidgetPart
+
 type TurnState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 type ChatRole = Literal["user", "assistant"]
 type WorkerStatus = Literal["ready", "blocked"]
@@ -13,6 +15,7 @@ type EventType = Literal[
     "chat.started",
     "chat.delta",
     "chat.voice",
+    "chat.part",
     "chat.completed",
     "chat.failed",
     "chat.cancelled",
@@ -53,6 +56,7 @@ class Message(BaseModel):
     version: int
     expires_at: datetime | None = None
     expired: bool = False
+    parts: tuple[MessagePart, ...] = ()
 
 
 class Turn(BaseModel):
@@ -117,6 +121,10 @@ class FailurePayload(LifecyclePayload):
     code: str
 
 
+class PartPayload(LifecyclePayload):
+    part: WidgetPart
+
+
 class ChatEventFields(BaseModel):
     event_id: UUID
     schema_version: Literal[1]
@@ -141,13 +149,19 @@ class ChatVoice(ChatEventFields):
     payload: DeltaPayload
 
 
+class ChatPart(ChatEventFields):
+    type: Literal["chat.part"]
+    payload: PartPayload
+
+
 class ChatFailure(ChatEventFields):
     type: Literal["chat.failed"]
     payload: FailurePayload
 
 
 type ChatEvent = Annotated[
-    ChatLifecycle | ChatDelta | ChatVoice | ChatFailure, Field(discriminator="type")
+    ChatLifecycle | ChatDelta | ChatVoice | ChatPart | ChatFailure,
+    Field(discriminator="type"),
 ]
 
 CHAT_EVENT = TypeAdapter(ChatEvent)

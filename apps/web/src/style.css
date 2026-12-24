@@ -1068,3 +1068,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 .knowledge-snippet { white-space: pre-wrap; }
 .knowledge-pills span { border: 1px solid var(--line); border-radius: .5rem; padding: .15rem .45rem; font-size: .8rem; }
 .knowledge-pills [data-warning="true"], .knowledge-view [data-index-state="failed"] { color: #8b3c27; }
+
+.widget-frame { margin: .5rem 0; border: 1px solid var(--line, rgba(127, 127, 127, .35)); border-radius: .6rem; overflow: hidden; background: rgba(127, 127, 127, .06); }
+.widget-frame iframe { display: block; width: 100%; height: 12rem; border: 0; background: transparent; }
+.widget-frame-screen iframe { height: 18rem; }
+.widget-screen { display: grid; gap: .5rem; margin-top: .5rem; }

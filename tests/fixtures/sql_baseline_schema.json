@@ -34,6 +34,7 @@
   "memory_revision",
   "memory_source",
   "message",
+  "message_part",
   "notification",
   "notification_delivery",
   "outbox",
@@ -63,6 +64,7 @@
   "tool_call",
   "usage_ledger",
   "usage_policy",
+  "widget_instance",
   "widget_registry",
   "worker_heartbeat"
  ],
@@ -1988,6 +1990,50 @@
    "message"
   ],
   [
+   "message_part_fetched_at_not_null",
+   "message_part"
+  ],
+  [
+   "message_part_id_not_null",
+   "message_part"
+  ],
+  [
+   "message_part_message_id_fkey",
+   "message_part"
+  ],
+  [
+   "message_part_message_id_not_null",
+   "message_part"
+  ],
+  [
+   "message_part_message_id_position_key",
+   "message_part"
+  ],
+  [
+   "message_part_part_type_not_null",
+   "message_part"
+  ],
+  [
+   "message_part_pkey",
+   "message_part"
+  ],
+  [
+   "message_part_position_check",
+   "message_part"
+  ],
+  [
+   "message_part_position_not_null",
+   "message_part"
+  ],
+  [
+   "message_part_render_status_check",
+   "message_part"
+  ],
+  [
+   "message_part_type_check",
+   "message_part"
+  ],
+  [
    "message_pkey",
    "message"
   ],
@@ -3640,6 +3686,50 @@
    "usage_policy"
   ],
   [
+   "widget_instance_created_at_not_null",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_key_version_not_null",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_message_part_id_fkey",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_message_part_id_not_null",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_pkey",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_placement_check",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_placement_not_null",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_render_mode_check",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_render_mode_not_null",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_sanitized_html_cipher_not_null",
+   "widget_instance"
+  ],
+  [
+   "widget_instance_template_hash_not_null",
+   "widget_instance"
+  ],
+  [
    "widget_registry_enabled_not_null",
    "widget_registry"
   ],
@@ -4070,6 +4160,14 @@
    "message"
   ],
   [
+   "message_part_message_id_position_key",
+   "message_part"
+  ],
+  [
+   "message_part_pkey",
+   "message_part"
+  ],
+  [
    "message_pkey",
    "message"
   ],
@@ -4484,6 +4582,10 @@
   [
    "usage_policy_pkey",
    "usage_policy"
+  ],
+  [
+   "widget_instance_pkey",
+   "widget_instance"
   ],
   [
    "widget_registry_pkey",
@@ -6404,6 +6506,78 @@
    "NO"
   ],
   [
+   "message_part",
+   "data_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "message_part",
+   "fetched_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "message_part",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "message_part",
+   "key_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "message_part",
+   "message_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "message_part",
+   "part_type",
+   "text",
+   "NO"
+  ],
+  [
+   "message_part",
+   "position",
+   "integer",
+   "NO"
+  ],
+  [
+   "message_part",
+   "render_status",
+   "text",
+   "YES"
+  ],
+  [
+   "message_part",
+   "rendered_html_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "message_part",
+   "source_spec_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "message_part",
+   "text_or_ref_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "message_part",
+   "widget_version",
+   "integer",
+   "YES"
+  ],
+  [
    "notification",
    "ack_at",
    "timestamp with time zone",
@@ -8216,6 +8390,66 @@
    "YES"
   ],
   [
+   "widget_instance",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "widget_instance",
+   "data_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "widget_instance",
+   "key_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "widget_instance",
+   "message_part_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "widget_instance",
+   "placement",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_instance",
+   "render_mode",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_instance",
+   "sanitized_html_cipher",
+   "bytea",
+   "NO"
+  ],
+  [
+   "widget_instance",
+   "source_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "widget_instance",
+   "template_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_instance",
+   "widget_id",
+   "text",
+   "YES"
+  ],
+  [
    "widget_registry",
    "enabled",
    "boolean",
@@ -8300,5 +8534,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "ffb8334affb98fef775c6058fb5f0247b4ac342e5b08e7e89a1d0bd54a900fce"
+ "definitions_digest": "7354595658dc4e1cab487235158a4af2589b0ef1994af48147921023ded65a92"
 }

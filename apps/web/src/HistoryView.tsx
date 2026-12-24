@@ -11,7 +11,7 @@ import {
 } from "./chat";
 import type { Conversation, Message, TurnState } from "./chat";
 import { localDateToUtcBoundary } from "./dateRange";
-import { MathText } from "./MathRenderer";
+import { MessageContent, WidgetScreen } from "./MessageContent";
 import { navigateTo, notifyAuthDenied } from "./navigation";
 
 export type AsyncUiState = "loading" | "ready" | "empty" | "error" | "denied" | "stale" | "degraded";
@@ -416,7 +416,14 @@ export function HistoryView({
                 {message.expired ? (
                   <p className="history-message-text">보존 기간이 지나 원문이 삭제되었습니다.</p>
                 ) : (
-                  <MathText text={message.text} className="history-message-text" />
+                  <>
+                    <MessageContent
+                      text={message.text}
+                      parts={message.parts}
+                      className="history-message-text"
+                    />
+                    <WidgetScreen parts={message.parts} />
+                  </>
                 )}
               </li>
             ))}

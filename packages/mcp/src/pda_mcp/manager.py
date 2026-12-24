@@ -197,6 +197,18 @@ class MCPManager:
             return []
         return await self.repository.list_widgets(owner_id, integration_id)
 
+    async def find_widget(
+        self, owner_id: UUID, widget_id: str
+    ) -> tuple[WidgetSpec, Integration] | None:
+        """Resolve one widget definition across enabled widget-capable MCPs."""
+        for integration in await self.repository.list_integrations(owner_id):
+            if not integration.enabled or not integration.widget_enabled:
+                continue
+            for spec in await self.repository.list_widgets(owner_id, integration.id):
+                if spec.enabled and spec.widget_id == widget_id:
+                    return spec, integration
+        return None
+
     async def _refresh(self, integration: Integration) -> None:
         """Discover tools and (when capability is ON) widgets, auto-applying changes."""
         try:

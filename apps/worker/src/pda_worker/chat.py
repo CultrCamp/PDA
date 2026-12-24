@@ -7,8 +7,14 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
-from pda_agent_runtime.reply_format import ReplyDelta, ReplyStreamParser
+from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta, ReplyStreamParser
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
+from pda_mcp.widgets import (
+    RenderedWidget,
+    WidgetEngine,
+    WidgetRenderError,
+    WidgetRequest,
+)
 from pda_memory import (
     MemoryEngine,
     MemoryQuery,
@@ -19,6 +25,14 @@ from pda_memory import (
     PersonalityExperienceRole,
 )
 from pda_persistence.chat import ChatRole, ChatUnavailable
+from pda_persistence.parts import (
+    StoredPart,
+    TextPart,
+    WidgetPart,
+    WidgetRecord,
+    WidgetSpecPart,
+    validate_reply_parts,
+)
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
 from pda_providers.llm import LLMProviderError
@@ -31,6 +45,24 @@ def _chat_logging_enabled() -> bool:
     if value is None:
         return False
     return value.strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+def _widget_record(rendered: RenderedWidget) -> WidgetRecord:
+    part = WidgetPart(
+        widget_id=rendered.widget_id,
+        mode=rendered.mode,
+        placement=rendered.placement,
+        html=rendered.html,
+        template_hash=rendered.template_hash,
+        widget_version=rendered.version,
+    )
+    return WidgetRecord(
+        part=part,
+        template=rendered.template,
+        guideline=rendered.guideline,
+        source=rendered.source,
+        data=rendered.data,
+    )
 
 
 class ChatWorker:
@@ -47,6 +79,7 @@ class ChatWorker:
         memory_role: MemoryRole | None = None,
         personality: PersonalityEngine | None = None,
         personality_role: PersonalityExperienceRole | None = None,
+        widget_engine: WidgetEngine | None = None,
     ) -> None:
         self._store = store
         self._main = main
@@ -58,6 +91,7 @@ class ChatWorker:
         self._memory_role = memory_role or MemoryRole()
         self._personality = personality
         self._personality_role = personality_role or PersonalityExperienceRole()
+        self._widget_engine = widget_engine or WidgetEngine()
         if (
             not math.isfinite(lease_renew_interval_seconds)
             or not 0 < lease_renew_interval_seconds <= 2
@@ -116,14 +150,16 @@ class ChatWorker:
 
     async def _process(self, claim: Claim) -> None:
         try:
-            reply, history = await self._maintained_reply(claim)
+            reply, history, parts = await self._maintained_reply(claim)
             # The renewal task is stopped before finalization. Refresh once more
             # so finish has a full lease and cannot race a background renewal.
             await self._renew_lease(claim)
             if reply is None:
                 await self._store.finish(claim, "chat.cancelled")
             else:
-                await self._store.finish(claim, "chat.completed", reply=reply)
+                await self._store.finish(
+                    claim, "chat.completed", reply=reply, parts=parts
+                )
                 await self._apply_emotion(claim, history, reply)
                 await self._apply_memory(claim, history, reply)
                 await self._apply_personality(claim, history, reply)
@@ -156,7 +192,7 @@ class ChatWorker:
 
     async def _maintained_reply(
         self, claim: Claim
-    ) -> tuple[str | None, list[tuple[ChatRole, str]]]:
+    ) -> tuple[str | None, list[tuple[ChatRole, str]], tuple[StoredPart, ...]]:
         captured: list[list[tuple[ChatRole, str]]] = []
         parser = ReplyStreamParser()
         cancelled = False
@@ -183,7 +219,7 @@ class ChatWorker:
         async def publish_delta(text: str) -> bool:
             return await emit(parser.feed(text))
 
-        async def reply() -> str | None:
+        async def reply() -> tuple[str, tuple[StoredPart, ...]] | None:
             history = await self._store.context(claim)
             captured.append(history)
             memory_context = await self._memory_context(claim)
@@ -221,7 +257,8 @@ class ChatWorker:
             finish = parser.finish()
             if not await emit(finish.deltas):
                 return None
-            return finish.content.chat
+            parts = await self._render_parts(claim, finish.content)
+            return finish.content.chat, parts
 
         async def renew() -> None:
             while True:
@@ -240,13 +277,70 @@ class ChatWorker:
             )
             if renewal in done:
                 await renewal
-            return await work, captured[-1] if captured else []
+            result = await work
+            history = captured[-1] if captured else []
+            if result is None:
+                return None, history, ()
+            text, parts = result
+            return text, history, parts
         finally:
             work.cancel()
             renewal.cancel()
             # Cleanup also closes a cancelled upstream stream. Gateway alone
             # records its termination/unknown state; this never frees its slot.
             await asyncio.gather(work, renewal, return_exceptions=True)
+
+    async def _render_parts(
+        self, claim: Claim, content: ReplyContent
+    ) -> tuple[StoredPart, ...]:
+        """Validate structured parts and render widgets; failures fall back to text."""
+        if content.parts_error:
+            return (TextPart(text=content.chat),)
+        validated = validate_reply_parts(content.chat, content.parts, content.version)
+        stored: list[StoredPart] = []
+        for part in validated:
+            if isinstance(part, TextPart):
+                stored.append(part)
+                continue
+            if not isinstance(part, WidgetSpecPart):
+                continue
+            try:
+                async with asyncio.timeout(self._widget_engine.timeout_seconds + 1.0):
+                    rendered = await self._widget_engine.render(
+                        self._owner_id,
+                        WidgetRequest(
+                            mode=part.mode,
+                            widget_id=part.widget_id,
+                            template=part.template,
+                            source=part.source,
+                            data=part.data,
+                            placement=part.placement,
+                        ),
+                    )
+            except (WidgetRenderError, TimeoutError) as exc:
+                code = (
+                    exc.code if isinstance(exc, WidgetRenderError) else "render_timeout"
+                )
+                logging.getLogger(__name__).warning(
+                    "widget_render_failed trace_id=%s job_id=%s mode=%s code=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    part.mode,
+                    code,
+                )
+                continue
+            except Exception:  # noqa: BLE001 - widget failure must not break chat.
+                logging.getLogger(__name__).warning(
+                    "widget_render_failed trace_id=%s job_id=%s mode=%s code=render_failed",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    part.mode,
+                )
+                continue
+            stored.append(_widget_record(rendered))
+        if not any(isinstance(item, TextPart) for item in stored):
+            stored.insert(0, TextPart(text=content.chat))
+        return tuple(stored)
 
     async def _memory_context(self, claim: Claim) -> str:
         """Recall existing memories only when temporary mode allows it."""
