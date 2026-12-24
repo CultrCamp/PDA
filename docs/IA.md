@@ -1,5 +1,5 @@
 # Information Architecture — AI Companion
-버전 1.3 / 2026-12-23 KST | FR-03/04/06/07/10/11/13/15/17/18/21/26/27
+버전 1.4 / 2026-12-24 KST | FR-03/04/06/07/10/11/13/15/17/18/21/26/27
 
 캐릭터/CSI 화면은 [SRS](srs/README.md), [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. Live2D·성격·음성 구성을 묶음으로 선택하며 서버 전체 활성 캐릭터 하나를 모든 기기에 표시한다. 아래 경로는 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
 
@@ -10,6 +10,7 @@
 ├─ /setup                     [최초 설치, token 필요]
 ├─ /login                     [Passkey / 허용된 OIDC]
 ├─ /recover                   [복구 코드]
+├─ /licenses                  [프로젝트·라이브러리·컬러 스킴·번들 자산 라이선스 고지, 인증 불필요]
 ├─ /app                       [Companion / Assistant / Dashboard / Mini / Ambient]
 │  ├─ /chat/:conversationId
 │  ├─ /history
@@ -66,13 +67,14 @@
 | Mini | 작은 아바타 및 빠른 입력 | 작은 인앱 패널, 터치 전환 |
 | Ambient | 전체 화면, 유휴 모션/필요시 브리핑 | 화면 활성 중 전용 태블릿 모드 |
 Mini는 OS 전역 always-on-top 창을 보장하지 않는다. Ambient의 화면 켜기 정책은 브라우저 제공 기능과 사용자 선택에 따름. 실제 아바타 상태와 음성/모션은 서버 event 또는 로컬 idle animation으로 동기화.
-PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 주요 화면 하단 네비게이션(접속 상태 포함) 및 더보기. 레이아웃 프리셋(`default`, `topbar`, `split`)과 컬러 스킨(Catppuccin·Rosé Pine·Flexoki·Tokyo Night·Kanagawa 내장 프리셋 16개, `{SCHEME_NAME}/{PALETTE_NAME}` 커스텀 스킨)은 설정의 `/appearance`에서 고르며 즉시 적용한다. 컬러 스킨은 의미론적 디자인 토큰 계약을 따르고 필수 토큰과 선택적 파생 토큰 오버라이드로 편집한다(ADR-018, ADR-027). 레이아웃 설정과 컬러 스킨, 모션 감소·캐릭터 위치/줌은 기기별 저장하지만 활성 캐릭터 선택은 서버 전체에 적용한다(ADR-018). 음성과 표정·동작·립싱크는 같은 검증된 발화 계획과 기능 손실 정보를 사용하고 실제 오디오 재생 클록에 맞춘다.
+PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 주요 화면 하단 네비게이션(접속 상태 포함) 및 더보기. 레이아웃 프리셋(`default`, `topbar`, `split`)과 컬러 스킨(Catppuccin·Rosé Pine·Flexoki·Tokyo Night·Kanagawa 내장 프리셋 16개, `{SCHEME_NAME}/{PALETTE_NAME}` 커스텀 스킨)은 설정의 `/appearance`에서 고르며 즉시 적용한다. 컬러 스킨은 의미론적 디자인 토큰 계약을 따르고 필수 토큰과 선택적 파생 토큰 오버라이드로 편집한다(ADR-018, ADR-027). 레이아웃 설정과 컬러 스킨, 모션 감소·캐릭터 위치/줌은 기기별 저장하지만 활성 캐릭터 선택은 서버 전체에 적용한다(ADR-018). 음성과 표정·동작·립싱크는 같은 검증된 발화 계획과 기능 손실 정보를 사용하고 실제 오디오 재생 클록에 맞춘다. 라이선스·출처 고지 페이지 `/licenses`는 로그인 화면과 설정 메뉴에서 진입하고 인증 없이 표시한다(ADR-028).
 
 ## 4. 관리 화면 요구사항
 | 기능 | 입력 및 행동 | 검증/피드백 |
 |---|---|---|
 | Character | 고정 ID의 캐릭터 생성/전환/설정 복제, Live2D·성격·음성 1:1:1 결합/버전, 모션 감소, 패키지 import/export | 원작자·라이선스/형식/preview·필수 자산, 현재 전역 활성·충돌/실패, 핵심 인격 편집은 사용자만; 복제에 경험 미포함 |
 | Appearance | 내장 레이아웃 프리셋, 내장 컬러 스킨 5개 스킴 16개 프리셋, 커스텀 컬러 스킨 추가·수정·삭제, 파생 토큰 오버라이드, 기본값 복원 | 즉시 적용·기기별 저장·잘못된 값 기본값 폴백·`{SCHEME_NAME}/{PALETTE_NAME}` 표기·입력 검증·WCAG 2.2 AA 대비 경고·키보드/모바일 |
+| Licenses | 프로젝트·웹/서버 런타임 라이브러리·내장 컬러 스킴·번들 캐릭터 자산·업스트림 고지 조회, 라이선스 전문 펼치기, 출처 링크 열기 | 인증 없이 정적 표시·런타임 외부 요청 없음·매니페스트와 의존성/자산 정합성·키보드/모바일/스킨 토큰 |
 | Character Speech | 표현력·따뜻함·장난기·절제·속도·비언어 발성 빈도/종류별 OFF, 감정별 보정, 주/대체 바인딩, 고급 매핑 | 모델 독립 항목과 검증된 선언형 매핑, 원문 보존·DSP 기본 OFF·손실/필수 조건, 즉시 적용·선택적 미리 듣기, 일반 수정은 다음 발화 |
 | Speech Evaluation | 같은 음성/문장의 기본 TTS·캐릭터 기본·캐릭터+감정/의도 블라인드 비교, 한국어/한영 혼용·숫자·약어 | 사용자 캐릭터성 판단·자연스러움/의미 보존, 지연 구간별 p50/p95·실험 버전·비용, 미검증 표시; 파일럿 후 합격 수치 확정 |
 | Providers | OpenAI-compatible 소스 및 독립 CSI TTS 소스(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 env 분리) |
