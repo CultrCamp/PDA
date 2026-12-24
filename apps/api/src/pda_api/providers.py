@@ -21,7 +21,11 @@ from starlette.exceptions import HTTPException
 
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_api.decision_runtime import DecisionProviderRuntime
-from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.provider_service import (
+    ProviderAPISettings,
+    ProviderService,
+    ProviderValidationError,
+)
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
@@ -30,7 +34,6 @@ from pda_persistence.providers import (
     ProviderCapability,
     ProviderCapabilitySettings,
     ProviderConflict,
-    ProviderInvalidInput,
     ProviderNotFound,
     ProviderQueueSettings,
     ProviderRepository,
@@ -254,11 +257,11 @@ def install_providers(
             message = "이미 등록된 Provider 식별자입니다."
         return _error_response(request, 409, exc.code, message)
 
-    @app.exception_handler(ProviderInvalidInput)
-    async def handle_invalid_input(
-        request: Request, exc: ProviderInvalidInput
+    @app.exception_handler(ProviderValidationError)
+    async def handle_validation(
+        request: Request, exc: ProviderValidationError
     ) -> JSONResponse:
-        return _error_response(request, 422, "invalid_request", str(exc))
+        return _error_response(request, 422, exc.code, str(exc))
 
     @app.exception_handler(ProviderUnavailable)
     async def handle_unavailable(

@@ -1,6 +1,5 @@
 """Service layer for server-side unified Provider sources, capability tests, slot recovery, and audit."""
 
-import logging
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -30,7 +29,6 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderConflict,
     ProviderCreateRecord,
-    ProviderInvalidInput,
     ProviderQueueSettings,
     ProviderRepository,
     ProviderSpeechOptions,
@@ -48,17 +46,14 @@ from pda_persistence.providers import (
 )
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.http_support import validate_provider_endpoint
 from pda_providers.llm import (
     LLMEndpointBlocked,
     LLMProviderError,
     classify_llm_error,
 )
-from pda_providers.openai_compatible import (
-    validate_provider_endpoint,
-)
 from pda_providers.request_queues import discard_request_queue, request_queue_for_source
 from pda_providers.speech import SpeechProviderError
-from pda_providers.typecast_speech import TypeCastTTSProvider
 
 _SPEECH_TEST_ERROR_CODES = {
     "authentication": "auth_failed",
@@ -78,37 +73,22 @@ _DECISION_TEST_ERROR_CODES = {
     DecisionErrorCode.INTERNAL_ERROR: "provider_error",
 }
 
-logger = logging.getLogger(__name__)
-
-
-def _validate_adapter_capabilities(
-    adapter_type: ProviderAdapterType, caps: list[ProviderCapability]
-) -> None:
-    if is_decision_adapter_type(adapter_type):
-        if caps != ["decision"]:
-            raise ProviderInvalidInput(
-                "Decision Provider는 decision 기능만 사용할 수 있습니다."
-            )
-    elif "decision" in caps:
-        raise ProviderInvalidInput(
-            "decision 기능은 Decision Provider 타입에서만 사용할 수 있습니다."
-        )
-
-
 def _resolve_decision_options(
     adapter_type: ProviderAdapterType,
     options: DecisionProviderOptions | None,
 ) -> DecisionProviderOptions | None:
     if not is_decision_adapter_type(adapter_type):
         if options is not None:
-            raise ProviderInvalidInput(
-                "decision_options는 Decision Provider에만 설정할 수 있습니다."
+            raise ProviderValidationError(
+                "invalid_request",
+                "decision_options는 Decision Provider에만 설정할 수 있습니다.",
             )
         return None
     resolved = resolve_decision_options(adapter_type, options)
     if adapter_type == "typesafe_systemone_v1" and resolved.evaluate_mode != "evaluate":
-        raise ProviderInvalidInput(
-            "SystemOne Decision Provider는 evaluate 모드만 지원합니다."
+        raise ProviderValidationError(
+            "invalid_request",
+            "SystemOne Decision Provider는 evaluate 모드만 지원합니다.",
         )
     if resolved.auth_type == "mtls":
         for label, path in (
@@ -117,8 +97,9 @@ def _resolve_decision_options(
             ("ca_cert_path", resolved.ca_cert_path),
         ):
             if path and not Path(path).is_file():
-                raise ProviderInvalidInput(
-                    f"mTLS {label} 파일을 찾을 수 없습니다: {path}"
+                raise ProviderValidationError(
+                    "invalid_request",
+                    f"mTLS {label} 파일을 찾을 수 없습니다: {path}",
                 )
     return resolved
 
@@ -129,6 +110,14 @@ def _implemented_capabilities(item: ProviderView) -> list[AICapability]:
         for cap in item.capabilities
         if cap != "decision" and cap in IMPLEMENTED_CAPABILITIES
     ]
+
+
+class ProviderValidationError(ValueError):
+    """Provider settings are incompatible with the selected adapter."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +173,43 @@ class ProviderService:
             items = await self.list_providers(owner_id)
         except ProviderUnavailable:
             return set()
-        return {item.id for item in items if item.adapter_type == "openai_compatible"}
+        return {item.id for item in items}
+
+    @staticmethod
+    def _validate_capabilities(
+        adapter_type: ProviderAdapterType, capabilities: list[ProviderCapability]
+    ) -> None:
+        if is_decision_adapter_type(adapter_type):
+            if capabilities != ["decision"]:
+                raise ProviderValidationError(
+                    "unsupported_capability",
+                    "Decision Provider는 decision 기능만 사용할 수 있습니다.",
+                )
+            return
+        if "decision" in capabilities:
+            raise ProviderValidationError(
+                "unsupported_capability",
+                "decision 기능은 Decision Provider 타입에서만 사용할 수 있습니다.",
+            )
+        adapter = get_adapter(adapter_type)
+        unsupported = [
+            cap
+            for cap in capabilities
+            if cap != "decision" and cap not in adapter.supported_capabilities
+        ]
+        if unsupported:
+            raise ProviderValidationError(
+                "unsupported_capability",
+                f"{adapter_type} Provider는 {', '.join(unsupported)} 기능을 지원하지 않습니다.",
+            )
+
+    @staticmethod
+    def _request_queue_for(item: ProviderView):
+        return request_queue_for_source(
+            item.id,
+            item.queue.to_config(),
+            revision=item.policy_version,
+        )
 
     async def usage_summary(
         self,
@@ -220,7 +245,7 @@ class ProviderService:
         trace_id: UUID,
     ) -> ProviderView:
         caps = normalize_capabilities(capabilities)
-        _validate_adapter_capabilities(adapter_type, caps)
+        self._validate_capabilities(adapter_type, caps)
         resolved_decision = _resolve_decision_options(adapter_type, decision_options)
         normalized_endpoint = validate_provider_endpoint(endpoint)
         secret_clean = api_key.strip() if api_key else None
@@ -303,7 +328,7 @@ class ProviderService:
             if capabilities is not None
             else existing.capabilities
         )
-        _validate_adapter_capabilities(existing.adapter_type, target_caps)
+        self._validate_capabilities(existing.adapter_type, target_caps)
         if is_decision_adapter_type(existing.adapter_type):
             if decision_options is not None:
                 base_options = existing.decision_options or default_decision_options(
@@ -322,8 +347,9 @@ class ProviderService:
                 resolved_decision = None
         else:
             if decision_options is not None:
-                raise ProviderInvalidInput(
-                    "decision_options는 Decision Provider에만 설정할 수 있습니다."
+                raise ProviderValidationError(
+                    "invalid_request",
+                    "decision_options는 Decision Provider에만 설정할 수 있습니다.",
                 )
             resolved_decision = None
         update_scope = False
@@ -373,10 +399,8 @@ class ProviderService:
                 usage_policy=usage_policy,
             ),
         )
-        if queue is not None and updated.adapter_type == "openai_compatible":
-            request_queue_for_source(
-                updated.id, updated.queue.to_config(), revision=updated.policy_version
-            )
+        if queue is not None:
+            self._request_queue_for(updated)
         await self._repo.append_audit(
             owner_id,
             ProviderAuditEvent(
@@ -405,8 +429,7 @@ class ProviderService:
     ) -> None:
         existing = await self._repo.get_provider(owner_id, provider_id)
         await self._repo.delete_provider(owner_id, provider_id)
-        if existing.adapter_type == "openai_compatible":
-            discard_request_queue(provider_id)
+        discard_request_queue(provider_id)
         await self._repo.append_audit(
             owner_id,
             ProviderAuditEvent(
@@ -439,23 +462,21 @@ class ProviderService:
             return await self._test_decision_provider(
                 owner_id, provider_id, item, trace_id=trace_id
             )
-        if item.adapter_type == "typecast":
-            return await self._test_typecast_provider(
-                owner_id, provider_id, item, trace_id=trace_id
-            )
         started = time.monotonic()
         tested_at = datetime.now(UTC)
 
         status: TestStatus = "ok"
         error_code: str | None = None
         models: list[str] = []
+        voices: list[str] = []
         supports_streaming = False
         supports_remote_cancel = False
         supports_usage_reporting = False
 
         try:
             secret = await self._repo.read_secret(owner_id, provider_id)
-            adapter = get_adapter(item.adapter_type).create_llm(
+            adapter = get_adapter(item.adapter_type)
+            result = await adapter.test(
                 AdapterContext(
                     ProviderConnectionConfig(
                         base_url=item.endpoint,
@@ -464,29 +485,33 @@ class ProviderService:
                     ),
                     api_key_supplier=lambda s=secret: s,
                     transport=self._transport,
-                    request_queue=(
-                        request_queue_for_source(
-                            item.id,
-                            item.queue.to_config(),
-                            revision=item.policy_version,
-                        )
-                        if item.adapter_type == "openai_compatible"
-                        else None
-                    ),
-                )
+                    request_queue=self._request_queue_for(item),
+                ),
+                capability_models=item.capability_models,
+                cached_voices=tuple(item.capability.voices),
             )
-            caps = await adapter.capabilities()
-            models = sorted(caps.text_models)
-            supports_streaming = caps.supports_streaming
-            supports_remote_cancel = caps.supports_remote_cancel
-            supports_usage_reporting = caps.supports_usage_reporting
+            models = result.models
+            voices = result.voices
+            supports_streaming = result.supports_streaming
+            supports_remote_cancel = result.supports_remote_cancel
+            supports_usage_reporting = result.supports_usage_reporting
         except LLMProviderError as exc:
             status = "error"
             _, error_code = classify_llm_error(exc)
+        except SpeechProviderError as exc:
+            status = "error"
+            error_code = _SPEECH_TEST_ERROR_CODES.get(exc.code, "provider_error")
+        except LLMEndpointBlocked:
+            status = "error"
+            error_code = "endpoint_blocked"
+        except ValueError:
+            status = "error"
+            error_code = "provider_error"
 
         latency = int((time.monotonic() - started) * 1000)
         capability = ProviderCapabilityView(
             text_models=models,
+            voices=voices,
             supports_streaming=supports_streaming,
             supports_remote_cancel=supports_remote_cancel,
             supports_usage_reporting=supports_usage_reporting,
@@ -507,7 +532,12 @@ class ProviderService:
                 outcome=status,
                 error_code=error_code,
                 trace_id=trace_id,
-                metadata={"models_count": len(models), "latency_ms": latency},
+                metadata={
+                    "models_count": len(models),
+                    "voices_count": len(voices),
+                    "latency_ms": latency,
+                    "adapter_type": item.adapter_type,
+                },
             ),
         )
         implemented = _implemented_capabilities(item)
@@ -522,7 +552,9 @@ class ProviderService:
             latency_ms=latency,
             error_code=error_code,
             tested_at=tested_at,
+            voices=voices,
         )
+
 
     async def _test_decision_provider(
         self,
@@ -616,87 +648,6 @@ class ProviderService:
             latency_ms=latency,
             error_code=error_code,
             tested_at=tested_at,
-        )
-
-    async def _test_typecast_provider(
-        self,
-        owner_id: UUID,
-        provider_id: UUID,
-        item: ProviderView,
-        *,
-        trace_id: UUID,
-    ) -> ProviderTestResult:
-        started = time.monotonic()
-        tested_at = datetime.now(UTC)
-        status: TestStatus = "ok"
-        error_code: str | None = None
-        voices: list[str] = []
-        try:
-            secret = await self._repo.read_secret(owner_id, provider_id)
-            adapter = TypeCastTTSProvider(
-                ProviderConnectionConfig(
-                    base_url=item.endpoint,
-                    timeout_seconds=min(item.timeout_seconds, 15.0),
-                    connect_timeout_seconds=min(item.timeout_seconds, 10.0),
-                ),
-                item.capability_models.get("tts", ""),
-                api_key_supplier=lambda s=secret: s,
-                transport=self._transport,
-            )
-            voices = await adapter.list_voices()
-        except SpeechProviderError as exc:
-            status = "error"
-            error_code = _SPEECH_TEST_ERROR_CODES.get(exc.code, "provider_error")
-        except LLMEndpointBlocked:
-            status = "error"
-            error_code = "endpoint_blocked"
-        except ValueError:
-            status = "error"
-            error_code = "provider_error"
-        latency = int((time.monotonic() - started) * 1000)
-        capability = ProviderCapabilityView(
-            text_models=[],
-            voices=voices,
-            supports_streaming=True,
-            supports_remote_cancel=False,
-            supports_usage_reporting=False,
-            last_tested_at=tested_at,
-            last_test_status=status,
-            last_test_error_code=error_code,
-            last_test_latency_ms=latency,
-        )
-        await self._repo.update_capability(owner_id, provider_id, capability)
-        await self._repo.append_audit(
-            owner_id,
-            ProviderAuditEvent(
-                event_id=uuid4(),
-                occurred_at=tested_at,
-                actor_id=owner_id,
-                provider_id=provider_id,
-                action="provider.tested",
-                outcome=status,
-                error_code=error_code,
-                trace_id=trace_id,
-                metadata={
-                    "voices_count": len(voices),
-                    "latency_ms": latency,
-                    "adapter_type": "typecast",
-                },
-            ),
-        )
-        implemented = _implemented_capabilities(item)
-        return ProviderTestResult(
-            provider_id=provider_id,
-            status=status,
-            models=[],
-            implemented_capabilities=implemented,
-            supports_streaming=True,
-            supports_remote_cancel=False,
-            supports_usage_reporting=False,
-            latency_ms=latency,
-            error_code=error_code,
-            tested_at=tested_at,
-            voices=voices,
         )
 
     def _slot_dir(self, provider_id: UUID) -> Path | None:

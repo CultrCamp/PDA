@@ -12,31 +12,10 @@ from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
 from pda_providers.speech import (
-    SpeechCapabilities,
     SpeechProviderError,
     STTProvider,
     TTSProvider,
 )
-
-
-def _options(capability: str, *, voice: str | None = None) -> SpeechCapabilities:
-    if capability == "tts":
-        return SpeechCapabilities(
-            voices=(voice,) if voice else (),
-            supports_style=True,
-        )
-    return SpeechCapabilities(supports_language=True)
-
-
-def _typecast_tts_capabilities(item) -> SpeechCapabilities:
-    return SpeechCapabilities(
-        voices=tuple(item.capability.voices),
-        supports_language=True,
-        supports_style=True,
-        supports_timing=False,
-        sample_rate=32_000,
-        audio_format="pcm_s16le",
-    )
 
 
 class SpeechPreferences(TypedDict):
@@ -176,24 +155,22 @@ async def resolve_speech_provider(
     transport = getattr(app.state, "providers_transport", None)
     model = item.capability_models[capability]
     adapter = get_adapter(item.adapter_type)
-    factory = adapter.create_stt if capability == "stt" else adapter.create_tts
-    capabilities = (
-        _typecast_tts_capabilities(item)
-        if item.adapter_type == "typecast"
-        else _options(capability, voice=voice)
+    if capability not in adapter.supported_capabilities:
+        raise SpeechProviderError("not_configured")
+    capabilities = adapter.speech_capabilities(
+        capability,
+        cached_voices=tuple(item.capability.voices),
+        voice=voice,
     )
+    factory = adapter.create_stt if capability == "stt" else adapter.create_tts
     try:
         provider = factory(
             AdapterContext(
                 config,
                 lambda: secret,
                 transport,
-                request_queue=(
-                    request_queue_for_source(
-                        item.id, item.queue.to_config(), revision=item.policy_version
-                    )
-                    if item.adapter_type == "openai_compatible"
-                    else None
+                request_queue=request_queue_for_source(
+                    item.id, item.queue.to_config(), revision=item.policy_version
                 ),
             ),
             model,
@@ -214,6 +191,7 @@ async def resolve_speech_provider(
 async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
     result = {}
     character = await _active_character(app, owner_id)
+    default_adapter = get_adapter("openai_compatible")
     for capability in ("stt", "tts"):
         injected = getattr(app.state, f"voice_{capability}", None)
         item = (
@@ -224,20 +202,22 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
         available = injected is not None or (
             item is not None and item.usage_policy.mode != "hard"
         )
-        if (
-            injected is None
-            and item is not None
-            and item.adapter_type == "typecast"
-            and capability != "tts"
-        ):
-            available = False
+        voice = _effective_voice(character) if capability == "tts" else None
         if injected is not None:
             options = await injected.capabilities()
-        elif item is not None and item.adapter_type == "typecast":
-            options = _typecast_tts_capabilities(item)
+        elif item is not None:
+            adapter = get_adapter(item.adapter_type)
+            if capability in adapter.supported_capabilities:
+                options = adapter.speech_capabilities(
+                    capability,
+                    cached_voices=tuple(item.capability.voices),
+                    voice=voice,
+                )
+            else:
+                available = False
+                options = default_adapter.speech_capabilities(capability, voice=voice)
         else:
-            voice = _effective_voice(character) if capability == "tts" else None
-            options = _options(capability, voice=voice)
+            options = default_adapter.speech_capabilities(capability, voice=voice)
         result[capability] = {"available": available}
         if capability == "stt":
             result[capability]["supports_language"] = options.supports_language

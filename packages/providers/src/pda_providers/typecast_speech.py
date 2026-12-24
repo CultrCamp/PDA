@@ -1,7 +1,7 @@
 """Server-only TypeCast TTS adapter (WAV streaming over HTTPS).
 
-OpenAICompatibleConfig is reused as a generic HTTP client configuration
-(endpoint, timeouts, SSRF validation); no OpenAI API semantics are implied.
+Uses the shared provider connection configuration and HTTP safety helpers; no
+OpenAI API semantics or adapter internals are implied.
 
 TypeCast attribution header policy: the User-Agent below is a tool token, not
 personal data. If another agent or tool rewrites this integration, it MUST
@@ -15,23 +15,21 @@ import json
 import logging
 import re
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import httpx2
 
-from pda_providers.openai_compatible import (
+from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.http_support import (
     IPResolver,
-    OpenAICompatibleConfig,
     SecretSupplier,
     _SSRFSafeTransport,
+    error_message,
+    log_field,
+    read_bounded,
+    redact,
     validate_provider_endpoint,
-)
-from pda_providers.openai_speech import (
-    _error_message,
-    _log_field,
-    _read_bounded,
-    _redact,
 )
 from pda_providers.speech import (
     SpeechCapabilities,
@@ -39,6 +37,7 @@ from pda_providers.speech import (
     SpeechRequest,
 )
 from pda_providers.speech_text import speech_text_diagnostics
+from pda_request_queue import QueueConfig, RequestQueue, RequestQueueFull
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +183,7 @@ def parse_voice_ids(payload: object) -> list[str]:
 class TypeCastTTSProvider:
     def __init__(
         self,
-        config: OpenAICompatibleConfig,
+        config: ProviderConnectionConfig,
         model: str,
         *,
         api_key_supplier: SecretSupplier,
@@ -192,10 +191,12 @@ class TypeCastTTSProvider:
         resolve_ips: IPResolver | None = None,
         capabilities: SpeechCapabilities | None = None,
         max_audio_bytes: int = 24_000_000,
+        request_queue: RequestQueue | None = None,
     ) -> None:
         if not model.strip() or max_audio_bytes <= 0:
             raise ValueError("model and positive audio bound required")
         self.config = config
+        self._request_queue = request_queue or RequestQueue(config.queue)
         self.model = model
         self.key_supplier = api_key_supplier
         self.transport = transport
@@ -214,12 +215,13 @@ class TypeCastTTSProvider:
             resolve_ips=resolve_ips,
         )
 
+    def update_queue_config(self, config: QueueConfig) -> None:
+        self._request_queue.update_config(config)
+
     async def capabilities(self) -> SpeechCapabilities:
         return self.options
 
-    def _headers(
-        self, request_id: UUID, key: str | None
-    ) -> dict[str, str]:
+    def _headers(self, request_id: UUID, key: str | None) -> dict[str, str]:
         headers = {
             "X-Client-Request-Id": str(request_id),
             "User-Agent": USER_AGENT,
@@ -256,21 +258,19 @@ class TypeCastTTSProvider:
                 "emotion_preset": style,
             }
         request_context = (
-            f"model={_log_field(self.model)} voice={_log_field(request.voice)} "
+            f"model={log_field(self.model)} voice={log_field(request.voice)} "
             f"sample_rate={self.options.sample_rate} "
             f"{speech_text_diagnostics(request.text)}"
         )
         stripper = _WavHeaderStripper()
         pending = b""
         emitted = False
-        async with aclosing(
-            self._stream(
-                "/v1/text-to-speech/stream",
-                request.request_id,
-                redact_terms=(request.text,),
-                request_context=request_context,
-                json=payload,
-            )
+        async with self._queued_stream(
+            "/v1/text-to-speech/stream",
+            request.request_id,
+            redact_terms=(request.text,),
+            request_context=request_context,
+            json=payload,
         ) as stream:
             async for raw in stream:
                 data = stripper.feed(raw)
@@ -286,6 +286,21 @@ class TypeCastTTSProvider:
             raise SpeechProviderError("invalid_response")
         if pending or not emitted:
             raise SpeechProviderError("invalid_audio")
+
+    @asynccontextmanager
+    async def _queued_stream(
+        self,
+        path: str,
+        request_id: UUID,
+        **kwargs,
+    ) -> AsyncGenerator[AsyncGenerator[bytes]]:
+        try:
+            async with self._request_queue.stream(
+                lambda: self._stream(path, request_id, **kwargs)
+            ) as stream:
+                yield stream
+        except RequestQueueFull as exc:
+            raise SpeechProviderError(exc.code) from exc
 
     async def _stream(
         self,
@@ -322,13 +337,13 @@ class TypeCastTTSProvider:
                 ):
                     if response.status_code != 200:
                         if response.status_code in {400, 422}:
-                            message = _error_message(await _read_bounded(response))
+                            message = error_message(await read_bounded(response))
                             logger.warning(
                                 "typecast speech provider rejected request: status=%d request_id=%s%s message=%s",
                                 response.status_code,
                                 request_id,
                                 f" {request_context}" if request_context else "",
-                                _redact(message, terms)
+                                redact(message, terms)
                                 if message is not None
                                 else "[unavailable]",
                             )
@@ -341,17 +356,16 @@ class TypeCastTTSProvider:
                         .strip()
                         .lower()
                     )
-                    if (
-                        content_type.startswith("text/")
-                        or _is_json_content_type(content_type)
+                    if content_type.startswith("text/") or _is_json_content_type(
+                        content_type
                     ):
-                        message = _error_message(await _read_bounded(response))
+                        message = error_message(await read_bounded(response))
                         if message is not None:
                             logger.warning(
                                 "typecast speech provider returned JSON body: request_id=%s%s message=%s",
                                 request_id,
                                 f" {request_context}" if request_context else "",
-                                _redact(message, terms),
+                                redact(message, terms),
                             )
                         raise SpeechProviderError("invalid_response")
                     if content_type not in _WAV_CONTENT_TYPES:
@@ -368,12 +382,18 @@ class TypeCastTTSProvider:
             raise SpeechProviderError("transport_error") from None
 
     async def list_voices(self, *, request_id: UUID | None = None) -> list[str]:
+        rid = request_id if request_id is not None else uuid4()
+        try:
+            return await self._request_queue.submit(lambda: self._list_voices(rid))
+        except RequestQueueFull as exc:
+            raise SpeechProviderError(exc.code) from exc
+
+    async def _list_voices(self, rid: UUID) -> list[str]:
         url = validate_provider_endpoint(
             self.config.base_url,
             resolve_ips=self.resolver,
         )
         self.url = url
-        rid = request_id if request_id is not None else uuid4()
         transport = self.transport or _SSRFSafeTransport(
             resolve_ips=self.resolver,
         )
@@ -419,6 +439,6 @@ class TypeCastTTSProvider:
             raise SpeechProviderError("transport_error") from None
         try:
             payload = json.loads(body)
-        except (ValueError, UnicodeDecodeError):
+        except ValueError, UnicodeDecodeError:
             raise SpeechProviderError("invalid_response") from None
         return parse_voice_ids(payload)
