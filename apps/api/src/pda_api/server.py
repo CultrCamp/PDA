@@ -34,6 +34,7 @@ from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
+from pda_api.source_tools import source_runtime
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_mail.service import MailAccountService
@@ -87,8 +88,9 @@ from pda_providers.embedding import (
     EmbeddingResult,
 )
 from pda_providers.request_queues import request_queue_for_source
-from pda_security.tools import ToolRegistry
+from pda_security.tools import Principal, ToolError, ToolRegistry
 from pda_worker.runtime import DynamicProviderChatWorker
+from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedule
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
@@ -378,6 +380,7 @@ def create_env_app(
                 integration_store,
                 command_allowlist=command_allowlist,
                 http_allowlist=frozenset(config.mcp_http_allowlist),
+                max_concurrency=config.mcp_max_concurrency,
                 transport_factory=lambda integration: build_transport(
                     integration,
                     command_allowlist=command_allowlist,
@@ -516,10 +519,47 @@ def create_env_app(
                         logger.exception("chat_worker_tick_error")
                     await wakeup.wait()
 
+            async def source_loop(schedule: SourceSchedule) -> None:
+                async def scheduled_actor(*, revalidate: bool = False) -> Principal:
+                    # The grant comes from server configuration. Recheck the owner
+                    # on every claim and dispatch, with no synthetic user session.
+                    async with sessions() as session:
+                        actor = await session.scalar(select(owner.c.id).limit(1))
+                    if actor is None or actor != schedule.binding.owner_id:
+                        raise ToolError("principal_changed")
+                    return Principal(
+                        owner_id=actor,
+                        session_id=None,
+                        mode=config.auth_mode,
+                        authenticated=True,
+                        role="scheduler",
+                        source="agent",
+                    )
+
+                async for receipt in run_source_schedule(
+                    app.state.mcp_manager,
+                    tool_store,
+                    scheduled_actor,
+                    schedule,
+                    runtime=source_runtime(app, app.state.tools),
+                ):
+                    logger.info(
+                        "mcp_schedule call=%s status=%s",
+                        receipt.call_id,
+                        receipt.status,
+                    )
+
+            schedules = load_schedules(config.mcp_schedules_ref)
+            source_tasks = [
+                asyncio.create_task(source_loop(item)) for item in schedules
+            ]
             worker_task = asyncio.create_task(worker_loop())
             try:
                 yield
             finally:
+                for task in source_tasks:
+                    task.cancel()
+                await asyncio.gather(*source_tasks, return_exceptions=True)
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task

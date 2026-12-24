@@ -185,9 +185,12 @@ class StdioTransport:
                     process.communicate(json.dumps(payload).encode()),
                     timeout=self._timeout,
                 )
-            except TimeoutError as exc:
-                process.kill()
+            except (TimeoutError, asyncio.CancelledError) as exc:
+                if process.returncode is None:
+                    process.kill()
                 await process.wait()
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise TransportTimeout("transport_timeout") from exc
         if process.returncode != 0:
             raise TransportUnavailable("transport_error")

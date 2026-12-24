@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
@@ -19,7 +19,7 @@ from pda_persistence.integrations import PostgresIntegrationStore
 from pda_persistence.schema import owner
 
 
-async def _owner(sessions) -> object:
+async def _owner(sessions) -> UUID:
     owner_id = uuid4()
     async with sessions() as session, session.begin():
         await session.execute(owner.insert().values(id=owner_id))

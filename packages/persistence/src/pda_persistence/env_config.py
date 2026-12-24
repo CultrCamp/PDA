@@ -84,6 +84,7 @@ class ServerEnvConfig(BaseModel):
     mcp_command_allowlist: tuple[str, ...] = ()
     mcp_timeout_seconds: PositiveFloat = 10.0
     mcp_max_concurrency: PositiveInt = 4
+    mcp_schedules_ref: Path | None = None
 
     vapid_keys_ref: Path = Path("./deploy/.smoke-secrets/vapid-keys.json")
     vapid_subject: str = "mailto:owner@example.invalid"
@@ -179,6 +180,9 @@ class ServerEnvConfig(BaseModel):
             mcp_command_allowlist=_split_list(get("PDA_MCP_COMMAND_ALLOWLIST", "")),
             mcp_timeout_seconds=float(get("PDA_MCP_TIMEOUT_SECONDS", "10") or "10"),
             mcp_max_concurrency=int(get("PDA_MCP_MAX_CONCURRENCY", "4") or "4"),
+            mcp_schedules_ref=Path(ref)
+            if (ref := get("PDA_MCP_SCHEDULES_REF"))
+            else None,
             vapid_keys_ref=Path(
                 get("PDA_VAPID_KEYS_REF", "./deploy/.smoke-secrets/vapid-keys.json")
                 or "./deploy/.smoke-secrets/vapid-keys.json"
