@@ -26,6 +26,9 @@ from pda_providers.llm import (
     LLMRequest,
     LLMTextDelta,
     LLMTimeout,
+    LLMToolCall,
+    LLMToolCallDelta,
+    LLMToolDefinition,
     LLMUsage,
 )
 from pda_providers.mock_llm import MockLLMProvider
@@ -660,5 +663,70 @@ def test_worker_from_provider_store_persists_usage_and_enforces_hard_quota(
                 pass
         summary_after = await pstore.usage_summary(owner_id, provider_id=created.id)
         assert summary_after.quota_blocked_count == 1
+
+    asyncio.run(run())
+
+
+def test_router_preserves_tool_request_and_streams_tool_call_deltas(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        seen: list[LLMRequest] = []
+        calls = (LLMToolCall("call_1", "get_weather", '{"city":"Seoul"}'),)
+
+        class RecordingProvider(MockLLMProvider):
+            async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+                seen.append(request)
+                async for event in super().stream(request):
+                    yield event
+
+        provider_id = uuid4()
+        provider = RecordingProvider(
+            model="route-model", deltas=(), tool_calls=calls
+        )
+        gateway = LLMGateway(
+            provider,
+            slot_store=LLMSlotStore.initialize(
+                tmp_path / "slot", subscription_id=provider_id
+            ),
+            timeout_seconds=2,
+        )
+        route = ProviderRoute(
+            provider_id=provider_id,
+            provider_key="primary",
+            model="route-model",
+            key_scope_hash=compute_key_scope_hash("https://llm.example.test/v1", None),
+            gateway=gateway,
+            policy=UsagePolicy(),
+        )
+        router = PolicyLLMRouter([route], allow_fallback=False)
+        tool = LLMToolDefinition("get_weather", "Weather", {"type": "object"})
+        request = LLMRequest(
+            uuid4(),
+            "request-model",
+            (LLMMessage("user", "weather"),),
+            tools=(tool,),
+            tool_choice="auto",
+            parallel_tool_calls=True,
+        )
+        events = [event async for event in router.stream(request)]
+        assert seen[0].model == "route-model"
+        assert seen[0].tools == (tool,)
+        assert seen[0].tool_choice == "auto"
+        assert seen[0].parallel_tool_calls is True
+        assert events == [
+            LLMToolCallDelta(
+                request.request_id,
+                index=0,
+                id="call_1",
+                name="get_weather",
+                arguments='{"city":"Seoul"}',
+            ),
+            LLMCompleted(
+                request.request_id,
+                finish_reason="tool_calls",
+                tool_calls=calls,
+            ),
+        ]
 
     asyncio.run(run())

@@ -26,6 +26,7 @@ from pda_providers.llm import (
     LLMRequestCancelled,
     LLMTextDelta,
     LLMTimeout,
+    LLMToolCallDelta,
     UnsupportedLLMModel,
     classify_llm_error,
 )
@@ -269,7 +270,14 @@ class PolicyLLMRouter:
             routed_request = (
                 request
                 if index == 0 and request.model == route.model
-                else LLMRequest(request.request_id, route.model, request.messages)
+                else LLMRequest(
+                    request.request_id,
+                    route.model,
+                    request.messages,
+                    tools=request.tools,
+                    tool_choice=request.tool_choice,
+                    parallel_tool_calls=request.parallel_tool_calls,
+                )
             )
             soft_warning = False
             try:
@@ -304,6 +312,11 @@ class PolicyLLMRouter:
                             if ttft_ms is None:
                                 ttft_ms = int((time.monotonic() - started) * 1000)
                             received_chunks.append(event.text)
+                            yield event
+                        elif isinstance(event, LLMToolCallDelta):
+                            if ttft_ms is None:
+                                ttft_ms = int((time.monotonic() - started) * 1000)
+                            received_chunks.append(event.arguments)
                             yield event
                         elif isinstance(event, LLMCompleted):
                             usage = event.usage

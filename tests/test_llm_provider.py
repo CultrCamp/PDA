@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import aclosing
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -8,6 +9,7 @@ from pda_providers.llm import (
     CancelResult,
     LLMCompleted,
     LLMMessage,
+    LLMNamedToolChoice,
     LLMProvider,
     LLMRateLimited,
     LLMRequest,
@@ -15,6 +17,9 @@ from pda_providers.llm import (
     LLMRequestCancelled,
     LLMTextDelta,
     LLMTimeout,
+    LLMToolCall,
+    LLMToolCallDelta,
+    LLMToolDefinition,
     UnsupportedLLMModel,
 )
 from pda_providers.mock_llm import MockLLMProvider
@@ -101,5 +106,100 @@ def test_duplicate_stream_does_not_replace_active_request() -> None:
             assert await anext(stream) == LLMTextDelta(request.request_id, "B")
 
         assert await provider.cancel(request.request_id) is CancelResult.UNCONFIRMED
+
+    asyncio.run(run())
+
+
+def test_tool_calling_contract_validates_standard_fields() -> None:
+    with pytest.raises(ValueError):
+        LLMToolDefinition("")
+    with pytest.raises(ValueError):
+        LLMToolCall("", "f", "{}")
+    with pytest.raises(ValueError):
+        LLMToolCall("call_1", "f", cast(Any, {}))
+    with pytest.raises(ValueError):
+        LLMMessage("tool", "result")
+    with pytest.raises(ValueError):
+        LLMMessage("user", "hello", tool_call_id="call_1")
+    with pytest.raises(ValueError):
+        LLMMessage("user", "hello", tool_calls=(LLMToolCall("call_1", "f", "{}"),))
+    with pytest.raises(ValueError):
+        LLMToolCallDelta(uuid4(), index=-1)
+    with pytest.raises(ValueError):
+        LLMToolCallDelta(uuid4(), index=0, type=cast(Any, "web_search"))
+
+    tool = LLMToolDefinition("get_weather")
+    message = LLMMessage("user", "weather")
+    with pytest.raises(ValueError):
+        LLMRequest(uuid4(), "m", (message,), tool_choice="auto")
+    with pytest.raises(ValueError):
+        LLMRequest(uuid4(), "m", (message,), parallel_tool_calls=True)
+    with pytest.raises(ValueError):
+        LLMRequest(uuid4(), "m", (message,), tools=(tool, tool))
+    with pytest.raises(ValueError):
+        LLMRequest(
+            uuid4(),
+            "m",
+            (message,),
+            tools=(tool,),
+            tool_choice=cast(Any, "bad"),
+        )
+    with pytest.raises(ValueError):
+        LLMRequest(
+            uuid4(),
+            "m",
+            (message,),
+            tools=(tool,),
+            tool_choice=LLMNamedToolChoice("missing"),
+        )
+
+    valid = LLMRequest(
+        uuid4(),
+        "m",
+        (
+            LLMMessage("user", "weather"),
+            LLMMessage(
+                "assistant",
+                "",
+                tool_calls=(LLMToolCall("call_1", "get_weather", "{}"),),
+            ),
+            LLMMessage("tool", '{"temp":20}', tool_call_id="call_1"),
+        ),
+        tools=(tool,),
+        tool_choice=LLMNamedToolChoice("get_weather"),
+        parallel_tool_calls=False,
+    )
+    assert valid.tools == (tool,)
+    assert valid.parallel_tool_calls is False
+
+
+def test_mock_provider_streams_tool_call_deltas_and_completion() -> None:
+    async def run() -> None:
+        calls = (LLMToolCall("call_1", "get_weather", '{"city":"Seoul"}'),)
+        provider: LLMProvider = MockLLMProvider(
+            model="test-model", deltas=(), tool_calls=calls
+        )
+        request = LLMRequest(
+            uuid4(),
+            "test-model",
+            (LLMMessage("user", "weather"),),
+            tools=(LLMToolDefinition("get_weather"),),
+            tool_choice="auto",
+        )
+        events = [event async for event in provider.stream(request)]
+        assert events == [
+            LLMToolCallDelta(
+                request.request_id,
+                index=0,
+                id="call_1",
+                name="get_weather",
+                arguments='{"city":"Seoul"}',
+            ),
+            LLMCompleted(
+                request.request_id,
+                finish_reason="tool_calls",
+                tool_calls=calls,
+            ),
+        ]
 
     asyncio.run(run())

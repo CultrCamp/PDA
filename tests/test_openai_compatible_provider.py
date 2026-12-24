@@ -1,6 +1,7 @@
 import asyncio
 import json
 from contextlib import aclosing
+from typing import Literal
 from uuid import uuid4
 
 import httpx2
@@ -13,6 +14,7 @@ from pda_providers.llm import (
     LLMEndpointBlocked,
     LLMEvent,
     LLMMessage,
+    LLMNamedToolChoice,
     LLMProvider,
     LLMProviderError,
     LLMRateLimited,
@@ -20,6 +22,9 @@ from pda_providers.llm import (
     LLMRequestActive,
     LLMTextDelta,
     LLMTimeout,
+    LLMToolCall,
+    LLMToolCallDelta,
+    LLMToolDefinition,
     LLMUsage,
     UnsupportedLLMModel,
 )
@@ -228,6 +233,7 @@ def test_stream_parses_sse_deltas_usage_and_done() -> None:
                     measured=True,
                 ),
                 remote_id="chatcmpl-123",
+                finish_reason="stop",
             ),
         ]
         assert captured_body["model"] == "custom-model-1"
@@ -493,5 +499,527 @@ def test_local_source_without_api_key_omits_auth_header() -> None:
         caps = await provider.capabilities()
         assert caps.text_models == frozenset({"llama-local"})
         assert "authorization" not in {k.lower() for k in seen_headers}
+
+    asyncio.run(run())
+
+
+def test_tool_calling_request_serializes_openai_chat_completions_schema() -> None:
+    captured: dict[str, object] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.update(json.loads(request.content))
+        payload = _sse_stream(
+            json.dumps(
+                {
+                    "id": "chatcmpl-schema",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": "ok"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                }
+            ),
+            "[DONE]",
+        )
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=payload,
+        )
+
+    async def run() -> None:
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(base_url="https://llm.example.test/v1"),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+        )
+        request = LLMRequest(
+            uuid4(),
+            "gpt-tool",
+            (
+                LLMMessage("system", "sys"),
+                LLMMessage("user", "weather?"),
+                LLMMessage(
+                    "assistant",
+                    "",
+                    tool_calls=(
+                        LLMToolCall("call_1", "get_weather", '{"city":"Seoul"}'),
+                    ),
+                ),
+                LLMMessage("tool", '{"temp":20}', tool_call_id="call_1"),
+                LLMMessage("assistant", "done"),
+            ),
+            tools=(
+                LLMToolDefinition(
+                    "get_weather",
+                    "Weather lookup",
+                    {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}},
+                        "required": ["city"],
+                    },
+                    strict=True,
+                ),
+                LLMToolDefinition("ping"),
+            ),
+            tool_choice=LLMNamedToolChoice("get_weather"),
+            parallel_tool_calls=False,
+        )
+        events = [event async for event in provider.stream(request)]
+        assert isinstance(events[-1], LLMCompleted)
+
+    asyncio.run(run())
+    assert captured["messages"] == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "weather?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": '{"city":"Seoul"}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": '{"temp":20}',
+        },
+        {"role": "assistant", "content": "done"},
+    ]
+    assert captured["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Weather lookup",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                },
+                "strict": True,
+            },
+        },
+        {"type": "function", "function": {"name": "ping", "parameters": {}}},
+    ]
+    assert captured["tool_choice"] == {
+        "type": "function",
+        "function": {"name": "get_weather"},
+    }
+    assert captured["parallel_tool_calls"] is False
+
+
+@pytest.mark.parametrize("choice", ["auto", "none", "required"])
+def test_tool_choice_modes_serialize_as_strings(
+    choice: Literal["auto", "none", "required"],
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.update(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse_stream("[DONE]"),
+        )
+
+    async def run() -> None:
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(base_url="https://llm.example.test/v1"),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+        )
+        request = LLMRequest(
+            uuid4(),
+            "gpt-tool",
+            (LLMMessage("user", "ping"),),
+            tools=(LLMToolDefinition("ping"),),
+            tool_choice=choice,
+        )
+        events = [event async for event in provider.stream(request)]
+        assert isinstance(events[-1], LLMCompleted)
+
+    asyncio.run(run())
+    assert captured["tool_choice"] == choice
+    assert "parallel_tool_calls" not in captured
+
+
+def test_requests_without_tools_omit_tool_fields() -> None:
+    captured: dict[str, object] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.update(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=_sse_stream("[DONE]"),
+        )
+
+    async def run() -> None:
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(base_url="https://llm.example.test/v1"),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+        )
+        events = [event async for event in provider.stream(make_request())]
+        assert isinstance(events[-1], LLMCompleted)
+
+    asyncio.run(run())
+    assert "tools" not in captured
+    assert "tool_choice" not in captured
+    assert "parallel_tool_calls" not in captured
+
+
+def test_stream_aggregates_parallel_tool_call_deltas() -> None:
+    chunks = (
+        {
+            "id": "chatcmpl-tool",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "content": "확인할게요",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"name": "get_weather", "arguments": ""},
+                            }
+                        ],
+                    },
+                }
+            ],
+        },
+        {
+            "id": "chatcmpl-tool",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "function": {"arguments": '{"city":'}}
+                        ]
+                    },
+                }
+            ],
+        },
+        {
+            "id": "chatcmpl-tool",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "function": {"arguments": '"Seoul"}'}}
+                        ]
+                    },
+                }
+            ],
+        },
+        {
+            "id": "chatcmpl-tool",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 1,
+                                "id": "call_b",
+                                "type": "function",
+                                "function": {
+                                    "name": "list_files",
+                                    "arguments": "{}",
+                                },
+                            }
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 8,
+                "total_tokens": 28,
+            },
+        },
+        "[DONE]",
+    )
+
+    async def handler(_request: httpx2.Request) -> httpx2.Response:
+        payload = _sse_stream(
+            *(
+                chunk if isinstance(chunk, str) else json.dumps(chunk)
+                for chunk in chunks
+            )
+        )
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=payload,
+        )
+
+    async def run() -> None:
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(base_url="https://llm.example.test/v1"),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+        )
+        request = LLMRequest(
+            uuid4(),
+            "gpt-tool",
+            (LLMMessage("user", "weather and files"),),
+            tools=(
+                LLMToolDefinition("get_weather"),
+                LLMToolDefinition("list_files"),
+            ),
+        )
+        events = [event async for event in provider.stream(request)]
+        rid = request.request_id
+        assert events == [
+            LLMTextDelta(rid, "확인할게요"),
+            LLMToolCallDelta(
+                rid,
+                index=0,
+                id="call_a",
+                name="get_weather",
+                arguments="",
+            ),
+            LLMToolCallDelta(rid, index=0, arguments='{"city":'),
+            LLMToolCallDelta(rid, index=0, arguments='"Seoul"}'),
+            LLMToolCallDelta(
+                rid,
+                index=1,
+                id="call_b",
+                name="list_files",
+                arguments="{}",
+            ),
+            LLMCompleted(
+                rid,
+                usage=LLMUsage(
+                    prompt_tokens=20,
+                    completion_tokens=8,
+                    total_tokens=28,
+                    measured=True,
+                ),
+                remote_id="chatcmpl-tool",
+                finish_reason="tool_calls",
+                tool_calls=(
+                    LLMToolCall("call_a", "get_weather", '{"city":"Seoul"}'),
+                    LLMToolCall("call_b", "list_files", "{}"),
+                ),
+            ),
+        ]
+
+    asyncio.run(run())
+
+
+def _tool_chunk(
+    delta: dict[str, object], finish_reason: object = None
+) -> dict[str, object]:
+    choice: dict[str, object] = {"index": 0, "delta": delta}
+    if finish_reason is not None:
+        choice["finish_reason"] = finish_reason
+    return {"id": "chatcmpl-tool", "choices": [choice]}
+
+
+@pytest.mark.parametrize(
+    ("chunks", "message"),
+    [
+        (
+            [_tool_chunk({"tool_calls": {"index": 0}}), "[DONE]"],
+            "invalid tool_calls delta",
+        ),
+        (
+            [
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"name": "f", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                "[DONE]",
+            ],
+            "invalid tool call index",
+        ),
+        (
+            [
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "f", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                "[DONE]",
+            ],
+            "invalid tool call id",
+        ),
+        (
+            [
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_a",
+                                "type": "web_search",
+                                "function": {"name": "f", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                "[DONE]",
+            ],
+            "unsupported tool call type",
+        ),
+        (
+            [
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_a",
+                                "type": "function",
+                                "function": [],
+                            }
+                        ]
+                    }
+                ),
+                "[DONE]",
+            ],
+            "invalid tool call function",
+        ),
+        (
+            [
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"name": "f", "arguments": {}},
+                            }
+                        ]
+                    }
+                ),
+                "[DONE]",
+            ],
+            "invalid tool call arguments",
+        ),
+        (
+            [
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"arguments": "{}"},
+                            }
+                        ]
+                    },
+                    "tool_calls",
+                ),
+                "[DONE]",
+            ],
+            "incomplete tool call",
+        ),
+        (
+            [_tool_chunk({}, "tool_calls"), "[DONE]"],
+            "reported tool_calls without tool calls",
+        ),
+        (
+            [
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"name": "f", "arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                _tool_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_b",
+                                "function": {"arguments": "{}"},
+                            }
+                        ]
+                    }
+                ),
+                "[DONE]",
+            ],
+            "changed a tool call ID mid-stream",
+        ),
+        (
+            [_tool_chunk({}, 123), "[DONE]"],
+            "invalid finish_reason",
+        ),
+    ],
+)
+def test_malformed_tool_call_streams_raise_provider_error(
+    chunks: list[dict[str, object] | str], message: str
+) -> None:
+    async def handler(_request: httpx2.Request) -> httpx2.Response:
+        payload = _sse_stream(
+            *(
+                chunk if isinstance(chunk, str) else json.dumps(chunk)
+                for chunk in chunks
+            )
+        )
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=payload,
+        )
+
+    async def run() -> None:
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(base_url="https://llm.example.test/v1"),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+        )
+        request = LLMRequest(
+            uuid4(),
+            "gpt-tool",
+            (LLMMessage("user", "call a tool"),),
+            tools=(LLMToolDefinition("f"),),
+        )
+        events: list[LLMEvent] = []
+        with pytest.raises(LLMProviderError, match=message):
+            async for event in provider.stream(request):
+                events.append(event)
+        assert not any(isinstance(event, LLMCompleted) for event in events)
 
     asyncio.run(run())
