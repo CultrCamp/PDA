@@ -107,6 +107,8 @@ class Trace(Model):
 class RegisteredTool:
     definition: ToolDefinition
     invoke: Callable[[ToolArguments, Trace], Awaitable[dict[str, JsonValue]]]
+    # Model-facing description. MCP descriptions are untrusted external data.
+    description: str = ""
 
 
 class ToolRegistry:
@@ -158,6 +160,12 @@ TOOL_ERROR_MESSAGES: dict[str, str] = {
     "principal_changed": "인증 상태가 변경되었습니다. 다시 인증한 뒤 시도해 주세요.",
     "policy_missing": "이 도구 효과에 대한 정책이 없습니다.",
     "tool_call_state_conflict": "도구 호출 상태가 실행 완료 처리와 충돌합니다.",
+    "tool_timeout": "도구 실행 시간이 초과되었습니다. 결과가 불명확하므로 자동으로 다시 실행하지 않습니다.",
+    "tool_adapter_failed": "도구 연동에서 오류가 발생했습니다. 결과가 불명확하므로 자동으로 다시 실행하지 않습니다.",
+    "tool_outcome_unknown": "이전 도구 실행 결과가 불명확합니다. 자동으로 다시 실행하지 않습니다.",
+    "malformed_tool_call": "모델이 형식이 잘못되거나 잘린 도구 호출을 반환했습니다.",
+    "model_step_limit_exceeded": "도구 호출 단계가 허용 한도를 초과했습니다.",
+    "tool_call_limit_exceeded": "도구 호출 횟수가 허용 한도를 초과했습니다.",
 }
 TOOL_ERROR_FALLBACK = "도구 정책 또는 실행 상태를 확인해 주세요."
 

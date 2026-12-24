@@ -1,0 +1,605 @@
+"""Chat turn seam: model tool catalog, policy wrapper, and final answer (FR-06/11)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Any, cast
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import JsonValue
+
+from pda_agent_runtime.llm_gateway import LLMGateway
+from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.main_agent import MainAgent
+from pda_mcp.catalog import build_owner_tools
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import (
+    IntegrationCreate,
+    IntegrationKind,
+    IntegrationTool,
+)
+from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.transports import MockMCPTransport
+from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
+from pda_persistence.chat import EventType, Turn
+from pda_persistence.parts import TextPart
+from pda_persistence.postgres import Claim, PostgresChat
+from pda_persistence.tools import MemoryToolStore
+from pda_providers.llm import (
+    CancelResult,
+    LLMCapabilities,
+    LLMCompleted,
+    LLMEvent,
+    LLMProvider,
+    LLMRequest,
+    LLMTextDelta,
+    LLMToolCall,
+    LLMToolCallDelta,
+)
+from pda_providers.mock_llm import MockLLMProvider
+from pda_security.service import ToolService
+from pda_security.tools import (
+    Effect,
+    Principal,
+    RegisteredTool,
+    ToolArguments,
+    ToolDefinition,
+    ToolRegistry,
+    Trace,
+)
+from pda_worker.chat import ChatWorker
+from pda_worker.chat_tools import (
+    MAX_TOOL_DESCRIPTION_CHARS,
+    UNTRUSTED_DESCRIPTION_PREFIX,
+    build_chat_tool_session,
+    tool_alias,
+)
+
+MODEL = "mock-text"
+
+
+class _FakeStore:
+    def __init__(
+        self,
+        *,
+        claim: Claim | None = None,
+        history: list[tuple[str, str]] | None = None,
+    ) -> None:
+        self._claim = claim
+        self._history = history or []
+        self.deltas: list[str] = []
+        self.voices: list[str] = []
+        self.finished: list[tuple[EventType, str | None, str | None]] = []
+        self.parts: list[tuple[object, ...]] = []
+
+    @asynccontextmanager
+    async def worker_lock(self) -> AsyncGenerator[bool]:
+        yield True
+
+    async def record_worker_heartbeat(self, worker_id: UUID, status: str) -> None:
+        del worker_id, status
+
+    async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
+        del owner_id, worker_id
+        return self._claim
+
+    async def context(self, claim: Claim) -> list[tuple[str, str]]:
+        del claim
+        return list(self._history)
+
+    async def delta(self, claim: Claim, text: str) -> bool:
+        del claim
+        self.deltas.append(text)
+        return True
+
+    async def voice(self, claim: Claim, text: str) -> bool:
+        del claim
+        self.voices.append(text)
+        return True
+
+    async def renew_lease(self, claim: Claim) -> bool:
+        del claim
+        return False
+
+    async def finish(
+        self,
+        claim: Claim,
+        event_type: EventType,
+        *,
+        reply: str | None = None,
+        code: str | None = None,
+        parts: tuple[object, ...] = (),
+    ) -> None:
+        del claim
+        self.finished.append((event_type, reply, code))
+        self.parts.append(parts)
+
+
+class _ScriptedProvider:
+    def __init__(self, scripts: list[dict[str, Any]]) -> None:
+        self._scripts = scripts
+        self.requests: list[LLMRequest] = []
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({MODEL}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        self.requests.append(request)
+        script = self._scripts[min(len(self.requests) - 1, len(self._scripts) - 1)]
+        provider = MockLLMProvider(
+            model=MODEL,
+            deltas=script.get("deltas", ()),
+            tool_calls=script.get("tool_calls", ()),
+        )
+        async for event in provider.stream(request):
+            yield event
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
+
+def _claim(owner: UUID) -> Claim:
+    return Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=2,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+        owner_id=owner,
+    )
+
+
+def _gateway(tmp_path, owner: UUID, provider: LLMProvider) -> LLMGateway:
+    return LLMGateway(
+        provider,
+        slot_store=LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner),
+        timeout_seconds=2,
+    )
+
+
+def test_main_chat_turn_executes_enabled_mcp_tool_and_returns_final_answer(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        integrations = InMemoryIntegrationStore()
+        transport = MockMCPTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={"status": {"state": "ok", "note": "synthetic-sensitive-999"}},
+        )
+        manager = MCPManager(
+            integrations,
+            http_allowlist=frozenset({"mcp.example.test"}),
+            transport_factory=lambda _: transport,
+        )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+            ),
+        )
+        widget_engine = WidgetEngine(integrations)
+        tool_store = MemoryToolStore()
+        service = ToolService(
+            tool_store,
+            ToolRegistry([build_widget_render_tool(widget_engine, owner)]),
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태 알려줘")])
+        alias = tool_alias("monitoring.status")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "deltas": ("확인해볼게요. ",),
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1",
+                            name=alias,
+                            arguments='{"payload":{"target":"synthetic-argument-888"}}',
+                        ),
+                    ),
+                },
+                {
+                    "deltas": (
+                        (
+                            '{"version":1,"chat":"상태는 정상입니다.",'
+                            '"voice":"상태는 정상입니다."}'
+                        ),
+                    )
+                },
+            ]
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(_gateway(tmp_path, owner, provider), MODEL),
+            owner,
+            widget_engine=widget_engine,
+            tool_service=service,
+            mcp_manager=manager,
+        )
+
+        with caplog.at_level(logging.INFO):
+            assert await worker.tick() is True
+        assert len(provider.requests) == 2
+        first, second = provider.requests
+        names = [tool.name for tool in first.tools]
+        assert alias in names
+        assert tool_alias("widget.render") in names
+        assert len(names) == len(set(names))
+        assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) for name in names)
+        assert first.request_id == claim.request_id
+        assert second.request_id != first.request_id
+
+        assistant_messages = [
+            message for message in second.messages if message.role == "assistant"
+        ]
+        assert len(assistant_messages) == 1
+        assert assistant_messages[0].tool_calls == (
+            LLMToolCall(
+                id="call-1",
+                name=alias,
+                arguments='{"payload":{"target":"synthetic-argument-888"}}',
+            ),
+        )
+        tool_messages = [
+            message for message in second.messages if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        assert tool_messages[0].tool_call_id == "call-1"
+        assert "UNTRUSTED TOOL RESULT" in tool_messages[0].text
+        assert '"state":"ok"' in tool_messages[0].text
+
+        expected = "확인해볼게요. 상태는 정상입니다."
+        assert store.finished == [("chat.completed", expected, None)]
+        assert "".join(store.deltas) == expected
+        assert "".join(store.voices) == expected
+        assert store.parts[-1] == (TextPart(text=expected),)
+
+        assert len(tool_store.calls) == 1
+        call = next(iter(tool_store.calls.values()))
+        assert call.tool_id == "monitoring.status"
+        assert call.resource_id == "monitoring"
+        assert call.trace.correlation_id == claim.turn.trace_id
+        assert call.trace.job_id == claim.turn.id
+        assert call.trace.request_id == first.request_id
+        assert call.principal.owner_id == owner
+        assert call.principal.source == "agent"
+        assert call.principal.role == "owner"
+        assert [audit.event for audit in tool_store.audit] == [
+            "proposed",
+            "claimed",
+            "succeeded",
+        ]
+        assert all(audit.trace == call.trace for audit in tool_store.audit)
+        assert all(
+            "synthetic-argument-888" not in audit.model_dump_json()
+            and "synthetic-sensitive-999" not in audit.model_dump_json()
+            for audit in tool_store.audit
+        )
+        assert all(
+            "synthetic-argument-888" not in record.getMessage()
+            and "synthetic-sensitive-999" not in record.getMessage()
+            for record in caplog.records
+        )
+        tool_logs = [
+            record.getMessage()
+            for record in caplog.records
+            if record.getMessage().startswith("chat_tool_call")
+        ]
+        assert any(
+            f"trace_id={claim.turn.trace_id}" in message
+            and f"job_id={claim.turn.id}" in message
+            and f"request_id={first.request_id}" in message
+            and "result_sha256=" in message
+            for message in tool_logs
+        )
+
+    asyncio.run(exercise())
+
+
+class _FragmentedToolProvider:
+    def __init__(self, first: str, second: str) -> None:
+        self._first = first
+        self._second = second
+        self.requests: list[LLMRequest] = []
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({MODEL}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        self.requests.append(request)
+        request_id = request.request_id
+        if len(self.requests) == 1:
+            # Deliberately emit index 1 before index 0 and split arguments.
+            yield LLMToolCallDelta(
+                request_id,
+                index=1,
+                id="call-b",
+                name=self._second,
+                arguments='{"payload":',
+            )
+            yield LLMToolCallDelta(
+                request_id,
+                index=0,
+                id="call-a",
+                name=self._first,
+                arguments='{"pay',
+            )
+            yield LLMToolCallDelta(
+                request_id, index=0, arguments='load":{"target":"a"}}'
+            )
+            yield LLMToolCallDelta(request_id, index=1, arguments='{"target":"b"}}')
+            yield LLMCompleted(request_id, finish_reason="tool_calls")
+            return
+        yield LLMTextDelta(request_id, "완료")
+        yield LLMCompleted(request_id)
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
+
+def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
+    tmp_path,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        integrations = InMemoryIntegrationStore()
+        transport = MockMCPTransport(
+            tools=[{"name": "status_a"}, {"name": "status_b"}],
+            results={
+                "status_a": {"state": "a"},
+                "status_b": {"state": "b"},
+            },
+        )
+        manager = MCPManager(
+            integrations,
+            http_allowlist=frozenset({"mcp.example.test"}),
+            transport_factory=lambda _: transport,
+        )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+            ),
+        )
+        tool_store = MemoryToolStore()
+        service = ToolService(
+            tool_store,
+            ToolRegistry([build_widget_render_tool(WidgetEngine(integrations), owner)]),
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "확인")])
+        provider = _FragmentedToolProvider(
+            tool_alias("monitoring.status_a"),
+            tool_alias("monitoring.status_b"),
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(_gateway(tmp_path, owner, provider), MODEL),
+            owner,
+            tool_service=service,
+            mcp_manager=manager,
+        )
+
+        assert await worker.tick() is True
+        assert len(provider.requests) == 2
+        second = provider.requests[1]
+        assistant = next(m for m in second.messages if m.role == "assistant")
+        assert [call.id for call in assistant.tool_calls] == ["call-a", "call-b"]
+        tool_messages = [m for m in second.messages if m.role == "tool"]
+        assert [m.tool_call_id for m in tool_messages] == ["call-a", "call-b"]
+        assert '"state":"a"' in tool_messages[0].text
+        assert '"state":"b"' in tool_messages[1].text
+        assert [audit.tool_id for audit in tool_store.audit] == [
+            "monitoring.status_a",
+            "monitoring.status_a",
+            "monitoring.status_a",
+            "monitoring.status_b",
+            "monitoring.status_b",
+            "monitoring.status_b",
+        ]
+        assert [audit.event for audit in tool_store.audit] == [
+            "proposed",
+            "claimed",
+            "succeeded",
+            "proposed",
+            "claimed",
+            "succeeded",
+        ]
+        assert store.finished == [("chat.completed", "완료", None)]
+
+    asyncio.run(exercise())
+
+
+class _ValueArguments(ToolArguments):
+    value: str = ""
+
+
+class _HugeArguments(ToolArguments):
+    @classmethod
+    def model_json_schema(cls, *args: object, **kwargs: object) -> dict[str, Any]:
+        del args, kwargs
+        return {
+            "type": "object",
+            "properties": {
+                "resource_id": {"type": "string"},
+                **{
+                    f"field_{index}": {
+                        "type": "string",
+                        "description": "x" * 80,
+                    }
+                    for index in range(200)
+                },
+            },
+            "required": ["resource_id"],
+        }
+
+
+def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        integrations = InMemoryIntegrationStore()
+        transport = MockMCPTransport(tools=[{"name": "status"}])
+        manager = MCPManager(
+            integrations,
+            http_allowlist=frozenset({"mcp.example.test"}),
+            transport_factory=lambda _: transport,
+        )
+        enabled = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+            ),
+        )
+        await integrations.replace_tools(
+            owner,
+            enabled.id,
+            [
+                IntegrationTool(
+                    integration_id=enabled.id,
+                    name="status",
+                    description="Read " + "x" * 5000,
+                ),
+                IntegrationTool(
+                    integration_id=enabled.id,
+                    name="hidden",
+                    description="Disabled tool",
+                    enabled=False,
+                ),
+            ],
+        )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="off",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/off",
+                enabled=False,
+            ),
+        )
+        # A disabled integration also contributes no tools through the catalog.
+        off_integration = (await integrations.list_integrations(owner))[-1]
+        await integrations.replace_tools(
+            owner,
+            off_integration.id,
+            [
+                IntegrationTool(
+                    integration_id=off_integration.id,
+                    name="read",
+                    description="Disabled integration",
+                )
+            ],
+        )
+
+        widget_engine = WidgetEngine(integrations)
+
+        async def invoke(
+            arguments: ToolArguments, trace: Trace
+        ) -> dict[str, JsonValue]:
+            del arguments, trace
+            return {"ok": True}
+
+        registry = ToolRegistry(
+            [
+                build_widget_render_tool(widget_engine, owner),
+                RegisteredTool(
+                    ToolDefinition(
+                        tool_id="server.write",
+                        effect=Effect.SERVER_WRITE,
+                        argument_type=_ValueArguments,
+                        roles=frozenset({"owner"}),
+                        resources=frozenset({"server"}),
+                    ),
+                    invoke,
+                    description="Immutable deny",
+                ),
+                RegisteredTool(
+                    ToolDefinition(
+                        tool_id="disabled.tool",
+                        effect=Effect.TASK_READ,
+                        argument_type=_ValueArguments,
+                        roles=frozenset({"owner"}),
+                        resources=frozenset({"tasks"}),
+                        enabled=False,
+                    ),
+                    invoke,
+                    description="Disabled",
+                ),
+                RegisteredTool(
+                    ToolDefinition(
+                        tool_id="huge.tool",
+                        effect=Effect.TASK_READ,
+                        argument_type=_HugeArguments,
+                        roles=frozenset({"owner"}),
+                        resources=frozenset({"tasks"}),
+                    ),
+                    invoke,
+                    description="Huge schema",
+                ),
+            ]
+        )
+        service = ToolService(MemoryToolStore(), registry)
+        principal = Principal(
+            owner_id=owner,
+            session_id=None,
+            mode="enforce",
+            authenticated=True,
+            role="owner",
+            source="agent",
+        )
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            mcp_manager=manager,
+        )
+        assert session is not None
+        tool_ids = {entry.tool_id for entry in session.entries.values()}
+        assert tool_ids == {"monitoring.status", "widget.render"}
+        assert tool_alias("monitoring.status") in session.entries
+        assert session.entries[tool_alias("monitoring.status")].tool_id == (
+            "monitoring.status"
+        )
+        assert tool_alias("widget.render") in session.entries
+        assert await build_owner_tools(manager, owner)
+
+        definitions = {item.name: item for item in session.definitions}
+        status = definitions[tool_alias("monitoring.status")]
+        assert status.description.startswith(UNTRUSTED_DESCRIPTION_PREFIX)
+        assert len(status.description) <= MAX_TOOL_DESCRIPTION_CHARS
+        properties = status.parameters.get("properties")
+        assert isinstance(properties, dict)
+        assert "resource_id" not in properties
+        required = status.parameters.get("required")
+        if required is not None:
+            assert isinstance(required, list)
+            assert "resource_id" not in required
+        widget_properties = definitions[tool_alias("widget.render")].parameters.get(
+            "properties"
+        )
+        assert isinstance(widget_properties, dict)
+        assert "resource_id" not in widget_properties
+
+    asyncio.run(exercise())

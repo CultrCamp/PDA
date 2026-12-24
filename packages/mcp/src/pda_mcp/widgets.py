@@ -705,7 +705,15 @@ def build_widget_render_tool(
         transport="native",
         audit_namespace="widget",
     )
-    return RegisteredTool(definition=definition, invoke=invoke)
+    return RegisteredTool(
+        definition=definition,
+        invoke=invoke,
+        description=(
+            "Render a read-only widget on the server using a registered template, "
+            "a guideline source, or a generated template. Provide widget_id and data "
+            "(and source/template when required) without resource_id."
+        ),
+    )
 
 
 __all__ = [

@@ -2,13 +2,16 @@ import asyncio
 import logging
 import math
 import os
+from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
-from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta, ReplyStreamParser
+from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta
+from pda_agent_runtime.tool_loop import ToolLoopError
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
+from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import (
     RenderedWidget,
     WidgetEngine,
@@ -36,6 +39,9 @@ from pda_persistence.parts import (
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
 from pda_providers.llm import LLMProviderError
+from pda_security.service import ToolService
+from pda_security.tools import Principal
+from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +86,9 @@ class ChatWorker:
         personality: PersonalityEngine | None = None,
         personality_role: PersonalityExperienceRole | None = None,
         widget_engine: WidgetEngine | None = None,
+        tool_service: ToolService | None = None,
+        mcp_manager: MCPManager | None = None,
+        principal_mode: Literal["enforce", "disabled"] = "enforce",
     ) -> None:
         self._store = store
         self._main = main
@@ -92,6 +101,9 @@ class ChatWorker:
         self._personality = personality
         self._personality_role = personality_role or PersonalityExperienceRole()
         self._widget_engine = widget_engine or WidgetEngine()
+        self._tool_service = tool_service
+        self._mcp_manager = mcp_manager
+        self._principal_mode = principal_mode
         if (
             not math.isfinite(lease_renew_interval_seconds)
             or not 0 < lease_renew_interval_seconds <= 2
@@ -163,10 +175,13 @@ class ChatWorker:
                 await self._apply_emotion(claim, history, reply)
                 await self._apply_memory(claim, history, reply)
                 await self._apply_personality(claim, history, reply)
-        except (LLMProviderError, LLMGatewayBusy, ValueError) as exc:
-            code = (
-                "provider_busy" if isinstance(exc, LLMGatewayBusy) else "reply_failed"
-            )
+        except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
+            if isinstance(exc, ToolLoopError):
+                code = exc.code
+            elif isinstance(exc, LLMGatewayBusy):
+                code = "provider_busy"
+            else:
+                code = "reply_failed"
             logging.getLogger(__name__).warning(
                 "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
                 code,
@@ -190,11 +205,31 @@ class ChatWorker:
         except TimeoutError as exc:
             raise ChatUnavailable from exc
 
+    async def _tool_session(self, claim: Claim) -> ChatToolSession | None:
+        if self._tool_service is None:
+            return None
+        owner_id = claim.owner_id or self._owner_id
+        principal = Principal(
+            owner_id=owner_id,
+            session_id=None,
+            mode=self._principal_mode,
+            authenticated=True,
+            role="owner",
+            source="agent",
+        )
+        return await build_chat_tool_session(
+            self._tool_service,
+            owner_id,
+            principal=principal,
+            correlation_id=claim.turn.trace_id,
+            job_id=claim.turn.id,
+            mcp_manager=self._mcp_manager,
+        )
+
     async def _maintained_reply(
         self, claim: Claim
     ) -> tuple[str | None, list[tuple[ChatRole, str]], tuple[StoredPart, ...]]:
         captured: list[list[tuple[ChatRole, str]]] = []
-        parser = ReplyStreamParser()
         cancelled = False
 
         async def emit(deltas: tuple[ReplyDelta, ...] | list[ReplyDelta]) -> bool:
@@ -216,8 +251,11 @@ class ChatWorker:
                     return False
             return True
 
-        async def publish_delta(text: str) -> bool:
-            return await emit(parser.feed(text))
+        async def publish_delta(delta: ReplyDelta) -> bool:
+            return await emit((delta,))
+
+        async def check_cancelled() -> bool:
+            return await self._renew_lease(claim)
 
         async def reply() -> tuple[str, tuple[StoredPart, ...]] | None:
             history = await self._store.context(claim)
@@ -235,7 +273,8 @@ class ChatWorker:
                     claim.turn.id,
                     request_text,
                 )
-            raw = await self._main.reply(
+            tools = await self._tool_session(claim)
+            result = await self._main.run_turn(
                 claim.request_id,
                 claim.core_version,
                 claim.tone,
@@ -244,21 +283,24 @@ class ChatWorker:
                 system_prompt=claim.system_prompt,
                 personality_expression=claim.personality_expression,
                 memory_context=memory_context,
+                tools=tools,
+                check_cancelled=check_cancelled,
             )
-            if raw is None:
+            if result is None:
                 return None
             if log_chat:
                 logger.info(
                     "chat_response trace_id=%s job_id=%s text=%s",
                     claim.turn.trace_id,
                     claim.turn.id,
-                    raw,
+                    result.raw,
                 )
-            finish = parser.finish()
-            if not await emit(finish.deltas):
-                return None
-            parts = await self._render_parts(claim, finish.content)
-            return finish.content.chat, parts
+            parts = await self._render_parts(
+                claim,
+                result.content,
+                prefix_text=result.intermediate_chat,
+            )
+            return result.intermediate_chat + result.content.chat, parts
 
         async def renew() -> None:
             while True:
@@ -291,55 +333,74 @@ class ChatWorker:
             await asyncio.gather(work, renewal, return_exceptions=True)
 
     async def _render_parts(
-        self, claim: Claim, content: ReplyContent
+        self,
+        claim: Claim,
+        content: ReplyContent,
+        *,
+        prefix_text: str = "",
+        extra_widgets: tuple[RenderedWidget, ...] = (),
     ) -> tuple[StoredPart, ...]:
         """Validate structured parts and render widgets; failures fall back to text."""
-        if content.parts_error or content.parts is None:
-            return (TextPart.model_construct(text=content.chat),)
-        validated = validate_reply_parts(content.chat, content.parts, content.version)
         stored: list[StoredPart] = []
-        for part in validated:
-            if isinstance(part, TextPart):
-                stored.append(part)
-                continue
-            if not isinstance(part, WidgetSpecPart):
-                continue
-            try:
-                async with asyncio.timeout(self._widget_engine.timeout_seconds + 1.0):
-                    rendered = await self._widget_engine.render(
-                        self._owner_id,
-                        WidgetRequest(
-                            mode=part.mode,
-                            widget_id=part.widget_id,
-                            template=part.template,
-                            source=part.source,
-                            data=part.data,
-                            placement=part.placement,
-                        ),
+        if content.parts_error or content.parts is None:
+            stored.append(TextPart.model_construct(text=content.chat))
+        else:
+            validated = validate_reply_parts(
+                content.chat, content.parts, content.version
+            )
+            for part in validated:
+                if isinstance(part, TextPart):
+                    stored.append(part)
+                    continue
+                if not isinstance(part, WidgetSpecPart):
+                    continue
+                try:
+                    async with asyncio.timeout(
+                        self._widget_engine.timeout_seconds + 1.0
+                    ):
+                        rendered = await self._widget_engine.render(
+                            self._owner_id,
+                            WidgetRequest(
+                                mode=part.mode,
+                                widget_id=part.widget_id,
+                                template=part.template,
+                                source=part.source,
+                                data=part.data,
+                                placement=part.placement,
+                            ),
+                        )
+                except (WidgetRenderError, TimeoutError) as exc:
+                    code = (
+                        exc.code
+                        if isinstance(exc, WidgetRenderError)
+                        else "render_timeout"
                     )
-            except (WidgetRenderError, TimeoutError) as exc:
-                code = (
-                    exc.code if isinstance(exc, WidgetRenderError) else "render_timeout"
-                )
-                logging.getLogger(__name__).warning(
-                    "widget_render_failed trace_id=%s job_id=%s mode=%s code=%s",
-                    claim.turn.trace_id,
-                    claim.turn.id,
-                    part.mode,
-                    code,
-                )
-                continue
-            except Exception:  # noqa: BLE001 - widget failure must not break chat.
-                logging.getLogger(__name__).warning(
-                    "widget_render_failed trace_id=%s job_id=%s mode=%s code=render_failed",
-                    claim.turn.trace_id,
-                    claim.turn.id,
-                    part.mode,
-                )
-                continue
+                    logging.getLogger(__name__).warning(
+                        "widget_render_failed trace_id=%s job_id=%s mode=%s code=%s",
+                        claim.turn.trace_id,
+                        claim.turn.id,
+                        part.mode,
+                        code,
+                    )
+                    continue
+                except Exception:  # noqa: BLE001 - widget failure must not break chat.
+                    logging.getLogger(__name__).warning(
+                        "widget_render_failed trace_id=%s job_id=%s mode=%s code=render_failed",
+                        claim.turn.trace_id,
+                        claim.turn.id,
+                        part.mode,
+                    )
+                    continue
+                stored.append(_widget_record(rendered))
+        for rendered in extra_widgets:
             stored.append(_widget_record(rendered))
         if not any(isinstance(item, TextPart) for item in stored):
             stored.insert(0, TextPart(text=content.chat))
+        if prefix_text:
+            if stored and isinstance(stored[0], TextPart):
+                stored[0] = TextPart(text=prefix_text + stored[0].text)
+            else:
+                stored.insert(0, TextPart(text=prefix_text))
         return tuple(stored)
 
     async def _memory_context(self, claim: Claim) -> str:

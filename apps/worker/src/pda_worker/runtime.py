@@ -22,6 +22,7 @@ from pda_agent_runtime.provider_router import (
     compute_key_scope_hash,
 )
 from pda_emotion import EmotionEngine
+from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import WidgetEngine
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_persistence.postgres import PostgresChat
@@ -34,6 +35,7 @@ from pda_persistence.providers import (
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.request_queues import request_queue_for_source
+from pda_security.service import ToolService
 from pda_worker.chat import ChatWorker
 
 
@@ -154,6 +156,9 @@ def build_chat_worker(
     memory: MemoryEngine | None = None,
     personality: PersonalityEngine | None = None,
     widget_engine: WidgetEngine | None = None,
+    tool_service: ToolService | None = None,
+    mcp_manager: MCPManager | None = None,
+    principal_mode: Literal["enforce", "disabled"] = "enforce",
 ) -> ChatWorker:
     router = build_worker_router(
         config,
@@ -169,6 +174,9 @@ def build_chat_worker(
         memory=memory,
         personality=personality,
         widget_engine=widget_engine,
+        tool_service=tool_service,
+        mcp_manager=mcp_manager,
+        principal_mode=principal_mode,
     )
 
 
@@ -268,6 +276,9 @@ async def build_worker_from_provider_store(
     memory: MemoryEngine | None = None,
     personality: PersonalityEngine | None = None,
     widget_engine: WidgetEngine | None = None,
+    tool_service: ToolService | None = None,
+    mcp_manager: MCPManager | None = None,
+    principal_mode: Literal["enforce", "disabled"] = "enforce",
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -284,6 +295,9 @@ async def build_worker_from_provider_store(
         memory=memory,
         personality=personality,
         widget_engine=widget_engine,
+        tool_service=tool_service,
+        mcp_manager=mcp_manager,
+        principal_mode=principal_mode,
     )
 
 
@@ -303,6 +317,9 @@ class DynamicProviderChatWorker:
         memory: MemoryEngine | None = None,
         personality: PersonalityEngine | None = None,
         widget_engine: WidgetEngine | None = None,
+        tool_service: ToolService | None = None,
+        mcp_manager: MCPManager | None = None,
+        principal_mode: Literal["enforce", "disabled"] = "enforce",
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -314,6 +331,9 @@ class DynamicProviderChatWorker:
         self._memory = memory
         self._personality = personality
         self._widget_engine = widget_engine
+        self._tool_service = tool_service
+        self._mcp_manager = mcp_manager
+        self._principal_mode = principal_mode
 
     async def tick_owner(self, owner_id: UUID) -> bool:
         import logging
@@ -356,5 +376,8 @@ class DynamicProviderChatWorker:
             memory=self._memory,
             personality=self._personality,
             widget_engine=self._widget_engine,
+            tool_service=self._tool_service,
+            mcp_manager=self._mcp_manager,
+            principal_mode=self._principal_mode,
         )
         return await worker.tick()
