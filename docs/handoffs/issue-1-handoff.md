@@ -17,7 +17,7 @@
 
 - 현재 로컬 `HEAD`는 `8b86d69`이며 마지막 확인 때 `origin/develop`보다 5개 커밋 앞서 있었다. 이슈 #1은 열린 상태다.
 - 상위 기준 7개 중 **owner·persona 단일성과 영속 대화**, **작업·실행·outbox 상태/실패·취소**, **버전이 있는 API 계약**을 검증해 체크했다. Compose/모노레포 종단 검증, 설정·암호화·로그·health/telemetry 묶음, 신규 CI 전체 재현, 네이티브 다중 클라이언트·워커 재시작 검증 네 항목은 미체크다.
-- 완료 시점 기준은 `AGENTS.md`, `docs/ROADMAP.md` Phase 1, `docs/ADR.md` ADR-002/004/007/011, `docs/DEPLOYMENT.md` §7·9 및 이슈 본문이다. 준비 상태는 의존성과 모드 가용성을 나타내고, 상세 진단은 인증하며, 계측 라벨에는 사용자 원문이나 비밀을 넣지 않는다.
+- 완료 시점 기준은 `AGENTS.md`, `docs/ROADMAP.md` Phase 1, `docs/adrs/ADR-002.md`·`ADR-004.md`·`ADR-007.md`·`ADR-011.md`, `docs/DEPLOYMENT.md` §7·9 및 이슈 본문이다. 준비 상태는 의존성과 모드 가용성을 나타내고, 상세 진단은 인증하며, 계측 라벨에는 사용자 원문이나 비밀을 넣지 않는다.
 
 ## 미커밋 작업
 

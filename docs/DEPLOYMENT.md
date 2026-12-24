@@ -2,7 +2,7 @@
 v1.1 / 2026-12-21 KST | FR-03/04/06/07/09/10/12/13/14/15/18/19/20/21/23/24/25/26/27
 이 문서는 목표 토폴로지 및 운영 절차이며 현재 구현된 Compose 파일을 의미하지 않는다. 실제 도메인/주소/비밀/용량/포트는 사용자 환경에 맞춰 설정한다.
 
-캐릭터/CSI 운영은 [ADR-013/014](ADR.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. 캐릭터 수만큼 agent-worker/Gateway를 생성하지 않으며 Live2D·성격·음성 1:1:1 묶음 중 하나만 전역 활성화한다. 문서 동기화가 실 운영 배포/마이그레이션을 허용하거나 완료한 것은 아니다.
+캐릭터/CSI 운영은 [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. 캐릭터 수만큼 agent-worker/Gateway를 생성하지 않으며 Live2D·성격·음성 1:1:1 묶음 중 하나만 전역 활성화한다. 문서 동기화가 실 운영 배포/마이그레이션을 허용하거나 완료한 것은 아니다.
 
 ## 1. 토폴로지
 ```text

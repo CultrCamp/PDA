@@ -1,6 +1,6 @@
 # AI Companion (PDA)
 
-개인용 AI Companion 모노레포입니다. 요구사항과 설계 기준은 [docs/SRS.md](docs/SRS.md), [docs/ADR.md](docs/ADR.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)에 있습니다.
+개인용 AI Companion 모노레포입니다. 요구사항과 설계 기준은 [docs/SRS.md](docs/SRS.md), [docs/ADR.md](docs/ADR.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)에 있습니다. 요구사항은 [docs/srs/](docs/srs/README.md), 결정 기록은 [docs/adrs/](docs/adrs/README.md)에 항목별로 분산되어 있습니다.
 
 ## 개발 전제
 

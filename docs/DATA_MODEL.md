@@ -2,9 +2,9 @@
 v1.2 / 2026-12-24 KST | 설계 명세(실제 DDL은 구현 시 작성)
 시간은 UTC timestamptz, UI에서 사용자 timezone(기본 시스템 설정) 표시. ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
 
-영속 계층은 [ADR-023](ADR.md)에 따라 SQLAlchemy 2.x asyncio ORM/Core(`postgresql+asyncpg`)로 구현한다. 테이블·제약·인덱스·뷰는 SQLAlchemy 메타데이터의 단일 모델로 정의하고, 스키마 이력과 DDL은 비동기 Alembic 마이그레이션으로 관리한다. 애플리케이션 코드의 raw SQL(prepared statement 포함)은 금지하며, 불가피한 경우에만 사용자 승인과 ADR 기록을 통해 예외로 둔다. SQLite 기반 비상·슬롯 저장소는 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)와 별도 마이그레이션을 사용한다.
+영속 계층은 [ADR-023](adrs/ADR-023.md)에 따라 SQLAlchemy 2.x asyncio ORM/Core(`postgresql+asyncpg`)로 구현한다. 테이블·제약·인덱스·뷰는 SQLAlchemy 메타데이터의 단일 모델로 정의하고, 스키마 이력과 DDL은 비동기 Alembic 마이그레이션으로 관리한다. 애플리케이션 코드의 raw SQL(prepared statement 포함)은 금지하며, 불가피한 경우에만 사용자 승인과 ADR 기록을 통해 예외로 둔다. SQLite 기반 비상·슬롯 저장소는 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)와 별도 마이그레이션을 사용한다.
 
-캐릭터 결합·기억 경계·CSI의 기준은 [SRS](SRS.md) FR-03/04/06/10/13/15/21/22, NFR-11/12, [ADR-013/014](ADR.md) 및 [CSI 명세](PDA_CSI_Research_Specification.md)다. 아래 테이블과 API는 이 결정을 구체화한 논리 계약이며 구현/마이그레이션 완료를 뜻하지 않는다.
+캐릭터 결합·기억 경계·CSI의 기준은 [SRS](srs/README.md) FR-03/04/06/10/13/15/21/22, NFR-11/12, [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md) 및 [CSI 명세](PDA_CSI_Research_Specification.md)다. 아래 테이블과 API는 이 결정을 구체화한 논리 계약이며 구현/마이그레이션 완료를 뜻하지 않는다.
 
 ## 1. 논리 관계
 ```mermaid
