@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from pda_memory.model import (
     FactKind,
+    MemoryAccessScope,
     MemoryActor,
     MemoryConflict,
     MemoryExport,
@@ -38,7 +39,7 @@ from pda_memory.store import (
     PersonalityStore,
 )
 
-_CORE_TYPES = {"short_term", "episodic", "relational", "self"}
+_CORE_TYPES = {"episodic", "relational", "self"}
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -83,7 +84,7 @@ class MemoryEngine:
             return MemoryOutcome(
                 applied=False, kind="skipped", reason="temporary_conversation"
             )
-        invalid = self._scope_error(proposal)
+        invalid = self._scope_error(proposal, actor=actor)
         if invalid is not None:
             return MemoryOutcome(applied=False, kind="skipped", reason=invalid)
         if actor != "user":
@@ -136,11 +137,15 @@ class MemoryEngine:
             return await self._delete(owner_id, proposal, now=at)
         return await self._pin(owner_id, proposal, now=at)
 
-    def _scope_error(self, proposal: MemoryProposal) -> str | None:
+    def _scope_error(self, proposal: MemoryProposal, *, actor: MemoryActor) -> str | None:
         if proposal.scope_kind == "owner_shared":
             if proposal.character_id is not None:
                 return "owner_shared_must_not_bind_character"
             if proposal.type in _CORE_TYPES or proposal.area == "self":
+                return "character_memory_required"
+            if proposal.type == "short_term" and (
+                actor != "user" or proposal.op in {"create", "contradict"}
+            ):
                 return "character_memory_required"
         elif proposal.character_id is None:
             return "character_id_required"
@@ -526,8 +531,10 @@ class MemoryEngine:
     async def links(self, owner_id: UUID, memory_id: UUID) -> list[MemoryLink]:
         return await self._store.links(owner_id, memory_id)
 
-    async def export(self, owner_id: UUID) -> MemoryExport:
-        return await self._store.export(owner_id, self._clock())
+    async def export(
+        self, owner_id: UUID, *, scope: MemoryAccessScope | None = None
+    ) -> MemoryExport:
+        return await self._store.export(owner_id, self._clock(), scope=scope)
 
 
 class PersonalityEngine:

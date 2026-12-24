@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_memory.model import (
+    MemoryAccessScope,
     MemoryConflict,
     MemoryExport,
     MemoryLink,
@@ -638,26 +639,44 @@ class PostgresMemoryStore:
                 .values(last_accessed=now)
             )
 
-    async def export(self, owner_id: UUID, now: datetime) -> MemoryExport:
+    async def export(
+        self, owner_id: UUID, now: datetime, *, scope: MemoryAccessScope | None = None
+    ) -> MemoryExport:
+        filters = [memory.c.owner_id == owner_id]
+        if scope is not None:
+            shared = memory.c.scope_kind == "owner_shared"
+            character = (memory.c.scope_kind == "character") & (
+                memory.c.character_id == scope.character_id
+            )
+            if scope.scope_kind == "owner_shared":
+                filters.append(shared)
+            elif scope.scope_kind == "character":
+                filters.append(character)
+            else:
+                filters.append(shared | character)
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(memory)
-                    .where(memory.c.owner_id == owner_id)
-                    .order_by(memory.c.created_at, memory.c.id)
+                (
+                    await session.execute(
+                        select(memory)
+                        .where(*filters)
+                        .order_by(memory.c.created_at, memory.c.id)
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             memory_ids = [row["id"] for row in rows]
             revision_rows = (
                 (
                     await session.execute(
                         select(memory_revision)
                         .where(memory_revision.c.memory_id.in_(memory_ids))
-                        .order_by(
-                            memory_revision.c.created_at, memory_revision.c.id
-                        )
+                        .order_by(memory_revision.c.created_at, memory_revision.c.id)
                     )
-                ).mappings().all()
+                )
+                .mappings()
+                .all()
                 if memory_ids
                 else []
             )
@@ -671,7 +690,11 @@ class PostgresMemoryStore:
                 (
                     await session.execute(
                         select(memory_link)
-                        .where(memory_link.c.owner_id == owner_id)
+                        .where(
+                            memory_link.c.owner_id == owner_id,
+                            memory_link.c.from_memory_id.in_(memory_ids),
+                            memory_link.c.to_memory_id.in_(memory_ids),
+                        )
                         .order_by(memory_link.c.created_at, memory_link.c.id)
                     )
                 ).mappings().all()

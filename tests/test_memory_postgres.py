@@ -12,6 +12,7 @@ from pda_memory import (
     MemoryRevision,
     MemorySource,
 )
+from pda_memory.model import MemoryAccessScope
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.memory import PostgresMemoryStore
@@ -401,6 +402,20 @@ async def exercise(dsn: str) -> None:
             item.memory_id not in {memory.id, private.id} for item in exported.revisions
         )
         assert exported.links == ()
+        for access in (
+            MemoryAccessScope(character_id=character_id),
+            MemoryAccessScope(character_id=None, scope_kind="owner_shared"),
+            MemoryAccessScope(character_id=other_character_id, scope_kind="character"),
+        ):
+            scoped = await engine.export(owner_id, scope=access)
+            expected_ids = {item.id for item in exported.memories if access.allows(item)}
+            assert {item.id for item in scoped.memories} == expected_ids
+            assert all(item.memory_id in expected_ids for item in scoped.revisions)
+            assert all(item.entity_id in expected_ids for item in scoped.tombstones)
+            assert all(
+                item.from_memory_id in expected_ids and item.to_memory_id in expected_ids
+                for item in scoped.links
+            )
         async with sessions() as session:
             outbox_row = (
                 (

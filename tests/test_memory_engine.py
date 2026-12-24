@@ -179,6 +179,66 @@ def test_experience_memories_cannot_be_owner_shared(memory_type: str) -> None:
 
     asyncio.run(run())
 
+@pytest.mark.parametrize("op", ["update", "merge", "pin", "delete"])
+def test_existing_shared_short_term_memory_remains_manageable(op) -> None:
+    import asyncio
+
+    from pda_memory.model import MemoryRecord, MemoryRevision
+
+    async def run() -> None:
+        owner_id = uuid4()
+        now = datetime(2026, 12, 25, tzinfo=UTC)
+        store = InMemoryMemoryStore()
+        engine = MemoryEngine(store, clock=lambda: now)
+        memory_id, revision_id = uuid4(), uuid4()
+        record = MemoryRecord(
+            id=memory_id,
+            owner_id=owner_id,
+            scope_kind="owner_shared",
+            area="personal",
+            type="short_term",
+            layer="recent",
+            content="Existing declared shared record",
+            fact_kind="explicit",
+            confidence=0.8,
+            importance=0.5,
+            status="active",
+            version=1,
+            current_revision_id=revision_id,
+            created_at=now,
+            updated_at=now,
+        )
+        revision = MemoryRevision(
+            id=revision_id,
+            memory_id=memory_id,
+            content=record.content,
+            fact_kind=record.fact_kind,
+            confidence=record.confidence,
+            actor="user",
+            created_at=now,
+        )
+        await store.create(owner_id, record, revision, now=now)
+        outcome = await engine.apply(
+            owner_id,
+            _proposal(
+                op=op,
+                type="short_term",
+                existing_id=memory_id,
+                expected_version=1,
+                pinned=True,
+            ),
+            actor="user",
+        )
+        assert outcome.applied
+        assert outcome.memory is not None
+        assert outcome.memory.scope_kind == "owner_shared"
+        assert outcome.memory.character_id is None
+        if op == "delete":
+            assert outcome.memory.status == "deleted"
+            assert (await engine.export(owner_id)).tombstones[0].entity_id == memory_id
+
+    asyncio.run(run())
+
 
 @pytest.mark.parametrize("scope_kind", ["owner_shared", "character"])
 def test_temporary_memory_skips_both_scopes_before_origin_validation(

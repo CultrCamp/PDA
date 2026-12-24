@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pda_memory.model import (
     BaseEditor,
     BasePersonalityVersion,
+    MemoryAccessScope,
     MemoryConflict,
     MemoryDeletionEvent,
     MemoryExport,
@@ -98,7 +99,9 @@ class MemoryStore(Protocol):
         self, owner_id: UUID, memory_ids: list[UUID], now: datetime
     ) -> None: ...
 
-    async def export(self, owner_id: UUID, now: datetime) -> MemoryExport: ...
+    async def export(
+        self, owner_id: UUID, now: datetime, *, scope: MemoryAccessScope | None = None
+    ) -> MemoryExport: ...
 
 
 class PersonalityStore(Protocol):
@@ -441,9 +444,13 @@ class InMemoryMemoryStore:
                         update={"last_accessed": now}
                     )
 
-    async def export(self, owner_id: UUID, now: datetime) -> MemoryExport:
+    async def export(
+        self, owner_id: UUID, now: datetime, *, scope: MemoryAccessScope | None = None
+    ) -> MemoryExport:
         records = tuple(
-            record for record in self._memories.values() if record.owner_id == owner_id
+            record
+            for record in self._memories.values()
+            if record.owner_id == owner_id and (scope is None or scope.allows(record))
         )
         ids = {record.id for record in records}
         return MemoryExport(
@@ -457,7 +464,7 @@ class InMemoryMemoryStore:
             links=tuple(
                 link
                 for link in self._links
-                if link.from_memory_id in ids or link.to_memory_id in ids
+                if link.from_memory_id in ids and link.to_memory_id in ids
             ),
             tombstones=tuple(
                 self._tombstones[memory_id]

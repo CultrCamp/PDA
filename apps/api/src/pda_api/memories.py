@@ -26,6 +26,7 @@ from pda_memory import (
     MemoryType,
     MemoryUnavailable,
 )
+from pda_memory.model import MemoryAccessScope
 from pda_persistence.chat import ChatMissing, ChatUnavailable
 
 
@@ -124,29 +125,21 @@ def install_memories(
         owner_id: Annotated[UUID, Depends(authorize)],
         character_id: UUID | None = None,
         scope: MemoryScope | None = None,
-    ) -> tuple[UUID | None, MemoryScope | None]:
+    ) -> MemoryAccessScope:
         if character_id is not None:
             await store_character(request, owner_id, character_id)
             if scope == "owner_shared":
                 raise MemoryConflict("incompatible_memory_scope")
-            return character_id, "character"
-        return await active_character(request, owner_id), scope
-
-    def visible(
-        record: MemoryRecord, context: tuple[UUID | None, MemoryScope | None]
-    ) -> bool:
-        character_id, scope = context
-        if record.scope_kind == "owner_shared":
-            return scope != "character"
-        return scope != "owner_shared" and record.character_id == character_id
+            return MemoryAccessScope(character_id, "character")
+        return MemoryAccessScope(await active_character(request, owner_id), scope)
 
     async def source_view(
         request: Request,
         owner_id: UUID,
         sources: tuple[MemorySource, ...],
-        context: tuple[UUID | None, MemoryScope | None],
+        context: MemoryAccessScope,
     ) -> tuple[MemorySource, ...]:
-        character_id, scope = context
+        character_id, scope = context.character_id, context.scope_kind
         result = []
         for source in sources:
             restricted = (
@@ -205,7 +198,7 @@ def install_memories(
         request: Request,
         owner_id: UUID,
         record: MemoryRecord,
-        context: tuple[UUID | None, MemoryScope | None],
+        context: MemoryAccessScope,
     ) -> MemoryRecord:
         return record.model_copy(
             update={
@@ -217,10 +210,10 @@ def install_memories(
         request: Request,
         owner_id: UUID,
         memory_id: UUID,
-        context: tuple[UUID | None, MemoryScope | None],
+        context: MemoryAccessScope,
     ) -> MemoryRecord:
         record = await engine(request).get(owner_id, memory_id)
-        if not visible(record, context):
+        if not context.allows(record):
             raise MemoryMissing
         return record
 
@@ -268,7 +261,9 @@ def install_memories(
             items = await engine(request).search(
                 owner_id, memory_query, allowed_character_id=allowed
             )
-        context = (character_id or allowed, "character" if character_id else scope)
+        context = MemoryAccessScope(
+            character_id or allowed, "character" if character_id else scope
+        )
         return MemoryPage(
             items=[
                 await record_view(request, owner_id, item, context) for item in items
@@ -279,41 +274,30 @@ def install_memories(
     async def export(
         request: Request,
         owner_id: Annotated[UUID, Depends(authorize)],
-        context: Annotated[
-            tuple[UUID | None, MemoryScope | None], Depends(memory_context)
-        ],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryExport:
-        data = await engine(request).export(owner_id)
-        records = tuple(
-            [
-                await record_view(request, owner_id, item, context)
-                for item in data.memories
-                if visible(item, context)
-            ]
-        )
-        ids = {item.id for item in records}
-        return MemoryExport(
-            exported_at=data.exported_at,
-            memories=records,
-            revisions=tuple(
-                [
-                    item.model_copy(
-                        update={
-                            "sources": await source_view(
-                                request, owner_id, item.sources, context
-                            )
-                        }
-                    )
-                    for item in data.revisions
-                    if item.memory_id in ids
-                ]
-            ),
-            links=tuple(
-                item
-                for item in data.links
-                if item.from_memory_id in ids and item.to_memory_id in ids
-            ),
-            tombstones=tuple(item for item in data.tombstones if item.entity_id in ids),
+        data = await engine(request).export(owner_id, scope=context)
+        return data.model_copy(
+            update={
+                "memories": tuple(
+                    [
+                        await record_view(request, owner_id, item, context)
+                        for item in data.memories
+                    ]
+                ),
+                "revisions": tuple(
+                    [
+                        item.model_copy(
+                            update={
+                                "sources": await source_view(
+                                    request, owner_id, item.sources, context
+                                )
+                            }
+                        )
+                        for item in data.revisions
+                    ]
+                ),
+            }
         )
 
     @app.post("/api/v1/memories", status_code=201)
@@ -347,7 +331,7 @@ def install_memories(
             pinned=body.pinned,
             reason=body.reason,
         )
-        context = (character_id, body.scope_kind)
+        context = MemoryAccessScope(character_id, body.scope_kind)
         outcome = await engine(request).apply(owner_id, proposal, actor="user", now=now)
         if outcome.memory is None:
             raise MemoryConflict(outcome.reason or "memory_not_created")
@@ -358,9 +342,7 @@ def install_memories(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
-        context: Annotated[
-            tuple[UUID | None, MemoryScope | None], Depends(memory_context)
-        ],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryRecord:
         return await record_view(
             request,
@@ -374,9 +356,7 @@ def install_memories(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
-        context: Annotated[
-            tuple[UUID | None, MemoryScope | None], Depends(memory_context)
-        ],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryHistoryPage:
         await scoped_record(request, owner_id, memory_id, context)
         return MemoryHistoryPage(
@@ -397,9 +377,7 @@ def install_memories(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
-        context: Annotated[
-            tuple[UUID | None, MemoryScope | None], Depends(memory_context)
-        ],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryLinksPage:
         await scoped_record(request, owner_id, memory_id, context)
         items = []
@@ -418,9 +396,7 @@ def install_memories(
         memory_id: UUID,
         body: MemoryUpdateInput,
         owner_id: Annotated[UUID, Depends(authorize)],
-        context: Annotated[
-            tuple[UUID | None, MemoryScope | None], Depends(memory_context)
-        ],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryRecord:
         service = engine(request)
         current = await scoped_record(request, owner_id, memory_id, context)
@@ -455,9 +431,7 @@ def install_memories(
         memory_id: UUID,
         body: MemoryPinInput,
         owner_id: Annotated[UUID, Depends(authorize)],
-        context: Annotated[
-            tuple[UUID | None, MemoryScope | None], Depends(memory_context)
-        ],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryRecord:
         service = engine(request)
         current = await scoped_record(request, owner_id, memory_id, context)
@@ -483,9 +457,7 @@ def install_memories(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
-        context: Annotated[
-            tuple[UUID | None, MemoryScope | None], Depends(memory_context)
-        ],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
         expected_version: int = Query(ge=1),
     ) -> MemoryRecord:
         service = engine(request)
