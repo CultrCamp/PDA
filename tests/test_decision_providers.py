@@ -1174,3 +1174,46 @@ def test_retry_after_header_is_respected_for_rate_limit() -> None:
         assert delays == [0.01]
 
     asyncio.run(run())
+
+
+def test_circuit_half_open_then_closes_after_success() -> None:
+    from pda_decision_providers.circuit import CircuitBreaker
+    from pda_decision_providers.config import CircuitBreakerConfig
+
+    now = [0.0]
+    breaker = CircuitBreaker(
+        CircuitBreakerConfig(
+            failure_rate_threshold=0.5,
+            minimum_calls=2,
+            window_seconds=60.0,
+            recovery_timeout_seconds=10.0,
+            half_open_max_calls=1,
+        ),
+        clock=lambda: now[0],
+    )
+
+    # Trip the circuit with consecutive failures.
+    breaker.allow()
+    breaker.record_failure()
+    breaker.allow()
+    breaker.record_failure()
+    assert breaker.state.value == "open"
+
+    # Before the recovery timeout the circuit stays open.
+    from pda_decision_providers.circuit import CircuitOpenError
+
+    now[0] = 5.0
+    with pytest.raises(CircuitOpenError):
+        breaker.allow()
+
+    # After the recovery timeout it moves to half-open and admits one probe.
+    now[0] = 11.0
+    breaker.allow()
+    assert breaker.state.value == "half_open"
+
+    # A successful probe closes the circuit again.
+    breaker.record_success()
+    assert breaker.state.value == "closed"
+
+    # Closed circuit admits normal traffic again.
+    breaker.allow()
