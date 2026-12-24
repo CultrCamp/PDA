@@ -22,6 +22,7 @@ from pda_persistence.providers import (
     ProviderQueueSettings,
     ProviderRepository,
     ProviderSpeechOptions,
+    ProviderUnavailable,
     ProviderUpdateRecord,
     ProviderView,
     SlotStatusView,
