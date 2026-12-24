@@ -7,7 +7,10 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-import asyncpg
+from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_memory.model import (
     MemoryConflict,
@@ -22,27 +25,36 @@ from pda_memory.model import (
     MemoryUnavailable,
 )
 from pda_memory.store import normalize_content
+from pda_persistence.db import session_scope
+from pda_persistence.schema import (
+    deletion_tombstone,
+    memory,
+    memory_link,
+    memory_revision,
+    memory_source,
+    outbox,
+)
 
 
 class PostgresMemoryStore:
     def __init__(
         self,
-        pool: asyncpg.Pool,
+        session_factory,
         *,
         clock=None,
     ) -> None:
-        self._pool = pool
+        self._sessions = session_factory
         self._clock = clock or (lambda: datetime.now(UTC))
 
     @asynccontextmanager
-    async def _connection(self) -> AsyncGenerator[asyncpg.Connection]:
+    async def _connection(self) -> AsyncGenerator[AsyncSession]:
         try:
-            async with self._pool.acquire(timeout=3) as connection:
-                yield connection
-        except asyncpg.PostgresError, OSError, TimeoutError, ValueError:
+            async with session_scope(self._sessions) as session:
+                yield session
+        except SQLAlchemyError, OSError, TimeoutError, ValueError:
             raise MemoryUnavailable from None
 
-    def _source_from_row(self, row: asyncpg.Record) -> MemorySource:
+    def _source_from_row(self, row) -> MemorySource:
         return MemorySource(
             source_kind=row["source_kind"],
             source_character_id=row["source_character_id"],
@@ -56,16 +68,21 @@ class PostgresMemoryStore:
         )
 
     async def _sources(
-        self, connection: asyncpg.Connection, revision_ids: list[UUID]
+        self, session: AsyncSession, revision_ids: list[UUID]
     ) -> dict[UUID, tuple[MemorySource, ...]]:
         if not revision_ids:
             return {}
-        rows = await connection.fetch(
-            """SELECT * FROM memory_source
-               WHERE memory_revision_id = ANY($1::uuid[])
-               ORDER BY memory_revision_id, source_time NULLS LAST, id""",
-            revision_ids,
-        )
+        rows = (
+            await session.execute(
+                select(memory_source)
+                .where(memory_source.c.memory_revision_id.in_(revision_ids))
+                .order_by(
+                    memory_source.c.memory_revision_id,
+                    memory_source.c.source_time.nulls_last(),
+                    memory_source.c.id,
+                )
+            )
+        ).mappings().all()
         grouped: dict[UUID, list[MemorySource]] = {}
         for row in rows:
             grouped.setdefault(row["memory_revision_id"], []).append(
@@ -74,7 +91,7 @@ class PostgresMemoryStore:
         return {key: tuple(value) for key, value in grouped.items()}
 
     def _record_from_row(
-        self, row: asyncpg.Record, sources: tuple[MemorySource, ...]
+        self, row, sources: tuple[MemorySource, ...]
     ) -> MemoryRecord:
         return MemoryRecord(
             id=row["id"],
@@ -103,40 +120,40 @@ class PostgresMemoryStore:
 
     async def _insert_sources(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         revision_id: UUID,
         sources: tuple[MemorySource, ...],
     ) -> None:
         for source in sources:
-            await connection.execute(
-                """INSERT INTO memory_source
-                       (id, memory_revision_id, source_kind, source_character_id,
-                        conversation_id, turn_id, message_id, ref_id, source_time,
-                        citation_label, source_deleted)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)""",
-                uuid4(),
-                revision_id,
-                source.source_kind,
-                source.source_character_id,
-                source.conversation_id,
-                source.turn_id,
-                source.message_id,
-                source.ref_id,
-                source.source_time,
-                source.citation_label,
-                source.source_deleted,
+            await session.execute(
+                memory_source.insert().values(
+                    id=uuid4(),
+                    memory_revision_id=revision_id,
+                    source_kind=source.source_kind,
+                    source_character_id=source.source_character_id,
+                    conversation_id=source.conversation_id,
+                    turn_id=source.turn_id,
+                    message_id=source.message_id,
+                    ref_id=source.ref_id,
+                    source_time=source.source_time,
+                    citation_label=source.citation_label,
+                    source_deleted=source.source_deleted,
+                )
             )
 
     async def get(self, owner_id: UUID, memory_id: UUID) -> MemoryRecord | None:
-        async with self._connection() as connection:
-            row = await connection.fetchrow(
-                "SELECT * FROM memory WHERE id=$1 AND owner_id=$2",
-                memory_id,
-                owner_id,
-            )
+        async with self._connection() as session:
+            row = (
+                await session.execute(
+                    select(memory).where(
+                        memory.c.id == memory_id,
+                        memory.c.owner_id == owner_id,
+                    )
+                )
+            ).mappings().first()
             if row is None:
                 return None
-            sources = await self._sources(connection, [row["current_revision_id"]])
+            sources = await self._sources(session, [row["current_revision_id"]])
             return self._record_from_row(
                 row, sources.get(row["current_revision_id"], ())
             )
@@ -152,23 +169,26 @@ class PostgresMemoryStore:
         content: str,
     ) -> MemoryRecord | None:
         normalized = normalize_content(content)
-        async with self._connection() as connection:
-            row = await connection.fetchrow(
-                """SELECT * FROM memory
-                   WHERE owner_id=$1 AND status='active' AND scope_kind=$2
-                     AND character_id IS NOT DISTINCT FROM $3
-                     AND area=$4 AND type=$5 AND normalized_content=$6
-                   ORDER BY created_at, id LIMIT 1""",
-                owner_id,
-                scope_kind,
-                character_id,
-                area,
-                type,
-                normalized,
-            )
+        async with self._connection() as session:
+            row = (
+                await session.execute(
+                    select(memory)
+                    .where(
+                        memory.c.owner_id == owner_id,
+                        memory.c.status == "active",
+                        memory.c.scope_kind == scope_kind,
+                        memory.c.character_id.is_not_distinct_from(character_id),
+                        memory.c.area == area,
+                        memory.c.type == type,
+                        memory.c.normalized_content == normalized,
+                    )
+                    .order_by(memory.c.created_at, memory.c.id)
+                    .limit(1)
+                )
+            ).mappings().first()
             if row is None:
                 return None
-            sources = await self._sources(connection, [row["current_revision_id"]])
+            sources = await self._sources(session, [row["current_revision_id"]])
             return self._record_from_row(
                 row, sources.get(row["current_revision_id"], ())
             )
@@ -183,57 +203,52 @@ class PostgresMemoryStore:
     ) -> MemoryRecord:
         if record.owner_id != owner_id:
             raise MemoryConflict("memory_owner_mismatch")
-        async with self._connection() as connection, connection.transaction():
-            await connection.execute(
-                """INSERT INTO memory
-                       (id, owner_id, scope_kind, character_id, area, type, layer,
-                        content, normalized_content, fact_kind, confidence, importance,
-                        valid_from, valid_to, pinned, status, current_revision_id,
-                        last_accessed, expires_at, version, created_at, updated_at)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
-                           $17,$18,$19,$20,$21,$22)""",
-                record.id,
-                owner_id,
-                record.scope_kind,
-                record.character_id,
-                record.area,
-                record.type,
-                record.layer,
-                record.content,
-                normalize_content(record.content),
-                record.fact_kind,
-                record.confidence,
-                record.importance,
-                record.valid_from,
-                record.valid_to,
-                record.pinned,
-                record.status,
-                record.current_revision_id,
-                record.last_accessed,
-                record.expires_at,
-                record.version,
-                now,
-                now,
+        async with self._connection() as session, session.begin():
+            await session.execute(
+                memory.insert().values(
+                    id=record.id,
+                    owner_id=owner_id,
+                    scope_kind=record.scope_kind,
+                    character_id=record.character_id,
+                    area=record.area,
+                    type=record.type,
+                    layer=record.layer,
+                    content=record.content,
+                    normalized_content=normalize_content(record.content),
+                    fact_kind=record.fact_kind,
+                    confidence=record.confidence,
+                    importance=record.importance,
+                    valid_from=record.valid_from,
+                    valid_to=record.valid_to,
+                    pinned=record.pinned,
+                    status=record.status,
+                    current_revision_id=record.current_revision_id,
+                    last_accessed=record.last_accessed,
+                    expires_at=record.expires_at,
+                    version=record.version,
+                    created_at=now,
+                    updated_at=now,
+                )
             )
-            await connection.execute(
-                """INSERT INTO memory_revision
-                       (id, memory_id, parent_id, content, fact_kind, confidence,
-                        valid_from, valid_to, reason, actor, created_at)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)""",
-                revision.id,
-                record.id,
-                revision.parent_id,
-                revision.content,
-                revision.fact_kind,
-                revision.confidence,
-                revision.valid_from,
-                revision.valid_to,
-                revision.reason,
-                revision.actor,
-                now,
+            await session.execute(
+                memory_revision.insert().values(
+                    id=revision.id,
+                    memory_id=record.id,
+                    parent_id=revision.parent_id,
+                    content=revision.content,
+                    fact_kind=revision.fact_kind,
+                    confidence=revision.confidence,
+                    valid_from=revision.valid_from,
+                    valid_to=revision.valid_to,
+                    reason=revision.reason,
+                    actor=revision.actor,
+                    created_at=now,
+                )
             )
-            await self._insert_sources(connection, revision.id, revision.sources)
-            return record.model_copy(update={"created_at": now, "updated_at": now})
+            await self._insert_sources(session, revision.id, revision.sources)
+            return record.model_copy(
+                update={"created_at": now, "updated_at": now}
+            )
 
     async def update(
         self,
@@ -263,51 +278,59 @@ class PostgresMemoryStore:
         ):
             if name in fields:
                 columns[name] = fields[name]
-        async with self._connection() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                """SELECT * FROM memory WHERE id=$1 AND owner_id=$2 FOR UPDATE""",
-                memory_id,
-                owner_id,
-            )
+        async with self._connection() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(memory)
+                    .where(
+                        memory.c.id == memory_id,
+                        memory.c.owner_id == owner_id,
+                    )
+                    .with_for_update()
+                )
+            ).mappings().first()
             if row is None:
                 raise MemoryMissing
             if int(row["version"]) != expected_version:
                 raise MemoryConflict("memory_version_conflict")
-            assignments = ["version = version + 1", "updated_at = $3"]
-            values: list[Any] = [memory_id, owner_id, now]
-            for name, value in columns.items():
-                values.append(value)
-                assignments.append(f"{name} = ${len(values)}")
-            await connection.execute(
-                f"UPDATE memory SET {', '.join(assignments)} WHERE id=$1 AND owner_id=$2",
-                *values,
+            await session.execute(
+                update(memory)
+                .where(memory.c.id == memory_id, memory.c.owner_id == owner_id)
+                .values(
+                    **columns,
+                    version=memory.c.version + 1,
+                    updated_at=now,
+                )
             )
             if revision is not None:
-                await connection.execute(
-                    """INSERT INTO memory_revision
-                           (id, memory_id, parent_id, content, fact_kind, confidence,
-                            valid_from, valid_to, reason, actor, created_at)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)""",
-                    revision.id,
-                    memory_id,
-                    revision.parent_id,
-                    revision.content,
-                    revision.fact_kind,
-                    revision.confidence,
-                    revision.valid_from,
-                    revision.valid_to,
-                    revision.reason,
-                    revision.actor,
-                    now,
+                await session.execute(
+                    memory_revision.insert().values(
+                        id=revision.id,
+                        memory_id=memory_id,
+                        parent_id=revision.parent_id,
+                        content=revision.content,
+                        fact_kind=revision.fact_kind,
+                        confidence=revision.confidence,
+                        valid_from=revision.valid_from,
+                        valid_to=revision.valid_to,
+                        reason=revision.reason,
+                        actor=revision.actor,
+                        created_at=now,
+                    )
                 )
-                await self._insert_sources(connection, revision.id, revision.sources)
-            updated = await connection.fetchrow(
-                "SELECT * FROM memory WHERE id=$1 AND owner_id=$2",
-                memory_id,
-                owner_id,
-            )
+                await self._insert_sources(session, revision.id, revision.sources)
+            updated = (
+                await session.execute(
+                    select(memory).where(
+                        memory.c.id == memory_id,
+                        memory.c.owner_id == owner_id,
+                    )
+                )
+            ).mappings().first()
             assert updated is not None
-            sources = await self._sources(connection, [updated["current_revision_id"]])
+            sources = await self._sources(
+                session, [updated["current_revision_id"]]
+            )
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
@@ -320,45 +343,58 @@ class PostgresMemoryStore:
         *,
         now: datetime,
     ) -> MemoryRecord:
-        async with self._connection() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                """SELECT * FROM memory WHERE id=$1 AND owner_id=$2 FOR UPDATE""",
-                memory_id,
-                owner_id,
-            )
+        async with self._connection() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(memory)
+                    .where(
+                        memory.c.id == memory_id,
+                        memory.c.owner_id == owner_id,
+                    )
+                    .with_for_update()
+                )
+            ).mappings().first()
             if row is None:
                 raise MemoryMissing
             if int(row["version"]) != expected_version:
                 raise MemoryConflict("memory_version_conflict")
-            updated = await connection.fetchrow(
-                """UPDATE memory
-                   SET status='deleted', version=version+1, updated_at=$3
-                   WHERE id=$1 AND owner_id=$2 RETURNING *""",
-                memory_id,
-                owner_id,
-                now,
-            )
+            updated = (
+                await session.execute(
+                    update(memory)
+                    .where(
+                        memory.c.id == memory_id,
+                        memory.c.owner_id == owner_id,
+                    )
+                    .values(
+                        status="deleted",
+                        version=memory.c.version + 1,
+                        updated_at=now,
+                    )
+                    .returning(memory)
+                )
+            ).mappings().first()
             assert updated is not None
             # Propagate deletion to revisions (cascading provenance), links and
             # the durable outbox before recording the tombstone as propagated.
-            await connection.execute(
-                "DELETE FROM memory_revision WHERE memory_id=$1", memory_id
+            await session.execute(
+                delete(memory_revision).where(
+                    memory_revision.c.memory_id == memory_id
+                )
             )
-            await connection.execute(
-                """DELETE FROM memory_link
-                   WHERE from_memory_id=$1 OR to_memory_id=$1""",
-                memory_id,
+            await session.execute(
+                delete(memory_link).where(
+                    (memory_link.c.from_memory_id == memory_id)
+                    | (memory_link.c.to_memory_id == memory_id)
+                )
             )
-            await connection.execute(
-                """INSERT INTO outbox
-                       (event_id, owner_id, topic, entity_type, entity_id, payload,
-                        schema_version, created_at)
-                   VALUES ($1, $2, 'memory.deleted', 'memory', $3, $4::jsonb, 1, $5)""",
-                uuid4(),
-                owner_id,
-                memory_id,
-                json.dumps(
-                    {
+            await session.execute(
+                outbox.insert().values(
+                    event_id=uuid4(),
+                    owner_id=owner_id,
+                    topic="memory.deleted",
+                    entity_type="memory",
+                    entity_id=memory_id,
+                    payload={
                         "version": int(updated["version"]),
                         "scope_kind": updated["scope_kind"],
                         "character_id": (
@@ -366,50 +402,61 @@ class PostgresMemoryStore:
                             if updated["character_id"] is not None
                             else None
                         ),
-                    }
-                ),
-                now,
+                    },
+                    schema_version=1,
+                    created_at=now,
+                )
             )
-            await connection.execute(
-                """INSERT INTO deletion_tombstone
-                       (entity_type, entity_id, deleted_at, scope_kind, version,
-                        propagation_state)
-                   VALUES ('memory', $1, $2, $3, $4, 'propagated')
-                   ON CONFLICT (entity_type, entity_id) DO UPDATE
-                   SET deleted_at = EXCLUDED.deleted_at,
-                       version = EXCLUDED.version,
-                       propagation_state = 'propagated'""",
-                memory_id,
-                now,
-                updated["scope_kind"],
-                int(updated["version"]),
+            tombstone = insert(deletion_tombstone).values(
+                entity_type="memory",
+                entity_id=memory_id,
+                deleted_at=now,
+                scope_kind=updated["scope_kind"],
+                version=int(updated["version"]),
+                propagation_state="propagated",
             )
-            sources = await self._sources(connection, [updated["current_revision_id"]])
+            tombstone = tombstone.on_conflict_do_update(
+                index_elements=["entity_type", "entity_id"],
+                set_={
+                    "deleted_at": tombstone.excluded.deleted_at,
+                    "version": tombstone.excluded.version,
+                    "propagation_state": "propagated",
+                },
+            )
+            await session.execute(tombstone)
+            sources = await self._sources(
+                session, [updated["current_revision_id"]]
+            )
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
 
     async def add_link(self, owner_id: UUID, link: MemoryLink) -> MemoryLink:
-        async with self._connection() as connection, connection.transaction():
-            await connection.execute(
-                """INSERT INTO memory_link
-                       (id, owner_id, from_memory_id, to_memory_id, kind, created_at)
-                   VALUES ($1,$2,$3,$4,$5,$6)
-                   ON CONFLICT (from_memory_id, to_memory_id, kind) DO NOTHING""",
-                link.id,
-                owner_id,
-                link.from_memory_id,
-                link.to_memory_id,
-                link.kind,
-                link.created_at,
+        async with self._connection() as session, session.begin():
+            statement = (
+                insert(memory_link)
+                .values(
+                    id=link.id,
+                    owner_id=owner_id,
+                    from_memory_id=link.from_memory_id,
+                    to_memory_id=link.to_memory_id,
+                    kind=link.kind,
+                    created_at=link.created_at,
+                )
+                .on_conflict_do_nothing(
+                    index_elements=["from_memory_id", "to_memory_id", "kind"]
+                )
             )
-            row = await connection.fetchrow(
-                """SELECT * FROM memory_link
-                   WHERE from_memory_id=$1 AND to_memory_id=$2 AND kind=$3""",
-                link.from_memory_id,
-                link.to_memory_id,
-                link.kind,
-            )
+            await session.execute(statement)
+            row = (
+                await session.execute(
+                    select(memory_link).where(
+                        memory_link.c.from_memory_id == link.from_memory_id,
+                        memory_link.c.to_memory_id == link.to_memory_id,
+                        memory_link.c.kind == link.kind,
+                    )
+                )
+            ).mappings().first()
             assert row is not None
             return MemoryLink(
                 id=row["id"],
@@ -420,21 +467,30 @@ class PostgresMemoryStore:
             )
 
     async def links(self, owner_id: UUID, memory_id: UUID) -> list[MemoryLink]:
-        async with self._connection() as connection:
-            exists = await connection.fetchval(
-                "SELECT 1 FROM memory WHERE id=$1 AND owner_id=$2",
-                memory_id,
-                owner_id,
+        async with self._connection() as session:
+            found = await session.scalar(
+                select(
+                    exists(
+                        select(1).where(
+                            memory.c.id == memory_id,
+                            memory.c.owner_id == owner_id,
+                        )
+                    )
+                )
             )
-            if exists is None:
+            if not found:
                 raise MemoryMissing
-            rows = await connection.fetch(
-                """SELECT * FROM memory_link
-                   WHERE owner_id=$1 AND (from_memory_id=$2 OR to_memory_id=$2)
-                   ORDER BY created_at, id""",
-                owner_id,
-                memory_id,
-            )
+            rows = (
+                await session.execute(
+                    select(memory_link)
+                    .where(
+                        memory_link.c.owner_id == owner_id,
+                        (memory_link.c.from_memory_id == memory_id)
+                        | (memory_link.c.to_memory_id == memory_id),
+                    )
+                    .order_by(memory_link.c.created_at, memory_link.c.id)
+                )
+            ).mappings().all()
         return [
             MemoryLink(
                 id=row["id"],
@@ -446,21 +502,32 @@ class PostgresMemoryStore:
             for row in rows
         ]
 
-    async def revisions(self, owner_id: UUID, memory_id: UUID) -> list[MemoryRevision]:
-        async with self._connection() as connection:
-            exists = await connection.fetchval(
-                "SELECT 1 FROM memory WHERE id=$1 AND owner_id=$2",
-                memory_id,
-                owner_id,
+    async def revisions(
+        self, owner_id: UUID, memory_id: UUID
+    ) -> list[MemoryRevision]:
+        async with self._connection() as session:
+            found = await session.scalar(
+                select(
+                    exists(
+                        select(1).where(
+                            memory.c.id == memory_id,
+                            memory.c.owner_id == owner_id,
+                        )
+                    )
+                )
             )
-            if exists is None:
+            if not found:
                 raise MemoryMissing
-            rows = await connection.fetch(
-                """SELECT * FROM memory_revision WHERE memory_id=$1
-                   ORDER BY created_at, id""",
-                memory_id,
+            rows = (
+                await session.execute(
+                    select(memory_revision)
+                    .where(memory_revision.c.memory_id == memory_id)
+                    .order_by(memory_revision.c.created_at, memory_revision.c.id)
+                )
+            ).mappings().all()
+            sources = await self._sources(
+                session, [row["id"] for row in rows]
             )
-            sources = await self._sources(connection, [row["id"] for row in rows])
         return [
             MemoryRevision(
                 id=row["id"],
@@ -488,63 +555,72 @@ class PostgresMemoryStore:
         now: datetime,
         character_id: UUID | None = None,
     ) -> list[MemoryRecord]:
-        conditions = ["owner_id = $1", "status = ANY($2::text[])"]
-        values: list[Any] = [owner_id, list(query.statuses)]
+        conditions = [
+            memory.c.owner_id == owner_id,
+            memory.c.status.in_(list(query.statuses)),
+        ]
         if query.layers:
-            values.append(list(query.layers))
-            conditions.append(f"layer = ANY(${len(values)}::text[])")
+            conditions.append(memory.c.layer.in_(list(query.layers)))
         if query.types:
-            values.append(list(query.types))
-            conditions.append(f"type = ANY(${len(values)}::text[])")
+            conditions.append(memory.c.type.in_(list(query.types)))
         if query.areas:
-            values.append(list(query.areas))
-            conditions.append(f"area = ANY(${len(values)}::text[])")
+            conditions.append(memory.c.area.in_(list(query.areas)))
         if query.scope_kind is not None:
-            values.append(query.scope_kind)
-            conditions.append(f"scope_kind = ${len(values)}")
+            conditions.append(memory.c.scope_kind == query.scope_kind)
         if query.pinned is not None:
-            values.append(query.pinned)
-            conditions.append(f"pinned = ${len(values)}")
+            conditions.append(memory.c.pinned == query.pinned)
         if character_id is not None:
             # Character memory view: only memories owned by the selected character.
-            values.append(character_id)
             conditions.append(
-                f"(scope_kind = 'character' AND character_id = ${len(values)})"
+                (memory.c.scope_kind == "character")
+                & (memory.c.character_id == character_id)
             )
         else:
-            values.append(query.include_shared)
-            shared_param = len(values)
-            values.append(allowed_character_id)
-            character_param = len(values)
             conditions.append(
-                f"((scope_kind = 'owner_shared' AND ${shared_param}) "
-                f"OR (scope_kind = 'character' AND character_id = ${character_param}))"
+                (
+                    (memory.c.scope_kind == "owner_shared")
+                    & bool(query.include_shared)
+                )
+                | (
+                    (memory.c.scope_kind == "character")
+                    & (memory.c.character_id == allowed_character_id)
+                )
             )
         if not query.include_expired:
-            values.append(now)
-            conditions.append(f"(expires_at IS NULL OR expires_at > ${len(values)})")
+            conditions.append(
+                memory.c.expires_at.is_(None) | (memory.c.expires_at > now)
+            )
         if query.valid_at is not None:
-            values.append(query.valid_at)
-            at_param = len(values)
-            conditions.append(f"(valid_from IS NULL OR valid_from <= ${at_param})")
-            conditions.append(f"(valid_to IS NULL OR valid_to >= ${at_param})")
+            conditions.append(
+                memory.c.valid_from.is_(None)
+                | (memory.c.valid_from <= query.valid_at)
+            )
+            conditions.append(
+                memory.c.valid_to.is_(None) | (memory.c.valid_to >= query.valid_at)
+            )
         if query.query:
-            values.append(f"%{query.query}%")
-            conditions.append(f"content ILIKE ${len(values)}")
-        values.append(query.limit)
-        limit_param = len(values)
-        sql = (
-            "SELECT * FROM memory WHERE "
-            + " AND ".join(conditions)
-            + f" ORDER BY pinned DESC, importance DESC, updated_at DESC, id LIMIT ${limit_param}"
-        )
-        async with self._connection() as connection:
-            rows = await connection.fetch(sql, *values)
+            conditions.append(memory.c.content.ilike(f"%{query.query}%"))
+        async with self._connection() as session:
+            rows = (
+                await session.execute(
+                    select(memory)
+                    .where(*conditions)
+                    .order_by(
+                        memory.c.pinned.desc(),
+                        memory.c.importance.desc(),
+                        memory.c.updated_at.desc(),
+                        memory.c.id,
+                    )
+                    .limit(query.limit)
+                )
+            ).mappings().all()
             sources = await self._sources(
-                connection, [row["current_revision_id"] for row in rows]
+                session, [row["current_revision_id"] for row in rows]
             )
         return [
-            self._record_from_row(row, sources.get(row["current_revision_id"], ()))
+            self._record_from_row(
+                row, sources.get(row["current_revision_id"], ())
+            )
             for row in rows
         ]
 
@@ -553,54 +629,70 @@ class PostgresMemoryStore:
     ) -> None:
         if not memory_ids:
             return
-        async with self._connection() as connection:
-            await connection.execute(
-                """UPDATE memory SET last_accessed=$3
-                   WHERE owner_id=$1 AND id = ANY($2::uuid[])""",
-                owner_id,
-                memory_ids,
-                now,
+        async with self._connection() as session, session.begin():
+            await session.execute(
+                update(memory)
+                .where(
+                    memory.c.owner_id == owner_id,
+                    memory.c.id.in_(memory_ids),
+                )
+                .values(last_accessed=now)
             )
 
     async def export(self, owner_id: UUID, now: datetime) -> MemoryExport:
-        async with self._connection() as connection:
-            rows = await connection.fetch(
-                "SELECT * FROM memory WHERE owner_id=$1 ORDER BY created_at, id",
-                owner_id,
-            )
+        async with self._connection() as session:
+            rows = (
+                await session.execute(
+                    select(memory)
+                    .where(memory.c.owner_id == owner_id)
+                    .order_by(memory.c.created_at, memory.c.id)
+                )
+            ).mappings().all()
             memory_ids = [row["id"] for row in rows]
             revision_rows = (
-                await connection.fetch(
-                    """SELECT * FROM memory_revision
-                       WHERE memory_id = ANY($1::uuid[])
-                       ORDER BY created_at, id""",
-                    memory_ids,
-                )
+                (
+                    await session.execute(
+                        select(memory_revision)
+                        .where(memory_revision.c.memory_id.in_(memory_ids))
+                        .order_by(
+                            memory_revision.c.created_at, memory_revision.c.id
+                        )
+                    )
+                ).mappings().all()
                 if memory_ids
                 else []
             )
             revision_sources = await self._sources(
-                connection, [row["id"] for row in revision_rows]
+                session, [row["id"] for row in revision_rows]
             )
             current_sources = await self._sources(
-                connection, [row["current_revision_id"] for row in rows]
+                session, [row["current_revision_id"] for row in rows]
             )
             link_rows = (
-                await connection.fetch(
-                    """SELECT * FROM memory_link WHERE owner_id=$1
-                       ORDER BY created_at, id""",
-                    owner_id,
-                )
+                (
+                    await session.execute(
+                        select(memory_link)
+                        .where(memory_link.c.owner_id == owner_id)
+                        .order_by(memory_link.c.created_at, memory_link.c.id)
+                    )
+                ).mappings().all()
                 if memory_ids
                 else []
             )
             tombstone_rows = (
-                await connection.fetch(
-                    """SELECT * FROM deletion_tombstone
-                       WHERE entity_type='memory' AND entity_id = ANY($1::uuid[])
-                       ORDER BY deleted_at, entity_id""",
-                    memory_ids,
-                )
+                (
+                    await session.execute(
+                        select(deletion_tombstone)
+                        .where(
+                            deletion_tombstone.c.entity_type == "memory",
+                            deletion_tombstone.c.entity_id.in_(memory_ids),
+                        )
+                        .order_by(
+                            deletion_tombstone.c.deleted_at,
+                            deletion_tombstone.c.entity_id,
+                        )
+                    )
+                ).mappings().all()
                 if memory_ids
                 else []
             )
