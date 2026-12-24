@@ -46,6 +46,7 @@ EXPECTED_ORDER = [
     "0021_chat_parts_widgets.sql",
     "0022_provider_decision_types.sql",
     "0023_integration_tool_effect.sql",
+    "0024_integration_auth_and_cwd.sql",
 ]
 
 

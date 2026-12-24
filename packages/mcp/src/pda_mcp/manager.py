@@ -19,8 +19,10 @@ from pda_mcp.model import (
     IntegrationTool,
     IntegrationTransportDenied,
     IntegrationUpdate,
+    MCPServerAuthType,
     MCPServerUnavailable,
     WidgetSpec,
+    validate_mcp_auth,
 )
 from pda_mcp.templates import validate_widget_spec
 from pda_mcp.transports import MCPTransport, TransportUnavailable
@@ -32,8 +34,8 @@ type WidgetDiscovery = Callable[
 ]
 type Connector = Callable[[Integration], Awaitable[None]]
 type TransportFactory = (
-    Callable[[Integration], Awaitable[MCPTransport]]
-    | Callable[[Integration], MCPTransport]
+    Callable[[Integration, str | None], Awaitable[MCPTransport]]
+    | Callable[[Integration, str | None], MCPTransport]
 )
 
 
@@ -56,6 +58,7 @@ class MCPManager:
         repository: IntegrationRepository,
         *,
         command_allowlist: frozenset[str] = frozenset(),
+        cwd_allowlist: frozenset[str] = frozenset(),
         http_allowlist: frozenset[str] = frozenset(),
         transport_factory: TransportFactory | None = None,
         max_concurrency: int = 4,
@@ -68,16 +71,23 @@ class MCPManager:
         )
         self.repository = repository
         self.command_allowlist = command_allowlist
+        self.cwd_allowlist = cwd_allowlist
         self.http_allowlist = http_allowlist
         self.transport_factory = transport_factory
 
     async def _transport(self, integration: Integration) -> MCPTransport | None:
         self._check_transport(
-            integration.kind, integration.endpoint, integration.command
+            integration.kind,
+            integration.endpoint,
+            integration.command,
+            integration.cwd,
+            integration.auth_type,
+            integration.oauth2_token_url,
         )
         if self.transport_factory is None:
             return None
-        value = self.transport_factory(integration)
+        secret = await self.repository.get_secret(integration.owner_id, integration.id)
+        value = self.transport_factory(integration, secret)
         if inspect.isawaitable(value):
             return await value
         return value
@@ -140,15 +150,38 @@ class MCPManager:
         del integration
 
     def _check_transport(
-        self, kind: IntegrationKind, endpoint: str | None, command: str | None
+        self,
+        kind: IntegrationKind,
+        endpoint: str | None,
+        command: str | None,
+        cwd: str | None = None,
+        auth_type: MCPServerAuthType = MCPServerAuthType.NONE,
+        oauth2_token_url: str | None = None,
     ) -> None:
         if kind is IntegrationKind.MCP_STDIO:
             if command is None or command not in self.command_allowlist:
                 raise IntegrationTransportDenied("command_not_allowed")
+            if cwd is not None and cwd not in self.cwd_allowlist:
+                raise IntegrationTransportDenied("cwd_not_allowed")
+            if auth_type is not MCPServerAuthType.NONE:
+                raise IntegrationTransportDenied("auth_not_allowed")
         elif kind is IntegrationKind.MCP_HTTP:
             allowed = {host.lower() for host in self.http_allowlist}
             if endpoint is None or _host(endpoint) not in allowed:
                 raise IntegrationTransportDenied("endpoint_not_allowed")
+            if cwd is not None:
+                raise IntegrationTransportDenied("cwd_not_allowed")
+            if (
+                auth_type is MCPServerAuthType.OAUTH2
+                and oauth2_token_url is not None
+                and _host(oauth2_token_url) not in allowed
+            ):
+                raise IntegrationTransportDenied("endpoint_not_allowed")
+        else:
+            if cwd is not None:
+                raise IntegrationTransportDenied("cwd_not_allowed")
+            if auth_type is not MCPServerAuthType.NONE:
+                raise IntegrationTransportDenied("auth_not_allowed")
 
     async def register(
         self,
@@ -157,10 +190,20 @@ class MCPManager:
         *,
         source: IntegrationSource = IntegrationSource.USER,
     ) -> Integration:
-        self._check_transport(data.kind, data.endpoint, data.command)
+        self._check_transport(
+            data.kind,
+            data.endpoint,
+            data.command,
+            data.cwd,
+            data.auth_type,
+            data.oauth2_token_url,
+        )
         now = _utc_now()
+        integration_id = uuid4()
+        secret = data.secret.strip() if data.secret else None
+        secret_ref = f"secret://mcp/{integration_id}" if secret else None
         integration = Integration(
-            id=uuid4(),
+            id=integration_id,
             owner_id=owner_id,
             label=data.label,
             kind=data.kind,
@@ -168,7 +211,14 @@ class MCPManager:
             endpoint=data.endpoint,
             command=data.command,
             args=data.args,
-            secret_ref=data.secret_ref,
+            cwd=data.cwd,
+            secret_ref=secret_ref,
+            auth_type=data.auth_type,
+            auth_header=data.auth_header,
+            auth_query_param=data.auth_query_param,
+            oauth2_token_url=data.oauth2_token_url,
+            oauth2_client_id=data.oauth2_client_id,
+            oauth2_scope=data.oauth2_scope,
             enabled=data.enabled,
             widget_enabled=data.widget_enabled,
             config_schema=dict(data.config_schema),
@@ -176,6 +226,12 @@ class MCPManager:
             updated_at=now,
         )
         created = await self.repository.create_integration(integration)
+        if secret:
+            try:
+                await self.repository.set_secret(owner_id, created.id, secret)
+            except Exception:
+                await self.repository.delete_integration(owner_id, created.id)
+                raise
         if created.enabled:
             await self._refresh(created)
         return created
@@ -191,12 +247,58 @@ class MCPManager:
     ) -> Integration:
         current = await self.repository.get_integration(owner_id, integration_id)
         updates = patch.model_dump(exclude_unset=True, exclude_none=True)
-        if not updates:
+        secret_raw = updates.pop("secret", None)
+        clear_secret = bool(updates.pop("clear_secret", False))
+        secret = (
+            secret_raw.strip()
+            if isinstance(secret_raw, str) and secret_raw.strip()
+            else None
+        )
+        if not updates and secret is None and not clear_secret:
             return current
-        updated = current.model_copy(update={**updates, "updated_at": _utc_now()})
-        if updated.enabled or {"endpoint", "command", "args"} & updates.keys():
-            self._check_transport(updated.kind, updated.endpoint, updated.command)
+        changes: dict[str, object] = dict(updates)
+        if secret is not None:
+            changes["secret_ref"] = f"secret://mcp/{current.id}"
+        elif clear_secret:
+            changes["secret_ref"] = None
+        changes["updated_at"] = _utc_now()
+        updated = current.model_copy(update=changes)
+        try:
+            validate_mcp_auth(
+                updated.auth_type,
+                auth_header=updated.auth_header,
+                auth_query_param=updated.auth_query_param,
+                oauth2_token_url=updated.oauth2_token_url,
+                oauth2_client_id=updated.oauth2_client_id,
+                has_secret=updated.secret_ref is not None,
+            )
+        except ValueError as exc:
+            raise IntegrationTransportDenied(str(exc)) from exc
+        transport_fields = {
+            "endpoint",
+            "command",
+            "args",
+            "cwd",
+            "auth_type",
+            "auth_header",
+            "auth_query_param",
+            "oauth2_token_url",
+            "oauth2_client_id",
+        }
+        if updated.enabled or transport_fields & updates.keys():
+            self._check_transport(
+                updated.kind,
+                updated.endpoint,
+                updated.command,
+                updated.cwd,
+                updated.auth_type,
+                updated.oauth2_token_url,
+            )
         stored = await self.repository.update_integration(updated)
+        if secret is not None:
+            await self.repository.set_secret(owner_id, integration_id, secret)
+        elif clear_secret:
+            await self.repository.delete_secret(owner_id, integration_id)
         if stored.enabled:
             await self._refresh(stored)
         return stored
@@ -204,6 +306,7 @@ class MCPManager:
     async def remove(self, owner_id: UUID, integration_id: UUID) -> None:
         await self.repository.get_integration(owner_id, integration_id)
         await self.repository.delete_integration(owner_id, integration_id)
+        await self.repository.delete_secret(owner_id, integration_id)
 
     async def connect(self, owner_id: UUID, integration_id: UUID) -> Integration:
         integration = await self.repository.get_integration(owner_id, integration_id)

@@ -29,8 +29,8 @@ def test_owner_can_call_a_scoped_local_knowledge_source_and_cannot_retarget_it()
     app.state.mcp_manager = MCPManager(
         InMemoryIntegrationStore(),
         command_allowlist=commands,
-        transport_factory=lambda item: build_transport(
-            item, command_allowlist=commands
+        transport_factory=lambda item, secret: build_transport(
+            item, command_allowlist=commands, secret=secret
         ),
     )
     search = AsyncMock(

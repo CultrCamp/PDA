@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { DecisionOptionsFields } from "./DecisionOptionsFields";
 import { ProviderCard } from "./ProviderCard";
+import { useModalFocusTrap } from "./useModalFocusTrap";
 import {
   ALL_AI_CAPABILITIES,
   CAPABILITY_LABELS,
@@ -105,43 +106,7 @@ export function ProviderSettings() {
     setCreateOpen(false);
   }, []);
 
-  useEffect(() => {
-    if (!createOpen) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    createCloseButtonRef.current?.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeCreate();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const container = createDialogRef.current;
-      if (!container) return;
-      const focusables = Array.from(
-        container.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      opener?.focus();
-    };
-  }, [createOpen, closeCreate]);
+  useModalFocusTrap(createOpen, createDialogRef, createCloseButtonRef, closeCreate);
 
   const isTypecast = adapterType === "typecast";
   const isDecision = adapterType === "decision";

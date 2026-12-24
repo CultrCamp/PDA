@@ -12,6 +12,7 @@ from pda_mcp.model import (
     IntegrationTool,
     IntegrationTransportDenied,
     IntegrationUpdate,
+    MCPServerAuthType,
     MCPServerUnavailable,
     ToolSpec,
     TransportKind,
@@ -20,6 +21,7 @@ from pda_mcp.model import (
     WidgetSpec,
     canonical_hash,
     template_hash,
+    validate_mcp_auth,
 )
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.templates import (
@@ -42,6 +44,7 @@ __all__ = [
     "IntegrationTransportDenied",
     "IntegrationUpdate",
     "MCPManager",
+    "MCPServerAuthType",
     "MCPServerUnavailable",
     "TemplateValidationError",
     "ToolSpec",
@@ -52,6 +55,7 @@ __all__ = [
     "canonical_hash",
     "template_hash",
     "validate_guideline",
+    "validate_mcp_auth",
     "validate_template",
     "validate_widget_spec",
 ]

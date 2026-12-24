@@ -77,6 +77,7 @@ def test_mcp_allowlists_default_to_empty_and_parse_comma_lists() -> None:
     )
     assert base.mcp_http_allowlist == ()
     assert base.mcp_command_allowlist == ()
+    assert base.mcp_cwd_allowlist == ()
     assert base.mcp_timeout_seconds == 10.0
     assert base.mcp_max_concurrency == 4
     parsed = ServerEnvConfig.from_mapping(
@@ -84,11 +85,13 @@ def test_mcp_allowlists_default_to_empty_and_parse_comma_lists() -> None:
             "PDA_POSTGRES_DSN": "postgresql://u:p@db.example.test:5432/app",
             "PDA_MCP_HTTP_ALLOWLIST": "mcp.example.test, other.example.test",
             "PDA_MCP_COMMAND_ALLOWLIST": "python,/usr/bin/node",
+            "PDA_MCP_CWD_ALLOWLIST": "/srv/mcp, /opt/mcp",
             "PDA_MCP_TIMEOUT_SECONDS": "5",
             "PDA_MCP_MAX_CONCURRENCY": "2",
         }
     )
     assert parsed.mcp_http_allowlist == ("mcp.example.test", "other.example.test")
     assert parsed.mcp_command_allowlist == ("python", "/usr/bin/node")
+    assert parsed.mcp_cwd_allowlist == ("/srv/mcp", "/opt/mcp")
     assert parsed.mcp_timeout_seconds == 5.0
     assert parsed.mcp_max_concurrency == 2

@@ -806,6 +806,14 @@
    "integration"
   ],
   [
+   "integration_auth_type_check",
+   "integration"
+  ],
+  [
+   "integration_auth_type_not_null",
+   "integration"
+  ],
+  [
    "integration_config_schema_not_null",
    "integration"
   ],
@@ -5339,6 +5347,24 @@
   ],
   [
    "integration",
+   "auth_header",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "auth_query_param",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "auth_type",
+   "text",
+   "NO"
+  ],
+  [
+   "integration",
    "command",
    "text",
    "YES"
@@ -5354,6 +5380,12 @@
    "created_at",
    "timestamp with time zone",
    "NO"
+  ],
+  [
+   "integration",
+   "cwd",
+   "text",
+   "YES"
   ],
   [
    "integration",
@@ -5384,6 +5416,24 @@
    "label",
    "text",
    "NO"
+  ],
+  [
+   "integration",
+   "oauth2_client_id",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "oauth2_scope",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "oauth2_token_url",
+   "text",
+   "YES"
   ],
   [
    "integration",
@@ -8548,5 +8598,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "04373275154f25ef3f8a9a61fe452886da188b3b9a8a2eea5c5e4fbc7ecd460b"
+ "definitions_digest": "644437ad0716915d2c91502bf7396af1b9845ff2471faf6acc50c110d6a31854"
 }

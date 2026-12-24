@@ -21,6 +21,7 @@ class InMemoryIntegrationStore:
         self._integrations: dict[UUID, dict[UUID, Integration]] = {}
         self._tools: dict[UUID, list[IntegrationTool]] = {}
         self._widgets: dict[UUID, list[WidgetSpec]] = {}
+        self._secrets: dict[UUID, dict[UUID, str]] = {}
         self._lock = asyncio.Lock()
 
     async def list_integrations(self, owner_id: UUID) -> list[Integration]:
@@ -65,6 +66,7 @@ class InMemoryIntegrationStore:
             del bucket[integration_id]
             self._tools.pop(integration_id, None)
             self._widgets.pop(integration_id, None)
+            self._secrets.get(owner_id, {}).pop(integration_id, None)
 
     async def list_tools(
         self, owner_id: UUID, integration_id: UUID
@@ -89,3 +91,15 @@ class InMemoryIntegrationStore:
     ) -> None:
         await self.get_integration(owner_id, integration_id)
         self._widgets[integration_id] = list(widgets)
+
+    async def set_secret(
+        self, owner_id: UUID, integration_id: UUID, value: str
+    ) -> None:
+        await self.get_integration(owner_id, integration_id)
+        self._secrets.setdefault(owner_id, {})[integration_id] = value
+
+    async def get_secret(self, owner_id: UUID, integration_id: UUID) -> str | None:
+        return self._secrets.get(owner_id, {}).get(integration_id)
+
+    async def delete_secret(self, owner_id: UUID, integration_id: UUID) -> None:
+        self._secrets.get(owner_id, {}).pop(integration_id, None)

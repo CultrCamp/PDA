@@ -141,6 +141,118 @@ def test_concurrency_limit_serializes_calls() -> None:
     asyncio.run(exercise())
 
 
+def test_http_transport_applies_bearer_header_and_query_auth() -> None:
+    async def exercise() -> None:
+        seen: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        async def call(integration: Integration, secret: str) -> httpx2.Request:
+            transport = StreamableHttpTransport(
+                integration,
+                secret=secret,
+                transport=httpx2.MockTransport(handler),
+                timeout=5.0,
+            )
+            assert await transport.call_tool("status", {}) == {"ok": True}
+            return seen.pop()
+
+        bearer = await call(_integration(auth_type="bearer"), "bearer-secret")
+        assert bearer.headers["authorization"] == "Bearer bearer-secret"
+
+        header = await call(
+            _integration(auth_type="header", auth_header="X-API-Key"),
+            "header-secret",
+        )
+        assert header.headers["x-api-key"] == "header-secret"
+
+        query = await call(
+            _integration(auth_type="query", auth_query_param="api_key"),
+            "query-secret",
+        )
+        assert query.url.params["api_key"] == "query-secret"
+
+    asyncio.run(exercise())
+
+
+def test_http_transport_oauth2_client_credentials_sends_bearer_token() -> None:
+    async def exercise() -> None:
+        requests: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            if str(request.url) == "https://auth.example.test/oauth/token":
+                return httpx2.Response(
+                    200, json={"access_token": "oauth-access-token", "expires_in": 3600}
+                )
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_token_url="https://auth.example.test/oauth/token",
+            oauth2_client_id="client-id",
+            oauth2_scope="mcp.read",
+        )
+        transport = StreamableHttpTransport(
+            integration,
+            secret="client-secret",
+            transport=httpx2.MockTransport(handler),
+            timeout=5.0,
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+        token_request, tool_request = requests
+        assert str(token_request.url) == "https://auth.example.test/oauth/token"
+        assert b"grant_type=client_credentials" in token_request.content
+        assert b"client_secret=client-secret" in token_request.content
+        assert b"scope=mcp.read" in token_request.content
+        assert tool_request.headers["authorization"] == "Bearer oauth-access-token"
+
+    asyncio.run(exercise())
+
+
+def test_stdio_transport_uses_configured_working_directory(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeProcess:
+        returncode = 0
+
+        async def communicate(self, data: bytes) -> tuple[bytes, bytes]:
+            del data
+            return b'{"result": {"ok": true}}', b""
+
+        def kill(self) -> None:
+            return None
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_exec(*args: object, **kwargs: object) -> FakeProcess:
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return FakeProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd="/srv/mcp",
+            ),
+            command_allowlist=frozenset({"python"}),
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+
+    asyncio.run(exercise())
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert kwargs["cwd"] == "/srv/mcp"
+
+
 def test_build_transport_selects_adapter_by_kind_and_enforces_allowlist() -> None:
     http = _integration()
     transport = build_transport(

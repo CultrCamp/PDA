@@ -82,6 +82,7 @@ class ServerEnvConfig(BaseModel):
     # ADR-016: fail-closed allowlists for data-source MCP transports.
     mcp_http_allowlist: tuple[str, ...] = ()
     mcp_command_allowlist: tuple[str, ...] = ()
+    mcp_cwd_allowlist: tuple[str, ...] = ()
     mcp_timeout_seconds: PositiveFloat = 10.0
     mcp_max_concurrency: PositiveInt = 4
     mcp_schedules_ref: Path | None = None
@@ -178,6 +179,7 @@ class ServerEnvConfig(BaseModel):
             ),
             mcp_http_allowlist=_split_list(get("PDA_MCP_HTTP_ALLOWLIST", "")),
             mcp_command_allowlist=_split_list(get("PDA_MCP_COMMAND_ALLOWLIST", "")),
+            mcp_cwd_allowlist=_split_list(get("PDA_MCP_CWD_ALLOWLIST", "")),
             mcp_timeout_seconds=float(get("PDA_MCP_TIMEOUT_SECONDS", "10") or "10"),
             mcp_max_concurrency=int(get("PDA_MCP_MAX_CONCURRENCY", "4") or "4"),
             mcp_schedules_ref=Path(ref)

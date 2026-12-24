@@ -26,6 +26,7 @@ def _manager() -> MCPManager:
     return MCPManager(
         InMemoryIntegrationStore(),
         command_allowlist=frozenset({"python"}),
+        cwd_allowlist=frozenset({"/srv/mcp"}),
         http_allowlist=frozenset({HTTP_HOST}),
     )
 
@@ -152,6 +153,44 @@ def test_disabled_integration_is_not_connected_and_fails_closed() -> None:
         )
         assert enabled.enabled is True
         assert connected == ["monitoring"]
+
+    asyncio.run(exercise())
+
+
+def test_stdio_cwd_and_http_auth_secrets_are_validated() -> None:
+    async def exercise() -> None:
+        manager = _manager()
+        owner = uuid4()
+        with pytest.raises(ValueError, match="cwd_not_allowed"):
+            await manager.register(owner, _stdio(cwd="/etc"))
+        with pytest.raises(ValueError, match="auth_not_allowed"):
+            await manager.register(owner, _stdio(auth_type="bearer", secret="x"))
+        local = await manager.register(owner, _stdio(cwd="/srv/mcp"))
+        assert local.cwd == "/srv/mcp"
+        with pytest.raises(ValueError, match="cwd_not_allowed"):
+            await manager.update(owner, local.id, IntegrationUpdate(cwd="/etc"))
+
+        http = await manager.register(
+            owner, _http(auth_type="bearer", secret="token-value")
+        )
+        assert http.secret_ref == f"secret://mcp/{http.id}"
+        assert "token-value" not in http.model_dump_json()
+        assert await manager.repository.get_secret(owner, http.id) == "token-value"
+        with pytest.raises(ValueError, match="secret_required"):
+            await manager.update(owner, http.id, IntegrationUpdate(clear_secret=True))
+        with pytest.raises(ValueError, match="endpoint_not_allowed"):
+            await manager.register(
+                owner,
+                _http(
+                    "oauth",
+                    auth_type="oauth2",
+                    secret="client-secret",
+                    oauth2_token_url="https://evil.example.test/token",
+                    oauth2_client_id="client-id",
+                ),
+            )
+        await manager.remove(owner, http.id)
+        assert await manager.repository.get_secret(owner, http.id) is None
 
     asyncio.run(exercise())
 

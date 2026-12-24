@@ -8,6 +8,7 @@ import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import (
@@ -32,6 +33,8 @@ type WidgetId = Annotated[
 ]
 
 _HOST_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
+_HEADER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+_QUERY_PARAM_PATTERN = re.compile(r"^[A-Za-z0-9._~-]+$")
 _MAX_TEMPLATE_BYTES = 65536
 _MAX_GUIDELINE_BYTES = 16384
 _MAX_SCHEMA_BYTES = 32768
@@ -58,6 +61,43 @@ class IntegrationSource(StrEnum):
     BUNDLED = "bundled"
 
 
+class MCPServerAuthType(StrEnum):
+    NONE = "none"
+    BEARER = "bearer"
+    OAUTH2 = "oauth2"
+    HEADER = "header"
+    QUERY = "query"
+
+
+def validate_mcp_auth(
+    auth_type: MCPServerAuthType,
+    *,
+    auth_header: str | None,
+    auth_query_param: str | None,
+    oauth2_token_url: str | None,
+    oauth2_client_id: str | None,
+    has_secret: bool,
+) -> None:
+    if auth_type is MCPServerAuthType.NONE:
+        return
+    if not has_secret:
+        raise ValueError("secret_required")
+    if auth_type is MCPServerAuthType.HEADER:
+        if not auth_header or not _HEADER_NAME_PATTERN.match(auth_header):
+            raise ValueError("auth_header_required")
+    elif auth_type is MCPServerAuthType.QUERY:
+        if not auth_query_param or not _QUERY_PARAM_PATTERN.match(auth_query_param):
+            raise ValueError("auth_query_param_required")
+    elif auth_type is MCPServerAuthType.OAUTH2:
+        if not oauth2_token_url:
+            raise ValueError("oauth2_token_url_required")
+        parts = urlsplit(oauth2_token_url)
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValueError("oauth2_token_url_invalid")
+        if not oauth2_client_id or not oauth2_client_id.strip():
+            raise ValueError("oauth2_client_id_required")
+
+
 class WidgetMode(StrEnum):
     TEMPLATE = "template"
     GUIDELINE = "guideline"
@@ -74,7 +114,14 @@ class IntegrationCreate(Model):
     endpoint: str | None = Field(default=None, max_length=2048)
     command: str | None = Field(default=None, max_length=255)
     args: tuple[str, ...] = ()
-    secret_ref: str | None = Field(default=None, max_length=255)
+    cwd: str | None = Field(default=None, max_length=1024)
+    auth_type: MCPServerAuthType = MCPServerAuthType.NONE
+    auth_header: str | None = Field(default=None, max_length=128)
+    auth_query_param: str | None = Field(default=None, max_length=128)
+    oauth2_token_url: str | None = Field(default=None, max_length=2048)
+    oauth2_client_id: str | None = Field(default=None, max_length=255)
+    oauth2_scope: str | None = Field(default=None, max_length=512)
+    secret: str | None = Field(default=None, max_length=4096)
     enabled: bool = True
     widget_enabled: bool = False
     config_schema: dict[str, object] = Field(default_factory=dict)
@@ -100,6 +147,19 @@ class IntegrationCreate(Model):
             raise ValueError("endpoint_not_allowed_for_stdio")
         if self.kind is IntegrationKind.MCP_HTTP and self.command is not None:
             raise ValueError("command_not_allowed_for_http")
+        if self.kind is not IntegrationKind.MCP_STDIO and self.cwd is not None:
+            raise ValueError("cwd_not_allowed_for_kind")
+        if self.kind is IntegrationKind.MCP_HTTP:
+            validate_mcp_auth(
+                self.auth_type,
+                auth_header=self.auth_header,
+                auth_query_param=self.auth_query_param,
+                oauth2_token_url=self.oauth2_token_url,
+                oauth2_client_id=self.oauth2_client_id,
+                has_secret=bool(self.secret and self.secret.strip()),
+            )
+        elif self.auth_type is not MCPServerAuthType.NONE:
+            raise ValueError("auth_not_allowed")
         return self
 
 
@@ -108,7 +168,15 @@ class IntegrationUpdate(Model):
     endpoint: str | None = Field(default=None, max_length=2048)
     command: str | None = Field(default=None, max_length=255)
     args: tuple[str, ...] | None = None
-    secret_ref: str | None = Field(default=None, max_length=255)
+    cwd: str | None = Field(default=None, max_length=1024)
+    auth_type: MCPServerAuthType | None = None
+    auth_header: str | None = Field(default=None, max_length=128)
+    auth_query_param: str | None = Field(default=None, max_length=128)
+    oauth2_token_url: str | None = Field(default=None, max_length=2048)
+    oauth2_client_id: str | None = Field(default=None, max_length=255)
+    oauth2_scope: str | None = Field(default=None, max_length=512)
+    secret: str | None = Field(default=None, max_length=4096)
+    clear_secret: bool = False
     enabled: bool | None = None
     widget_enabled: bool | None = None
 
@@ -124,7 +192,14 @@ class Integration(Model):
     endpoint: str | None = None
     command: str | None = None
     args: tuple[str, ...] = ()
+    cwd: str | None = None
     secret_ref: str | None = None
+    auth_type: MCPServerAuthType = MCPServerAuthType.NONE
+    auth_header: str | None = None
+    auth_query_param: str | None = None
+    oauth2_token_url: str | None = None
+    oauth2_client_id: str | None = None
+    oauth2_scope: str | None = None
     enabled: bool = True
     widget_enabled: bool = False
     config_schema: dict[str, object] = Field(default_factory=dict)
@@ -247,6 +322,14 @@ class IntegrationRepository(Protocol):
         self, owner_id: UUID, integration_id: UUID, widgets: list[WidgetSpec]
     ) -> None: ...
 
+    async def set_secret(
+        self, owner_id: UUID, integration_id: UUID, value: str
+    ) -> None: ...
+
+    async def get_secret(self, owner_id: UUID, integration_id: UUID) -> str | None: ...
+
+    async def delete_secret(self, owner_id: UUID, integration_id: UUID) -> None: ...
+
 
 def canonical_hash(value: object) -> str:
     encoded = json.dumps(
@@ -277,6 +360,7 @@ __all__ = [
     "IntegrationSource",
     "IntegrationTool",
     "IntegrationUpdate",
+    "MCPServerAuthType",
     "MCPServerUnavailable",
     "ToolSpec",
     "TransportKind",
@@ -286,4 +370,5 @@ __all__ = [
     "WidgetSpec",
     "canonical_hash",
     "template_hash",
+    "validate_mcp_auth",
 ]

@@ -30,6 +30,7 @@ def _app() -> tuple[TestClient, UUID]:
         InMemoryIntegrationStore(),
         http_allowlist=frozenset({HTTP_HOST}),
         command_allowlist=frozenset({"python"}),
+        cwd_allowlist=frozenset({"/srv/mcp"}),
     )
 
     async def discover(integration, config):
@@ -133,6 +134,92 @@ def test_integration_rejects_disallowed_transport_and_duplicate_label() -> None:
         )
         assert duplicate.status_code == 409
         assert duplicate.json()["code"] == "integration_label_conflict"
+
+
+def test_http_auth_secret_is_write_only_and_validated() -> None:
+    client, _owner = _app()
+    with client:
+        secret = "mcp-e2e-secret-never-echo"
+        created = client.post(
+            "/api/v1/integrations",
+            json=_http_body(auth_type="bearer", secret=secret),
+            headers=_headers(client),
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert body["auth_type"] == "bearer"
+        assert body["secret_ref"] == f"secret://mcp/{body['id']}"
+        assert secret not in created.text
+        listed = client.get("/api/v1/integrations")
+        assert secret not in listed.text
+        # Missing secret is rejected before storage.
+        missing = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="missing-secret", auth_type="bearer"),
+            headers=_headers(client),
+        )
+        assert missing.status_code == 422
+        # Header auth requires a header name; updating to header without one fails.
+        patched = client.patch(
+            f"/api/v1/integrations/{body['id']}",
+            json={"auth_type": "header"},
+            headers=_headers(client),
+        )
+        assert patched.status_code == 422
+        assert patched.json()["code"] == "auth_header_required"
+        header = client.patch(
+            f"/api/v1/integrations/{body['id']}",
+            json={"auth_type": "header", "auth_header": "X-API-Key"},
+            headers=_headers(client),
+        )
+        assert header.status_code == 200
+        assert header.json()["auth_header"] == "X-API-Key"
+        # Rotating the secret keeps it write-only.
+        rotated = "mcp-rotated-secret"
+        patched_secret = client.patch(
+            f"/api/v1/integrations/{body['id']}",
+            json={"secret": rotated},
+            headers=_headers(client),
+        )
+        assert patched_secret.status_code == 200
+        assert rotated not in patched_secret.text
+        # OAuth2 token URL must pass the endpoint allowlist.
+        oauth = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="oauth",
+                auth_type="oauth2",
+                secret="client-secret",
+                oauth2_token_url="https://evil.example.test/token",
+                oauth2_client_id="client-id",
+            ),
+            headers=_headers(client),
+        )
+        assert oauth.status_code == 422
+        assert oauth.json()["code"] == "endpoint_not_allowed"
+
+
+def test_stdio_cwd_must_be_allowlisted() -> None:
+    client, _owner = _app()
+    with client:
+        body = {
+            "label": "local",
+            "kind": "mcp_stdio",
+            "command": "python",
+            "args": ["-m", "server"],
+            "cwd": "/etc",
+        }
+        rejected = client.post(
+            "/api/v1/integrations", json=body, headers=_headers(client)
+        )
+        assert rejected.status_code == 422
+        assert rejected.json()["code"] == "cwd_not_allowed"
+        body["cwd"] = "/srv/mcp"
+        accepted = client.post(
+            "/api/v1/integrations", json=body, headers=_headers(client)
+        )
+        assert accepted.status_code == 201
+        assert accepted.json()["cwd"] == "/srv/mcp"
 
 
 def test_integration_writes_require_origin() -> None:

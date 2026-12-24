@@ -90,7 +90,7 @@ async def _monitoring_manager(
     manager = MCPManager(
         InMemoryIntegrationStore(),
         http_allowlist=frozenset({"mcp.example.test"}),
-        transport_factory=lambda _: transport,
+        transport_factory=lambda _, _secret: transport,
     )
     await manager.register(
         owner,
@@ -1049,7 +1049,7 @@ def test_mcp_discovery_effect_uses_server_config_override() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
             http_allowlist=frozenset({"mcp.example.test"}),
-            transport_factory=lambda _: MockMCPTransport(
+            transport_factory=lambda _, _secret: MockMCPTransport(
                 tools=[{"name": "status", "annotations": {"readOnlyHint": True}}]
             ),
         )
