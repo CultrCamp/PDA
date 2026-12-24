@@ -9,10 +9,18 @@ from uuid import UUID
 import httpx2
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    StringConstraints,
+    model_validator,
+)
 from starlette.exceptions import HTTPException
 
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
+from pda_api.decision_runtime import DecisionProviderRuntime
 from pda_api.provider_service import (
     ProviderAPISettings,
     ProviderService,
@@ -21,7 +29,9 @@ from pda_api.provider_service import (
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
+    DecisionProviderOptions,
     ProviderAdapterType,
+    ProviderCapability,
     ProviderCapabilitySettings,
     ProviderConflict,
     ProviderNotFound,
@@ -34,6 +44,7 @@ from pda_persistence.providers import (
     TestStatus,
     UsagePolicyConfig,
     UsageSummary,
+    is_decision_adapter_type,
 )
 from pda_providers.llm import LLMEndpointBlocked
 
@@ -42,7 +53,7 @@ type OwnerAuthorize = Callable[[Request], Awaitable[UUID]]
 logger = logging.getLogger(__name__)
 
 
-def _default_capabilities() -> list[AICapability]:
+def _default_capabilities() -> list[ProviderCapability]:
     return ["llm"]
 
 
@@ -62,11 +73,11 @@ class ProviderCreateRequest(BaseModel):
     endpoint: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
     ]
-    capabilities: Annotated[list[AICapability], Field(min_length=1, max_length=5)] = (
-        Field(default_factory=_default_capabilities)
-    )
+    capabilities: (
+        Annotated[list[ProviderCapability], Field(min_length=1, max_length=5)] | None
+    ) = None
     capability_models: dict[
-        AICapability,
+        ProviderCapability,
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)],
     ] = Field(default_factory=dict)
     api_key: Annotated[str, Field(max_length=1024)] | None = None
@@ -79,6 +90,25 @@ class ProviderCreateRequest(BaseModel):
     speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
     queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
     usage_policy: UsagePolicyConfig = Field(default_factory=UsagePolicyConfig)
+    decision_options: DecisionProviderOptions | None = None
+
+    @model_validator(mode="after")
+    def _resolve_decision_fields(self) -> ProviderCreateRequest:
+        is_decision = is_decision_adapter_type(self.adapter_type)
+        if self.capabilities is None:
+            self.capabilities = ["decision"] if is_decision else _default_capabilities()
+        if is_decision:
+            if self.capabilities != ["decision"]:
+                raise ValueError(
+                    "Decision Provider requires only the decision capability"
+                )
+        elif "decision" in self.capabilities:
+            raise ValueError(
+                "decision capability requires a decision provider adapter type"
+            )
+        if not is_decision and self.decision_options is not None:
+            raise ValueError("decision_options are only valid for decision providers")
+        return self
 
 
 class ProviderUpdateRequest(BaseModel):
@@ -93,11 +123,11 @@ class ProviderUpdateRequest(BaseModel):
         | None
     ) = None
     capabilities: (
-        Annotated[list[AICapability], Field(min_length=1, max_length=5)] | None
+        Annotated[list[ProviderCapability], Field(min_length=1, max_length=5)] | None
     ) = None
     capability_models: (
         dict[
-            AICapability,
+            ProviderCapability,
             Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)],
         ]
         | None
@@ -113,6 +143,7 @@ class ProviderUpdateRequest(BaseModel):
     speech_options: ProviderSpeechOptions | None = None
     queue: ProviderQueueSettings | None = None
     usage_policy: UsagePolicyConfig | None = None
+    decision_options: DecisionProviderOptions | None = None
 
 
 class ProviderListResponse(BaseModel):
@@ -177,6 +208,7 @@ def install_providers(
     app.state.providers_store = store
     app.state.providers_settings = cfg
     app.state.providers_transport = transport
+    app.state.decision_runtime = DecisionProviderRuntime(transport=transport)
 
     def _service(request: Request) -> ProviderService:
         repo = getattr(request.app.state, "providers_store", None)
@@ -190,6 +222,7 @@ def install_providers(
             repo,
             settings=effective_cfg,
             transport=getattr(request.app.state, "providers_transport", None),
+            decision_runtime=getattr(request.app.state, "decision_runtime", None),
         )
 
     async def owner(request: Request) -> UUID:
@@ -297,7 +330,7 @@ def install_providers(
             provider_key=body.provider_key,
             adapter_type=body.adapter_type,
             endpoint=body.endpoint,
-            capabilities=body.capabilities,
+            capabilities=body.capabilities or [],
             capability_models=body.capability_models,
             api_key=body.api_key,
             timeout_seconds=body.timeout_seconds,
@@ -308,6 +341,7 @@ def install_providers(
             speech_options=body.speech_options,
             queue=body.queue,
             usage_policy=body.usage_policy,
+            decision_options=body.decision_options,
             trace_id=request.state.trace_id,
         )
         invalidate_speech_providers(request.app)
@@ -339,6 +373,7 @@ def install_providers(
             speech_options=body.speech_options,
             queue=body.queue,
             usage_policy=body.usage_policy,
+            decision_options=body.decision_options,
             trace_id=request.state.trace_id,
         )
         invalidate_speech_providers(request.app)

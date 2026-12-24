@@ -15,6 +15,7 @@ from pda_agent_runtime.provider_router import UsageRecord, compute_key_scope_has
 from pda_persistence.alembic_runner import apply_migrations, migration_config
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.providers import (
+    DecisionProviderOptions,
     PostgresProviderStore,
     ProviderCapabilitySettings,
     ProviderCapabilityView,
@@ -269,6 +270,83 @@ async def _exercise(dsn: str) -> None:
             owner_id, created.id, metric="tokens", window="day"
         )
         assert day_tokens == 30.0
+    finally:
+        await engine.dispose()
+
+
+def test_postgres_decision_provider_persistence_and_constraints(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_decision_provider(postgres_dsn))
+
+
+async def _exercise_decision_provider(dsn: str) -> None:
+    await apply_migrations(dsn)
+    engine = create_engine(dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+        store = PostgresProviderStore(sessions, cipher)
+        owner_id = uuid4()
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        created = await store.create_provider(
+            owner_id,
+            ProviderCreateRecord(
+                provider_key="pg-decision",
+                adapter_type="rest_decisions_v1",
+                endpoint="https://decisions.example.test",
+                capabilities=["decision"],
+                capability_models={},
+                api_key="decision-secret",
+                key_scope_hash=None,
+                timeout_seconds=2.0,
+                is_default=False,
+                enabled=True,
+                allow_fallback=False,
+                fallback_order=0,
+                usage_policy=UsagePolicyConfig(mode="unlimited"),
+                decision_options=DecisionProviderOptions(
+                    path="/v1/decisions",
+                    evaluate_mode="record",
+                    auth_type="service_token",
+                    fallback_strategy="fail_fast",
+                ),
+            ),
+        )
+        assert created.capabilities == ["decision"]
+        assert created.decision_options == DecisionProviderOptions(
+            path="/v1/decisions",
+            evaluate_mode="record",
+            auth_type="service_token",
+            fallback_strategy="fail_fast",
+        )
+        raw_models = await _capability_models_json(sessions, created.id)
+        assert raw_models["decision"]["path"] == "/v1/decisions"
+        assert await store.read_secret(owner_id, created.id) == "decision-secret"
+
+        updated = await store.update_provider(
+            owner_id,
+            created.id,
+            ProviderUpdateRecord(
+                decision_options=DecisionProviderOptions(
+                    path="/v1/decisions",
+                    evaluate_mode="evaluate",
+                    auth_type="none",
+                    fallback_strategy="secondary_provider",
+                    secondary_provider_key="pg-decision-secondary",
+                ),
+                queue=ProviderQueueSettings(concurrency=2, buffer_size=3),
+            ),
+        )
+        assert updated.decision_options is not None
+        assert updated.decision_options.auth_type == "none"
+        assert updated.decision_options.secondary_provider_key == (
+            "pg-decision-secondary"
+        )
+        assert updated.queue == ProviderQueueSettings(concurrency=2, buffer_size=3)
+        listed = await store.list_providers(owner_id)
+        assert listed[0].decision_options == updated.decision_options
     finally:
         await engine.dispose()
 

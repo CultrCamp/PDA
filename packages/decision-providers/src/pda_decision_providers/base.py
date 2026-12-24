@@ -109,6 +109,9 @@ class BaseDecisionProvider(ABC):
     def update_fallback_config(self, config: FallbackConfig) -> None:
         self._fallback = config
 
+    def update_auth_config(self, config: AuthConfig) -> None:
+        self._auth = config
+
     def update_retry_config(self, config: RetryConfig) -> None:
         self._retry = config
 
