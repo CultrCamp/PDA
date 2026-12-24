@@ -30,13 +30,13 @@ from pda_persistence.settings import ChatCipher
 
 
 def test_postgres_provider_store_migration_and_constraints(
-    tmp_path: Path, postgres_dsn: str
+    postgres_dsn: str,
 ) -> None:
     dsn = postgres_dsn
-    asyncio.run(_exercise(dsn, tmp_path))
+    asyncio.run(_exercise(dsn))
 
 
-async def _exercise(dsn: str, tmp_path: Path) -> None:
+async def _exercise(dsn: str) -> None:
     url = dsn
     await _upgrade_to(url, "9c31aa5d55a6")  # 0005_worker_heartbeat
     assert await apply_migrations(url, Path("migrations")) != []
@@ -390,15 +390,13 @@ def test_postgres_provider_temp_table_compatibility(postgres_dsn: str) -> None:
 
 
 def test_postgres_typecast_constraint_forward_migration(
-    tmp_path: Path, postgres_dsn: str
+    postgres_dsn: str,
 ) -> None:
     dsn = postgres_dsn
-    asyncio.run(_exercise_typecast_constraint_forward_migration(dsn, tmp_path))
+    asyncio.run(_exercise_typecast_constraint_forward_migration(dsn))
 
 
-async def _exercise_typecast_constraint_forward_migration(
-    dsn: str, tmp_path: Path
-) -> None:
+async def _exercise_typecast_constraint_forward_migration(dsn: str) -> None:
     url = dsn
     # Build the schema up to the revision before the typecast constraint repair,
     # then simulate a database whose stored constraint still lacks 'typecast'.

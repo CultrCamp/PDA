@@ -30,10 +30,10 @@ from test_tool_policy import Arguments
 
 @pytest.mark.parametrize("mode", ["enforce", "disabled"])
 def test_postgres_execution_claims_once_across_api_instances_and_restart(
-    tmp_path, mode, postgres_dsn: str
+    mode, postgres_dsn: str
 ):
     dsn = postgres_dsn
-    asyncio.run(exercise(dsn, tmp_path, mode))
+    asyncio.run(exercise(dsn, mode))
 
 
 def test_postgres_v1_tool_records_coexist_with_v2_after_migration_0015(
@@ -43,7 +43,7 @@ def test_postgres_v1_tool_records_coexist_with_v2_after_migration_0015(
     asyncio.run(exercise_legacy_rows(dsn))
 
 
-async def exercise(dsn, directory, mode):
+async def exercise(dsn, mode):
     url = dsn
     await upgrade_to(url, "276e58f438f9")  # 0004_chat
     assert await apply_migrations(url, Path("migrations")) != []
