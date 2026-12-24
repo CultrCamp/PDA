@@ -8,34 +8,34 @@
 
 ### 1.1 Desktop (`1440×900`) — 3단 워크스페이스 (`AppSidebar` + `SettingsSubNav` + `DetailPane`)
 
-![Desktop / Settings — Character & Speech (1440×900)](../settings/settings-desktop-character.png)
+![Desktop / Settings — Character & Speech (1440×900)](../imgs/settings/settings-desktop-character.png)
 
-![Desktop / Settings — Appearance (1440×900)](../settings/settings-desktop-appearance.png)
+![Desktop / Settings — Appearance (1440×900)](../imgs/settings/settings-desktop-appearance.png)
 
-- **`Desktop / Settings — Character & Speech`** ([`settings-desktop-character.png`](../settings/settings-desktop-character.png)): 서버 전체 단일 활성 캐릭터 1:1:1 결합(`Live2D + 성격 + CSI 음성`, `ADR-013`), 사용자 전용 핵심 고정 `system_prompt`와 중립 LLM의 성격 말투(`tone`) 전용 채우기(`ADR-020`, `style` 수동 입력 분리), 모델 독립 표현 프로파일 슬라이더 및 비언어 발성·대체 바인딩·DSP 기본 OFF(`ADR-014`)를 2열 카드 그리드로 구조화한다.
-- **`Desktop / Settings — Appearance`** ([`settings-desktop-appearance.png`](../settings/settings-desktop-appearance.png)): 서버 전역 **레이아웃 팩 전환**, 서버 전역 내장·커스텀 **컬러 스킴** 관리(`ADR-018`, `ADR-027`, `docs/COLOR_SCHEME.md`), 15개 의미론적 필수 토큰 + 25개 결정론 파생 오버라이드, 실시간 컴포넌트 미리보기 및 WCAG 2.2 AA 대비 검증을 한 화면에서 완결한다.
+- **`Desktop / Settings — Character & Speech`** ([`settings-desktop-character.png`](../imgs/settings/settings-desktop-character.png)): 서버 전체 단일 활성 캐릭터 1:1:1 결합(`Live2D + 성격 + CSI 음성`, `ADR-013`), 사용자 전용 핵심 고정 `system_prompt`와 중립 LLM의 성격 말투(`tone`) 전용 채우기(`ADR-020`, `style` 수동 입력 분리), 모델 독립 표현 프로파일 슬라이더 및 비언어 발성·대체 바인딩·DSP 기본 OFF(`ADR-014`)를 2열 카드 그리드로 구조화한다.
+- **`Desktop / Settings — Appearance`** ([`settings-desktop-appearance.png`](../imgs/settings/settings-desktop-appearance.png)): 서버 전역 **레이아웃 팩 전환**, 서버 전역 내장·커스텀 **컬러 스킴** 관리(`ADR-018`, `ADR-027`, `docs/COLOR_SCHEME.md`), 15개 의미론적 필수 토큰 + 25개 결정론 파생 오버라이드, 실시간 컴포넌트 미리보기 및 WCAG 2.2 AA 대비 검증을 한 화면에서 완결한다.
 
 ---
 
 ### 1.2 Fold (`1024×768 · 4:3`) — 힌지 안전 2단 분할 (`x = 512px` 중앙 거터 분리)
 
-![Fold / Settings — Character & Speech (1024×768 · 4:3)](../settings/settings-fold-character.png)
+![Fold / Settings — Character & Speech (1024×768 · 4:3)](../imgs/settings/settings-fold-character.png)
 
-![Fold / Settings — Providers & MCP (1024×768 · 4:3)](../settings/settings-fold-providers.png)
+![Fold / Settings — Providers & MCP (1024×768 · 4:3)](../imgs/settings/settings-fold-providers.png)
 
-- **`Fold / Settings — Character & Speech`** ([`settings-fold-character.png`](../settings/settings-fold-character.png)): 좌측 반구(`x = 0..496px`)에 `AppSidebar(200px)`와 `SettingsSubNav(280px)`를, 우측 반구(`x = 528..1008px`)에 1열 `DetailPane(480px)`을 배치해 중앙 폴드 힌지(`x = 512px`)를 가로지르는 텍스트·입력 필드·슬라이더가 없도록 구성한다.
-- **`Fold / Settings — Providers & MCP`** ([`settings-fold-providers.png`](../settings/settings-fold-providers.png)): 단일 활성 LLM 슬롯과 공용 대기열·운영자 슬롯 해제(`ADR-003`, `ADR-024`), OpenAI-compatible 소스 설정·Write-only 암호화 참조·즉시 연결 테스트(`ADR-012`), TTS 음성의 캐릭터 설정 소유 안내(`ADR-013`), Soft 사용량 정책(`FR-23`)과 번들 4종 MCP(`시계`, `달력`, `일정`, `이메일`) 상태(`ADR-016`, `ADR-025`)를 우측 힌지 안전 패널에 배치한다.
+- **`Fold / Settings — Character & Speech`** ([`settings-fold-character.png`](../imgs/settings/settings-fold-character.png)): 좌측 반구(`x = 0..496px`)에 `AppSidebar(200px)`와 `SettingsSubNav(280px)`를, 우측 반구(`x = 528..1008px`)에 1열 `DetailPane(480px)`을 배치해 중앙 폴드 힌지(`x = 512px`)를 가로지르는 텍스트·입력 필드·슬라이더가 없도록 구성한다.
+- **`Fold / Settings — Providers & MCP`** ([`settings-fold-providers.png`](../imgs/settings/settings-fold-providers.png)): 단일 활성 LLM 슬롯과 공용 대기열·운영자 슬롯 해제(`ADR-003`, `ADR-024`), OpenAI-compatible 소스 설정·Write-only 암호화 참조·즉시 연결 테스트(`ADR-012`), TTS 음성의 캐릭터 설정 소유 안내(`ADR-013`), Soft 사용량 정책(`FR-23`)과 번들 4종 MCP(`시계`, `달력`, `일정`, `이메일`) 상태(`ADR-016`, `ADR-025`)를 우측 힌지 안전 패널에 배치한다.
 
 ---
 
 ### 1.3 Mobile (`390×844 · PWA`) — 2단계 드릴다운 (`더보기` 탭 진입)
 
-![Mobile / Settings — Hub (390×844 · PWA)](../settings/settings-mobile-hub.png)
+![Mobile / Settings — Hub (390×844 · PWA)](../imgs/settings/settings-mobile-hub.png)
 
-![Mobile / Settings — Character & Speech (390×844 · PWA)](../settings/settings-mobile-character.png)
+![Mobile / Settings — Character & Speech (390×844 · PWA)](../imgs/settings/settings-mobile-character.png)
 
-- **`Mobile / Settings — Hub`** ([`settings-mobile-hub.png`](../settings/settings-mobile-hub.png)): 모바일 하단 `더보기` 탭에서 진입하는 설정 허브다. 상단에 전역 활성 캐릭터 요약과 `Gateway 1/1 · 정상 · WS` 텔레메트리(`ADR-019`) 및 활성 컬러 스킴 상태를 표시하고, 4개 도메인 그룹의 12개 IA 경로와 인증 불필요 `/licenses`(`ADR-028`)를 모두 노출한다.
-- **`Mobile / Settings — Character & Speech`** ([`settings-mobile-character.png`](../settings/settings-mobile-character.png)): 상단 `‹ 설정` 뒤로가기와 `전역 활성 · v3` 상태 배지를 두고, 1열 터치 친화 카드로 캐릭터 전환·중립 LLM 말투 채우기(`ADR-020`)·CSI 음성 슬라이더(`ADR-014`)·하단 `미리 듣기 / 저장`을 제공한다.
+- **`Mobile / Settings — Hub`** ([`settings-mobile-hub.png`](../imgs/settings/settings-mobile-hub.png)): 모바일 하단 `더보기` 탭에서 진입하는 설정 허브다. 상단에 전역 활성 캐릭터 요약과 `Gateway 1/1 · 정상 · WS` 텔레메트리(`ADR-019`) 및 활성 컬러 스킴 상태를 표시하고, 4개 도메인 그룹의 12개 IA 경로와 인증 불필요 `/licenses`(`ADR-028`)를 모두 노출한다.
+- **`Mobile / Settings — Character & Speech`** ([`settings-mobile-character.png`](../imgs/settings/settings-mobile-character.png)): 상단 `‹ 설정` 뒤로가기와 `전역 활성 · v3` 상태 배지를 두고, 1열 터치 친화 카드로 캐릭터 전환·중립 LLM 말투 채우기(`ADR-020`)·CSI 음성 슬라이더(`ADR-014`)·하단 `미리 듣기 / 저장`을 제공한다.
 
 ---
 
