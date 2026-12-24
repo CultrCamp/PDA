@@ -1,5 +1,6 @@
-"""Real PostgreSQL + Redis + OpenAI-compatible server runner driven by .env."""
+"""Real PostgreSQL + Redis + OpenAI-compatible server runner (YAML or legacy .env)."""
 
+import argparse
 import asyncio
 import datetime
 import ipaddress
@@ -12,7 +13,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import uvicorn
 from cryptography import x509
@@ -32,7 +33,12 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.character_card import CharacterCardService
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
-from pda_api.provider_service import ProviderAPISettings
+from pda_api.provider_service import (
+    ProviderAPISettings,
+    ProviderService,
+    ProviderValidationError,
+    apply_install_providers,
+)
 from pda_api.providers import install_providers
 from pda_api.setup import SetupSettings, install_setup
 from pda_api.source_tools import source_runtime
@@ -60,6 +66,14 @@ from pda_persistence.env_config import (
     ensure_vapid_keys,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore
+from pda_persistence.install_config import (
+    CONFIG_FILE_ENV,
+    InstallConfig,
+    InstallConfigError,
+    InstallProviderConfig,
+    load_install_config,
+    specified_config_path,
+)
 from pda_persistence.integrations import PostgresIntegrationStore
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
 from pda_persistence.mail import PostgresMailStore
@@ -71,6 +85,7 @@ from pda_persistence.notifications import (
 from pda_persistence.personality import PostgresPersonalityStore
 from pda_persistence.providers import (
     PostgresProviderStore,
+    ProviderConflict,
     ProviderNotFound,
     ProviderUnavailable,
 )
@@ -88,6 +103,7 @@ from pda_providers.embedding import (
     EmbeddingRequest,
     EmbeddingResult,
 )
+from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
 from pda_security.tools import Principal, ToolError, ToolRegistry
 from pda_worker.runtime import DynamicProviderChatWorker
@@ -255,11 +271,18 @@ def create_env_app(
     web_dist_dir: Path | None = None,
     web_models_dir: Path | None = None,
     setup_token_output: Path | None = None,
+    config_path: Path | None = None,
+    boot_providers: tuple[InstallProviderConfig, ...] | None = None,
 ) -> FastAPI:
     migrations_path = migrations_dir or (ROOT / "migrations")
     dist_path = web_dist_dir or (ROOT / "apps/web/dist")
     models_path = web_models_dir or (ROOT / "apps/web/public/models")
     token_path = setup_token_output or (ROOT / "deploy/.smoke-secrets/setup-token.txt")
+    resolved_config_path = config_path or (
+        config.config_file
+        if config.config_file.is_absolute()
+        else ROOT / config.config_file
+    )
 
     auth_settings = AuthSettings(
         origin=config.origin,
@@ -463,6 +486,34 @@ def create_env_app(
                 _write_setup_token(token_path, token)
                 logger.warning("owner_setup_pending token_written_to=%s", token_path)
             else:
+                if boot_providers:
+                    provider_service = ProviderService(
+                        provider_store,
+                        settings=ProviderAPISettings(
+                            slot_root=config.provider_slot_root
+                        ),
+                    )
+                    try:
+                        applied_providers = await apply_install_providers(
+                            provider_service,
+                            owner_exists,
+                            boot_providers,
+                            trace_id=uuid4(),
+                        )
+                    except (
+                        ProviderValidationError,
+                        ProviderConflict,
+                        LLMEndpointBlocked,
+                    ) as exc:
+                        logger.error(
+                            "install_provider_apply_failed code=%s",
+                            getattr(exc, "code", type(exc).__name__),
+                        )
+                        raise InstallConfigError(
+                            "provider_apply_failed",
+                            "설치용 Provider 설정을 적용할 수 없습니다.",
+                        ) from None
+                    logger.info("install_providers_applied count=%s", applied_providers)
                 await chat_store.ensure_owner_conversation(owner_exists)
                 logger.info("owner_already_registered")
                 runtime = getattr(app.state, "decision_runtime", None)
@@ -602,14 +653,9 @@ def create_env_app(
         settings=ProviderAPISettings(slot_root=config.provider_slot_root),
         transport=None,
     )
-    config_path = (
-        config.config_file
-        if config.config_file.is_absolute()
-        else ROOT / config.config_file
-    )
     install_setup(
         app,
-        settings=SetupSettings(config_path=config_path, server=config),
+        settings=SetupSettings(config_path=resolved_config_path, server=config),
     )
 
     install_pwa_static_routes(
@@ -666,17 +712,61 @@ def _configure_logging(*, debug: bool) -> None:
         level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    logging.getLogger().setLevel(logging.DEBUG if debug else logging.INFO)
+
+
+def load_boot_install_config(path: Path) -> InstallConfig:
+    """Load and validate the install YAML, reporting identifiable startup errors."""
+    try:
+        return load_install_config(path)
+    except InstallConfigError as exc:
+        logger.error(
+            "install_config_error code=%s file=%s fields=%s",
+            exc.code,
+            path.name,
+            ",".join(str(item.get("field", "")) for item in exc.fields) or "-",
+        )
+        raise SystemExit(2) from None
 
 
 def create_env_app_from_env() -> FastAPI:
     """Import-string factory used by uvicorn reload mode."""
+    yaml_path = specified_config_path()
+    if yaml_path is not None:
+        install = load_boot_install_config(yaml_path)
+        _configure_logging(debug=install.server.debug)
+        return create_env_app(
+            install.server,
+            config_path=yaml_path,
+            boot_providers=install.providers,
+        )
     config = ServerEnvConfig.load(ROOT / ".env")
     _configure_logging(debug=config.debug)
     return create_env_app(config)
 
 
-def main() -> None:
-    config = ServerEnvConfig.load(ROOT / ".env")
+def main(argv: list[str] | None = None) -> None:
+    _configure_logging(debug=False)
+    parser = argparse.ArgumentParser(prog="pda_api.server")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to the install configuration YAML (overrides PDA_CONFIG_FILE)",
+    )
+    args = parser.parse_args(argv)
+    yaml_path = specified_config_path(args.config)
+    if yaml_path is not None:
+        install = load_boot_install_config(yaml_path)
+        config = install.server
+        boot_providers: tuple[InstallProviderConfig, ...] | None = install.providers
+        resolved_config_path: Path | None = yaml_path
+        if config.debug:
+            os.environ[CONFIG_FILE_ENV] = str(yaml_path)
+    else:
+        config = ServerEnvConfig.load(ROOT / ".env")
+        boot_providers = None
+        resolved_config_path = None
     debug = config.debug
     _configure_logging(debug=debug)
     parsed = urlsplit(config.origin)
@@ -709,7 +799,11 @@ def main() -> None:
             ],
         )
         return
-    app = create_env_app(config)
+    app = create_env_app(
+        config,
+        config_path=resolved_config_path,
+        boot_providers=boot_providers,
+    )
     uvicorn.run(
         app,
         host=host,

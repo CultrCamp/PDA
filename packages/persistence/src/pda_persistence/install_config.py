@@ -232,8 +232,12 @@ def _restrict_permissions(path: Path) -> None:
         pass
 
 
-def resolve_config_path(explicit: Path | None = None) -> Path:
+def specified_config_path(explicit: Path | None = None) -> Path | None:
     if explicit is not None:
         return explicit
     configured = os.environ.get(CONFIG_FILE_ENV, "").strip()
-    return Path(configured) if configured else DEFAULT_CONFIG_PATH
+    return Path(configured) if configured else None
+
+
+def resolve_config_path(explicit: Path | None = None) -> Path:
+    return specified_config_path(explicit) or DEFAULT_CONFIG_PATH

@@ -49,6 +49,25 @@ ARM64/AMD64 images, platform-compatible dependency pin. RPi5/DietPi, Ubuntu serv
 7. Verify worker health, migrations, metrics, backup freshness, access paths, actual severe alert mock. Latency/RPO targets set after measurement.
 Config schema version, validation, secret refs. Import redacts/excludes secrets by default, preview diff and explicit application. Character package export excludes memories/experience, identity private data and credentials; include only redistributable assets or references/required asset lists. Duplicate settings into a new character ID without copying experience. Validate the complete target bundle before atomically switching; failed validation/loading keeps the old bundle. Normal setting edits apply from the next utterance with fixed versions; switching stops previous output. Restore encrypted personal-data backups only through authenticated admin procedure/host operator, separate from character package import.
 
+### 설치용 YAML 기동 (ADR-026, #120/#121)
+
+초기 설정 마법사가 생성하는 설치용 YAML(`deploy/config.yaml`, 저장소에서는 `.gitignore` 대상)은 `schema_version: 1`과 `server`, `providers` 항목을 담는다. 서버 연결 비밀번호와 Provider API 키가 평문으로 들어가므로 서버 배포 볼륨에 `0600` 권한으로 보관하고 Git·로그·브라우저에 노출하지 않는다. 마법사는 `.env`를 읽거나 쓰지 않으며 캐릭터·음성 설정, 기억·경험·개인 데이터를 포함하지 않는다.
+
+1. 마법사에서 소유자 Passkey를 등록하고 서버 연결 정보를 검증한 뒤 활성 Provider 하나 이상의 마지막 테스트를 통과시키고 YAML을 생성한다.
+2. 서버를 멈추고 생성한 파일을 지정해 다시 시작한다. 지정 방법은 `--config` 인자 또는 `PDA_CONFIG_FILE` 환경변수다(`--config` 우선).
+   ```bash
+   uv run --locked python -m pda_api.server --config deploy/config.yaml
+   PDA_CONFIG_FILE=/path/to/config.yaml uv run --locked python -m pda_api.server
+   ```
+3. 시작 시 스키마 버전과 필수 항목(`server.postgres_dsn`, canonical HTTPS `origin`, IANA `timezone`, Provider 필수 값)을 검증한다. 소유자가 이미 등록되어 있으면 YAML의 `providers` 항목을 `provider_key` 기준으로 생성·갱신해 런타임 Provider 저장소에 적용한다. Provider 비밀값은 응답·화면·로그에 표시하지 않는다.
+4. 검증 실패는 성공으로 기동하지 않고 0이 아닌 종료 코드와 원인 코드를 남긴다: `config_missing`(파일 없음), `config_corrupt`(YAML 손상), `unsupported_schema_version`(지원하지 않는 `schema_version`), `invalid_config`(필수 항목·값 오류), `provider_apply_failed`(Provider 적용 실패).
+
+#121 시점의 설정 우선순위는 `--config` > `PDA_CONFIG_FILE` > 기존 `.env` 경로다. `.env`와 환경변수 경로 제거는 후속 #122에서 수행한다.
+
+**전환:** 기존 `.env`로 기동한 서버에서 마법사로 YAML을 생성한 뒤 위 명령으로 재기동한다. DB와 기존 데이터는 그대로이며, 재기동 후 소유자 Passkey 로그인, Provider 설정 확인, 합성 Provider 대화를 검증한다.
+
+**롤백:** 서버를 멈추고 `--config`/`PDA_CONFIG_FILE` 없이 기존 `.env`로 다시 기동한다. DB 스키마 변경이나 데이터 변환은 없다. 생성된 YAML은 남겨 두거나 삭제한다. 재기동 시 YAML의 Provider 값이 저장소의 기존 Provider 항목을 덮어쓰므로, 롤백 전 UI에서 수정한 Provider 설정을 유지하려면 YAML을 사용하지 않거나 YAML 값을 먼저 갱신한다.
+
 ## 4. Illustrative configuration
 ```yaml
 schema_version: 1

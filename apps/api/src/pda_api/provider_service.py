@@ -18,6 +18,7 @@ from pda_api.decision_runtime import (
 from pda_decision_providers.auth import auth_headers, build_tls_context
 from pda_decision_providers.errors import DecisionError, DecisionErrorCode
 from pda_decision_providers.metrics import DecisionMetrics
+from pda_persistence.install_config import InstallProviderConfig
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
@@ -72,6 +73,7 @@ _DECISION_TEST_ERROR_CODES = {
     DecisionErrorCode.QUEUE_FULL: "provider_error",
     DecisionErrorCode.INTERNAL_ERROR: "provider_error",
 }
+
 
 def _resolve_decision_options(
     adapter_type: ProviderAdapterType,
@@ -555,7 +557,6 @@ class ProviderService:
             voices=voices,
         )
 
-
     async def _test_decision_provider(
         self,
         owner_id: UUID,
@@ -732,3 +733,84 @@ class ProviderService:
             started_at=released.started_at,
             updated_at=released.updated_at,
         )
+
+
+async def apply_install_providers(
+    service: ProviderService,
+    owner_id: UUID,
+    providers: tuple[InstallProviderConfig, ...],
+    *,
+    trace_id: UUID,
+) -> int:
+    """Create or update Provider sources from the install YAML for the owner."""
+    existing = {
+        item.provider_key: item for item in await service.list_providers(owner_id)
+    }
+    applied = 0
+    for config in providers:
+        current = existing.get(config.provider_key)
+        if current is None:
+            created = await service.create_provider(
+                owner_id,
+                provider_key=config.provider_key,
+                adapter_type=config.adapter_type,
+                endpoint=config.endpoint,
+                capabilities=list(config.capabilities),
+                capability_models=dict(config.capability_models),
+                api_key=config.api_key,
+                timeout_seconds=config.timeout_seconds,
+                is_default=config.is_default,
+                enabled=config.enabled,
+                allow_fallback=config.allow_fallback,
+                fallback_order=config.fallback_order,
+                speech_options=config.speech_options,
+                queue=config.queue,
+                usage_policy=config.usage_policy,
+                decision_options=config.decision_options,
+                trace_id=trace_id,
+            )
+            provider_id = created.id
+            if config.capability_settings != ProviderCapabilitySettings():
+                await service.update_provider(
+                    owner_id,
+                    provider_id,
+                    endpoint=config.endpoint,
+                    capabilities=list(config.capabilities),
+                    capability_models=dict(config.capability_models),
+                    api_key=config.api_key,
+                    clear_secret=config.api_key is None,
+                    timeout_seconds=config.timeout_seconds,
+                    is_default=config.is_default,
+                    enabled=config.enabled,
+                    allow_fallback=config.allow_fallback,
+                    fallback_order=config.fallback_order,
+                    usage_policy=config.usage_policy,
+                    capability_settings=config.capability_settings,
+                    speech_options=config.speech_options,
+                    queue=config.queue,
+                    decision_options=config.decision_options,
+                    trace_id=trace_id,
+                )
+        else:
+            await service.update_provider(
+                owner_id,
+                current.id,
+                endpoint=config.endpoint,
+                capabilities=list(config.capabilities),
+                capability_models=dict(config.capability_models),
+                api_key=config.api_key,
+                clear_secret=config.api_key is None,
+                timeout_seconds=config.timeout_seconds,
+                is_default=config.is_default,
+                enabled=config.enabled,
+                allow_fallback=config.allow_fallback,
+                fallback_order=config.fallback_order,
+                usage_policy=config.usage_policy,
+                capability_settings=config.capability_settings,
+                speech_options=config.speech_options,
+                queue=config.queue,
+                decision_options=config.decision_options,
+                trace_id=trace_id,
+            )
+        applied += 1
+    return applied
