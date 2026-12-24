@@ -40,7 +40,7 @@ from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
 from pda_providers.llm import LLMProviderError
 from pda_security.service import ToolService
-from pda_security.tools import Principal
+from pda_security.tools import Principal, ToolError
 from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
 
 logger = logging.getLogger(__name__)
@@ -217,6 +217,14 @@ class ChatWorker:
             role="owner",
             source="agent",
         )
+
+        async def revalidate_principal() -> Principal:
+            try:
+                await self._renew_lease(claim)
+            except ChatUnavailable:
+                raise ToolError("principal_changed", 409) from None
+            return principal
+
         try:
             return await build_chat_tool_session(
                 self._tool_service,
@@ -225,6 +233,7 @@ class ChatWorker:
                 correlation_id=claim.turn.trace_id,
                 job_id=claim.turn.id,
                 mcp_manager=self._mcp_manager,
+                revalidate_principal=revalidate_principal,
             )
         except Exception:  # noqa: BLE001 - catalog failure falls back to no tools.
             logger.warning(

@@ -45,6 +45,7 @@ EXPECTED_ORDER = [
     "0020_mcp_integrations.sql",
     "0021_chat_parts_widgets.sql",
     "0022_provider_decision_types.sql",
+    "0023_integration_tool_effect.sql",
 ]
 
 
@@ -451,4 +452,7 @@ def test_is_ignorable_migration_error_keeps_type_mismatch_sqlstate_fatal() -> No
     class TypeMismatchError(RuntimeError):
         orig = SimpleNamespace(sqlstate="42804")
 
-    assert _is_ignorable_migration_error(TypeMismatchError("relation already exists")) is False
+    assert (
+        _is_ignorable_migration_error(TypeMismatchError("relation already exists"))
+        is False
+    )

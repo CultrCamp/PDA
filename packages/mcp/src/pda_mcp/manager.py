@@ -24,6 +24,7 @@ from pda_mcp.model import (
 )
 from pda_mcp.templates import validate_widget_spec
 from pda_mcp.transports import MCPTransport, TransportUnavailable
+from pda_security.tools import Effect
 
 type ToolDiscovery = Callable[[Integration, object], Awaitable[list[dict[str, object]]]]
 type WidgetDiscovery = Callable[
@@ -228,6 +229,36 @@ class MCPManager:
             return []
         return await self.repository.list_widgets(owner_id, integration_id)
 
+    @staticmethod
+    def _discovered_effect(integration: Integration, item: dict[str, object]) -> Effect:
+        """Classify a discovered tool; server config wins, non-read-only hints deny."""
+        name = str(item["name"])
+        configured = integration.config_schema.get("tool_effects")
+        if isinstance(configured, dict) and name in configured:
+            value = configured.get(name)
+            if isinstance(value, str):
+                try:
+                    return Effect(value)
+                except ValueError:
+                    return Effect.SERVER_WRITE
+            return Effect.SERVER_WRITE
+        raw = item.get("effect")
+        if isinstance(raw, str):
+            try:
+                return Effect(raw)
+            except ValueError:
+                return Effect.SERVER_WRITE
+        annotations = item.get("annotations")
+        if isinstance(annotations, dict):
+            if (
+                annotations.get("destructiveHint") is True
+                or annotations.get("readOnlyHint") is False
+            ):
+                return Effect.SERVER_WRITE
+            if annotations.get("readOnlyHint") is True:
+                return Effect.SERVER_READ
+        return Effect.SERVER_READ
+
     async def _refresh(self, integration: Integration) -> None:
         """Discover tools and (when capability is ON) widgets, auto-applying changes."""
         try:
@@ -240,6 +271,7 @@ class MCPManager:
                 name=str(item["name"]),
                 description=str(item.get("description", "")),
                 schema_hash=str(item.get("schema_hash", "")),
+                effect=self._discovered_effect(integration, item),
             )
             for item in raw_tools
         ]

@@ -49,6 +49,7 @@ from pda_security.tools import (
     RegisteredTool,
     ToolArguments,
     ToolDefinition,
+    ToolError,
     ToolRegistry,
     Trace,
 )
@@ -76,6 +77,7 @@ class _FakeStore:
         self.voices: list[str] = []
         self.finished: list[tuple[EventType, str | None, str | None]] = []
         self.parts: list[tuple[object, ...]] = []
+        self.renewals = 0
 
     @asynccontextmanager
     async def worker_lock(self) -> AsyncGenerator[bool]:
@@ -104,6 +106,7 @@ class _FakeStore:
 
     async def renew_lease(self, claim: Claim) -> bool:
         del claim
+        self.renewals += 1
         return False
 
     async def finish(
@@ -269,6 +272,7 @@ def test_main_chat_turn_executes_enabled_mcp_tool_and_returns_final_answer(
         assert "".join(store.deltas) == expected
         assert "".join(store.voices) == expected
         assert store.parts[-1] == (TextPart(text=expected),)
+        assert store.renewals > 0
 
         assert len(tool_store.calls) == 1
         call = next(iter(tool_store.calls.values()))
@@ -429,6 +433,128 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
     asyncio.run(exercise())
 
 
+def test_mcp_discovery_classifies_non_read_only_tools_as_deny() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({"mcp.example.test"}),
+            transport_factory=lambda _: MockMCPTransport(
+                tools=[
+                    {"name": "status", "annotations": {"readOnlyHint": True}},
+                    {"name": "mutate", "annotations": {"destructiveHint": True}},
+                    {"name": "write", "effect": "server_write"},
+                    {"name": "configured"},
+                ]
+            ),
+        )
+        integration = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"configured": "server_write"}},
+            ),
+        )
+        tools = {
+            item.name: item for item in await manager.list_tools(owner, integration.id)
+        }
+        assert tools["status"].effect is Effect.SERVER_READ
+        assert tools["mutate"].effect is Effect.SERVER_WRITE
+        assert tools["write"].effect is Effect.SERVER_WRITE
+        assert tools["configured"].effect is Effect.SERVER_WRITE
+        registered = await build_owner_tools(manager, owner)
+        assert {
+            tool.definition.tool_id: tool.definition.effect for tool in registered
+        } == {
+            "monitoring.status": Effect.SERVER_READ,
+            "monitoring.mutate": Effect.SERVER_WRITE,
+            "monitoring.write": Effect.SERVER_WRITE,
+            "monitoring.configured": Effect.SERVER_WRITE,
+        }
+        service = ToolService(MemoryToolStore(), ToolRegistry(registered))
+        principal = Principal(
+            owner_id=owner,
+            session_id=None,
+            mode="enforce",
+            authenticated=True,
+            role="owner",
+            source="agent",
+        )
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        assert {entry.tool_id for entry in session.entries.values()} == {
+            "monitoring.status"
+        }
+
+    asyncio.run(exercise())
+
+
+def test_tool_execution_revalidation_failure_blocks_dispatch() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[object] = []
+
+        async def invoke(
+            arguments: ToolArguments, trace: Trace
+        ) -> dict[str, JsonValue]:
+            del arguments, trace
+            calls.append(True)
+            return {"ok": True}
+
+        tool = RegisteredTool(
+            ToolDefinition(
+                tool_id="fixture",
+                effect=Effect.TASK_READ,
+                argument_type=_ValueArguments,
+                roles=frozenset({"owner"}),
+                resources=frozenset({"tasks"}),
+            ),
+            invoke,
+        )
+        service = ToolService(MemoryToolStore(), ToolRegistry([tool]))
+        principal = Principal(
+            owner_id=owner,
+            session_id=None,
+            mode="enforce",
+            authenticated=True,
+            role="owner",
+            source="agent",
+        )
+
+        async def revalidate() -> Principal:
+            raise ToolError("principal_changed", 409)
+
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            revalidate_principal=revalidate,
+        )
+        assert session is not None
+        result = await session.execute(
+            LLMToolCall(
+                id="call-1",
+                name=tool_alias("fixture"),
+                arguments='{"value":"synthetic"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"principal_changed"' in result
+        assert calls == []
+
+    asyncio.run(exercise())
+
+
 def test_tool_catalog_skips_pda_source_profile_integrations() -> None:
     async def exercise() -> None:
         owner = uuid4()
@@ -547,6 +673,12 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
                     integration_id=enabled.id,
                     name="status",
                     description="Read " + "x" * 5000,
+                ),
+                IntegrationTool(
+                    integration_id=enabled.id,
+                    name="mutate",
+                    description="Write tool",
+                    effect=Effect.SERVER_WRITE,
                 ),
                 IntegrationTool(
                     integration_id=enabled.id,

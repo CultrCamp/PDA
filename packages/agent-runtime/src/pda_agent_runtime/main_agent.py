@@ -56,6 +56,13 @@ class MainTurnResult:
     intermediate_chat: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class _StreamedAttempt:
+    raw: str
+    completion: LLMCompleted | None
+    cancelled: bool
+
+
 class MainAgent:
     def __init__(
         self,
@@ -130,6 +137,48 @@ class MainAgent:
             *(LLMMessage(role, text) for role, text in history),
         ]
 
+    async def _consume_attempt(
+        self,
+        request: LLMRequest,
+        *,
+        on_text: Callable[[str], Awaitable[bool]],
+        on_tool_delta: Callable[[LLMToolCallDelta], None] | None = None,
+    ) -> _StreamedAttempt:
+        """Drain one provider attempt, stopping publication on rejection.
+
+        The stream is always consumed to completion so the Gateway slot is
+        released only when the provider confirms termination.
+        """
+        raw_parts: list[str] = []
+        received_length = 0
+        cancelled = False
+        completion: LLMCompleted | None = None
+        try:
+            async with aclosing(self.gateway.stream(request)) as stream:
+                async for event in stream:
+                    if isinstance(event, LLMTextDelta):
+                        if cancelled:
+                            continue
+                        received_length += len(event.text)
+                        if received_length > MAX_REPLY_CHARS:
+                            raise LLMProviderError(
+                                "Reply exceeds the text profile limit"
+                            )
+                        raw_parts.append(event.text)
+                        if not await on_text(event.text):
+                            cancelled = True
+                    elif isinstance(event, LLMToolCallDelta):
+                        if cancelled:
+                            continue
+                        if on_tool_delta is not None:
+                            on_tool_delta(event)
+                    elif isinstance(event, LLMCompleted):
+                        completion = event
+                        break
+        except LLMRequestCancelled:
+            return _StreamedAttempt("".join(raw_parts), None, True)
+        return _StreamedAttempt("".join(raw_parts), completion, cancelled)
+
     async def reply(
         self,
         request_id: UUID,
@@ -152,38 +201,15 @@ class MainAgent:
             memory_context=memory_context,
         )
         request = LLMRequest(request_id, self._model, tuple(messages))
-        parts: list[str] = []
-        received_length = 0
-        cancelled = False
-        try:
-            async with aclosing(self.gateway.stream(request)) as stream:
-                async for event in stream:
-                    if isinstance(event, LLMTextDelta):
-                        if cancelled:
-                            continue
-                        received_length += len(event.text)
-                        if received_length > MAX_REPLY_CHARS:
-                            raise LLMProviderError(
-                                "Reply exceeds the text profile limit"
-                            )
-                        if await publish_delta(event.text):
-                            parts.append(event.text)
-                        else:
-                            # Stop emitting deltas immediately, but keep draining
-                            # the stream. The provider only confirms termination
-                            # when the stream ends; closing it locally would leave
-                            # the durable LLM slot unknown and wedge later turns.
-                            cancelled = True
-                    elif isinstance(event, LLMCompleted):
-                        if cancelled:
-                            return None
-                        reply = "".join(parts)
-                        if not reply.strip():
-                            raise LLMProviderError("Reply did not contain text")
-                        return reply
-        except LLMRequestCancelled:
+        attempt = await self._consume_attempt(request, on_text=publish_delta)
+        if attempt.cancelled:
             return None
-        raise LLMProviderError("Reply ended before completion")
+        if attempt.completion is None:
+            raise LLMProviderError("Reply ended before completion")
+        reply = attempt.raw
+        if not reply.strip():
+            raise LLMProviderError("Reply did not contain text")
+        return reply
 
     async def run_turn(
         self,
@@ -218,6 +244,14 @@ class MainAgent:
         intermediate_chat: list[str] = []
         executed_tool_calls = 0
 
+        async def publish_parser_deltas(
+            deltas: tuple[ReplyDelta, ...] | list[ReplyDelta],
+        ) -> bool:
+            for delta in deltas:
+                if not await publish_delta(delta):
+                    return False
+            return True
+
         for step in range(self._max_model_steps):
             attempt_request_id = request_id if step == 0 else uuid4()
             request = LLMRequest(
@@ -228,64 +262,43 @@ class MainAgent:
             )
             parser = ReplyStreamParser()
             assembler = ToolCallAssembler()
-            raw_parts: list[str] = []
-            received_length = 0
-            cancelled = False
-            completion: LLMCompleted | None = None
 
-            async def publish_parser_deltas(deltas: list[ReplyDelta]) -> bool:
-                nonlocal cancelled
-                for delta in deltas:
-                    if cancelled:
-                        return False
-                    if not await publish_delta(delta):
-                        cancelled = True
-                        return False
-                return True
+            async def on_text(
+                text: str, parser: ReplyStreamParser = parser
+            ) -> bool:
+                return await publish_parser_deltas(parser.feed(text))
 
-            try:
-                async with aclosing(self.gateway.stream(request)) as stream:
-                    async for event in stream:
-                        if isinstance(event, LLMTextDelta):
-                            if cancelled:
-                                continue
-                            received_length += len(event.text)
-                            if received_length > MAX_REPLY_CHARS:
-                                raise LLMProviderError(
-                                    "Reply exceeds the text profile limit"
-                                )
-                            raw_parts.append(event.text)
-                            await publish_parser_deltas(parser.feed(event.text))
-                        elif isinstance(event, LLMToolCallDelta):
-                            if cancelled:
-                                continue
-                            try:
-                                assembler.feed(event)
-                            except ToolCallAssemblyError as exc:
-                                raise ToolLoopError("malformed_tool_call") from exc
-                        elif isinstance(event, LLMCompleted):
-                            completion = event
-                            break
-            except LLMRequestCancelled:
+            def on_tool_delta(
+                delta: LLMToolCallDelta, assembler: ToolCallAssembler = assembler
+            ) -> None:
+                try:
+                    assembler.feed(delta)
+                except ToolCallAssemblyError as exc:
+                    raise ToolLoopError("malformed_tool_call") from exc
+
+            attempt = await self._consume_attempt(
+                request,
+                on_text=on_text,
+                on_tool_delta=on_tool_delta,
+            )
+            if attempt.cancelled:
                 return None
-
-            if completion is None:
+            if attempt.completion is None:
                 raise LLMProviderError("Reply ended before completion")
-            if cancelled:
-                return None
 
             try:
                 calls = assembler.finish(
-                    completion.tool_calls, completion.finish_reason
+                    attempt.completion.tool_calls,
+                    attempt.completion.finish_reason,
                 )
             except ToolCallAssemblyError as exc:
                 raise ToolLoopError("malformed_tool_call") from exc
 
-            raw = "".join(raw_parts)
+            raw = attempt.raw
 
             if calls:
                 finish = parser.finish()
-                if not await publish_parser_deltas(list(finish.deltas)):
+                if not await publish_parser_deltas(finish.deltas):
                     return None
                 if finish.content.chat:
                     intermediate_chat.append(finish.content.chat)
@@ -317,7 +330,7 @@ class MainAgent:
             if not raw.strip():
                 raise LLMProviderError("Reply did not contain text")
             finish = parser.finish()
-            if not await publish_parser_deltas(list(finish.deltas)):
+            if not await publish_parser_deltas(finish.deltas):
                 return None
             return MainTurnResult(
                 content=finish.content,

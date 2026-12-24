@@ -35,6 +35,7 @@ from pda_persistence.schema import (
 from pda_persistence.schema import (
     widget_registry as widget_registry_table,
 )
+from pda_security.tools import Effect
 
 
 class IntegrationUnavailable(RuntimeError):
@@ -67,6 +68,7 @@ def _row_to_tool(row) -> IntegrationTool:
         name=row["name"],
         description=row["description"],
         schema_hash=row["schema_hash"],
+        effect=Effect(row["effect"]),
         enabled=row["enabled"],
     )
 
@@ -258,6 +260,7 @@ class PostgresIntegrationStore:
                             "name": tool.name,
                             "description": tool.description,
                             "schema_hash": tool.schema_hash,
+                            "effect": tool.effect.value,
                             "enabled": tool.enabled,
                         }
                         for tool in tools

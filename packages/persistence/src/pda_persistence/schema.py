@@ -93,7 +93,9 @@ secret_ref = Table(
         nullable=False,
         server_default=func.now(),
     ),
-    UniqueConstraint("owner_id", "logical_ref", name="secret_ref_owner_id_logical_ref_key"),
+    UniqueConstraint(
+        "owner_id", "logical_ref", name="secret_ref_owner_id_logical_ref_key"
+    ),
     CheckConstraint("key_version > 0", name="secret_ref_key_version_check"),
 )
 
@@ -114,7 +116,9 @@ provider = Table(
         nullable=True,
     ),
     Column("key_scope_hash", Text, nullable=True),
-    Column("max_concurrent_requests", Integer, nullable=False, server_default=text("1")),
+    Column(
+        "max_concurrent_requests", Integer, nullable=False, server_default=text("1")
+    ),
     Column(
         "capability",
         JSONB,
@@ -131,13 +135,17 @@ provider = Table(
         "capability_models",
         JSONB,
         nullable=False,
-        server_default=literal_column("""'{"schema_version": 1, "models": {}}'::jsonb"""),
+        server_default=literal_column(
+            """'{"schema_version": 1, "models": {}}'::jsonb"""
+        ),
     ),
     Column(
         "capability_speech_options",
         JSONB,
         nullable=False,
-        server_default=literal_column("""'{"schema_version":1,"stt":null,"tts":null}'::jsonb"""),
+        server_default=literal_column(
+            """'{"schema_version":1,"stt":null,"tts":null}'::jsonb"""
+        ),
     ),
     Column("timeout_seconds", Double, nullable=False, server_default=text("60.0")),
     Column("is_default", Boolean, nullable=False, server_default=text("false")),
@@ -168,7 +176,9 @@ provider = Table(
         "'rest_decisions_v1', 'typesafe_systemone_v1')",
         name="provider_adapter_type_check",
     ),
-    CheckConstraint("max_concurrent_requests = 1", name="provider_max_concurrent_requests_check"),
+    CheckConstraint(
+        "max_concurrent_requests = 1", name="provider_max_concurrent_requests_check"
+    ),
     CheckConstraint(
         "capability ? 'schema_version' AND capability->>'schema_version' = '1'",
         name="provider_capability_check",
@@ -199,9 +209,7 @@ Index(
     provider.c.owner_id,
     provider.c.key_scope_hash,
     unique=True,
-    postgresql_where=text(
-        "'llm' = ANY(capabilities) AND key_scope_hash IS NOT NULL"
-    ),
+    postgresql_where=text("'llm' = ANY(capabilities) AND key_scope_hash IS NOT NULL"),
 )
 Index(
     "provider_default_llm_unique",
@@ -227,10 +235,18 @@ usage_policy = Table(
     Column("cost_per_1k_output_tokens", Double, nullable=True),
     Column("currency", Text, nullable=False, server_default=text("'USD'")),
     Column("version", Integer, nullable=False, server_default=text("1")),
-    CheckConstraint("metric IN ('requests', 'tokens', 'cost')", name="usage_policy_metric_check"),
-    CheckConstraint("window_unit IN ('day', 'month')", name="usage_policy_window_unit_check"),
-    CheckConstraint("mode IN ('unlimited', 'soft', 'hard')", name="usage_policy_mode_check"),
-    CheckConstraint("threshold IS NULL OR threshold >= 0", name="usage_policy_threshold_check"),
+    CheckConstraint(
+        "metric IN ('requests', 'tokens', 'cost')", name="usage_policy_metric_check"
+    ),
+    CheckConstraint(
+        "window_unit IN ('day', 'month')", name="usage_policy_window_unit_check"
+    ),
+    CheckConstraint(
+        "mode IN ('unlimited', 'soft', 'hard')", name="usage_policy_mode_check"
+    ),
+    CheckConstraint(
+        "threshold IS NULL OR threshold >= 0", name="usage_policy_threshold_check"
+    ),
     CheckConstraint(
         "cost_per_1k_input_tokens IS NULL OR cost_per_1k_input_tokens >= 0",
         name="usage_policy_cost_per_1k_input_tokens_check",
@@ -278,7 +294,9 @@ usage_ledger = Table(
         server_default=func.now(),
     ),
     CheckConstraint("prompt_tokens >= 0", name="usage_ledger_prompt_tokens_check"),
-    CheckConstraint("completion_tokens >= 0", name="usage_ledger_completion_tokens_check"),
+    CheckConstraint(
+        "completion_tokens >= 0", name="usage_ledger_completion_tokens_check"
+    ),
     CheckConstraint("total_tokens >= 0", name="usage_ledger_total_tokens_check"),
     CheckConstraint("latency_ms >= 0", name="usage_ledger_latency_ms_check"),
 )
@@ -415,7 +433,9 @@ character_bundle = Table(
         ["provider.id", "provider.owner_id"],
         name="character_bundle_provider_id_owner_id_fkey",
     ),
-    CheckConstraint("length(name) BETWEEN 1 AND 128", name="character_bundle_name_check"),
+    CheckConstraint(
+        "length(name) BETWEEN 1 AND 128", name="character_bundle_name_check"
+    ),
     CheckConstraint("version > 0", name="character_bundle_version_check"),
     CheckConstraint(
         "model_id ~ '^[a-z0-9][a-z0-9-]{0,63}$'",
@@ -534,7 +554,9 @@ chat_job = Table(
         server_default=func.now(),
     ),
     UniqueConstraint(
-        "conversation_id", "idempotency_key", name="chat_job_conversation_id_idempotency_key_key"
+        "conversation_id",
+        "idempotency_key",
+        name="chat_job_conversation_id_idempotency_key_key",
     ),
     UniqueConstraint("id", "conversation_id", name="chat_job_id_conversation_id_key"),
     CheckConstraint(
@@ -599,7 +621,9 @@ message = Table(
     Column("version", Integer, nullable=False, server_default=text("1")),
     Column("expires_at", DateTime(timezone=True), nullable=True),
     Column("expired_at", DateTime(timezone=True), nullable=True),
-    UniqueConstraint("conversation_id", "sequence", name="message_conversation_id_sequence_key"),
+    UniqueConstraint(
+        "conversation_id", "sequence", name="message_conversation_id_sequence_key"
+    ),
     UniqueConstraint("turn_id", "role", name="message_turn_id_role_key"),
     ForeignKeyConstraint(
         ["turn_id", "conversation_id"],
@@ -648,9 +672,7 @@ message_part = Table(
     UniqueConstraint(
         "message_id", "position", name="message_part_message_id_position_key"
     ),
-    CheckConstraint(
-        "part_type IN ('text', 'widget')", name="message_part_type_check"
-    ),
+    CheckConstraint("part_type IN ('text', 'widget')", name="message_part_type_check"),
     CheckConstraint("position >= 0", name="message_part_position_check"),
     CheckConstraint(
         "(part_type = 'widget') = (render_status IS NOT NULL)",
@@ -710,7 +732,9 @@ chat_outbox = Table(
     Column("content_cipher", _BYTEA, nullable=True),
     Column("key_version", Integer, nullable=True),
     Column("error_code", Text, nullable=True),
-    UniqueConstraint("conversation_id", "seq", name="chat_outbox_conversation_id_seq_key"),
+    UniqueConstraint(
+        "conversation_id", "seq", name="chat_outbox_conversation_id_seq_key"
+    ),
     ForeignKeyConstraint(
         ["stream_id", "conversation_id"],
         ["chat_job.id", "chat_job.conversation_id"],
@@ -804,7 +828,9 @@ tool_call = Table(
     Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
     Column("idempotency_key", _uuid(), nullable=False),
     Column("state", JSONB, nullable=False),
-    UniqueConstraint("owner_id", "idempotency_key", name="tool_call_owner_id_idempotency_key_key"),
+    UniqueConstraint(
+        "owner_id", "idempotency_key", name="tool_call_owner_id_idempotency_key_key"
+    ),
     CheckConstraint(
         "state ? 'schema_version' AND state->>'schema_version' IN ('1', '2')",
         name="tool_call_schema_version_check",
@@ -859,9 +885,15 @@ emotion_state = Table(
         server_default=func.now(),
     ),
     Column("version", BigInteger, nullable=False, server_default=text("1")),
-    CheckConstraint("valence >= -1 AND valence <= 1", name="emotion_state_valence_check"),
-    CheckConstraint("arousal >= 0 AND arousal <= 1", name="emotion_state_arousal_check"),
-    CheckConstraint("dominance >= 0 AND dominance <= 1", name="emotion_state_dominance_check"),
+    CheckConstraint(
+        "valence >= -1 AND valence <= 1", name="emotion_state_valence_check"
+    ),
+    CheckConstraint(
+        "arousal >= 0 AND arousal <= 1", name="emotion_state_arousal_check"
+    ),
+    CheckConstraint(
+        "dominance >= 0 AND dominance <= 1", name="emotion_state_dominance_check"
+    ),
     CheckConstraint("energy >= 0 AND energy <= 1", name="emotion_state_energy_check"),
     CheckConstraint("version > 0", name="emotion_state_version_check"),
     CheckConstraint(
@@ -883,7 +915,9 @@ relationship_state = Table(
     Column("familiarity", Double, nullable=False, server_default=text("0.25")),
     Column("window_started_at", DateTime(timezone=True), nullable=True),
     Column("window_affection_delta", Double, nullable=False, server_default=text("0")),
-    Column("window_familiarity_delta", Double, nullable=False, server_default=text("0")),
+    Column(
+        "window_familiarity_delta", Double, nullable=False, server_default=text("0")
+    ),
     Column(
         "updated_at",
         DateTime(timezone=True),
@@ -891,7 +925,9 @@ relationship_state = Table(
         server_default=func.now(),
     ),
     Column("version", BigInteger, nullable=False, server_default=text("1")),
-    CheckConstraint("affection >= 0 AND affection <= 1", name="relationship_state_affection_check"),
+    CheckConstraint(
+        "affection >= 0 AND affection <= 1", name="relationship_state_affection_check"
+    ),
     CheckConstraint(
         "familiarity >= 0 AND familiarity <= 1",
         name="relationship_state_familiarity_check",
@@ -1039,9 +1075,7 @@ memory = Table(
         "layer IN ('core', 'working', 'recent', 'long_term', 'archive')",
         name="memory_layer_check",
     ),
-    CheckConstraint(
-        "length(content) BETWEEN 1 AND 4000", name="memory_content_check"
-    ),
+    CheckConstraint("length(content) BETWEEN 1 AND 4000", name="memory_content_check"),
     CheckConstraint(
         "length(normalized_content) >= 1", name="memory_normalized_content_check"
     ),
@@ -1071,9 +1105,7 @@ memory = Table(
         "scope_kind = 'character' OR type NOT IN ('episodic', 'relational', 'self')",
         name="memory_check2",
     ),
-    CheckConstraint(
-        "scope_kind = 'character' OR area <> 'self'", name="memory_check3"
-    ),
+    CheckConstraint("scope_kind = 'character' OR area <> 'self'", name="memory_check3"),
 )
 
 Index(
@@ -1120,7 +1152,9 @@ memory_revision = Table(
         nullable=False,
         server_default=func.now(),
     ),
-    CheckConstraint("length(content) BETWEEN 1 AND 4000", name="memory_revision_content_check"),
+    CheckConstraint(
+        "length(content) BETWEEN 1 AND 4000", name="memory_revision_content_check"
+    ),
     CheckConstraint(
         "fact_kind IN ('explicit', 'inferred', 'verified_external')",
         name="memory_revision_fact_kind_check",
@@ -1174,7 +1208,9 @@ memory_source = Table(
         "source_kind IN ('conversation', 'document', 'external', 'manual', 'system')",
         name="memory_source_source_kind_check",
     ),
-    CheckConstraint("length(citation_label) <= 200", name="memory_source_citation_label_check"),
+    CheckConstraint(
+        "length(citation_label) <= 200", name="memory_source_citation_label_check"
+    ),
 )
 
 Index("memory_source_revision", memory_source.c.memory_revision_id)
@@ -1204,7 +1240,10 @@ memory_link = Table(
         server_default=func.now(),
     ),
     UniqueConstraint(
-        "from_memory_id", "to_memory_id", "kind", name="memory_link_from_memory_id_to_memory_id_kind_key"
+        "from_memory_id",
+        "to_memory_id",
+        "kind",
+        name="memory_link_from_memory_id_to_memory_id_kind_key",
     ),
     CheckConstraint(
         "kind IN ('contradicts', 'merges', 'supersedes', 'related')",
@@ -1307,7 +1346,9 @@ personality_version = Table(
         nullable=False,
         server_default=func.now(),
     ),
-    UniqueConstraint("persona_id", "version", name="personality_version_persona_id_version_key"),
+    UniqueConstraint(
+        "persona_id", "version", name="personality_version_persona_id_version_key"
+    ),
     CheckConstraint("version > 0", name="personality_version_version_check"),
     CheckConstraint(
         "relationship_warmth >= 0 AND relationship_warmth <= 1",
@@ -1443,7 +1484,9 @@ personality_base_version = Table(
         "editor IN ('initial', 'user', 'neutral_calibration')",
         name="personality_base_version_editor_check",
     ),
-    CheckConstraint("length(reason) <= 500", name="personality_base_version_reason_check"),
+    CheckConstraint(
+        "length(reason) <= 500", name="personality_base_version_reason_check"
+    ),
     CheckConstraint(
         "(system_prompt_cipher IS NULL AND system_prompt_key_version IS NULL) "
         "OR (system_prompt_cipher IS NOT NULL AND system_prompt_key_version IS NOT NULL "
@@ -1485,7 +1528,9 @@ personality_calibration = Table(
     ),
     Column("completed_at", DateTime(timezone=True), nullable=True),
     UniqueConstraint(
-        "owner_id", "idempotency_key", name="personality_calibration_owner_id_idempotency_key_key"
+        "owner_id",
+        "idempotency_key",
+        name="personality_calibration_owner_id_idempotency_key_key",
     ),
     CheckConstraint(
         "status IN ('running', 'succeeded', 'failed')",
@@ -1613,7 +1658,9 @@ target = Table(
     CheckConstraint(
         "(notes_ciphertext IS NULL) = (deleted_at IS NOT NULL)", name="target_check1"
     ),
-    CheckConstraint("(key_version IS NULL) = (deleted_at IS NOT NULL)", name="target_check2"),
+    CheckConstraint(
+        "(key_version IS NULL) = (deleted_at IS NOT NULL)", name="target_check2"
+    ),
 )
 
 Index(
@@ -1659,9 +1706,7 @@ target_dependency = Table(
         "dependency_kind IN ('depends_on', 'routes_to', 'backs_up', 'monitors', 'hosted_on')",
         name="target_dependency_dependency_kind_check",
     ),
-    CheckConstraint(
-        "from_target_id <> to_target_id", name="target_dependency_check"
-    ),
+    CheckConstraint("from_target_id <> to_target_id", name="target_dependency_check"),
 )
 
 embedding_space = Table(
@@ -1695,7 +1740,9 @@ embedding_space = Table(
     CheckConstraint(
         "dimension BETWEEN 1 AND 16000", name="embedding_space_dimension_check"
     ),
-    CheckConstraint("metric IN ('cosine', 'l2', 'ip')", name="embedding_space_metric_check"),
+    CheckConstraint(
+        "metric IN ('cosine', 'l2', 'ip')", name="embedding_space_metric_check"
+    ),
     CheckConstraint("space_version > 0", name="embedding_space_space_version_check"),
     CheckConstraint("index_version > 0", name="embedding_space_index_version_check"),
     CheckConstraint(
@@ -1747,7 +1794,9 @@ knowledge_document = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
     Column("deleted_at", DateTime(timezone=True), nullable=True),
     UniqueConstraint("id", "owner_id", name="knowledge_document_id_owner_id_key"),
-    UniqueConstraint("id", "owner_id", "area", name="knowledge_document_id_owner_id_area_key"),
+    UniqueConstraint(
+        "id", "owner_id", "area", name="knowledge_document_id_owner_id_area_key"
+    ),
     UniqueConstraint(
         "id",
         "owner_id",
@@ -1769,9 +1818,7 @@ knowledge_document = Table(
         name="knowledge_document_scope_kind_check",
     ),
     CheckConstraint("key_version > 0", name="knowledge_document_key_version_check"),
-    CheckConstraint(
-        "index_version > 0", name="knowledge_document_index_version_check"
-    ),
+    CheckConstraint("index_version > 0", name="knowledge_document_index_version_check"),
     CheckConstraint("version > 0", name="knowledge_document_version_check"),
     CheckConstraint(
         "source_kind IN ('conversation', 'document', 'external', 'manual', 'system')",
@@ -1781,7 +1828,9 @@ knowledge_document = Table(
         "fact_kind IN ('explicit', 'inferred', 'verified_external')",
         name="knowledge_document_fact_kind_check",
     ),
-    CheckConstraint("confidence BETWEEN 0 AND 1", name="knowledge_document_confidence_check"),
+    CheckConstraint(
+        "confidence BETWEEN 0 AND 1", name="knowledge_document_confidence_check"
+    ),
     CheckConstraint(
         "status IN ('active', 'pending_review', 'archived', 'merged', 'deleted')",
         name="knowledge_document_status_check",
@@ -1798,7 +1847,8 @@ knowledge_document = Table(
         name="knowledge_document_check2",
     ),
     CheckConstraint(
-        "(status = 'deleted') = (deleted_at IS NOT NULL)", name="knowledge_document_check3"
+        "(status = 'deleted') = (deleted_at IS NOT NULL)",
+        name="knowledge_document_check3",
     ),
 )
 
@@ -1836,7 +1886,9 @@ knowledge_document_target = Table(
         ["target.id", "target.owner_id"],
         name="knowledge_document_target_target_id_owner_id_fkey",
     ),
-    CheckConstraint("area = 'infrastructure'", name="knowledge_document_target_area_check"),
+    CheckConstraint(
+        "area = 'infrastructure'", name="knowledge_document_target_area_check"
+    ),
     CheckConstraint(
         "scope_kind = 'owner_shared'",
         name="knowledge_document_target_scope_kind_check",
@@ -1863,7 +1915,11 @@ knowledge_chunk = Table(
     Column("token_estimate", Integer, nullable=False),
     Column("index_version", Integer, nullable=False),
     UniqueConstraint(
-        "area", "id", "owner_id", "document_id", name="knowledge_chunk_area_id_owner_id_document_id_key"
+        "area",
+        "id",
+        "owner_id",
+        "document_id",
+        name="knowledge_chunk_area_id_owner_id_document_id_key",
     ),
     UniqueConstraint(
         "document_id",
@@ -1874,7 +1930,11 @@ knowledge_chunk = Table(
     ),
     ForeignKeyConstraint(
         ["document_id", "owner_id", "area"],
-        ["knowledge_document.id", "knowledge_document.owner_id", "knowledge_document.area"],
+        [
+            "knowledge_document.id",
+            "knowledge_document.owner_id",
+            "knowledge_document.area",
+        ],
         name="knowledge_chunk_document_id_owner_id_area_fkey",
     ),
     CheckConstraint("ordinal >= 0", name="knowledge_chunk_ordinal_check"),
@@ -1913,7 +1973,9 @@ knowledge_conflict_link = Table(
         "resolution_state IN ('open', 'resolved', 'dismissed')",
         name="knowledge_conflict_link_resolution_state_check",
     ),
-    CheckConstraint("key_version > 0", name="knowledge_conflict_link_key_version_check"),
+    CheckConstraint(
+        "key_version > 0", name="knowledge_conflict_link_key_version_check"
+    ),
     CheckConstraint(
         "from_document_id <> to_document_id", name="knowledge_conflict_link_check"
     ),
@@ -2090,7 +2152,9 @@ notification = Table(
     Column("ack_at", DateTime(timezone=True), nullable=True),
     Column("delivered_at", DateTime(timezone=True), nullable=True),
     Column("renotify_count", Integer, nullable=False, server_default=text("0")),
-    UniqueConstraint("owner_id", "dedup_key", name="notification_owner_id_dedup_key_key"),
+    UniqueConstraint(
+        "owner_id", "dedup_key", name="notification_owner_id_dedup_key_key"
+    ),
     UniqueConstraint("id", "owner_id", name="notification_id_owner_id_key"),
     CheckConstraint(
         "severity IN ('CRITICAL', 'HIGH', 'NORMAL', 'LOW', 'SILENT')",
@@ -2203,8 +2267,12 @@ push_subscription = Table(
     CheckConstraint(
         "endpoint_key_version > 0", name="push_subscription_endpoint_key_version_check"
     ),
-    CheckConstraint("key_key_version > 0", name="push_subscription_key_key_version_check"),
-    CheckConstraint("length(endpoint_hash) > 0", name="push_subscription_endpoint_hash_check"),
+    CheckConstraint(
+        "key_key_version > 0", name="push_subscription_key_key_version_check"
+    ),
+    CheckConstraint(
+        "length(endpoint_hash) > 0", name="push_subscription_endpoint_hash_check"
+    ),
     CheckConstraint("failure_count >= 0", name="push_subscription_failure_count_check"),
 )
 
@@ -2253,7 +2321,9 @@ mail_account = Table(
     UniqueConstraint("owner_id", "label", name="mail_account_owner_id_label_key"),
     UniqueConstraint("id", "owner_id", name="mail_account_id_owner_id_key"),
     CheckConstraint("length(label) > 0", name="mail_account_label_check"),
-    CheckConstraint("mode IN ('smtp_imap', 'smtp', 'imap')", name="mail_account_mode_check"),
+    CheckConstraint(
+        "mode IN ('smtp_imap', 'smtp', 'imap')", name="mail_account_mode_check"
+    ),
     CheckConstraint(
         "smtp_port IS NULL OR (smtp_port > 0 AND smtp_port <= 65535)",
         name="mail_account_smtp_port_check",
@@ -2282,8 +2352,12 @@ mail_account = Table(
         "mode <> 'smtp_imap' OR (smtp_host IS NOT NULL AND imap_host IS NOT NULL)",
         name="mail_account_check",
     ),
-    CheckConstraint("mode <> 'smtp' OR smtp_host IS NOT NULL", name="mail_account_check1"),
-    CheckConstraint("mode <> 'imap' OR imap_host IS NOT NULL", name="mail_account_check2"),
+    CheckConstraint(
+        "mode <> 'smtp' OR smtp_host IS NOT NULL", name="mail_account_check1"
+    ),
+    CheckConstraint(
+        "mode <> 'imap' OR imap_host IS NOT NULL", name="mail_account_check2"
+    ),
     CheckConstraint(
         "(smtp_username_cipher IS NULL) = (smtp_username_key_version IS NULL)",
         name="mail_account_check3",
@@ -2380,8 +2454,10 @@ integration_tool = Table(
     Column("name", Text, primary_key=True),
     Column("description", Text, nullable=False, server_default=text("''")),
     Column("schema_hash", Text, nullable=False, server_default=text("''")),
+    Column("effect", Text, nullable=False, server_default=text("'server_read'")),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
     CheckConstraint("length(name) > 0", name="integration_tool_name_check"),
+    CheckConstraint("length(effect) > 0", name="integration_tool_effect_check"),
 )
 
 widget_registry = Table(

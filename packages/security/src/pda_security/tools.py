@@ -15,12 +15,25 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
+    TypeAdapter,
+    ValidationError,
     model_validator,
 )
 
 type Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 ]
+
+_IDENTIFIER = TypeAdapter(Identifier)
+
+
+def valid_identifier(value: str) -> bool:
+    """Return True when ``value`` satisfies the server Identifier contract."""
+    try:
+        _IDENTIFIER.validate_python(value)
+    except ValidationError:
+        return False
+    return True
 
 
 class Model(BaseModel):

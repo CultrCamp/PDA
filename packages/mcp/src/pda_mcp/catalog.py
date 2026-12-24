@@ -7,36 +7,26 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import Integration, IntegrationKind, IntegrationTool
 from pda_mcp.registry import MCPToolArguments
 from pda_security.tools import (
     Effect,
-    Identifier,
     RegisteredTool,
     ToolArguments,
     ToolDefinition,
     Trace,
+    valid_identifier,
 )
 
 type _Invoke = Callable[[ToolArguments, Trace], Awaitable[dict[str, Any]]]
 
-_IDENTIFIER = TypeAdapter(Identifier)
-
-
-def _valid_identifier(value: str) -> bool:
-    try:
-        _IDENTIFIER.validate_python(value)
-    except ValidationError:
-        return False
-    return True
-
 
 def _tool_ids(integration: Integration, item: IntegrationTool) -> tuple[str, str]:
     """Return server tool ID and registered resource scope for one MCP tool."""
-    if _valid_identifier(integration.label):
+    if valid_identifier(integration.label):
         return f"{integration.label}.{item.name}", integration.label
     return f"{integration.id}.{item.name}", str(integration.id)
 
@@ -76,11 +66,13 @@ async def build_owner_tools(
     manager: MCPManager,
     owner_id: UUID,
     *,
-    effect: Effect = Effect.SERVER_READ,
+    effect: Effect | None = None,
 ) -> list[RegisteredTool]:
     """List enabled MCP tools for the owner as policy-wrapped definitions.
 
     Only tools from enabled integrations and enabled tool entries are returned.
+    Each tool keeps its classified effect (discovery hints fail closed to deny);
+    an explicit ``effect`` argument overrides the stored classification.
     The manager re-checks the integration on every call.
     """
     registered: list[RegisteredTool] = []
@@ -95,7 +87,7 @@ async def build_owner_tools(
             try:
                 definition = ToolDefinition(
                     tool_id=tool_id,
-                    effect=effect,
+                    effect=effect if effect is not None else item.effect,
                     argument_type=MCPToolArguments,
                     roles=frozenset({"owner"}),
                     resources=frozenset({resource_id}),

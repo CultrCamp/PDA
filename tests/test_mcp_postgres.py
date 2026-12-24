@@ -17,6 +17,7 @@ from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.integrations import PostgresIntegrationStore
 from pda_persistence.schema import owner
+from pda_security.tools import Effect
 
 
 async def _owner(sessions) -> UUID:
@@ -44,7 +45,13 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             )
 
             async def discover(integration, config):
-                return [{"name": "status", "description": "read"}]
+                return [
+                    {
+                        "name": "status",
+                        "description": "read",
+                        "effect": "server_write",
+                    }
+                ]
 
             async def widgets(integration, config):
                 return [
@@ -69,6 +76,9 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             assert [t.name for t in await manager.list_tools(owner_a, created.id)] == [
                 "status"
             ]
+            assert [
+                t.effect for t in await manager.list_tools(owner_a, created.id)
+            ] == [Effect.SERVER_WRITE]
             cached = await manager.list_widgets(owner_a, created.id)
             assert [w.widget_id for w in cached] == ["card"]
             assert cached[0].template_hash == template_hash("<p>{{ state }}</p>")
