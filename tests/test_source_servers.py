@@ -5,19 +5,24 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from jinja2 import StrictUndefined
-from jinja2.sandbox import SandboxedEnvironment
 
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import IntegrationCreate, MCPServerUnavailable
 from pda_mcp.sources.config import Target
 from pda_mcp.sources.server import SourceServer
 from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.widgets import WidgetEngine, WidgetRequest, render_template
 
 
 def test_only_the_configured_source_and_resource_are_reachable() -> None:
     async def exercise() -> None:
-        backend = AsyncMock(return_value={"hits": ["<script>", "source-secret"]})
+        backend = AsyncMock(
+            return_value={
+                "results": [
+                    {"id": "abc", "title": "<script>", "snippet": "source-secret"}
+                ]
+            }
+        )
         server = SourceServer(
             source="knowledge",
             resource="manuals",
@@ -28,8 +33,9 @@ def test_only_the_configured_source_and_resource_are_reachable() -> None:
             ),
             fetch=backend,
         )
+        store = InMemoryIntegrationStore()
         manager = MCPManager(
-            InMemoryIntegrationStore(),
+            store,
             http_allowlist=frozenset({"kb.test"}),
             transport_factory=lambda _: server,
         )
@@ -65,12 +71,13 @@ def test_only_the_configured_source_and_resource_are_reachable() -> None:
         assert "source-secret" not in str(result)
         (widget,) = await manager.list_widgets(owner, integration.id)
         assert widget.template
-        html = (
-            SandboxedEnvironment(autoescape=True, undefined=StrictUndefined)
-            .from_string(widget.template)
-            .render(**result)
+        rendered = await WidgetEngine(store).render(
+            owner, WidgetRequest(widget_id=widget.widget_id, data=result)
         )
-        assert "&lt;script&gt;" in html and "manuals" in html
+        assert "&lt;script&gt;" in rendered.html and "manuals" in rendered.html
+        assert (
+            "TrackedDict" not in rendered.html and "source-secret" not in rendered.html
+        )
 
     asyncio.run(exercise())
 
@@ -140,11 +147,7 @@ def test_source_contract(source: str, action: str, fields: dict[str, str]) -> No
         }
         widget = validate_widget_spec((await server.list_widgets())[0])
         assert widget.template and widget.widget_id == source + ".result"
-        html = (
-            SandboxedEnvironment(autoescape=True, undefined=StrictUndefined)
-            .from_string(widget.template)
-            .render(**result)
-        )
+        html = render_template(widget.template, result)
         assert "&lt;ok&gt;" in html and "private" not in html
         fetch.side_effect = OSError("secret value")
         with pytest.raises(TransportUnavailable, match="^source_failed$"):

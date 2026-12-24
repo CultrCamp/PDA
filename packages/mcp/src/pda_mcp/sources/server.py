@@ -185,10 +185,16 @@ class SourceServer:
                 "widget_id": self.source + ".result",
                 "mode": "template",
                 "template": (
-                    "<section><h3>" + self.source + " · {{ resource }}</h3><dl>"
-                    "{% for field, value in data | items %}"
-                    "<dt>{{ field }}</dt><dd>{{ value }}</dd>"
-                    "{% endfor %}</dl></section>"
+                    "{% macro show(value) %}"
+                    "{% if value.keys is defined %}<dl>"
+                    "{% for field in value %}"
+                    "<dt>{{ field }}</dt><dd>{{ show(value[field]) }}</dd>"
+                    "{% endfor %}</dl>"
+                    "{% elif value is iterable and value is not string %}<ul>"
+                    "{% for item in value %}<li>{{ show(item) }}</li>{% endfor %}</ul>"
+                    "{% else %}{{ value }}{% endif %}{% endmacro %}"
+                    "<section><h3>" + self.source + " · {{ resource }}</h3>"
+                    "{{ show(data) }}</section>"
                 ),
                 "params_schema": {
                     "type": "object",
