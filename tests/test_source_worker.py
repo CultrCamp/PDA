@@ -52,7 +52,7 @@ async def setup_source(name: str, results: dict):
 
 def test_worker_returns_scoped_receipt_and_redacted_audit() -> None:
     async def exercise() -> None:
-        result = {"source": "http", "resource": "site", "data": {"status": 200}}
+        result = {"source": "http", "resource": "site", "data": {"status_code": 200}}
         context = await setup_source("http.read", {"http.read": result})
         trace = Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4())
         receipt = await run_source_tool(*context, {"resource": "site"}, trace, uuid4())
@@ -70,7 +70,7 @@ def test_worker_returns_scoped_receipt_and_redacted_audit() -> None:
 
 def test_periodic_ticks_claim_only_one_call_per_due_time_across_workers() -> None:
     async def exercise() -> None:
-        result = {"source": "http", "resource": "site", "data": {"status": 200}}
+        result = {"source": "http", "resource": "site", "data": {"status_code": 200}}
         manager, store, reader, binding = await setup_source(
             "http.read", {"http.read": result}
         )
@@ -134,7 +134,7 @@ def test_one_shot_write_does_not_repeat_after_transport_failure() -> None:
 
 def test_periodic_worker_waits_for_next_slot_and_cancels_cleanly() -> None:
     async def exercise() -> None:
-        result = {"source": "knowledge", "resource": "site", "data": {"matches": []}}
+        result = {"source": "knowledge", "resource": "site", "data": {"results": []}}
         manager, store, reader, binding = await setup_source(
             "knowledge.search", {"knowledge.search": result}
         )
@@ -298,21 +298,40 @@ def test_server_schedule_binds_profile_resource_and_due_time(tmp_path) -> None:
 
 
 def test_scheduled_home_write_is_bound_to_one_profile_and_claimed_once() -> None:
+    import json
+    import sys
     from dataclasses import replace
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
     from unittest.mock import AsyncMock
 
     from pda_mcp.model import IntegrationKind
     from pda_mcp.sources.config import Target
     from pda_mcp.sources.server import SourceServer
 
-    async def exercise() -> None:
-        backend = AsyncMock(return_value={"requested": "on"})
+    async def exercise(folder: str) -> None:
+        backend = AsyncMock(return_value={"entity": "light.lamp", "requested": "on"})
+        profile = Path(folder)
         source = SourceServer(
             source="home",
             resource="lamp",
             writable=True,
-            target=Target(endpoint="https://home.test", address="192.0.2.7"),
+            target=Target(
+                endpoint="https://home.test",
+                address="192.0.2.7",
+                options={"entity": "light.lamp", "states": "on"},
+            ),
             fetch=backend,
+        )
+        (profile / "source.json").write_text(
+            json.dumps(
+                {
+                    "source": "home",
+                    "resource": "lamp",
+                    "writable": True,
+                    "target": source.target.model_dump(),
+                }
+            )
         )
         manager = MCPManager(
             InMemoryIntegrationStore(),
@@ -326,7 +345,7 @@ def test_scheduled_home_write_is_bound_to_one_profile_and_claimed_once() -> None
                 label="room",
                 kind=IntegrationKind.MCP_STDIO,
                 command="pda-source",
-                args=("room",),
+                args=(profile.name,),
             ),
         )
         store = MemoryToolStore()
@@ -336,7 +355,7 @@ def test_scheduled_home_write_is_bound_to_one_profile_and_claimed_once() -> None
             "home.control",
             frozenset({"scheduler"}),
             frozenset({"lamp"}),
-            "room",
+            profile.name,
         )
         start = datetime.now(UTC)
         schedule = SourceSchedule(
@@ -362,6 +381,17 @@ def test_scheduled_home_write_is_bound_to_one_profile_and_claimed_once() -> None
         )
         with pytest.raises(ToolError, match="tool_definition_changed"):
             await tick_source(manager, store, reader, wrong_profile, start)
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].trace.correlation_id == wrong_profile.id
+        invalid = replace(
+            schedule, id=uuid4(), arguments={"resource": "lamp", "state": "off"}
+        )
+        with pytest.raises(ToolError, match="invalid_arguments"):
+            await tick_source(manager, store, reader, invalid, start)
+        assert store.audit[-1].event == "denied"
         backend.assert_awaited_once()
 
-    asyncio.run(exercise())
+    root = Path(sys.prefix) / "etc" / "pda-sources"
+    root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root) as folder:
+        asyncio.run(exercise(folder))

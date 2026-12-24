@@ -1,54 +1,16 @@
-"""STDIO entry point. Each invocation can open only the named source profile."""
+"""STDIO entry point for a single named source profile."""
 
 import asyncio
 import json
-import re
 import sys
-from pathlib import Path
+from dataclasses import replace
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
-
-from pda_mcp.model import Identifier
 from pda_mcp.transports import TransportUnavailable
 
-from .config import Target
+from .productivity import knowledge_results
+from .profiles import load_server
 from .server import SourceServer
-
-
-class Profile(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
-    source: str
-    resource: Identifier
-    target: Target
-    enabled: bool = True
-    writable: bool = False
-
-
-def load_server(name: str) -> SourceServer:
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
-        raise ValueError("invalid_profile")
-    root = (Path(sys.prefix) / "etc" / "pda-sources").resolve(strict=True)
-    directory = (root / name).resolve(strict=True)
-    if directory.parent != root or directory.name != name:
-        raise ValueError("invalid_profile")
-    profile = Profile.model_validate_json((directory / "source.json").read_bytes())
-    if profile.target.token is not None:
-        raise ValueError("use_separate_token_file")
-    secret = directory / "token"
-    target = profile.target
-    if secret.exists():
-        target = Target(
-            **target.model_dump(),
-            token=secret.read_text(encoding="utf-8").rstrip("\r\n"),
-        )
-    return SourceServer(
-        source=profile.source,
-        resource=profile.resource,
-        target=target,
-        enabled=profile.enabled,
-        writable=profile.writable,
-    )
 
 
 async def dispatch(server: SourceServer, request: dict[str, Any]) -> dict[str, object]:
@@ -59,7 +21,19 @@ async def dispatch(server: SourceServer, request: dict[str, Any]) -> dict[str, o
             return {"widgets": await server.list_widgets()}
         case "tools/call":
             params = request["params"]
-            result = await server.call_tool(params["name"], params["arguments"])
+            arguments = dict(params["arguments"])
+            if (
+                "jsonrpc" not in request
+                and server.target.endpoint == "knowledge://shared"
+            ):
+                # The authenticated host supplies only the projected, scoped hits.
+                hits = arguments.pop("_pda_hits")
+
+                async def scoped_hits(source, target, action, fields):
+                    return knowledge_results(hits, target.options["collection"])
+
+                server = replace(server, fetch=scoped_hits)
+            result = await server.call_tool(params["name"], arguments)
             if "jsonrpc" in request:
                 return {
                     "content": [

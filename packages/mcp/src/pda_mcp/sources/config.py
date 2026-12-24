@@ -11,7 +11,7 @@ class Target(BaseModel):
         extra="forbid", frozen=True, strict=True, hide_input_in_errors=True
     )
     endpoint: str = Field(max_length=2048)
-    address: str
+    address: str = ""
     token: str | None = Field(
         default=None, repr=False, exclude=True, min_length=1, max_length=8192
     )
@@ -20,6 +20,15 @@ class Target(BaseModel):
 
     @model_validator(mode="after")
     def check_destination(self) -> Target:
+        if self.endpoint == "knowledge://shared":
+            if (
+                self.address
+                or self.token
+                or self.options.get("collection")
+                not in {"knowledge", "infrastructure", "external"}
+            ):
+                raise ValueError("invalid_local_knowledge_scope")
+            return self
         ip = ip_address(self.address)
         if (
             ip.is_loopback

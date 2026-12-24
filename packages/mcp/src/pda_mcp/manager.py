@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
+from weakref import WeakValueDictionary
 
 from pda_mcp.model import (
     Integration,
@@ -55,7 +57,14 @@ class MCPManager:
         command_allowlist: frozenset[str] = frozenset(),
         http_allowlist: frozenset[str] = frozenset(),
         transport_factory: TransportFactory | None = None,
+        max_concurrency: int = 4,
     ) -> None:
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be positive")
+        self._max_concurrency = max_concurrency
+        self._slots: WeakValueDictionary[UUID, asyncio.Semaphore] = (
+            WeakValueDictionary()
+        )
         self.repository = repository
         self.command_allowlist = command_allowlist
         self.http_allowlist = http_allowlist
@@ -104,13 +113,26 @@ class MCPManager:
             raise MCPServerUnavailable("integration_disabled")
         if expected_integration is not None and integration != expected_integration:
             raise MCPServerUnavailable("integration_changed")
-        transport = await self._transport(integration)
-        if transport is None:
-            raise MCPServerUnavailable("transport_unavailable")
-        try:
-            return await transport.call_tool(name, arguments)
-        except TransportUnavailable as exc:
-            raise MCPServerUnavailable(str(exc)) from exc
+        slots = self._slots.get(integration_id)
+        if slots is None:
+            stdio = integration.kind is IntegrationKind.MCP_STDIO
+            slots = asyncio.Semaphore(1 if stdio else self._max_concurrency)
+            self._slots[integration_id] = slots
+        queued = slots.locked()
+        async with slots:
+            if queued:
+                current = await self.get(owner_id, integration_id)
+                if not current.enabled:
+                    raise MCPServerUnavailable("integration_disabled")
+                if current != integration:
+                    raise MCPServerUnavailable("integration_changed")
+            transport = await self._transport(integration)
+            if transport is None:
+                raise MCPServerUnavailable("transport_unavailable")
+            try:
+                return await transport.call_tool(name, arguments)
+            except TransportUnavailable as exc:
+                raise MCPServerUnavailable(str(exc)) from exc
 
     async def connector(self, integration: Integration) -> None:
         """Default connection hook; transport adapters override this."""
@@ -171,7 +193,8 @@ class MCPManager:
         if not updates:
             return current
         updated = current.model_copy(update={**updates, "updated_at": _utc_now()})
-        self._check_transport(updated.kind, updated.endpoint, updated.command)
+        if updated.enabled or {"endpoint", "command", "args"} & updates.keys():
+            self._check_transport(updated.kind, updated.endpoint, updated.command)
         stored = await self.repository.update_integration(updated)
         if stored.enabled:
             await self._refresh(stored)

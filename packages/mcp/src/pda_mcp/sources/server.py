@@ -81,7 +81,7 @@ _SECRET = re.compile(
     r"(?i)authorization|cookie|password|secret|token|api[-_]?key|session[-_]?id|sso"
 )
 _INLINE = re.compile(
-    r"(?i)\b(?:bearer\s+|(?:authorization|cookie|password|secret|token|api[-_]?key|session[-_]?id|sso)\s*[:=]\s*)[^\r\n]+"
+    r"""(?i)\b(?:bearer\s+|(?:authorization|cookie|password|secret|(?:access[-_]?|refresh[-_]?)?token|api[-_]?key|session[-_]?id|sso)["']?\s*[:=]\s*)[^\r\n]+"""
 )
 
 
@@ -100,6 +100,18 @@ def _redact(value: object, token: str | None) -> object:
     return value
 
 
+def _monitor_data(source: str, data: dict[str, object]) -> dict[str, object]:
+    """Inspect structured status messages before removing credential fields."""
+    status = data.get("status")
+    if (
+        source == "mqtt"
+        and isinstance(status, str)
+        and status.lstrip().startswith(("{", "["))
+    ):
+        return {**data, "status": json.loads(status)}
+    return data
+
+
 @dataclass(frozen=True, kw_only=True)
 class SourceServer:
     source: str
@@ -111,10 +123,24 @@ class SourceServer:
 
     def __post_init__(self) -> None:
         TypeAdapter(Identifier).validate_python(self.resource)
+        if not self.target.address and self.source != "knowledge":
+            raise ValueError("invalid_local_source")
         if self.source not in MONITORS and self.source not in ACTIONS:
             raise ValueError("unknown_source")
         if self.writable and self.source not in _WRITE:
             raise ValueError("read_only_source")
+
+    @property
+    def revision(self) -> str:
+        return canonical_hash(
+            {
+                "resource": self.resource,
+                "source": self.source,
+                "enabled": self.enabled,
+                "writable": self.writable,
+                "target": self.target.model_dump(),
+            }
+        )
 
     def _actions(self) -> dict[str, tuple[str, ...]]:
         if not self.enabled:
@@ -175,9 +201,7 @@ class SourceServer:
             }
         ]
 
-    async def call_tool(
-        self, name: str, arguments: Mapping[str, Any]
-    ) -> dict[str, object]:
+    def validate(self, name: str, arguments: Mapping[str, Any]) -> dict[str, str]:
         fields = self._actions().get(name)
         if fields is None or arguments.get("resource") != self.resource:
             raise TransportUnavailable("source_scope_denied")
@@ -186,20 +210,30 @@ class SourceServer:
             for arg in arguments.values()
         ):
             raise TransportUnavailable("invalid_source_arguments")
+        return {key: arguments[key] for key in fields}
+
+    async def call_tool(
+        self, name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, object]:
+        if "_pda_revision" in arguments:
+            arguments = dict(arguments)
+            if arguments.pop("_pda_revision") != self.revision:
+                raise TransportUnavailable("source_changed")
+        fields = self.validate(name, arguments)
         try:
             async with asyncio.timeout(self.target.timeout) as deadline:
                 data = await self.fetch(
                     self.source,
                     self.target,
                     name.split(".", 1)[1],
-                    {key: arguments[key] for key in fields},
+                    fields,
                 )
             if deadline.expired():
                 raise TimeoutError
             result: dict[str, object] = {
                 "source": self.source,
                 "resource": self.resource,
-                "data": _redact(data, self.target.token),
+                "data": _redact(_monitor_data(self.source, data), self.target.token),
             }
             if (
                 not isinstance(data, dict)

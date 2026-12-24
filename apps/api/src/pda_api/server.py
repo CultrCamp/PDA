@@ -34,6 +34,7 @@ from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
+from pda_api.source_tools import source_runtime
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_mail.service import MailAccountService
@@ -381,6 +382,7 @@ def create_env_app(
                 PostgresIntegrationStore(sessions),
                 command_allowlist=command_allowlist,
                 http_allowlist=frozenset(config.mcp_http_allowlist),
+                max_concurrency=config.mcp_max_concurrency,
                 transport_factory=lambda integration: build_transport(
                     integration,
                     command_allowlist=command_allowlist,
@@ -511,7 +513,11 @@ def create_env_app(
                     )
 
                 async for receipt in run_source_schedule(
-                    app.state.mcp_manager, tool_store, scheduled_actor, schedule
+                    app.state.mcp_manager,
+                    tool_store,
+                    scheduled_actor,
+                    schedule,
+                    runtime=source_runtime(app, app.state.tools),
                 ):
                     logger.info(
                         "mcp_schedule call=%s status=%s",

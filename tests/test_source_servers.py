@@ -168,3 +168,23 @@ def test_readonly_sources_cannot_be_made_writable() -> None:
             source=source, resource="sample", target=target, writable=True
         )
         assert len(asyncio.run(writable.list_tools())) > 1
+
+
+def test_monitor_redacts_json_and_inline_credentials_in_mqtt_status() -> None:
+    async def exercise() -> None:
+        server = SourceServer(
+            source="mqtt",
+            resource="sensor",
+            target=Target(endpoint="mqtts://node.test", address="192.0.2.18"),
+            fetch=AsyncMock(
+                return_value={
+                    "status": '{"temperature": 21, "password": "private-password", "info": {"access_token":"private-token"}}',
+                    "error": "Cookie: sessionId=private-session",
+                }
+            ),
+        )
+        data = await server.call_tool("mqtt.read", {"resource": "sensor"})
+        assert "private-" not in str(data)
+        assert "temperature" in str(data)
+
+    asyncio.run(exercise())

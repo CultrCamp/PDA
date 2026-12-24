@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from hmac import compare_digest
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from pda_mail.policy import MailPolicyDenied, MailUsage
+from pda_mail.model import MailUnavailable
+from pda_mail.policy import MailOperation, MailPolicyDenied, MailUsage
 from pda_mail.service import MailAccountService
+from pda_mcp.sources.config import Target
 from pda_security.tools import (
     MailSendPolicy,
     Principal,
@@ -38,6 +42,47 @@ class MailPolicyBridge(MailSendPolicy):
 
     def __init__(self, service: MailAccountService) -> None:
         self.service = service
+
+    async def authorize_read(
+        self, owner_id: UUID, account_id: UUID, name: str, target: Target
+    ) -> None:
+        try:
+            operation = {
+                "mail.read": MailOperation.FETCH,
+                "mail.search": MailOperation.SEARCH,
+            }[name]
+            policy = await self.service.policy_for(owner_id, account_id, MailUsage.MCP)
+            policy.check(operation)
+            account = await self.service.get_account(owner_id, account_id)
+            endpoint = account.imap
+            url = urlsplit(target.endpoint)
+            if (
+                not account.enabled
+                or not account.access.read
+                or account.mode not in ("imap", "smtp_imap")
+                or not endpoint.tls
+                or not endpoint.host
+                or url.scheme != "imaps"
+                or url.hostname != endpoint.host.lower()
+                or (url.port or 993) != (endpoint.port or 993)
+                or target.options.get("read") != "true"
+                or not target.token
+            ):
+                raise ToolError("mail_account_access_denied")
+            credentials = (await self.service.read_secrets(owner_id, account_id)).imap
+            if (
+                not credentials.username
+                or credentials.username != target.options.get("username")
+                or not credentials.password
+                or not compare_digest(
+                    credentials.password.encode(), target.token.encode()
+                )
+            ):
+                raise ToolError("mail_account_access_denied")
+        except MailPolicyDenied as exc:
+            raise ToolError(exc.code) from None
+        except ValueError, LookupError, MailUnavailable:
+            raise ToolError("mail_account_access_denied") from None
 
     async def authorize_send(
         self,

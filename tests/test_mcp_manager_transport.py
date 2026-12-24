@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from uuid import uuid4
 
 import pytest
@@ -18,6 +19,60 @@ from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport, TransportUnavailable
 
 HTTP_HOST = "mcp.example.test"
+
+
+@pytest.mark.parametrize("stdio, limit", [(True, 1), (False, 2)])
+def test_calls_share_integration_capacity_and_recheck_after_wait(
+    stdio: bool, limit: int
+) -> None:
+    async def exercise() -> None:
+        release = asyncio.Event()
+        started: list[str] = []
+
+        class BlockingTransport(MockMCPTransport):
+            async def call_tool(
+                self, name: str, arguments: Mapping[str, object]
+            ) -> dict[str, object]:
+                started.append(name)
+                await release.wait()
+                return {}
+
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            command_allowlist=frozenset({"reader"}),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _: BlockingTransport(),
+            max_concurrency=2,
+        )
+        owner = uuid4()
+        data = (
+            IntegrationCreate(
+                label="local", kind=IntegrationKind.MCP_STDIO, command="reader"
+            )
+            if stdio
+            else IntegrationCreate(label="site", endpoint=f"https://{HTTP_HOST}/mcp")
+        )
+        item = await manager.register(owner, data)
+        other = await manager.register(
+            owner, data.model_copy(update={"label": "other"})
+        )
+        calls = [
+            asyncio.create_task(manager.call_tool(owner, item.id, "read", {}))
+            for _ in range(limit + 1)
+        ]
+        independent = asyncio.create_task(
+            manager.call_tool(owner, other.id, "other", {})
+        )
+        await asyncio.sleep(0)
+        assert started == ["read"] * limit + ["other"]
+        await manager.update(owner, item.id, IntegrationUpdate(enabled=False))
+        release.set()
+        await asyncio.gather(independent, *calls[:-1])
+        with pytest.raises(MCPServerUnavailable, match="integration_disabled"):
+            await calls[-1]
+        assert len(started) == limit + 1
+
+    asyncio.run(exercise())
 
 
 def test_manager_uses_transport_factory_for_discovery_and_calls() -> None:
@@ -113,5 +168,22 @@ def test_changed_destination_cannot_replace_a_bound_source_at_dispatch() -> None
             await manager.call_tool(
                 owner, item.id, "http.read", {}, expected_integration=item
             )
+
+    asyncio.run(exercise())
+
+
+def test_a_revoked_transport_can_still_be_disabled() -> None:
+    async def exercise() -> None:
+        repository = InMemoryIntegrationStore()
+        owner = uuid4()
+        manager = MCPManager(repository, http_allowlist=frozenset({HTTP_HOST}))
+        item = await manager.register(
+            owner, IntegrationCreate(label="site", endpoint=f"https://{HTTP_HOST}/mcp")
+        )
+        revoked = MCPManager(repository)
+        updated = await revoked.update(owner, item.id, IntegrationUpdate(enabled=False))
+        assert not updated.enabled
+        with pytest.raises(ValueError, match="endpoint_not_allowed"):
+            await revoked.update(owner, item.id, IntegrationUpdate(enabled=True))
 
     asyncio.run(exercise())

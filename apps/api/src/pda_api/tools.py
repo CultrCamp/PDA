@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from starlette.exceptions import HTTPException
 
 from pda_api.auth import AuthService
+from pda_api.source_tools import owner_source_service
 from pda_security.service import ToolService
 from pda_security.tools import (
     TOOL_ERROR_FALLBACK,
@@ -95,6 +96,12 @@ def install_tools(
             status_code=exc.status,
         )
 
+    async def resolve_service(request: Request, tool_id: str) -> ToolService:
+        if tool_id in service.registry.tools or "." not in tool_id:
+            return service
+        owner = await auth.authorize(request)
+        return await owner_source_service(app, service, owner, tool_id)
+
     @app.post("/api/v1/tools/calls", status_code=201)
     async def prepare(
         request: Request, body: ToolRequest, idempotency_key: Annotated[UUID, Header()]
@@ -102,7 +109,8 @@ def install_tools(
         async def reader(*, revalidate: bool = False) -> Principal:
             return await principal(request, revalidate=revalidate)
 
-        call = await service.prepare(
+        bound = await resolve_service(request, body.tool_id)
+        call = await bound.prepare(
             reader,
             Trace(
                 correlation_id=request.state.trace_id,
@@ -113,7 +121,7 @@ def install_tools(
             body.arguments,
             idempotency_key,
         )
-        _, normalized, _ = await service.resolve_async(
+        _, normalized, _ = await bound.resolve_async(
             body.tool_id, body.arguments, call.principal
         )
         return ToolProposal(
@@ -127,7 +135,8 @@ def install_tools(
         async def reader(*, revalidate: bool = False) -> Principal:
             return await principal(request, revalidate=revalidate)
 
-        return await service.execute(reader, call_id, body.tool_id, body.arguments)
+        bound = await resolve_service(request, body.tool_id)
+        return await bound.execute(reader, call_id, body.tool_id, body.arguments)
 
     @app.get("/api/v1/tools/calls/{call_id}")
     async def get(call_id: UUID, request: Request) -> ToolCall:

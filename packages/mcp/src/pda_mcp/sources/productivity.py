@@ -95,9 +95,7 @@ def _calendar(args: dict[str, str]) -> str:
     return "\r\n".join(map(_fold, lines))
 
 
-async def _dav(
-    target: Target, source: str, action: str, args: dict[str, str]
-) -> dict[str, object]:
+def _filename(source: str, args: dict[str, str]) -> str:
     calendar = source == "schedule"
     if calendar:
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", args["id"]):
@@ -107,6 +105,14 @@ async def _dav(
         name = args["name"]
         if not re.fullmatch(r"[\w-][\w -]{0,99}\.(txt|md)", name):
             raise ValueError("invalid_document")
+    return name
+
+
+async def _dav(
+    target: Target, source: str, action: str, args: dict[str, str]
+) -> dict[str, object]:
+    calendar = source == "schedule"
+    name = _filename(source, args)
     path = urlsplit(target.endpoint).path.rstrip("/") + "/" + quote(name)
     if action == "read":
         response = await request(target, path=path)
@@ -157,35 +163,64 @@ async def _search(target: Target, source: str, query: str) -> dict[str, object]:
     rows = (await _json(target, params)).get("results")
     if not isinstance(rows, list):
         raise TypeError("invalid_results")
+    if source == "knowledge":
+        return knowledge_results(rows, collection)
     results = []
     for row in rows[:10]:
         if not isinstance(row, dict):
             raise TypeError("invalid_result")
-        if source == "knowledge":
-            if (
-                row.get("collection") != collection
-                or row.get("scope") != "owner_shared"
-            ):
-                raise ValueError("knowledge_scope")
+        url = _text(row.get("url"))
+        parts = urlsplit(url)
+        if (
+            parts.scheme in {"http", "https"}
+            and parts.hostname
+            and parts.username is None
+        ):
             results.append(
-                {key: _text(row.get(key)) for key in ("id", "title", "snippet")}
+                {
+                    "title": _text(row.get("title")),
+                    "url": url,
+                    "snippet": _text(row.get("content", "")),
+                }
             )
-        else:
-            url = _text(row.get("url"))
-            parts = urlsplit(url)
-            if (
-                parts.scheme in {"http", "https"}
-                and parts.hostname
-                and parts.username is None
-            ):
-                results.append(
-                    {
-                        "title": _text(row.get("title")),
-                        "url": url,
-                        "snippet": _text(row.get("content", "")),
-                    }
-                )
     return {"results": results}
+
+
+def knowledge_results(rows: object, collection: str) -> dict[str, object]:
+    if not isinstance(rows, list):
+        raise TypeError("invalid_results")
+    results = []
+    for row in rows[:10]:
+        if (
+            not isinstance(row, dict)
+            or row.get("collection") != collection
+            or row.get("scope") != "owner_shared"
+            or row.get("character_id") is not None
+        ):
+            raise ValueError("knowledge_scope")
+        results.append({key: _text(row.get(key)) for key in ("id", "title", "snippet")})
+    return {"results": results}
+
+
+def _requested_state(target: Target, args: dict[str, str]) -> str:
+    state = args["state"]
+    if state not in {"on", "off"} or state not in target.options.get(
+        "states", ""
+    ).split(","):
+        raise ValueError("state_denied")
+    return state
+
+
+def validate_fields(name: str, target: Target, fields: dict[str, str]) -> None:
+    source, _, action = name.partition(".")
+    if source in {"schedule", "document"}:
+        _filename(source, fields)
+        if source == "schedule" and action in {"create", "update"}:
+            _calendar(fields)
+    if name == "home.control":
+        _requested_state(target, fields)
+    if name == "mail.read":
+        _uid(fields["uid"])
 
 
 async def _home(target: Target, action: str, args: dict[str, str]) -> dict[str, object]:
@@ -201,11 +236,7 @@ async def _home(target: Target, action: str, args: dict[str, str]) -> dict[str, 
         ):
             raise ValueError("invalid_device")
         return {"entity": entity, "state": _text(data.get("state"))}
-    state = args["state"]
-    if state not in {"on", "off"} or state not in target.options.get(
-        "states", ""
-    ).split(","):
-        raise ValueError("state_denied")
+    state = _requested_state(target, args)
     domain = entity.partition(".")[0]
     response = await request(
         target,
@@ -245,6 +276,11 @@ def _quoted(value: str) -> bytes:
     return b'"' + value.replace("\\", "\\\\").replace('"', '\\"').encode() + b'"'
 
 
+def _uid(uid: str) -> None:
+    if not re.fullmatch("[1-9][0-9]{0,9}", uid) or int(uid) > 4294967295:
+        raise ValueError("invalid_uid")
+
+
 async def _mail(target: Target, action: str, args: dict[str, str]) -> dict[str, object]:
     url = urlsplit(target.endpoint)
     if target.options.get("read") != "true" or not target.token or not url.hostname:
@@ -257,8 +293,7 @@ async def _mail(target: Target, action: str, args: dict[str, str]) -> dict[str, 
     )
     if action == "read":
         uid = args["uid"]
-        if not re.fullmatch("[1-9][0-9]{0,9}", uid) or int(uid) > 4294967295:
-            raise ValueError("invalid_uid")
+        _uid(uid)
         command = f"UID FETCH {uid} (UID BODY.PEEK[]<0.16384>)".encode()
     else:
         query = args["query"].encode()
@@ -333,8 +368,12 @@ async def _mail(target: Target, action: str, args: dict[str, str]) -> dict[str, 
             raise ValueError("mail_result_missing")
         return result
     finally:
-        writer.close()
-        await writer.wait_closed()
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            writer.transport.abort()
+        else:
+            writer.close()
+            await writer.wait_closed()
 
 
 async def execute(

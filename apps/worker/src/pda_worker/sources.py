@@ -2,10 +2,13 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+import shutil
+import sysconfig
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4, uuid5
 
 from pydantic import (
@@ -20,12 +23,17 @@ from pydantic import (
 
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import Identifier, IntegrationKind, IntegrationTool
-from pda_mcp.sources.server import tool_effect, tool_fields
+from pda_mcp.sources.config import Target
+from pda_mcp.sources.productivity import validate_fields
+from pda_mcp.sources.profiles import ProfileName, load_server
+from pda_mcp.sources.results import validate_result
+from pda_mcp.sources.server import SourceServer, tool_effect, tool_fields
+from pda_mcp.transports import TransportUnavailable
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
     ExecutionReceipt,
-    Principal,
+    Policy,
     PrincipalReader,
     RegisteredTool,
     ToolArguments,
@@ -54,26 +62,37 @@ class SourceArguments(ToolArguments):
     fields: dict[str, str]
 
 
-async def run_source_tool(
+@dataclass(frozen=True)
+class SourceRuntime:
+    ttl: int = 300
+    timeout: float = 10
+    authorize_mail: Callable[[UUID, UUID, str, Target], Awaitable[None]] | None = None
+    knowledge: Callable[[UUID, str, str], Awaitable[list[dict[str, str]]]] | None = None
+
+
+def read_profile(profile: str) -> SourceServer:
+    try:
+        return load_server(profile)
+    except ValueError, OSError, KeyError:
+        raise ToolError("tool_definition_changed", 409) from None
+
+
+async def source_service(
     manager: MCPManager,
     store: ToolStore,
-    reader: PrincipalReader,
     binding: SourceBinding,
-    arguments: dict[str, str],
-    trace: Trace,
-    key: UUID,
-) -> ExecutionReceipt:
+    runtime: SourceRuntime,
+) -> ToolService:
+    """Bind one server-known tool for both owner calls and scheduled jobs."""
     owner, integration_id, name = binding.owner_id, binding.integration_id, binding.name
     effect = tool_effect(name)
     integration = await manager.get(owner, integration_id)
-    if binding.profile is not None and (
-        integration.kind != IntegrationKind.MCP_STDIO
-        or Path(integration.command or "").name not in {"pda-source", "pda-source.exe"}
-        or integration.args != (binding.profile,)
-    ):
-        raise ToolError("tool_definition_changed", 409)
-    if set(arguments) != {"resource", *tool_fields(name)}:
-        raise ToolError("invalid_arguments", 422)
+    profile = binding.profile
+    try:
+        source = read_profile(profile) if profile else None
+    except ToolError:
+        # Deny in the policy so a stale schedule produces a traced denial.
+        source = None
 
     async def discover() -> IntegrationTool | None:
         tools = await manager.list_tools(owner, integration_id)
@@ -83,26 +102,75 @@ async def run_source_tool(
 
     discovered = await discover()
 
-    async def principal(*, revalidate: bool = False) -> Principal:
-        actor = await reader(revalidate=revalidate)
-        if actor.owner_id != owner or (
-            actor.mode == "enforce" and not actor.authenticated
-        ):
-            raise ToolError("principal_changed")
-        if revalidate and (
-            await manager.get(owner, integration_id) != integration
-            or await discover() != discovered
-        ):
-            raise ToolError("tool_definition_changed", 409)
-        return actor
+    class SourcePolicy(Policy):
+        async def evaluate_async(
+            self, definition, arguments, principal, *, mail_send=None
+        ) -> Literal["allow"]:
+            decision = await super().evaluate_async(
+                definition, arguments, principal, mail_send=mail_send
+            )
+            if principal.owner_id != owner or (
+                principal.mode == "enforce" and not principal.authenticated
+            ):
+                raise ToolError("principal_changed")
+            if (
+                await manager.get(owner, integration_id) != integration
+                or await discover() != discovered
+            ):
+                raise ToolError("tool_definition_changed", 409)
+            if arguments.fields.keys() != set(tool_fields(name)):
+                raise ToolError("invalid_arguments", 422)
+            if profile is not None and source is None:
+                raise ToolError("tool_definition_changed", 409)
+            if source and profile:
+                command = shutil.which(integration.command or "")
+                if (
+                    integration.kind != IntegrationKind.MCP_STDIO
+                    or not command
+                    or Path(command).name.lower()
+                    not in {"pda-source", "pda-source.exe"}
+                    or Path(command).resolve().parent
+                    != Path(sysconfig.get_path("scripts")).resolve()
+                    or integration.command not in manager.command_allowlist
+                    or integration.args != (profile,)
+                    or read_profile(profile) != source
+                ):
+                    raise ToolError("tool_definition_changed", 409)
+                if arguments.resource_id != source.resource:
+                    raise ToolError("resource_scope_denied")
+                try:
+                    source.validate(
+                        name, {**arguments.fields, "resource": arguments.resource_id}
+                    )
+                    validate_fields(name, source.target, arguments.fields)
+                except TransportUnavailable, ValueError, OverflowError:
+                    raise ToolError("invalid_arguments", 422) from None
+            if effect == Effect.EMAIL_READ:
+                if not runtime.authorize_mail or not source:
+                    raise ToolError("mail_account_access_denied")
+                try:
+                    account_id = UUID(arguments.resource_id)
+                except ValueError:
+                    raise ToolError("mail_account_access_denied") from None
+                await runtime.authorize_mail(owner, account_id, name, source.target)
+            return decision
 
     async def invoke(args: ToolArguments, _: Trace) -> dict[str, JsonValue]:
         assert isinstance(args, SourceArguments)
+        params: dict[str, object] = {**args.fields, "resource": args.resource_id}
+        if source:
+            params["_pda_revision"] = source.revision
+            if source.target.endpoint == "knowledge://shared":
+                if runtime.knowledge is None:
+                    raise ValueError("knowledge_unavailable")
+                params["_pda_hits"] = await runtime.knowledge(
+                    owner, source.target.options["collection"], args.fields["query"]
+                )
         result = await manager.call_tool(
             owner,
             integration_id,
             name,
-            {**args.fields, "resource": args.resource_id},
+            params,
             expected_integration=integration,
         )
         if (
@@ -112,10 +180,12 @@ async def run_source_tool(
             or not isinstance(result["data"], dict)
         ):
             raise ValueError("invalid_source_response")
+        validate_result(name, result["data"])
         return TypeAdapter(dict[str, JsonValue]).validate_python(result)
 
     revision = content_hash(
         {
+            "target": source.revision if source else None,
             "integration": integration.model_dump(mode="json"),
             "schema": discovered.schema_hash if discovered else None,
         }
@@ -131,16 +201,37 @@ async def run_source_tool(
         transport="mcp",
         mail_read_state_preserved=effect == Effect.EMAIL_READ,
     )
-    service = ToolService(store, ToolRegistry([RegisteredTool(definition, invoke)]))
+    return ToolService(
+        store,
+        ToolRegistry([RegisteredTool(definition, invoke)]),
+        policy=SourcePolicy(),
+        ttl=runtime.ttl,
+        timeout=runtime.timeout,
+    )
+
+
+async def run_source_tool(
+    manager: MCPManager,
+    store: ToolStore,
+    reader: PrincipalReader,
+    binding: SourceBinding,
+    arguments: dict[str, str],
+    trace: Trace,
+    key: UUID,
+    *,
+    runtime: SourceRuntime = SourceRuntime(),
+) -> ExecutionReceipt:
+    service = await source_service(manager, store, binding, runtime)
+    tool_id = f"{binding.integration_id}.{binding.name}"
     fields: dict[str, JsonValue] = dict(arguments)
     payload: dict[str, JsonValue] = {
         "resource_id": fields.pop("resource", ""),
         "fields": fields,
     }
-    call = await service.prepare(principal, trace, definition.tool_id, payload, key)
+    call = await service.prepare(reader, trace, tool_id, payload, key)
     if call.status != "ready":
         raise ToolError("tool_call_already_claimed", 409)
-    return await service.execute(principal, call.id, definition.tool_id, payload)
+    return await service.execute(reader, call.id, tool_id, payload)
 
 
 @dataclass(frozen=True)
@@ -170,6 +261,8 @@ async def tick_source(
     reader: PrincipalReader,
     schedule: SourceSchedule,
     now: datetime,
+    *,
+    runtime: SourceRuntime = SourceRuntime(),
 ) -> ExecutionReceipt | None:
     """Run only the current interval. Worker restarts never replay missed intervals."""
     due = schedule.due_at(now)
@@ -179,7 +272,14 @@ async def tick_source(
     trace = Trace(correlation_id=schedule.id, request_id=uuid4(), job_id=key)
     try:
         return await run_source_tool(
-            manager, store, reader, schedule.binding, schedule.arguments, trace, key
+            manager,
+            store,
+            reader,
+            schedule.binding,
+            schedule.arguments,
+            trace,
+            key,
+            runtime=runtime,
         )
     except ToolError as exc:
         if exc.code == "tool_call_already_claimed":
@@ -192,6 +292,8 @@ async def run_source_schedule(
     store: ToolStore,
     reader: PrincipalReader,
     schedule: SourceSchedule,
+    *,
+    runtime: SourceRuntime = SourceRuntime(),
 ) -> AsyncGenerator[ExecutionReceipt]:
     """Yield dispatched receipts. Cancel the consuming task to stop a running schedule."""
     next_due = schedule.due_at(datetime.now(UTC))
@@ -201,7 +303,9 @@ async def run_source_schedule(
             await asyncio.sleep((next_due - now).total_seconds())
             continue
         try:
-            receipt = await tick_source(manager, store, reader, schedule, now)
+            receipt = await tick_source(
+                manager, store, reader, schedule, now, runtime=runtime
+            )
         except Exception:  # noqa: BLE001 - keep independent schedules alive after a failed tick.
             # Isolation includes disabled integrations and transient storage failures.
             # Never log arguments or retry a potentially claimed occurrence.
@@ -223,7 +327,7 @@ class ScheduleSpec(BaseModel):
     id: UUID
     owner_id: UUID
     integration_id: UUID
-    profile: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    profile: ProfileName
     name: Identifier
     resource: Identifier
     fields: dict[str, str] = Field(default_factory=dict)

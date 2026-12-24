@@ -231,3 +231,35 @@ def test_mail_search_uses_utf8_literal_and_returns_uids():
         ]
 
     asyncio.run(search())
+
+
+def test_weather_uses_only_the_configured_location_and_current_conditions():
+    current = {"time": "2026-12-25T00:00", "temperature_2m": -4.5, "weather_code": 0}
+    result, sent = call(
+        "weather",
+        "current",
+        {},
+        httpx2.Response(200, json={"current": current, "extra": "ignore"}),
+        latitude="37.5",
+        longitude="127",
+    )
+    assert result == current
+    assert sent.kwargs["params"] == {
+        "latitude": "37.5",
+        "longitude": "127.0",
+        "current": "temperature_2m,weather_code",
+    }
+
+
+def test_document_read_and_create_stay_within_the_collection():
+    result, sent = call(
+        "document", "read", {"name": "Plan 1.txt"}, httpx2.Response(200, text="draft")
+    )
+    assert result == {"name": "Plan 1.txt", "text": "draft"}
+    assert sent.kwargs["path"] == "/base/Plan%201.txt"
+    result, sent = call(
+        "document", "create", {"name": "Plan.md", "text": "draft"}, httpx2.Response(201)
+    )
+    assert result == {"name": "Plan.md", "action": "create"}
+    assert sent.kwargs["headers"]["If-None-Match"] == "*"
+    assert sent.kwargs["path"] == "/base/Plan.md"
