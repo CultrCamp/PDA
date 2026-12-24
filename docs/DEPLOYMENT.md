@@ -140,6 +140,90 @@ watchdog:
 ```
 Not executable config; field names, symbolic IDs/references and sample defaults are subject to schema implementation and validation. User specified Unlimited option and enforce default. LLM model remains selected from supported models; the TTS reference model is the selected research reference, not proof of voice/region availability. No real credentials. Provider quotas can have cost, tokens, requests, audio length etc with units, time window, Soft or Hard; Unlimited uses nullable threshold, provider limits still enforced. Character fallbacks belong to that character's exact versioned voice configuration. Unknown capability is not support; DSP defaults OFF and declarative imports never execute code/plugins.
 
+### 설치용 YAML (ADR-026)
+
+`/setup` 완료 시 서버가 마운트된 볼륨 경로(기본 `deploy/config.yaml`, `PDA_CONFIG_PATH`로 변경)에 `0o600`으로 원자적으로 생성하는 파일이다. 이 파일이 `.env`의 역할을 대체하며 `.env`는 이후 이슈에서 제거된다. 아래는 형식 예시이며 실제 값·비밀은 생성 시 채워진다.
+
+```yaml
+schema_version: 1
+server:
+  origin: https://assistant.example.test
+  timezone: Asia/Seoul
+  auth_mode: enforce
+  auth:
+    idle_seconds: 1800
+    absolute_seconds: 86400
+    challenge_seconds: 120
+    reauth_seconds: 300
+    recovery_seconds: 2592000
+database:
+  postgres:
+    host: postgres.example.test
+    port: 5432
+    database: app
+    username: app
+    password: change-me
+  redis:
+    host: redis.example.test
+    port: 6379
+    db: 0
+    username: null
+    password: null
+  chat_keys_ref: ./deploy/.smoke-secrets/chat-keys.json
+  active_key_version: 1
+  provider_keys_ref: ./deploy/.smoke-secrets/provider-keys.json
+  provider_active_key_version: 1
+  provider_slot_root: ./deploy/.smoke-secrets/provider-slots
+  vapid_keys_ref: ./deploy/.smoke-secrets/vapid-keys.json
+  vapid_subject: mailto:owner@example.invalid
+runtime:
+  llm:
+    timeout_seconds: 60
+    connect_timeout_seconds: 10
+    include_stream_usage: true
+  tool:
+    call_ttl: 300
+    timeout_seconds: 10
+  ephemeral_ttl_seconds: 1800
+providers:
+  - provider_key: primary-openai-compatible
+    adapter_type: openai_compatible
+    endpoint: https://llm.example.test/v1
+    capabilities: [llm, stt, tts, embedding]
+    capability_models:
+      llm: example-model
+    api_key: change-me
+    timeout_seconds: 60
+    is_default: true
+    enabled: true
+    allow_fallback: false
+    fallback_order: 0
+    capability_settings:
+      supports_streaming: true
+      supports_usage_reporting: true
+      supports_remote_cancel: false
+    usage_policy:
+      mode: unlimited
+      metric: requests
+      window: day
+      threshold: null
+    speech_options:
+      schema_version: 1
+      stt: null
+```
+
+- 연결 문자열(DSN/URL)은 쓰지 않는다. PostgreSQL·Redis는 개별 필드로 기록한다.
+- Provider의 `api_key`는 평문 `api_key` 필드로 기록한다. `policy_version`, `created_at`, `updated_at`, `last_test_*` 등 이력·파생 필드는 기록하지 않는다.
+- 캐릭터·음성(`character`, `speech`)은 이 단계에서 생성하지 않으므로 이 파일에 없다.
+- 기억·경험·개인 데이터는 포함하지 않는다.
+- 생성 시 `ServerEnvConfig`와 같은 수준의 pydantic 모델로 검증하고, 쓰기 후 파일을 다시 읽어 스키마를 검증한다. 실패하면 기존 파일을 유지한다.
+- 이 파일은 아직 서버 런타임이 읽지 않는다(Spring 형식 config loader는 별도 작업).
+- `/setup` 완료는 `POST /api/v1/setup/complete`가 처리하며, 요청 본문에 `server`/`database`/`runtime` 연결값 전체를 담고 응답은 `{status: "ok", config_path, schema_version}`만 반환한다. 입력 초안은 `app.state.setup_draft`에 소유자 세션 TTL 동안 보관한다.
+- 직렬화·파싱에는 `PyYAML`(`yaml.safe_dump`/`safe_load`)을 사용한다.
+- 완료 후 `/setup`은 프론트에서 `/app`으로 리다이렉트되고, 완료 여부는 `auth/status` 응답의 `setup_completed` 필드로 확인한다.
+- `/setup` API는 `GET /api/v1/setup/status`, `PUT /api/v1/setup/draft`, `POST /api/v1/setup/complete`이며, 완료 시 `enabled == true`이고 `capability.last_test_status == "ok"`인 Provider가 1개 이상이어야 한다.
+- YAML 출력 경로는 `ServerEnvConfig.config_path`(환경 변수 `PDA_CONFIG_PATH`, 기본 `deploy/config.yaml`)로 정한다.
+
 ## 5. Failure modes and continuity
 | Failure | Behavior |
 |---|---|
