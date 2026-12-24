@@ -1,0 +1,90 @@
+"""Seam: Postgres-backed integration/widget store (ADR-016, FR-11)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from uuid import uuid4
+
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import (
+    IntegrationCreate,
+    IntegrationKind,
+    IntegrationUpdate,
+    template_hash,
+)
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.integrations import PostgresIntegrationStore
+from pda_persistence.schema import owner
+
+
+async def _owner(sessions) -> object:
+    owner_id = uuid4()
+    async with sessions() as session, session.begin():
+        await session.execute(owner.insert().values(id=owner_id))
+    return owner_id
+
+
+def test_postgres_integration_store_round_trips_and_isolates_owner(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn, Path("migrations"))
+        engine = create_engine(postgres_dsn)
+        sessions = create_sessionmaker(engine)
+        try:
+            store = PostgresIntegrationStore(sessions)
+            owner_a = await _owner(sessions)
+            # Single-owner product: another owner UUID has no rows and sees nothing.
+            owner_b = uuid4()
+            manager = MCPManager(
+                store,
+                http_allowlist=frozenset({"mcp.example.test"}),
+            )
+
+            async def discover(integration, config):
+                return [{"name": "status", "description": "read"}]
+
+            async def widgets(integration, config):
+                return [
+                    {
+                        "widget_id": "card",
+                        "mode": "template",
+                        "template": "<p>{{ state }}</p>",
+                    }
+                ]
+
+            manager.discover = discover
+            manager.discover_widgets = widgets
+            created = await manager.register(
+                owner_a,
+                IntegrationCreate(
+                    label="monitoring",
+                    kind=IntegrationKind.MCP_HTTP,
+                    endpoint="https://mcp.example.test/mcp",
+                    widget_enabled=True,
+                ),
+            )
+            assert [t.name for t in await manager.list_tools(owner_a, created.id)] == [
+                "status"
+            ]
+            cached = await manager.list_widgets(owner_a, created.id)
+            assert [w.widget_id for w in cached] == ["card"]
+            assert cached[0].template_hash == template_hash("<p>{{ state }}</p>")
+            # Another owner cannot see it.
+            assert await manager.list_integrations(owner_b) == []
+            # Widget capability off clears widgets but keeps tools.
+            await manager.update(
+                owner_a, created.id, IntegrationUpdate(widget_enabled=False)
+            )
+            assert await manager.list_widgets(owner_a, created.id) == []
+            assert [t.name for t in await manager.list_tools(owner_a, created.id)] == [
+                "status"
+            ]
+            await manager.remove(owner_a, created.id)
+            assert await manager.list_integrations(owner_a) == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

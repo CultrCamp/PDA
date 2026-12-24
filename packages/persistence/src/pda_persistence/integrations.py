@@ -1,0 +1,319 @@
+"""PostgreSQL integration, tool and widget cache store (ADR-016, FR-11)."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pda_mcp.model import (
+    Integration,
+    IntegrationLabelConflict,
+    IntegrationMissing,
+    IntegrationSource,
+    IntegrationTool,
+    WidgetMode,
+    WidgetPlacement,
+    WidgetSpec,
+)
+from pda_persistence.db import (
+    affected_rows,
+    is_unique_violation,
+    session_scope,
+)
+from pda_persistence.schema import (
+    integration as integration_table,
+)
+from pda_persistence.schema import (
+    integration_tool as integration_tool_table,
+)
+from pda_persistence.schema import (
+    widget_registry as widget_registry_table,
+)
+
+
+class IntegrationUnavailable(RuntimeError):
+    """Integration persistence is temporarily unavailable."""
+
+
+def _row_to_integration(row) -> Integration:
+    return Integration(
+        id=row["id"],
+        owner_id=row["owner_id"],
+        label=row["label"],
+        kind=row["kind"],
+        source=IntegrationSource(row["source"]),
+        endpoint=row["endpoint"],
+        command=row["command"],
+        args=tuple(row["args"] or ()),
+        secret_ref=row["secret_ref"],
+        enabled=row["enabled"],
+        widget_enabled=row["widget_enabled"],
+        config_schema=dict(row["config_schema"] or {}),
+        server_fingerprint=row["server_fingerprint"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_tool(row) -> IntegrationTool:
+    return IntegrationTool(
+        integration_id=row["integration_id"],
+        name=row["name"],
+        description=row["description"],
+        schema_hash=row["schema_hash"],
+        enabled=row["enabled"],
+    )
+
+
+def _row_to_widget(row) -> WidgetSpec:
+    mode = WidgetMode(row["mode"])
+    payload = row["template_or_guideline"]
+    return WidgetSpec(
+        widget_id=row["widget_id"],
+        mode=mode,
+        template=payload if mode is WidgetMode.TEMPLATE else None,
+        guideline=payload if mode is WidgetMode.GUIDELINE else None,
+        params_schema=dict(row["params_schema"] or {}),
+        placement=WidgetPlacement(row["placement"]),
+        version=row["version"],
+        template_hash=row["template_hash"],
+        enabled=row["enabled"],
+    )
+
+
+class PostgresIntegrationStore:
+    """Owner-scoped integration store backed by SQLAlchemy Core expressions."""
+
+    def __init__(self, session_factory) -> None:
+        self._sessions = session_factory
+
+    @asynccontextmanager
+    async def _connection(self) -> AsyncGenerator[AsyncSession]:
+        try:
+            async with session_scope(self._sessions) as session:
+                yield session
+        except (SQLAlchemyError, OSError, TimeoutError, ValueError) as exc:
+            raise IntegrationUnavailable from exc
+
+    async def list_integrations(self, owner_id: UUID) -> list[Integration]:
+        async with self._connection() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(integration_table)
+                        .where(integration_table.c.owner_id == owner_id)
+                        .order_by(
+                            integration_table.c.created_at, integration_table.c.id
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [_row_to_integration(row) for row in rows]
+
+    async def get_integration(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> Integration:
+        async with self._connection() as session:
+            row = (
+                (
+                    await session.execute(
+                        select(integration_table).where(
+                            integration_table.c.id == integration_id,
+                            integration_table.c.owner_id == owner_id,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        if row is None:
+            raise IntegrationMissing("integration_missing")
+        return _row_to_integration(row)
+
+    async def create_integration(self, integration: Integration) -> Integration:
+        try:
+            async with self._connection() as session, session.begin():
+                await session.execute(
+                    insert(integration_table).values(
+                        id=integration.id,
+                        owner_id=integration.owner_id,
+                        label=integration.label,
+                        kind=integration.kind.value,
+                        source=integration.source.value,
+                        endpoint=integration.endpoint,
+                        command=integration.command,
+                        args=list(integration.args),
+                        secret_ref=integration.secret_ref,
+                        enabled=integration.enabled,
+                        widget_enabled=integration.widget_enabled,
+                        config_schema=dict(integration.config_schema),
+                        server_fingerprint=integration.server_fingerprint,
+                        created_at=integration.created_at,
+                        updated_at=integration.updated_at,
+                    )
+                )
+        except SQLAlchemyError as exc:
+            if is_unique_violation(exc):
+                raise IntegrationLabelConflict from exc
+            raise IntegrationUnavailable from exc
+        return integration
+
+    async def update_integration(self, integration: Integration) -> Integration:
+        try:
+            async with self._connection() as session, session.begin():
+                result = await session.execute(
+                    integration_table.update()
+                    .where(
+                        integration_table.c.id == integration.id,
+                        integration_table.c.owner_id == integration.owner_id,
+                    )
+                    .values(
+                        label=integration.label,
+                        endpoint=integration.endpoint,
+                        command=integration.command,
+                        args=list(integration.args),
+                        secret_ref=integration.secret_ref,
+                        enabled=integration.enabled,
+                        widget_enabled=integration.widget_enabled,
+                        config_schema=dict(integration.config_schema),
+                        server_fingerprint=integration.server_fingerprint,
+                        updated_at=integration.updated_at,
+                    )
+                )
+        except SQLAlchemyError as exc:
+            if is_unique_violation(exc):
+                raise IntegrationLabelConflict from exc
+            raise IntegrationUnavailable from exc
+        if not affected_rows(result):
+            raise IntegrationMissing("integration_missing")
+        return integration
+
+    async def delete_integration(self, owner_id: UUID, integration_id: UUID) -> None:
+        async with self._connection() as session, session.begin():
+            result = await session.execute(
+                delete(integration_table).where(
+                    integration_table.c.id == integration_id,
+                    integration_table.c.owner_id == owner_id,
+                )
+            )
+        if not affected_rows(result):
+            raise IntegrationMissing("integration_missing")
+
+    async def _require_integration(
+        self, session: AsyncSession, owner_id: UUID, integration_id: UUID
+    ) -> None:
+        exists = await session.scalar(
+            select(integration_table.c.id).where(
+                integration_table.c.id == integration_id,
+                integration_table.c.owner_id == owner_id,
+            )
+        )
+        if exists is None:
+            raise IntegrationMissing("integration_missing")
+
+    async def list_tools(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationTool]:
+        async with self._connection() as session:
+            await self._require_integration(session, owner_id, integration_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(integration_tool_table)
+                        .where(
+                            integration_tool_table.c.integration_id == integration_id
+                        )
+                        .order_by(integration_tool_table.c.name)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [_row_to_tool(row) for row in rows]
+
+    async def replace_tools(
+        self, owner_id: UUID, integration_id: UUID, tools: list[IntegrationTool]
+    ) -> None:
+        async with self._connection() as session, session.begin():
+            await self._require_integration(session, owner_id, integration_id)
+            await session.execute(
+                delete(integration_tool_table).where(
+                    integration_tool_table.c.integration_id == integration_id
+                )
+            )
+            if tools:
+                await session.execute(
+                    insert(integration_tool_table),
+                    [
+                        {
+                            "integration_id": tool.integration_id,
+                            "name": tool.name,
+                            "description": tool.description,
+                            "schema_hash": tool.schema_hash,
+                            "enabled": tool.enabled,
+                        }
+                        for tool in tools
+                    ],
+                )
+
+    async def list_widgets(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[WidgetSpec]:
+        async with self._connection() as session:
+            await self._require_integration(session, owner_id, integration_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(widget_registry_table)
+                        .where(widget_registry_table.c.integration_id == integration_id)
+                        .order_by(widget_registry_table.c.widget_id)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [_row_to_widget(row) for row in rows]
+
+    async def replace_widgets(
+        self, owner_id: UUID, integration_id: UUID, widgets: list[WidgetSpec]
+    ) -> None:
+        async with self._connection() as session, session.begin():
+            await self._require_integration(session, owner_id, integration_id)
+            await session.execute(
+                delete(widget_registry_table).where(
+                    widget_registry_table.c.integration_id == integration_id
+                )
+            )
+            if widgets:
+                await session.execute(
+                    insert(widget_registry_table),
+                    [
+                        {
+                            "integration_id": integration_id,
+                            "widget_id": widget.widget_id,
+                            "version": widget.version,
+                            "mode": widget.mode.value,
+                            "template_or_guideline": (
+                                widget.template
+                                if widget.mode is WidgetMode.TEMPLATE
+                                else widget.guideline
+                            ),
+                            "template_hash": widget.template_hash,
+                            "params_schema": dict(widget.params_schema),
+                            "placement": widget.placement.value,
+                            "enabled": widget.enabled,
+                        }
+                        for widget in widgets
+                    ],
+                )
+
+
+__all__ = ["IntegrationUnavailable", "PostgresIntegrationStore"]

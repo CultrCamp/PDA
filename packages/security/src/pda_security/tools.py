@@ -65,6 +65,8 @@ class ToolDefinition(Model):
     enabled: bool = True
     transport: Literal["native", "mcp"] = "native"
     mail_read_state_preserved: bool = False
+    # ADR-016: widget policy/audit may use its own namespace while sharing the manager.
+    audit_namespace: Literal["tool", "widget"] = "tool"
 
     def fingerprint(self) -> str:
         return content_hash(
@@ -77,6 +79,7 @@ class ToolDefinition(Model):
                 "enabled": self.enabled,
                 "transport": self.transport,
                 "mail_read_state_preserved": self.mail_read_state_preserved,
+                "audit_namespace": self.audit_namespace,
                 "schema": self.argument_type.model_json_schema(),
             }
         )
@@ -330,6 +333,8 @@ class ToolAudit(Model):
     event: Literal["proposed", "claimed", "succeeded", "unknown", "denied", "approved"]
     code: str
     at: float
+    # ADR-016: widget audit uses its own namespace; existing records default to tool.
+    namespace: Literal["tool", "widget"] = "tool"
 
     @model_validator(mode="after")
     def _approved_only_in_legacy(self) -> ToolAudit:

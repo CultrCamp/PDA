@@ -8,6 +8,7 @@ dependencies = [
     "pda-agent-runtime",
     "pda-emotion",
     "pda-mail",
+    "pda-mcp",
     "pda-memory",
     "pda-persistence",
     "pda-providers",
@@ -21,6 +22,7 @@ dependencies = [
 pda-agent-runtime = { workspace = true }
 pda-emotion = { workspace = true }
 pda-mail = { workspace = true }
+pda-mcp = { workspace = true }
 pda-memory = { workspace = true }
 pda-persistence = { workspace = true }
 pda-providers = { workspace = true }

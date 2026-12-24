@@ -115,7 +115,7 @@ flowchart LR
 - `apps/api` is the FastAPI BFF: authentication, REST and WebSocket routes, health and diagnostics endpoints.
 - `apps/worker` owns the chat worker and the single LLM gateway slot.
 - `apps/web` is the React + TypeScript + Vite client, PWA manifest, service worker, and Playwright E2E suites.
-- `packages/` holds the Python workspace packages (`agent-runtime`, `decision-providers`, `emotion`, `mail`, `memory`, `notifications`, `persistence`, `providers`, `security`) and the TypeScript `live2d-adapter`.
+- `packages/` holds the Python workspace packages (`agent-runtime`, `decision-providers`, `emotion`, `mail`, `mcp`, `memory`, `notifications`, `persistence`, `providers`, `security`) and the TypeScript `live2d-adapter`.
 - `migrations/` contains async Alembic revisions, applied at API startup by `apply_migrations`.
 - `vendor/langcore-live2d-studio` is a pinned upstream submodule; patches and the asset manifest are under `vendor/`.
 
