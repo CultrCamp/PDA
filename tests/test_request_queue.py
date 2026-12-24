@@ -88,6 +88,35 @@ def test_cancelled_waiter_and_cancellation_after_handoff_free_capacity() -> None
     asyncio.run(run())
 
 
+def test_cancelled_waiter_makes_buffer_space_before_its_task_resumes() -> None:
+    async def run() -> None:
+        queue = RequestQueue(QueueConfig(buffer_size=1))
+        release_first = asyncio.Event()
+
+        async def first_job() -> None:
+            await release_first.wait()
+
+        async def replacement() -> str:
+            return "admitted"
+
+        first = asyncio.create_task(queue.submit(first_job))
+        cancelled = asyncio.create_task(queue.submit(replacement))
+        await asyncio.sleep(0)
+        assert (queue.inflight, queue.depth) == (1, 1)
+
+        cancelled.cancel()
+        asyncio.get_running_loop().call_soon(release_first.set)
+        async with asyncio.timeout(1):
+            assert await queue.submit(replacement) == "admitted"
+
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        await first
+        assert (queue.inflight, queue.depth) == (0, 0)
+
+    asyncio.run(run())
+
+
 def test_reconfiguring_capacity_preserves_waiters_and_reports_queue_state() -> None:
     async def run() -> None:
         changes: list[tuple[int, int, bool]] = []
@@ -142,39 +171,70 @@ def test_stream_holds_slot_through_source_cleanup(end: str) -> None:
                 await continue_source.wait()
                 yield "last chunk"
             finally:
+                await asyncio.sleep(0)
                 closed.append("source")
 
         async def next_job() -> None:
             closed.append("next job")
 
-        response = queue.stream(source)
-        assert await anext(response) == "first chunk"
-        successor = asyncio.create_task(queue.submit(next_job))
-        await asyncio.sleep(0)
-        assert (queue.inflight, queue.depth) == (1, 1)
-        assert closed == []
-
-        if end == "exhaust":
-            continue_source.set()
-            assert await anext(response) == "last chunk"
+        async with queue.stream(source) as response:
+            assert await anext(response) == "first chunk"
+            successor = asyncio.create_task(queue.submit(next_job))
+            await asyncio.sleep(0)
             assert (queue.inflight, queue.depth) == (1, 1)
-            with pytest.raises(StopAsyncIteration):
-                await anext(response)
-        elif end == "close":
-            await response.aclose()
-        else:
+            assert closed == []
 
-            async def read_next() -> str:
-                return await anext(response)
+            if end == "exhaust":
+                continue_source.set()
+                assert await anext(response) == "last chunk"
+                assert (queue.inflight, queue.depth) == (1, 1)
+                with pytest.raises(StopAsyncIteration):
+                    await anext(response)
+            elif end == "close":
+                await response.aclose()
+            else:
 
-            reading = asyncio.create_task(read_next())
-            await asyncio.wait_for(requested_more.wait(), timeout=1)
-            reading.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await reading
+                async def read_next() -> str:
+                    return await anext(response)
+
+                reading = asyncio.create_task(read_next())
+                await asyncio.wait_for(requested_more.wait(), timeout=1)
+                reading.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await reading
 
         await asyncio.wait_for(successor, timeout=1)
         assert closed == ["source", "next job"]
+        assert (queue.inflight, queue.depth) == (0, 0)
+
+    asyncio.run(run())
+
+
+def test_cancelling_stream_consumer_between_items_closes_source() -> None:
+    async def run() -> None:
+        queue = RequestQueue()
+        processing = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def source() -> AsyncGenerator[str]:
+            try:
+                yield "chunk"
+            finally:
+                closed.set()
+
+        async def consume() -> None:
+            async with queue.stream(source) as response:
+                async for _ in response:
+                    processing.set()
+                    await asyncio.Future()
+
+        consumer = asyncio.create_task(consume())
+        await asyncio.wait_for(processing.wait(), timeout=1)
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+
+        assert closed.is_set()
         assert (queue.inflight, queue.depth) == (0, 0)
 
     asyncio.run(run())

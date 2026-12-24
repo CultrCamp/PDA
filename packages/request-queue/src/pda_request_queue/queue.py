@@ -55,7 +55,7 @@ class RequestQueue:
     def update_config(self, config: QueueConfig) -> None:
         """Apply new limits and grant free slots to existing waiters first."""
         self._config = config
-        self._release_waiters()
+        self._grant_waiting_slots()
         self._notify()
 
     def _notify(self, *, rejected: bool = False) -> None:
@@ -66,7 +66,7 @@ class RequestQueue:
             except Exception:  # noqa: BLE001
                 logger.warning("Provider request queue observer failed")
 
-    def _release_waiters(self) -> None:
+    def _grant_waiting_slots(self) -> None:
         while self._waiters and self._inflight < self._config.concurrency:
             waiter = self._waiters.popleft()
             if waiter.cancelled():
@@ -80,6 +80,11 @@ class RequestQueue:
             self._notify()
             return
 
+        if self._waiters and self.depth >= self._config.buffer_size:
+            # A task can cancel its future before resuming to remove it.
+            self._waiters = deque(
+                waiter for waiter in self._waiters if not waiter.cancelled()
+            )
         if self.depth >= self._config.buffer_size:
             self._notify(rejected=True)
             raise RequestQueueFull("Provider request queue is full")
@@ -95,7 +100,7 @@ class RequestQueue:
             elif not waiter.cancelled():
                 # Cancellation beat the task resumption after a granted slot.
                 self._inflight -= 1
-                self._release_waiters()
+                self._grant_waiting_slots()
             self._notify()
             raise
 
@@ -106,7 +111,7 @@ class RequestQueue:
             yield
         finally:
             self._inflight -= 1
-            self._release_waiters()
+            self._grant_waiting_slots()
             self._notify()
 
     async def submit[T](self, job: Callable[[], Awaitable[T]]) -> T:
@@ -114,14 +119,21 @@ class RequestQueue:
         async with self._slot():
             return await job()
 
+    @asynccontextmanager
     async def stream[T](
         self, job: Callable[[], AsyncGenerator[T]]
-    ) -> AsyncGenerator[T]:
-        """Hold a slot from first iteration until the source finishes closing.
+    ) -> AsyncGenerator[AsyncGenerator[T]]:
+        """Open a scoped stream that closes if the consumer exits early.
 
-        Use ``contextlib.aclosing`` when the consumer can stop early or be
-        cancelled while processing an item between iterations.
+        The slot spans iteration, including source cleanup on exhaustion.
+        Exiting the context also closes a stream suspended between items.
         """
+        async with aclosing(self._run_stream(job)) as stream:
+            yield stream
+
+    async def _run_stream[T](
+        self, job: Callable[[], AsyncGenerator[T]]
+    ) -> AsyncGenerator[T]:
         async with self._slot(), aclosing(job()) as source:
             async for item in source:
                 yield item
