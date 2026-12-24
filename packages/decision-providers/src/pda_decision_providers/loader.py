@@ -68,8 +68,7 @@ def _fallback(raw: dict[str, Any]) -> FallbackConfig:
 
 def _queue(raw: dict[str, Any]) -> QueueConfig:
     return QueueConfig(
-        concurrency=raw.get("concurrency", 1),
-        buffer_size=raw.get("buffer_size", 20),
+        **{key: raw[key] for key in ("concurrency", "buffer_size") if key in raw}
     )
 
 

@@ -207,10 +207,11 @@ class RestDecisionProvider(BaseDecisionProvider):
     ) -> list[CanonicalDecisionResponse]:
         if not requests:
             return []
-        return await self._submit(lambda: self._batch_evaluate(requests))
+        batch = tuple(requests)
+        return await self._submit(lambda: self._batch_evaluate(batch))
 
     async def _batch_evaluate(
-        self, requests: list[CanonicalDecisionRequest]
+        self, requests: tuple[CanonicalDecisionRequest, ...]
     ) -> list[CanonicalDecisionResponse]:
         first = requests[0]
         request_id = resolve_request_id(first)

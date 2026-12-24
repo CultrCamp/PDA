@@ -633,6 +633,8 @@ def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
         assert exc_info.value.code is DecisionErrorCode.QUEUE_FULL
         assert exc_info.value.code == "REQUEST_QUEUE_FULL"
         with pytest.raises(DecisionQueueFull):
+            await provider.batch_evaluate([make_request()])
+        with pytest.raises(DecisionQueueFull):
             await client.get_decision("audit-id")
         with pytest.raises(DecisionQueueFull):
             await client.health_check("rest-v1")
@@ -958,9 +960,15 @@ def test_rest_get_decision_fetches_audit_by_id() -> None:
 def test_rest_batch_evaluate_sends_single_batch_request() -> None:
     calls = 0
     captured: dict[str, Any] = {}
+    evaluating = asyncio.Event()
+    release_evaluation = asyncio.Event()
 
     async def handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
+        if not request.url.path.endswith(":batchEvaluate"):
+            evaluating.set()
+            await release_evaluation.wait()
+            return httpx2.Response(200, json=_rest_ok_response())
         calls += 1
         captured["url"] = str(request.url)
         captured["body"] = json.loads(request.content)
@@ -984,7 +992,17 @@ def test_rest_batch_evaluate_sends_single_batch_request() -> None:
     )
 
     async def run() -> None:
-        responses = await provider.batch_evaluate([make_request(), make_request()])
+        active = asyncio.create_task(provider.evaluate(make_request()))
+        await asyncio.wait_for(evaluating.wait(), timeout=1)
+        items = [make_request(), make_request()]
+        pending = asyncio.create_task(provider.batch_evaluate(items))
+        await asyncio.sleep(0)
+        assert calls == 0
+        items.clear()
+        release_evaluation.set()
+        _, responses = await asyncio.wait_for(
+            asyncio.gather(active, pending), timeout=1
+        )
         assert calls == 1
         assert captured["url"].endswith("/v1/decisions:batchEvaluate")
         assert len(captured["body"]["requests"]) == 2
