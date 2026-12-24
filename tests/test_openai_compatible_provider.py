@@ -44,6 +44,50 @@ def _sse_stream(*chunks: str) -> bytes:
     return "".join(f"data: {chunk}\n\n" for chunk in chunks).encode("utf-8")
 
 
+def test_llm_stream_and_model_discovery_share_the_request_queue() -> None:
+    from pda_request_queue import QueueConfig, RequestQueueFull
+
+    class ResponseStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield _sse_stream('{"choices":[{"delta":{"content":"first"}}]}')
+            yield _sse_stream("[DONE]")
+
+        async def aclose(self) -> None:
+            calls.append("closed")
+
+    calls: list[str] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request.method)
+        if request.method == "POST":
+            return httpx2.Response(200, stream=ResponseStream())
+        return httpx2.Response(200, json={"data": [{"id": "model"}]})
+
+    async def run() -> None:
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(
+                "https://llm.example.test/v1", queue=QueueConfig(buffer_size=1)
+            ),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+        )
+        async with aclosing(provider.stream(make_request())) as stream:
+            assert isinstance(await anext(stream), LLMTextDelta)
+            models = asyncio.create_task(provider.capabilities())
+            await asyncio.sleep(0)
+            assert calls == ["POST"]
+            with pytest.raises(RequestQueueFull) as rejected:
+                async with asyncio.timeout(1):
+                    await provider.capabilities()
+            assert rejected.value.code == "REQUEST_QUEUE_FULL"
+            assert isinstance(await anext(stream), LLMCompleted)
+            assert calls == ["POST", "closed"]
+        assert (await asyncio.wait_for(models, timeout=1)).text_models == {"model"}
+        assert calls == ["POST", "closed", "GET"]
+
+    asyncio.run(run())
+
+
 def test_capabilities_discovers_active_models_from_endpoint() -> None:
     seen_headers: dict[str, str] = {}
     seen_urls: list[str] = []

@@ -15,6 +15,7 @@ from pda_providers.embedding import (
     EmbeddingDimensionMismatchError,
     EmbeddingMetric,
     EmbeddingProviderError,
+    EmbeddingQueueFullError,
     EmbeddingRateLimitError,
     EmbeddingRequest,
     EmbeddingResult,
@@ -29,6 +30,7 @@ from pda_providers.openai_compatible import (
     _SSRFSafeTransport,
     validate_provider_endpoint,
 )
+from pda_request_queue import QueueConfig, RequestQueue, RequestQueueFull
 
 
 def _retry_after(value: str | None) -> float | None:
@@ -155,6 +157,7 @@ class OpenAICompatibleEmbeddingProvider:
         resolve_ips: IPResolver | None = None,
         distance_metric: EmbeddingMetric = "cosine",
         supports_dimensions_param: bool = False,
+        request_queue: RequestQueue | None = None,
     ) -> None:
         if not model.strip() or dimensions < 1:
             raise ValueError("Embedding model and positive dimensions are required")
@@ -167,6 +170,7 @@ class OpenAICompatibleEmbeddingProvider:
                 "Embedding endpoint is invalid or blocked"
             ) from None
         self._config = config
+        self._request_queue = request_queue or RequestQueue(config.queue)
         self._key_supplier = api_key_supplier
         self._transport = transport
         self._resolver = resolve_ips
@@ -180,6 +184,9 @@ class OpenAICompatibleEmbeddingProvider:
 
     def capabilities(self) -> EmbeddingCapabilities:
         return self._capabilities
+
+    def update_queue_config(self, config: QueueConfig) -> None:
+        self._request_queue.update_config(config)
 
     async def embed(self, request: EmbeddingRequest) -> EmbeddingResult:
         capabilities = self._capabilities
@@ -213,6 +220,22 @@ class OpenAICompatibleEmbeddingProvider:
                 "Embedding timeout must be finite and positive"
             )
 
+        try:
+            return await self._request_queue.submit(
+                lambda: self._embed_request(request, payload, dimensions, timeout)
+            )
+        except RequestQueueFull as exc:
+            raise EmbeddingQueueFullError(
+                "Embedding provider request queue is full"
+            ) from exc
+
+    async def _embed_request(
+        self,
+        request: EmbeddingRequest,
+        payload: dict[str, str | tuple[str, ...] | int],
+        dimensions: int,
+        timeout: float,
+    ) -> EmbeddingResult:
         headers = {}
         if request.request_id is not None:
             headers["X-Client-Request-Id"] = str(request.request_id)
@@ -248,6 +271,6 @@ class OpenAICompatibleEmbeddingProvider:
             response,
             request,
             dimensions,
-            capabilities.distance_metric,
+            self._capabilities.distance_metric,
             round((perf_counter() - started) * 1000),
         )

@@ -4,6 +4,8 @@ from enum import StrEnum
 from typing import Literal, Protocol
 from uuid import UUID
 
+from pda_request_queue import RequestQueueFull
+
 
 @dataclass(frozen=True, slots=True)
 class LLMMessage:
@@ -67,6 +69,10 @@ class LLMProviderError(Exception):
     """The stream ended without completing successfully."""
 
 
+class LLMRequestQueueFull(LLMProviderError, RequestQueueFull):
+    """The provider could not admit the request without exceeding its queue."""
+
+
 class UnsupportedLLMModel(LLMProviderError):
     """The requested model was rejected before execution."""
 
@@ -108,6 +114,8 @@ type LLMErrorOutcome = Literal[
 
 def classify_llm_error(exc: Exception) -> tuple[LLMErrorOutcome, str]:
     """Map an LLM exception to a canonical (outcome, error_code) pair."""
+    if isinstance(exc, LLMRequestQueueFull):
+        return "failed", exc.code
     if isinstance(exc, LLMRateLimited):
         return "rate_limited", "rate_limited"
     if isinstance(exc, UnsupportedLLMModel):

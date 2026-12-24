@@ -5,7 +5,8 @@ import json
 import logging
 import re
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import asynccontextmanager
+from uuid import UUID
 
 import httpx2
 
@@ -23,6 +24,7 @@ from pda_providers.speech import (
     SpeechRequest,
 )
 from pda_providers.speech_text import speech_text_diagnostics
+from pda_request_queue import QueueConfig, RequestQueue, RequestQueueFull
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +59,7 @@ def _redact(text: str, terms: tuple[str, ...] = ()) -> str:
 def _error_message(body: bytes) -> str | None:
     try:
         parsed = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except ValueError, UnicodeDecodeError:
         return None
     if not isinstance(parsed, dict):
         return None
@@ -101,10 +103,12 @@ class _SpeechHTTP:
         resolve_ips: IPResolver | None = None,
         capabilities: SpeechCapabilities | None = None,
         max_audio_bytes: int = 24_000_000,
+        request_queue: RequestQueue | None = None,
     ) -> None:
         if not model.strip() or max_audio_bytes <= 0:
             raise ValueError("model and positive audio bound required")
         self.config = config
+        self._request_queue = request_queue or RequestQueue(config.queue)
         self.model = model
         self.key_supplier = api_key_supplier
         self.transport = transport
@@ -118,18 +122,32 @@ class _SpeechHTTP:
             resolve_ips=resolve_ips,
         )
 
-    async def _post(self, path: str, request_id, **kwargs) -> bytes:
-        return b"".join(
-            [chunk async for chunk in self._stream(path, request_id, **kwargs)]
-        )
+    def update_queue_config(self, config: QueueConfig) -> None:
+        self._request_queue.update_config(config)
+
+    async def _post(self, path: str, request_id: UUID, **kwargs) -> bytes:
+        async with self._queued_stream(path, request_id, **kwargs) as stream:
+            return b"".join([chunk async for chunk in stream])
 
     async def capabilities(self) -> SpeechCapabilities:
         return self.options
 
+    @asynccontextmanager
+    async def _queued_stream(
+        self, path: str, request_id: UUID, **kwargs
+    ) -> AsyncGenerator[AsyncGenerator[bytes]]:
+        try:
+            async with self._request_queue.stream(
+                lambda: self._stream(path, request_id, **kwargs)
+            ) as stream:
+                yield stream
+        except RequestQueueFull as exc:
+            raise SpeechProviderError(exc.code) from exc
+
     async def _stream(
         self,
         path: str,
-        request_id,
+        request_id: UUID,
         *,
         audio: bool = False,
         redact_terms: tuple[str, ...] = (),
@@ -271,15 +289,13 @@ class OpenAICompatibleTTSProvider(_SpeechHTTP):
         )
         pending = b""
         emitted = False
-        async with aclosing(
-            self._stream(
-                "/audio/speech",
-                request.request_id,
-                audio=True,
-                redact_terms=(request.text,),
-                request_context=request_context,
-                json=payload,
-            )
+        async with self._queued_stream(
+            "/audio/speech",
+            request.request_id,
+            audio=True,
+            redact_terms=(request.text,),
+            request_context=request_context,
+            json=payload,
         ) as stream:
             async for chunk in stream:
                 pending += chunk

@@ -12,6 +12,7 @@ from pda_providers.embedding import (
     EmbeddingAuthError,
     EmbeddingDimensionMismatchError,
     EmbeddingProviderError,
+    EmbeddingQueueFullError,
     EmbeddingRateLimitError,
     EmbeddingTimeoutError,
     UnsupportedEmbeddingModel,
@@ -19,14 +20,15 @@ from pda_providers.embedding import (
 )
 from pda_providers.openai_compatible import OpenAICompatibleConfig
 from pda_providers.openai_embedding import OpenAICompatibleEmbeddingProvider
+from pda_request_queue import QueueConfig
 
 KEY = "private-api-key"
 INPUT = "private input text"
 
 
-def provider_for(handler, *, url="https://embeddings.example/v1"):
+def provider_for(handler, *, url="https://embeddings.example/v1", **connection_options):
     return OpenAICompatibleEmbeddingProvider(
-        OpenAICompatibleConfig(url),
+        OpenAICompatibleConfig(url, **connection_options),
         "test-model",
         2,
         api_key_supplier=lambda: KEY,
@@ -85,6 +87,59 @@ def test_http_orders_vectors_and_normalizes_cosine():
     )
     assert result.vectors == ((0.6, 0.8), (0, 0))
     assert result.usage_tokens == 8
+
+
+def test_embedding_queue_reconfigures_and_rejects_without_starting_http():
+    async def run():
+        started = {name: asyncio.Event() for name in ("first", "second", "isolated")}
+        release = asyncio.Event()
+        calls = []
+
+        async def respond(request):
+            name = json.loads(request.content)["input"][0]
+            calls.append(name)
+            if name in started:
+                started[name].set()
+            await release.wait()
+            return httpx2.Response(
+                200, json={"data": [{"index": 0, "embedding": [1, 0]}]}
+            )
+
+        provider = provider_for(respond)
+        isolated_provider = provider_for(respond, queue=QueueConfig(buffer_size=0))
+
+        async def embed(name, target=provider):
+            return await target.embed(EmbeddingRequest((name,), "test-model"))
+
+        first = asyncio.create_task(embed("first"))
+        await asyncio.wait_for(started["first"].wait(), timeout=1)
+        second = asyncio.create_task(embed("second"))
+        cancelled = asyncio.create_task(embed("cancelled"))
+        await asyncio.sleep(0)
+        assert calls == ["first"]
+
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+
+        isolated = asyncio.create_task(embed("isolated", isolated_provider))
+        await asyncio.wait_for(started["isolated"].wait(), timeout=1)
+        with pytest.raises(EmbeddingQueueFullError):
+            await asyncio.wait_for(
+                embed("isolated-rejected", isolated_provider), timeout=1
+            )
+
+        provider.update_queue_config(QueueConfig(concurrency=2, buffer_size=0))
+        await asyncio.wait_for(started["second"].wait(), timeout=1)
+        with pytest.raises(EmbeddingQueueFullError) as rejected:
+            await asyncio.wait_for(embed("rejected"), timeout=1)
+        assert rejected.value.code == "REQUEST_QUEUE_FULL"
+
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second, isolated), timeout=1)
+        assert calls == ["first", "isolated", "second"]
+
+    asyncio.run(run())
 
 
 def no_network(request):

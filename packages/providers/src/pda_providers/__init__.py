@@ -9,6 +9,7 @@ from pda_providers.embedding import (
 from pda_providers.embedding import EmbeddingMetric as EmbeddingMetric
 from pda_providers.embedding import EmbeddingProvider as EmbeddingProvider
 from pda_providers.embedding import EmbeddingProviderError as EmbeddingProviderError
+from pda_providers.embedding import EmbeddingQueueFullError as EmbeddingQueueFullError
 from pda_providers.embedding import EmbeddingRateLimitError as EmbeddingRateLimitError
 from pda_providers.embedding import EmbeddingRequest as EmbeddingRequest
 from pda_providers.embedding import EmbeddingResult as EmbeddingResult
