@@ -50,9 +50,7 @@ def upgrade() -> None:
             "kind IN ('host', 'service', 'container', 'database', 'network', 'endpoint')",
             name="target_kind_check",
         ),
-        sa.CheckConstraint(
-            "key_version IS NULL OR key_version > 0", name="target_key_version_check"
-        ),
+        sa.CheckConstraint("key_version > 0", name="target_key_version_check"),
         sa.CheckConstraint("status IN ('active', 'deleted')", name="target_status_check"),
         sa.CheckConstraint("version > 0", name="target_version_check"),
         sa.CheckConstraint(
@@ -90,7 +88,7 @@ def upgrade() -> None:
             "from_target_id",
             "to_target_id",
             "dependency_kind",
-            name="target_dependency_owner_id_from_target_id_to_target_i_key",
+            name="target_dependency_owner_id_from_target_id_to_target_id_depe_key",
         ),
         sa.ForeignKeyConstraint(
             ["from_target_id", "owner_id"],

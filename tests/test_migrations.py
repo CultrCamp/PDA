@@ -229,3 +229,109 @@ def test_schema_metadata_covers_owner_table() -> None:
     owner_table = metadata.tables["owner"]
     assert {column.name for column in owner_table.columns} >= {"id", "created_at"}
     assert select(owner_table).limit(1) is not None
+
+
+def test_alembic_schema_matches_legacy_sql_baseline(postgres_dsn: str) -> None:
+    import hashlib
+    import json
+    from pathlib import Path
+
+    baseline_path = Path(__file__).parent / "fixtures" / "sql_baseline_schema.json"
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        try:
+            async with engine.connect() as connection:
+                tables = [
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT tablename FROM pg_tables "
+                                "WHERE schemaname='public' AND tablename <> 'alembic_version' "
+                                "ORDER BY tablename"
+                            )
+                        )
+                    ).all()
+                ]
+                views = [
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT table_name FROM information_schema.views "
+                                "WHERE table_schema='public' ORDER BY table_name"
+                            )
+                        )
+                    ).all()
+                ]
+                extensions = [
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text("SELECT extname FROM pg_extension ORDER BY extname")
+                        )
+                    ).all()
+                ]
+                constraints = sorted(
+                    [row[0], row[1], row[2]]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT c.conname, t.relname, pg_get_constraintdef(c.oid) "
+                                "FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid "
+                                "JOIN pg_namespace n ON n.oid=t.relnamespace "
+                                "WHERE n.nspname='public' AND t.relname <> 'alembic_version'"
+                            )
+                        )
+                    ).all()
+                )
+                indexes = sorted(
+                    [row[0], row[1], row[2]]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT indexname, tablename, indexdef FROM pg_indexes "
+                                "WHERE schemaname='public' AND tablename <> 'alembic_version'"
+                            )
+                        )
+                    ).all()
+                )
+                columns = sorted(
+                    [row[0], row[1], row[2], row[3], row[4]]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT table_name, column_name, data_type, is_nullable, "
+                                "column_default FROM information_schema.columns "
+                                "WHERE table_schema='public' AND table_name <> 'alembic_version'"
+                            )
+                        )
+                    ).all()
+                )
+        finally:
+            await engine.dispose()
+        assert tables == baseline["tables"]
+        assert views == baseline["views"]
+        assert extensions == baseline["extensions"]
+        assert [[c[0], c[1]] for c in constraints] == baseline["constraints"]
+        assert [[i[0], i[1]] for i in indexes] == baseline["indexes"]
+        assert [[c[0], c[1], c[2], c[3]] for c in columns] == baseline["columns"]
+        canonical = json.dumps(
+            {
+                "constraints": constraints,
+                "indexes": indexes,
+                "columns": columns,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        digest = hashlib.sha256(canonical.encode()).hexdigest()
+        assert digest == baseline["definitions_digest"]
+
+    asyncio.run(exercise())

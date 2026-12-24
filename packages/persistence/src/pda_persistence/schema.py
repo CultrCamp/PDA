@@ -393,7 +393,7 @@ character_bundle = Table(
     metadata,
     Column("id", _uuid(), primary_key=True),
     Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
-    Column("persona_id", _uuid(), ForeignKey("persona.id"), nullable=False, unique=True),
+    Column("persona_id", _uuid(), nullable=False, unique=True),
     Column("name", Text, nullable=False),
     Column("version", Integer, nullable=False, server_default=text("1")),
     Column("model_id", Text, nullable=False),
@@ -1530,7 +1530,7 @@ target = Table(
         "kind IN ('host', 'service', 'container', 'database', 'network', 'endpoint')",
         name="target_kind_check",
     ),
-    CheckConstraint("key_version IS NULL OR key_version > 0", name="target_key_version_check"),
+    CheckConstraint("key_version > 0", name="target_key_version_check"),
     CheckConstraint("status IN ('active', 'deleted')", name="target_status_check"),
     CheckConstraint("version > 0", name="target_version_check"),
     CheckConstraint(
@@ -1569,7 +1569,7 @@ target_dependency = Table(
         "from_target_id",
         "to_target_id",
         "dependency_kind",
-        name="target_dependency_owner_id_from_target_id_to_target_i_key",
+        name="target_dependency_owner_id_from_target_id_to_target_id_depe_key",
     ),
     ForeignKeyConstraint(
         ["from_target_id", "owner_id"],

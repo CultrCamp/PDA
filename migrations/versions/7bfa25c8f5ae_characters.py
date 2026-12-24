@@ -64,7 +64,6 @@ def upgrade() -> None:
         sa.Column(
             "persona_id",
             sa.UUID(as_uuid=True),
-            sa.ForeignKey("persona.id"),
             nullable=False,
             unique=True,
         ),
