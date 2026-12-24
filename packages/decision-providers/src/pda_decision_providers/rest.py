@@ -207,6 +207,11 @@ class RestDecisionProvider(BaseDecisionProvider):
     ) -> list[CanonicalDecisionResponse]:
         if not requests:
             return []
+        return await self._submit(lambda: self._batch_evaluate(requests))
+
+    async def _batch_evaluate(
+        self, requests: list[CanonicalDecisionRequest]
+    ) -> list[CanonicalDecisionResponse]:
         first = requests[0]
         request_id = resolve_request_id(first)
         headers = self._headers(first, request_id=request_id)
@@ -237,6 +242,9 @@ class RestDecisionProvider(BaseDecisionProvider):
         ]
 
     async def get_decision(self, decision_id: str) -> CanonicalDecisionAudit:
+        return await self._submit(lambda: self._get_decision(decision_id))
+
+    async def _get_decision(self, decision_id: str) -> CanonicalDecisionAudit:
         headers = {"Accept": "application/json"}
         headers.update(auth_headers(self._auth))
         try:

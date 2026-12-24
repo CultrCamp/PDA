@@ -399,10 +399,14 @@ version = "0.3.0"
 source = { editable = "packages/decision-providers" }
 dependencies = [
     { name = "httpx2" },
+    { name = "pda-request-queue" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx2", specifier = ">=2,<3" }]
+requires-dist = [
+    { name = "httpx2", specifier = ">=2,<3" },
+    { name = "pda-request-queue", editable = "packages/request-queue" },
+]
 
 [[package]]
 name = "pda-emotion"

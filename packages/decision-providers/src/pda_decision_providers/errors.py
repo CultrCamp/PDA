@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from pda_request_queue import RequestQueueFull
+
 
 class DecisionErrorCode(StrEnum):
     INVALID_INPUT = "DECISION_INVALID_INPUT"
@@ -13,7 +15,7 @@ class DecisionErrorCode(StrEnum):
     RATE_LIMITED = "DECISION_RATE_LIMITED"
     PROVIDER_UNAVAILABLE = "DECISION_PROVIDER_UNAVAILABLE"
     INTERNAL_ERROR = "DECISION_INTERNAL_ERROR"
-    QUEUE_FULL = "DECISION_QUEUE_FULL"
+    QUEUE_FULL = RequestQueueFull.code
 
 
 class DecisionError(Exception):

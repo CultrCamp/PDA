@@ -586,22 +586,42 @@ def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
 
     gate = asyncio.Event()
     started = asyncio.Event()
+    primary_calls: list[str] = []
 
     async def handler(request: httpx2.Request) -> httpx2.Response:
+        primary_calls.append(request.method)
+        if request.method == "GET":
+            return httpx2.Response(200, json=_rest_ok_response())
         started.set()
         await gate.wait()
         return httpx2.Response(200, json=_rest_ok_response())
+
+    async def secondary_handler(request: httpx2.Request) -> httpx2.Response:
+        pytest.fail("A full queue must not fail over to a secondary provider")
 
     provider = RestDecisionProvider(
         RestDecisionProviderConfig(
             provider_id="rest-v1",
             base_url="https://decisions.example.test",
             queue=QueueConfig(concurrency=1, buffer_size=2),
+            fallback=FallbackConfig(
+                strategy=FallbackStrategy.SECONDARY_PROVIDER,
+                secondary_provider_id="secondary",
+            ),
         ),
         metrics=DecisionMetrics(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
+    client.register(
+        RestDecisionProvider(
+            RestDecisionProviderConfig(
+                provider_id="secondary", base_url="https://secondary.example.test"
+            ),
+            metrics=DecisionMetrics(),
+            transport=httpx2.MockTransport(secondary_handler),
+        )
+    )
 
     async def run() -> None:
         # 1 running + 2 buffered = 3 accepted.
@@ -611,8 +631,14 @@ def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
         with pytest.raises(DecisionQueueFull) as exc_info:
             await tasks[3]
         assert exc_info.value.code is DecisionErrorCode.QUEUE_FULL
+        assert exc_info.value.code == "REQUEST_QUEUE_FULL"
+        with pytest.raises(DecisionQueueFull):
+            await client.get_decision("audit-id")
+        with pytest.raises(DecisionQueueFull):
+            await client.health_check("rest-v1")
         gate.set()
         await asyncio.gather(tasks[0], tasks[1], tasks[2])
+        assert primary_calls == ["POST", "POST", "POST"]
 
     asyncio.run(run())
 
