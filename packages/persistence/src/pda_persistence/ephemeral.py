@@ -30,6 +30,7 @@ from pda_persistence.chat import (
     Turn,
     TurnState,
 )
+from pda_persistence.parts import StoredPart, TextPart, WidgetRecord
 from pda_persistence.postgres import Claim
 
 DEFAULT_EPHEMERAL_TTL_SECONDS = 1800
@@ -316,6 +317,7 @@ class EphemeralConversationStore:
         event_type: EventType,
         *,
         text: str | None = None,
+        payload: dict[str, object] | None = None,
         code: str | None = None,
     ) -> None:
         session.next_event_seq += 1
@@ -329,7 +331,9 @@ class EphemeralConversationStore:
                     "trace_id": turn.trace_id,
                     "stream_id": turn.id,
                     "seq": session.next_event_seq,
-                    "payload": {"text": text}
+                    "payload": payload
+                    if payload is not None
+                    else {"text": text}
                     if event_type in {"chat.delta", "chat.voice"}
                     else {"code": code}
                     if event_type == "chat.failed"
@@ -339,9 +343,19 @@ class EphemeralConversationStore:
         )
 
     def _add_message(
-        self, session: EphemeralSession, turn: Turn, role: ChatRole, text: str
+        self,
+        session: EphemeralSession,
+        turn: Turn,
+        role: ChatRole,
+        text: str,
+        *,
+        parts: tuple[StoredPart, ...] = (),
     ) -> Message:
         session.next_message_seq += 1
+        message_parts = tuple(
+            TextPart(text=part.text) if isinstance(part, TextPart) else part.part
+            for part in parts
+        )
         message = Message(
             id=uuid4(),
             conversation_id=session.id,
@@ -353,6 +367,7 @@ class EphemeralConversationStore:
             error_code=None,
             created_at=self._now(),
             version=1,
+            parts=message_parts,
         )
         session.messages.append(message)
         return message
@@ -550,16 +565,26 @@ class EphemeralConversationStore:
         *,
         reply: str | None = None,
         code: str | None = None,
+        parts: tuple[StoredPart, ...] = (),
     ) -> None:
         async with self._lock:
             assert claim.owner_id is not None
             session = self._require(claim.owner_id)
             cancelled = self._lease(session, claim)
             if cancelled and event_type == "chat.completed":
-                event_type, reply = "chat.cancelled", None
+                event_type, reply, parts = "chat.cancelled", None, ()
             turn = session.turns[claim.turn.id]
             if reply is not None:
-                self._add_message(session, turn, "assistant", reply)
+                stored = parts or (TextPart(text=reply),)
+                self._add_message(session, turn, "assistant", reply, parts=stored)
+                for item in stored:
+                    if isinstance(item, WidgetRecord):
+                        self._add_event(
+                            session,
+                            turn,
+                            "chat.part",
+                            payload={"part": item.part.model_dump(mode="json")},
+                        )
             state = {
                 "chat.completed": "succeeded",
                 "chat.failed": "failed",

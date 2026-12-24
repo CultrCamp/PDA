@@ -7,6 +7,7 @@ dependencies = [
     "jinja2>=3.1,<4",
     "httpx2>=2,<3",
     "pda-security",
+    "nh3>=0.2,<1",
 ]
 
 [build-system]

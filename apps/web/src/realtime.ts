@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatEventEnvelope, Message, TurnState } from "./chat";
+import type { ChatEvent, ChatEventEnvelope, Message, TurnState, WidgetPart } from "./chat";
 
 export type RealtimeTransport = "ws" | "sse";
 export type TransportPreference = "auto" | RealtimeTransport;
@@ -17,6 +17,7 @@ export class RealtimeEventTracker {
   private _lastSeq = 0;
   private readonly seenIds = new Set<string>();
   private readonly _partials: Record<string, string> = {};
+  private readonly _parts: Record<string, WidgetPart[]> = {};
   private readonly _states: Record<string, TurnState> = {};
 
   get lastSeq(): number {
@@ -27,6 +28,12 @@ export class RealtimeEventTracker {
     return { ...this._partials };
   }
 
+  get parts(): Record<string, WidgetPart[]> {
+    return Object.fromEntries(
+      Object.entries(this._parts).map(([key, value]) => [key, [...value]]),
+    );
+  }
+
   get states(): Record<string, TurnState> {
     return { ...this._states };
   }
@@ -35,6 +42,7 @@ export class RealtimeEventTracker {
     this._lastSeq = 0;
     this.seenIds.clear();
     for (const key of Object.keys(this._partials)) delete this._partials[key];
+    for (const key of Object.keys(this._parts)) delete this._parts[key];
     for (const key of Object.keys(this._states)) delete this._states[key];
   }
 
@@ -70,7 +78,16 @@ export class RealtimeEventTracker {
       this._states[id] = "running";
       return { applied: true, terminal: false, streamId: id };
     }
+    if (event.type === "chat.part") {
+      this._states[id] = "running";
+      const part = event.payload.part;
+      if (part && part.type === "widget") {
+        this._parts[id] = [...(this._parts[id] ?? []), part];
+      }
+      return { applied: true, terminal: false, streamId: id };
+    }
     delete this._partials[id];
+    delete this._parts[id];
     if (event.type === "chat.completed") this._states[id] = "succeeded";
     else if (event.type === "chat.cancelled") this._states[id] = "cancelled";
     else if (event.type === "chat.failed") this._states[id] = "failed";

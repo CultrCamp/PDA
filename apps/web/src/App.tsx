@@ -14,7 +14,8 @@ import {
   startEphemeral,
   stopEphemeral,
 } from "./chat";
-import type { Conversation, EphemeralStatus, Message } from "./chat";
+import type { Conversation, EphemeralStatus, Message, WidgetPart } from "./chat";
+import { MessageContent, WidgetScreen } from "./MessageContent";
 import { detectBlockedSlot } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
@@ -54,6 +55,7 @@ export function App() {
   const [conversation, setConversation] = useState<Conversation>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [partials, setPartials] = useState<Record<string, string>>({});
+  const [partialWidgets, setPartialWidgets] = useState<Record<string, WidgetPart[]>>({});
   const [connection, setConnection] = useState("연결 중");
   const [activeTransport, setActiveTransport] = useState<RealtimeTransport | null>(null);
   const [transportPreference, setTransportPreference] = useState<TransportPreference>("auto");
@@ -190,6 +192,7 @@ export function App() {
       setConversation(undefined);
       setMessages([]);
       setPartials({});
+      setPartialWidgets({});
       setEmotion(null);
       setActiveTransport(null);
       setLoadError(true);
@@ -270,6 +273,7 @@ export function App() {
         }
         setLastEventSeq(trackerRef.current.lastSeq);
         setPartials(trackerRef.current.partials);
+        setPartialWidgets(trackerRef.current.parts);
         if (sawLifecycle) {
           catchUpMessages(false);
           refreshDiagnostics();
@@ -331,6 +335,7 @@ export function App() {
             if (!result.applied) return;
             setLastEventSeq(trackerRef.current.lastSeq);
             setPartials(trackerRef.current.partials);
+            setPartialWidgets(trackerRef.current.parts);
             if (result.terminal) {
               setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
             }
@@ -451,6 +456,7 @@ export function App() {
     setLastEventSeq(0);
     setMessages([]);
     setPartials({});
+    setPartialWidgets({});
     setConversation(undefined);
     setAttempt((previous) => previous + 1);
   }
@@ -601,6 +607,8 @@ export function App() {
   const reply = latestTurn ? replies.get(latestTurn.turn_id) : undefined;
   const inProgress = latestTurn?.state === "queued" || latestTurn?.state === "running";
   const partial = latestTurn && inProgress ? partials[latestTurn.turn_id] : undefined;
+  const partialWidgetList =
+    latestTurn && inProgress ? partialWidgets[latestTurn.turn_id] : undefined;
   const baseAvatarMotion: AvatarMotionState =
     Object.keys(partials).length > 0 || turns.some((turn) => turn.state === "running")
       ? "speaking"
@@ -863,9 +871,20 @@ export function App() {
                           {loadError && <button type="button" onClick={reconnect}>다시 연결</button>}
                         </div>
                       )}
-                      {reply && <MathText text={reply.text} className="caption-text" />}
+                      {reply && (
+                        <MessageContent
+                          text={reply.text}
+                          parts={reply.parts}
+                          className="caption-text"
+                        />
+                      )}
                       {partial && (
-                        <MathText text={partial} className="caption-text partial" partial />
+                        <MessageContent
+                          text={partial}
+                          widgetParts={partialWidgetList}
+                          className="caption-text partial"
+                          partial
+                        />
                       )}
                       {latestTurn?.state === "failed" && (
                         <p className="caption-text reply-error">
@@ -927,6 +946,7 @@ export function App() {
                   </div>
                 }
               />
+              <WidgetScreen parts={reply?.parts} />
             </div>
           </>
         )}

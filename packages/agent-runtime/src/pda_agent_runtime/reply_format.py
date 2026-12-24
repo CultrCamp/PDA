@@ -27,6 +27,9 @@ class ReplyDelta:
 class ReplyContent:
     chat: str
     voice: str
+    parts: object | None = None
+    version: object | None = None
+    parts_error: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +50,7 @@ _SIMPLE_ESCAPES = {
 }
 _OPENERS = {"{": "}", "[": "]"}
 _CLOSERS = {"}", "]"}
+_INVALID = object()
 
 
 class ReplyStreamParser:
@@ -73,6 +77,12 @@ class ReplyStreamParser:
         self._skip_stack: list[str] = []
         self._skip_in_string = False
         self._skip_escape = False
+        self._capture_key: str | None = None
+        self._capture_buf: list[str] = []
+        self._capture_stack: list[str] = []
+        self._capture_in_string = False
+        self._capture_escape = False
+        self._captured: dict[str, object] = {}
 
     @property
     def finished(self) -> bool:
@@ -100,6 +110,13 @@ class ReplyStreamParser:
         raw = "".join(self._raw)
         chat = "".join(self._chat)
         voice = "".join(self._voice)
+        parts = self._captured.get("parts")
+        version = self._captured.get("version")
+        parts_error = parts is _INVALID
+        if parts is _INVALID:
+            parts = None
+        if version is _INVALID:
+            version = -1
 
         if self._mode != "json":
             if self._mode == "detect" and raw:
@@ -109,10 +126,25 @@ class ReplyStreamParser:
                 self._voice.append(raw)
                 chat = voice = raw
             self._mode = "done"
-            return ReplyFinish(tuple(deltas), ReplyContent(chat=chat, voice=voice))
+            return ReplyFinish(
+                tuple(deltas),
+                ReplyContent(
+                    chat=chat,
+                    voice=voice,
+                    parts=parts,
+                    version=version,
+                    parts_error=parts_error,
+                ),
+            )
 
         if not chat and not voice:
-            if raw:
+            derived = None if parts_error else _parts_text(parts)
+            if derived is not None:
+                chat = voice = derived
+                deltas.append(ReplyDelta("chat", chat))
+                deltas.append(ReplyDelta("voice", voice))
+                self._voice_emitted = True
+            elif raw:
                 deltas.append(ReplyDelta("chat", raw))
                 deltas.append(ReplyDelta("voice", raw))
                 chat = voice = raw
@@ -127,7 +159,16 @@ class ReplyStreamParser:
                     deltas.append(ReplyDelta("voice", voice))
                     self._voice_emitted = True
         self._mode = "done"
-        return ReplyFinish(tuple(deltas), ReplyContent(chat=chat, voice=voice))
+        return ReplyFinish(
+            tuple(deltas),
+            ReplyContent(
+                chat=chat,
+                voice=voice,
+                parts=parts,
+                version=version,
+                parts_error=parts_error,
+            ),
+        )
 
     def _drain(self, *, final: bool) -> list[ReplyDelta]:
         out_chat: list[str] = []
@@ -277,11 +318,27 @@ class ReplyStreamParser:
                         self._state = "skip_string"
                     continue
                 if char in _OPENERS:
+                    if self._key in {"parts", "widget"}:
+                        self._capture_key = self._key
+                        self._capture_buf = [char]
+                        self._capture_stack = [_OPENERS[char]]
+                        self._capture_in_string = False
+                        self._capture_escape = False
+                        i += 1
+                        self._state = "capture_container"
+                        continue
                     self._skip_stack = [_OPENERS[char]]
                     i += 1
                     self._skip_in_string = False
                     self._skip_escape = False
                     self._state = "skip_container"
+                    continue
+                if self._key == "version":
+                    self._capture_key = "version"
+                    self._capture_buf = []
+                    self._capture_in_string = False
+                    self._capture_escape = False
+                    self._state = "capture_primitive"
                     continue
                 self._state = "skip_primitive"
                 continue
@@ -363,6 +420,102 @@ class ReplyStreamParser:
                         self._voice_emitted = True
                 if waiting or (i >= n and self._state == "string"):
                     break
+                continue
+
+            if state == "capture_container":
+                segment_start = i
+                completed = False
+                blocked = False
+                while i < n:
+                    i, blocked = _skip_ws_comments(buf, i, final)
+                    if blocked or i >= n:
+                        break
+                    char = buf[i]
+                    if self._capture_in_string:
+                        if self._capture_escape:
+                            self._capture_escape = False
+                        elif char == "\\":
+                            self._capture_escape = True
+                        elif char == '"':
+                            self._capture_in_string = False
+                        i += 1
+                        continue
+                    if char == '"':
+                        self._capture_in_string = True
+                        i += 1
+                        continue
+                    if char in _OPENERS:
+                        self._capture_stack.append(_OPENERS[char])
+                        i += 1
+                        continue
+                    if char in _CLOSERS:
+                        if self._capture_stack and char == self._capture_stack[-1]:
+                            self._capture_stack.pop()
+                            i += 1
+                            if not self._capture_stack:
+                                completed = True
+                                break
+                            continue
+                        self._capture_buf.append(buf[segment_start:i])
+                        self._captured[self._capture_key or ""] = _INVALID
+                        self._capture_key = None
+                        self._state = "after_value"
+                        i += 1
+                        completed = True
+                        break
+                    i += 1
+                self._capture_buf.append(buf[segment_start:i])
+                if self._capture_key is None:
+                    continue
+                if completed:
+                    key = self._capture_key
+                    self._capture_key = None
+                    text = "".join(self._capture_buf)
+                    try:
+                        self._captured[key] = json.loads(_strip_jsonc(text))
+                    except ValueError, TypeError:
+                        self._captured[key] = _INVALID
+                    self._capture_buf = []
+                    self._state = "after_value"
+                    continue
+                if blocked or i >= n:
+                    break
+                continue
+
+            if state == "capture_primitive":
+                segment_start = i
+                while i < n:
+                    char = buf[i]
+                    if self._capture_in_string:
+                        if self._capture_escape:
+                            self._capture_escape = False
+                        elif char == "\\":
+                            self._capture_escape = True
+                        elif char == '"':
+                            self._capture_in_string = False
+                        i += 1
+                        continue
+                    if char == '"':
+                        self._capture_in_string = True
+                        i += 1
+                        continue
+                    if char in " \t\r\n,}/":
+                        break
+                    i += 1
+                self._capture_buf.append(buf[segment_start:i])
+                if self._capture_in_string and i >= n and not final:
+                    break
+                if i >= n and not final:
+                    break
+                key = self._capture_key or "version"
+                self._capture_key = None
+                text = "".join(self._capture_buf).strip()
+                self._capture_buf = []
+                try:
+                    self._captured[key] = json.loads(text)
+                except ValueError, TypeError:
+                    self._captured[key] = _INVALID
+                self._state = "after_value"
                 continue
 
             if state == "skip_string":
@@ -470,6 +623,92 @@ class ReplyStreamParser:
             self._voice_emitted = True
             deltas.append(ReplyDelta("voice", text))
         return deltas
+
+
+def _parts_text(parts: object) -> str | None:
+    if not isinstance(parts, list):
+        return None
+    texts: list[str] = []
+    saw_text = False
+    for item in parts:
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        ):
+            texts.append(item["text"])
+            saw_text = True
+    return "".join(texts) if saw_text else None
+
+
+def _strip_jsonc(text: str) -> str:
+    """Strip JSONC comments and trailing commas outside strings."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    escape = False
+    while i < n:
+        char = text[i]
+        if in_string:
+            out.append(char)
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+            i += 1
+            continue
+        if char == '"':
+            in_string = True
+            out.append(char)
+            i += 1
+            continue
+        if char == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if char == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        out.append(char)
+        i += 1
+    cleaned = "".join(out)
+    result: list[str] = []
+    i = 0
+    n = len(cleaned)
+    in_string = False
+    escape = False
+    while i < n:
+        char = cleaned[i]
+        if in_string:
+            result.append(char)
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+            i += 1
+            continue
+        if char == '"':
+            in_string = True
+            result.append(char)
+            i += 1
+            continue
+        if char == ",":
+            j = i + 1
+            while j < n and cleaned[j] in " \t\r\n":
+                j += 1
+            if j < n and cleaned[j] in "}]":
+                i += 1
+                continue
+        result.append(char)
+        i += 1
+    return "".join(result)
 
 
 def _skip_ws_comments(buf: str, index: int, final: bool) -> tuple[int, bool]:

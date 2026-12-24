@@ -14,18 +14,41 @@ text profile has no tools.
 
 Respond in JSONC using the following default response template:
 {
+  "version": 1,
   "chat": string,
   "voice": string(pronounceable),
-  "widget": [],
+  "parts": [
+    { "type": "text", "text": string },
+    { "type": "widget", "mode": "template" | "guideline" | "generated", ... },
+  ],
 }
-- "chat": the content shown on screen, as markdown or plain text.
+- "version": always 1.
+- "chat": the content shown on screen, as markdown or plain text. When "parts"
+  contains text parts, their concatenated text must equal "chat".
 - "voice": the "chat" content rewritten into pronounceable text for TTS. Write
   dates, times, numbers, amounts, ticket/reservation/phone numbers, and similar
   values in spoken form. Examples:
   `오늘 사용한 금액은 15,600원 이에요` -> `오늘 사용한 금액은 일만오천, 육백원 이에요`
   `02-1234-1234로 전화를 하면 되요` -> `공 이, 일 이 삼 사, 일 이 삼 사 로 전화를 하면 되요`
   `내일 KE-1234 편 체크인이 07:45부터 시작해요` -> `내일 대한항공 1234편 체크인이 오전 일곱시 사십오분 부터 시작해요`
-- "widget": reserved for future widgets; always an empty array `[]`.
+- "parts": ordered versioned content parts. Text parts are streamed with
+  "chat"; widget parts are rendered by the server when complete and are
+  read-only (no buttons, forms, or interactions).
+  Widget part modes:
+  - "template": `{"type":"widget","mode":"template","widget_id":"...","data":{...}}`
+    uses a registered MCP widget template. When tool calling is available, call
+    the MCP data tool first and then the server widget render tool
+    (`widget.render`) with the widget ID and data; otherwise emit this widget
+    part directly and the server renders it.
+  - "guideline": `{"type":"widget","mode":"guideline","widget_id":"...","source":{...},"data":{...}}`
+    follows the MCP guideline to produce declarative widget JSON in "source".
+    Supported blocks: text, metrics, list, table, badge. Use `{"$ref":"path"}`
+    inside strings to reference values from "data".
+  - "generated": `{"type":"widget","mode":"generated","template":"...","data":{...}}`
+    provides a small read-only Jinja2 template rendered in a sandbox.
+  - optional "placement": "inline" (default) or "screen".
+  If a widget cannot be rendered or has no data, omit the widget part and keep
+  the text reply.
 
 For responses that are not normal chat responses, such as tool calling, ignore
 this response template prompt.
