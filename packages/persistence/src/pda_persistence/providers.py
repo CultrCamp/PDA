@@ -12,6 +12,7 @@ import asyncpg
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
 from pda_persistence.settings import ChatCipher
+from pda_request_queue import QueueConfig
 
 type AICapability = Literal["llm", "stt", "tts", "embedding", "vision"]
 type ProviderAdapterType = Literal["openai_compatible", "typecast"]
@@ -150,6 +151,28 @@ def _validated_speech_options(value: ProviderSpeechOptions) -> ProviderSpeechOpt
     return ProviderSpeechOptions.model_validate(value.model_dump())
 
 
+_DEFAULT_QUEUE = QueueConfig()
+
+
+class ProviderQueueSettings(BaseModel):
+    """Local request queue limits for a registered OpenAI-compatible source."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, revalidate_instances="always"
+    )
+
+    concurrency: int = Field(default=_DEFAULT_QUEUE.concurrency, ge=1)
+    buffer_size: int = Field(default=_DEFAULT_QUEUE.buffer_size, ge=0)
+
+    def to_config(self) -> QueueConfig:
+        return QueueConfig(concurrency=self.concurrency, buffer_size=self.buffer_size)
+
+    def patched(self, patch: ProviderQueueSettings) -> ProviderQueueSettings:
+        return ProviderQueueSettings.model_validate(
+            self.model_dump() | patch.model_dump(exclude_unset=True)
+        )
+
+
 class ProviderView(BaseModel):
     """Public AI provider source DTO; never includes plaintext secrets."""
 
@@ -173,6 +196,7 @@ class ProviderView(BaseModel):
     capability: ProviderCapabilityView
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
     policy_version: int
     created_at: datetime
     updated_at: datetime
@@ -262,10 +286,14 @@ class ProviderCreateRecord:
     fallback_order: int
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = field(default_factory=ProviderQueueSettings)
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "speech_options", _validated_speech_options(self.speech_options)
+        )
+        object.__setattr__(
+            self, "queue", ProviderQueueSettings.model_validate(self.queue)
         )
 
 
@@ -286,11 +314,16 @@ class ProviderUpdateRecord:
     fallback_order: int | None = None
     speech_options: ProviderSpeechOptions | None = None
     usage_policy: UsagePolicyConfig | None = None
+    queue: ProviderQueueSettings | None = None
 
     def __post_init__(self) -> None:
         if self.speech_options is not None:
             object.__setattr__(
                 self, "speech_options", _validated_speech_options(self.speech_options)
+            )
+        if self.queue is not None:
+            object.__setattr__(
+                self, "queue", ProviderQueueSettings.model_validate(self.queue)
             )
 
 
@@ -447,6 +480,7 @@ def _pack_capability_models(
     models: dict[AICapability, str],
     *,
     settings: ProviderCapabilitySettings | None = None,
+    queue: ProviderQueueSettings | None = None,
     existing: Any = None,
 ) -> str:
     # The v1 model envelope allows extension keys; legacy readers read only models.
@@ -454,6 +488,8 @@ def _pack_capability_models(
     envelope.update(schema_version=1, models=models)
     if settings is not None:
         envelope["settings"] = settings.model_dump()
+    if queue is not None:
+        envelope["queue"] = queue.model_dump()
     return json.dumps(envelope)
 
 
@@ -471,6 +507,12 @@ def _stored_capability(raw_capability: Any, raw_models: Any) -> ProviderCapabili
     envelope = _json_object(raw_models)
     probe["settings"] = envelope.get("settings", legacy_settings)
     return ProviderCapabilityView.model_validate(probe)
+
+
+def _stored_queue(raw_models: Any) -> ProviderQueueSettings:
+    return ProviderQueueSettings.model_validate(
+        _json_object(raw_models).get("queue", {})
+    )
 
 
 def _unpack_capability_models(raw: Any) -> dict[AICapability, str]:
@@ -596,6 +638,7 @@ class InMemoryProviderStore:
             fallback_order=record.fallback_order,
             capability=ProviderCapabilityView(),
             speech_options=record.speech_options,
+            queue=record.queue,
             usage_policy=record.usage_policy,
             policy_version=1,
             created_at=now,
@@ -728,6 +771,9 @@ class InMemoryProviderStore:
                 "speech_options": record.speech_options
                 if record.speech_options is not None
                 else stored.view.speech_options,
+                "queue": stored.view.queue.patched(record.queue)
+                if record.queue is not None
+                else stored.view.queue,
                 "usage_policy": (
                     record.usage_policy
                     if record.usage_policy is not None
@@ -892,6 +938,7 @@ class PostgresProviderStore:
                 else row["capability_speech_options"]
             ),
             usage_policy=usage_policy,
+            queue=_stored_queue(row["capability_models"]),
             policy_version=row["policy_version"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -1003,7 +1050,7 @@ class PostgresProviderStore:
                     record.endpoint,
                     cap_models.get("llm"),
                     caps,
-                    _pack_capability_models(cap_models),
+                    _pack_capability_models(cap_models, queue=record.queue),
                     record.speech_options.model_dump_json(),
                     secret_id,
                     record.key_scope_hash,
@@ -1142,6 +1189,11 @@ class PostgresProviderStore:
                 ).settings
                 if record.capability_settings is not None:
                     settings = settings.patched(record.capability_settings)
+                queue = (
+                    _stored_queue(current["capability_models"]).patched(record.queue)
+                    if record.queue is not None
+                    else None
+                )
 
                 new_scope = (
                     record.key_scope_hash
@@ -1177,6 +1229,7 @@ class PostgresProviderStore:
                     _pack_capability_models(
                         new_models,
                         settings=settings,
+                        queue=queue,
                         existing=current["capability_models"],
                     ),
                     secret_ref_id,

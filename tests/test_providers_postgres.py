@@ -17,6 +17,7 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderConflict,
     ProviderCreateRecord,
+    ProviderQueueSettings,
     ProviderSpeechOptions,
     ProviderUpdateRecord,
     STTSpeechOptions,
@@ -75,6 +76,7 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
         assert created.secret_ref == "secret://provider/pg-openai"
         assert created.capabilities == ["llm", "stt", "tts", "embedding"]
         assert created.capability_models == {"llm": "compat-model-1"}
+        assert created.queue == ProviderQueueSettings()
         assert created.speech_options == ProviderSpeechOptions(
             stt=STTSpeechOptions(language="zh-yue"),
         )
@@ -95,6 +97,13 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
             created.id,
             legacy_settings.model_dump_json(),
         )
+        await pool.execute(
+            "UPDATE provider SET capability_models = capability_models - 'queue' WHERE id=$1",
+            created.id,
+        )
+        assert (
+            await store.get_provider(owner_id, created.id)
+        ).queue == ProviderQueueSettings()
         assert await store.migrate_capability_settings() == 1
         assert await store.migrate_capability_settings() == 0
         assert (
@@ -117,6 +126,7 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
                 speech_options=ProviderSpeechOptions(
                     stt=STTSpeechOptions(language="cmn-Hans-CN"),
                 ),
+                queue=ProviderQueueSettings(concurrency=3, buffer_size=0),
             ),
         )
         assert updated_speech.speech_options.stt == STTSpeechOptions(
@@ -126,6 +136,17 @@ async def _exercise(dsn: str, tmp_path: Path) -> None:
         assert listed[0].speech_options.stt == STTSpeechOptions(language="cmn-Hans-CN")
         fetched = await store.get_provider(owner_id, created.id)
         assert fetched.speech_options.stt == STTSpeechOptions(language="cmn-Hans-CN")
+        assert fetched.queue == ProviderQueueSettings(concurrency=3, buffer_size=0)
+        assert fetched.capability_models == {"llm": "compat-model-1"}
+        patched_queue = await store.update_provider(
+            owner_id,
+            created.id,
+            ProviderUpdateRecord(queue=ProviderQueueSettings(buffer_size=6)),
+        )
+        assert patched_queue.queue == ProviderQueueSettings(
+            concurrency=3, buffer_size=6
+        )
+        assert patched_queue.capability.settings == legacy_settings
         raw_language = await pool.fetchval(
             "SELECT capability_speech_options->'stt'->>'language' FROM provider WHERE id = $1",
             created.id,

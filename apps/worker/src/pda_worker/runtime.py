@@ -26,6 +26,7 @@ from pda_memory import MemoryEngine, PersonalityEngine
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import (
     ProviderAdapterType,
+    ProviderQueueSettings,
     ProviderRepository,
     UsagePolicyConfig,
 )
@@ -48,6 +49,7 @@ class ProviderRuntimeConfig(BaseModel):
     timeout_seconds: PositiveFloat = 60.0
     connect_timeout_seconds: PositiveFloat = 10.0
     max_concurrent_requests: Literal[1] = 1
+    queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
     include_stream_usage: bool = True
     usage_policy: UsagePolicyConfig = Field(default_factory=UsagePolicyConfig)
     enabled: bool = True
@@ -106,6 +108,7 @@ def build_worker_router(
                     timeout_seconds=item.timeout_seconds,
                     connect_timeout_seconds=item.connect_timeout_seconds,
                     include_stream_usage=item.include_stream_usage,
+                    queue=item.queue.to_config(),
                 ),
                 api_key_supplier=lambda p=secret_path: _read_secret(p),
                 transport=transport,
@@ -212,7 +215,9 @@ async def build_router_from_provider_store(
                 api_key_supplier=lambda s=secret: s,
                 transport=transport,
                 request_queue=(
-                    request_queue_for_source(item.id)
+                    request_queue_for_source(
+                        item.id, item.queue.to_config(), revision=item.policy_version
+                    )
                     if item.adapter_type == "openai_compatible"
                     else None
                 ),

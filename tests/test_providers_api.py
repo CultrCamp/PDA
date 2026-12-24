@@ -239,6 +239,58 @@ def _make_app(
     return app, store, slot_root
 
 
+def test_provider_queue_configuration_round_trips_and_validates(tmp_path: Path) -> None:
+    async def run() -> None:
+        app, _, _ = _make_app(tmp_path, owner_id=uuid4())
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url=ORIGIN,
+            headers={"x-test-auth": "owner", "origin": ORIGIN},
+        ) as client:
+            source = {
+                "provider_key": "default",
+                "endpoint": "https://default.example.test/v1",
+            }
+            default = await client.post("/api/v1/providers", json=source)
+            assert default.status_code == 201
+            assert default.json()["queue"] == {"concurrency": 1, "buffer_size": 20}
+
+            custom = await client.post(
+                "/api/v1/providers",
+                json={
+                    "provider_key": "custom",
+                    "endpoint": "https://custom.example.test/v1",
+                    "queue": {"concurrency": 3, "buffer_size": 7},
+                },
+            )
+            assert custom.status_code == 201
+            provider_id = custom.json()["id"]
+            path = f"/api/v1/providers/{provider_id}"
+            changed = await client.patch(path, json={"queue": {"buffer_size": 0}})
+            assert changed.status_code == 200
+            assert changed.json()["queue"] == {"concurrency": 3, "buffer_size": 0}
+            assert changed.json()["max_concurrent_requests"] == 1
+
+            for invalid in (
+                {"concurrency": 0},
+                {"buffer_size": -1},
+                {"concurrency": "2"},
+                {"buffer_size": True},
+            ):
+                rejected = await client.patch(path, json={"queue": invalid})
+                assert rejected.status_code == 422
+
+            listed = await client.get("/api/v1/providers")
+            assert {
+                item["provider_key"]: item["queue"] for item in listed.json()["items"]
+            } == {
+                "default": {"concurrency": 1, "buffer_size": 20},
+                "custom": {"concurrency": 3, "buffer_size": 0},
+            }
+
+    asyncio.run(run())
+
+
 def test_unified_provider_crud_write_only_secret_and_guards(tmp_path: Path) -> None:
     async def run() -> None:
         owner_id = uuid4()

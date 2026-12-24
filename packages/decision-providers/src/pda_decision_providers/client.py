@@ -18,7 +18,7 @@ from pda_decision_providers.errors import (
     DecisionProviderUnavailable,
 )
 from pda_decision_providers.loader import DecisionConfig, load_config
-from pda_decision_providers.metrics import DecisionMetrics
+from pda_decision_providers.metrics import DecisionMetrics, process_decision_metrics
 from pda_decision_providers.model import (
     CanonicalDecisionAudit,
     CanonicalDecisionRequest,
@@ -43,7 +43,7 @@ class DecisionClient:
         *,
         metrics: DecisionMetrics | None = None,
     ) -> None:
-        self._metrics = metrics or DecisionMetrics()
+        self._metrics = metrics if metrics is not None else process_decision_metrics
         self._providers: dict[str, DecisionProviderAdapter] = {}
         self._model_routes: dict[str, str] = {}
 

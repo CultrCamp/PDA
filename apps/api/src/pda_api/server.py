@@ -321,7 +321,11 @@ def create_env_app(
                                     connection,
                                     lambda key=secret: key,
                                     request_queue=(
-                                        request_queue_for_source(item.id)
+                                        request_queue_for_source(
+                                            item.id,
+                                            item.queue.to_config(),
+                                            revision=item.policy_version,
+                                        )
                                         if item.adapter_type == "openai_compatible"
                                         else None
                                     ),
