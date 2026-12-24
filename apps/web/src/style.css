@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  font-family: Inter, "Malgun Gothic", system-ui, sans-serif;
+  font-family: "Pretendard", "Pretendard JP", Inter, "Malgun Gothic", system-ui, sans-serif;
   color: var(--color-text);
   background: var(--color-bg);
   font-synthesis: none;
@@ -46,6 +46,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 button, textarea { font: inherit; }
+code, kbd, pre, samp { font-family: "D2Coding", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
 button {
   color: var(--green);

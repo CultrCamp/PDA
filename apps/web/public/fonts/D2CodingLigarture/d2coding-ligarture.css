@@ -1,0 +1,21 @@
+/*
+Copyright (c) 2015-2016 NAVER Corporation. All rights reserved. Font designed by FONTRIX Inc.
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://openfontlicense.org
+*/
+
+@font-face {
+	font-family: 'D2Coding';
+	font-weight: 700;
+	font-display: swap;
+	src: url(./woff2/D2CodingBold-Ver1.4.0-20261003-ligature.woff2) format('woff2'), url(./woff/D2CodingBold-Ver1.4.0-20261003.woff) format('woff');
+}
+
+@font-face {
+	font-family: 'D2Coding';
+	font-weight: 400;
+	font-display: swap;
+	src: url(./woff2/D2Coding-Ver1.4.0-20261003-ligature.woff2) format('woff2'), url(./woff/D2Coding-Ver1.4.0-20261003.woff) format('woff');
+}
