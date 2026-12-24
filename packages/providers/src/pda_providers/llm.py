@@ -1,8 +1,10 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID
+
+from pda_request_queue import RequestQueueFull
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +69,10 @@ class LLMProviderError(Exception):
     """The stream ended without completing successfully."""
 
 
+class LLMRequestQueueFull(LLMProviderError, RequestQueueFull):
+    """The provider could not admit the request without exceeding its queue."""
+
+
 class UnsupportedLLMModel(LLMProviderError):
     """The requested model was rejected before execution."""
 
@@ -108,6 +114,8 @@ type LLMErrorOutcome = Literal[
 
 def classify_llm_error(exc: Exception) -> tuple[LLMErrorOutcome, str]:
     """Map an LLM exception to a canonical (outcome, error_code) pair."""
+    if isinstance(exc, LLMRequestQueueFull):
+        return "failed", exc.code
     if isinstance(exc, LLMRateLimited):
         return "rate_limited", "rate_limited"
     if isinstance(exc, UnsupportedLLMModel):
@@ -142,4 +150,17 @@ class LLMProvider(Protocol):
 
         A missing request or closed local connection does not prove this.
         """
+        ...
+
+
+type LLMStreamFactory = Callable[[], AsyncGenerator[LLMEvent]]
+type LLMStreamGuard = Callable[[LLMStreamFactory], AsyncGenerator[LLMEvent]]
+
+
+@runtime_checkable
+class QueueAwareLLMProvider(LLMProvider, Protocol):
+    def stream_with_guard(
+        self, request: LLMRequest, guard: LLMStreamGuard
+    ) -> AsyncGenerator[LLMEvent]:
+        """Wrap the lazy provider stream after queue admission, before any I/O."""
         ...

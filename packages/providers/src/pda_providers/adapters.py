@@ -27,6 +27,7 @@ from pda_providers.speech import (
     TTSProvider,
 )
 from pda_providers.typecast_speech import TypeCastTTSProvider
+from pda_request_queue import RequestQueue
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class AdapterContext:
     config: ProviderConnectionConfig
     api_key_supplier: Callable[[], str | None]
     transport: httpx2.AsyncBaseTransport | None = None
+    request_queue: RequestQueue | None = None
 
 
 class ProviderAdapter(Protocol):
@@ -58,6 +60,7 @@ class OpenAICompatibleAdapter:
             context.config,
             api_key_supplier=context.api_key_supplier,
             transport=context.transport,
+            request_queue=context.request_queue,
         )
 
     def create_embedding(
@@ -69,6 +72,7 @@ class OpenAICompatibleAdapter:
             dimensions,
             api_key_supplier=context.api_key_supplier,
             transport=context.transport,
+            request_queue=context.request_queue,
         )
 
     def create_stt(
@@ -80,6 +84,7 @@ class OpenAICompatibleAdapter:
             api_key_supplier=context.api_key_supplier,
             transport=context.transport,
             capabilities=capabilities,
+            request_queue=context.request_queue,
         )
 
     def create_tts(
@@ -91,6 +96,7 @@ class OpenAICompatibleAdapter:
             api_key_supplier=context.api_key_supplier,
             transport=context.transport,
             capabilities=capabilities,
+            request_queue=context.request_queue,
         )
 
 

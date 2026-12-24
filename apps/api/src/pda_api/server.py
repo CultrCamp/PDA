@@ -85,6 +85,7 @@ from pda_providers.embedding import (
     EmbeddingRequest,
     EmbeddingResult,
 )
+from pda_providers.request_queues import request_queue_for_source
 from pda_worker.runtime import DynamicProviderChatWorker
 
 logger = logging.getLogger(__name__)
@@ -312,9 +313,7 @@ def create_env_app(
                     ):
                         model = item.capability_models.get("embedding")
                         if not (
-                            item.enabled
-                            and "embedding" in item.capabilities
-                            and model
+                            item.enabled and "embedding" in item.capabilities and model
                         ):
                             continue
                         if space is not None and (
@@ -329,7 +328,19 @@ def create_env_app(
                             connect_timeout_seconds=config.llm_connect_timeout_seconds,
                         )
                         adapter = get_adapter(item.adapter_type).create_embedding(
-                            AdapterContext(connection, lambda key=secret: key),
+                            AdapterContext(
+                                connection,
+                                lambda key=secret: key,
+                                request_queue=(
+                                    request_queue_for_source(
+                                        item.id,
+                                        item.queue.to_config(),
+                                        revision=item.policy_version,
+                                    )
+                                    if item.adapter_type == "openai_compatible"
+                                    else None
+                                ),
+                            ),
                             model,
                             dimensions,
                         )
@@ -346,9 +357,7 @@ def create_env_app(
             async def resolve_active_embedding(
                 space: EmbeddingSpace,
             ) -> EmbeddingProvider | None:
-                return await resolve_embedding(
-                    space.owner_id, space.dimensions, space
-                )
+                return await resolve_embedding(space.owner_id, space.dimensions, space)
 
             app.state.embedding_provider_resolver = resolve_embedding
             app.state.knowledge_service = KnowledgeIndexingService(
@@ -364,9 +373,7 @@ def create_env_app(
             tool_store = PostgresToolStore(sessions)
             mail_store = PostgresMailStore(sessions, chat_cipher)
             app.state.mail = mail_store
-            app.state.tools.mail_send = MailPolicyBridge(
-                MailAccountService(mail_store)
-            )
+            app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
             command_allowlist = frozenset(config.mcp_command_allowlist)
             app.state.mcp_manager = MCPManager(
                 PostgresIntegrationStore(sessions),
@@ -432,9 +439,7 @@ def create_env_app(
                 token = secrets.token_urlsafe(32)
                 await app.state.auth.bootstrap(token, time.time() + 1800)
                 _write_setup_token(token_path, token)
-                logger.warning(
-                    "owner_setup_pending token_written_to=%s", token_path
-                )
+                logger.warning("owner_setup_pending token_written_to=%s", token_path)
             else:
                 await chat_store.ensure_owner_conversation(owner_exists)
                 logger.info("owner_already_registered")
@@ -466,9 +471,7 @@ def create_env_app(
                             owner_id = (
                                 await session.execute(select(owner.c.id).limit(1))
                             ).scalar_one_or_none()
-                        if owner_id is not None and await worker.tick_owner(
-                            owner_id
-                        ):
+                        if owner_id is not None and await worker.tick_owner(owner_id):
                             continue
                         if (
                             owner_id is not None

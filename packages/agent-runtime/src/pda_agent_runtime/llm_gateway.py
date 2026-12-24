@@ -16,7 +16,10 @@ from pda_providers.llm import (
     LLMRateLimited,
     LLMRequest,
     LLMRequestCancelled,
+    LLMRequestQueueFull,
+    LLMStreamFactory,
     LLMTimeout,
+    QueueAwareLLMProvider,
     UnsupportedLLMModel,
 )
 
@@ -67,6 +70,32 @@ class LLMGateway:
 
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
         """Stream one request or raise LLMGatewayBusy before provider I/O."""
+        if isinstance(self._provider, QueueAwareLLMProvider):
+            with self._slot_store.locked() as slot:
+                if slot is None or slot.state().lifecycle_state != "idle":
+                    raise LLMGatewayBusy(
+                        "The previous LLM request still holds the slot"
+                    )
+            stream = self._provider.stream_with_guard(
+                request, lambda start: self._stream_with_slot(request, start)
+            )
+        else:
+            stream = self._stream_with_slot(
+                request, lambda: self._provider.stream(request)
+            )
+        completion: LLMCompleted | None = None
+        async with aclosing(stream) as events:
+            async for event in events:
+                if isinstance(event, LLMCompleted):
+                    completion = event
+                    break
+                yield event
+        if completion is not None:
+            yield completion
+
+    async def _stream_with_slot(
+        self, request: LLMRequest, start: LLMStreamFactory
+    ) -> AsyncGenerator[LLMEvent]:
         with self._slot_store.locked() as slot:
             if slot is None:
                 raise LLMGatewayBusy("The previous LLM request still holds the slot")
@@ -82,7 +111,7 @@ class LLMGateway:
             self._stream_request_id = request.request_id
             self._stream_epoch = owner_epoch
             try:
-                async with aclosing(self._provider.stream(request)) as upstream:
+                async with aclosing(start()) as upstream:
                     while True:
                         if loop.time() >= deadline:
                             unknown_reason = "timeout"
@@ -95,6 +124,7 @@ class LLMGateway:
                             LLMRateLimited,
                             LLMAuthenticationError,
                             LLMEndpointBlocked,
+                            LLMRequestQueueFull,
                         ):
                             ended = not received_delta
                             unknown_reason = "partial_failure"

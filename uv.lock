@@ -15,6 +15,7 @@ members = [
     "pda-notifications",
     "pda-persistence",
     "pda-providers",
+    "pda-request-queue",
     "pda-security",
     "pda-worker",
 ]
@@ -426,6 +427,7 @@ dependencies = [
     { name = "pda-memory" },
     { name = "pda-notifications" },
     { name = "pda-providers" },
+    { name = "pda-request-queue" },
     { name = "pda-worker" },
 ]
 
@@ -449,6 +451,7 @@ requires-dist = [
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-notifications", editable = "packages/notifications" },
     { name = "pda-providers", editable = "packages/providers" },
+    { name = "pda-request-queue", editable = "packages/request-queue" },
     { name = "pda-worker", editable = "apps/worker" },
 ]
 
@@ -488,6 +491,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "fido2" },
     { name = "pda-agent-runtime" },
+    { name = "pda-decision-providers" },
     { name = "pda-emotion" },
     { name = "pda-mail" },
     { name = "pda-mcp" },
@@ -505,6 +509,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.3,<1" },
     { name = "fido2", specifier = ">=2.3,<3" },
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
+    { name = "pda-decision-providers", editable = "packages/decision-providers" },
     { name = "pda-emotion", editable = "packages/emotion" },
     { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-mcp", editable = "packages/mcp" },
@@ -523,10 +528,14 @@ version = "0.3.0"
 source = { editable = "packages/decision-providers" }
 dependencies = [
     { name = "httpx2" },
+    { name = "pda-request-queue" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx2", specifier = ">=2,<3" }]
+requires-dist = [
+    { name = "httpx2", specifier = ">=2,<3" },
+    { name = "pda-request-queue", editable = "packages/request-queue" },
+]
 
 [[package]]
 name = "pda-emotion"
@@ -608,6 +617,7 @@ dependencies = [
     { name = "pda-mail" },
     { name = "pda-mcp" },
     { name = "pda-memory" },
+    { name = "pda-request-queue" },
     { name = "pda-security" },
     { name = "pgvector" },
     { name = "pydantic" },
@@ -625,6 +635,7 @@ requires-dist = [
     { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-mcp", editable = "packages/mcp" },
     { name = "pda-memory", editable = "packages/memory" },
+    { name = "pda-request-queue", editable = "packages/request-queue" },
     { name = "pda-security", editable = "packages/security" },
     { name = "pgvector", specifier = ">=0.4,<1" },
     { name = "pydantic", specifier = ">=2.13,<3" },
@@ -638,10 +649,19 @@ version = "0.3.0"
 source = { editable = "packages/providers" }
 dependencies = [
     { name = "httpx2" },
+    { name = "pda-request-queue" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx2", specifier = ">=2,<3" }]
+requires-dist = [
+    { name = "httpx2", specifier = ">=2,<3" },
+    { name = "pda-request-queue", editable = "packages/request-queue" },
+]
+
+[[package]]
+name = "pda-request-queue"
+version = "0.3.0"
+source = { editable = "packages/request-queue" }
 
 [[package]]
 name = "pda-security"

@@ -28,6 +28,7 @@ from pda_persistence.schema import (
     usage_policy,
 )
 from pda_persistence.settings import ChatCipher
+from pda_request_queue import QueueConfig
 
 type AICapability = Literal["llm", "stt", "tts", "embedding", "vision"]
 type ProviderAdapterType = Literal["openai_compatible", "typecast"]
@@ -166,6 +167,28 @@ def _validated_speech_options(value: ProviderSpeechOptions) -> ProviderSpeechOpt
     return ProviderSpeechOptions.model_validate(value.model_dump())
 
 
+_DEFAULT_QUEUE = QueueConfig()
+
+
+class ProviderQueueSettings(BaseModel):
+    """Local request queue limits for a registered OpenAI-compatible source."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, revalidate_instances="always"
+    )
+
+    concurrency: int = Field(default=_DEFAULT_QUEUE.concurrency, ge=1)
+    buffer_size: int = Field(default=_DEFAULT_QUEUE.buffer_size, ge=0)
+
+    def to_config(self) -> QueueConfig:
+        return QueueConfig(concurrency=self.concurrency, buffer_size=self.buffer_size)
+
+    def patched(self, patch: ProviderQueueSettings) -> ProviderQueueSettings:
+        return ProviderQueueSettings.model_validate(
+            self.model_dump() | patch.model_dump(exclude_unset=True)
+        )
+
+
 class ProviderView(BaseModel):
     """Public AI provider source DTO; never includes plaintext secrets."""
 
@@ -189,6 +212,7 @@ class ProviderView(BaseModel):
     capability: ProviderCapabilityView
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
     policy_version: int
     created_at: datetime
     updated_at: datetime
@@ -278,10 +302,14 @@ class ProviderCreateRecord:
     fallback_order: int
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = field(default_factory=ProviderQueueSettings)
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "speech_options", _validated_speech_options(self.speech_options)
+        )
+        object.__setattr__(
+            self, "queue", ProviderQueueSettings.model_validate(self.queue)
         )
 
 
@@ -302,11 +330,16 @@ class ProviderUpdateRecord:
     fallback_order: int | None = None
     speech_options: ProviderSpeechOptions | None = None
     usage_policy: UsagePolicyConfig | None = None
+    queue: ProviderQueueSettings | None = None
 
     def __post_init__(self) -> None:
         if self.speech_options is not None:
             object.__setattr__(
                 self, "speech_options", _validated_speech_options(self.speech_options)
+            )
+        if self.queue is not None:
+            object.__setattr__(
+                self, "queue", ProviderQueueSettings.model_validate(self.queue)
             )
 
 
@@ -463,6 +496,7 @@ def _pack_capability_models(
     models: dict[AICapability, str],
     *,
     settings: ProviderCapabilitySettings | None = None,
+    queue: ProviderQueueSettings | None = None,
     existing: Any = None,
 ) -> dict[str, Any]:
     # The v1 model envelope allows extension keys; legacy readers read only models.
@@ -470,6 +504,8 @@ def _pack_capability_models(
     envelope.update(schema_version=1, models=models)
     if settings is not None:
         envelope["settings"] = settings.model_dump()
+    if queue is not None:
+        envelope["queue"] = queue.model_dump()
     return envelope
 
 
@@ -487,6 +523,12 @@ def _stored_capability(raw_capability: Any, raw_models: Any) -> ProviderCapabili
     envelope = _json_object(raw_models)
     probe["settings"] = envelope.get("settings", legacy_settings)
     return ProviderCapabilityView.model_validate(probe)
+
+
+def _stored_queue(raw_models: Any) -> ProviderQueueSettings:
+    return ProviderQueueSettings.model_validate(
+        _json_object(raw_models).get("queue", {})
+    )
 
 
 def _unpack_capability_models(raw: Any) -> dict[AICapability, str]:
@@ -612,6 +654,7 @@ class InMemoryProviderStore:
             fallback_order=record.fallback_order,
             capability=ProviderCapabilityView(),
             speech_options=record.speech_options,
+            queue=record.queue,
             usage_policy=record.usage_policy,
             policy_version=1,
             created_at=now,
@@ -744,6 +787,9 @@ class InMemoryProviderStore:
                 "speech_options": record.speech_options
                 if record.speech_options is not None
                 else stored.view.speech_options,
+                "queue": stored.view.queue.patched(record.queue)
+                if record.queue is not None
+                else stored.view.queue,
                 "usage_policy": (
                     record.usage_policy
                     if record.usage_policy is not None
@@ -913,6 +959,7 @@ class PostgresProviderStore:
                 else row["capability_speech_options"]
             ),
             usage_policy=usage_policy,
+            queue=_stored_queue(row["capability_models"]),
             policy_version=row["policy_version"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -958,16 +1005,20 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session:
                 rows = (
-                    await session.execute(
-                        self._select_base()
-                        .where(provider.c.owner_id == owner_id)
-                        .order_by(
-                            provider.c.is_default.desc(),
-                            provider.c.fallback_order,
-                            provider.c.provider_key,
+                    (
+                        await session.execute(
+                            self._select_base()
+                            .where(provider.c.owner_id == owner_id)
+                            .order_by(
+                                provider.c.is_default.desc(),
+                                provider.c.fallback_order,
+                                provider.c.provider_key,
+                            )
                         )
                     )
-                ).mappings().all()
+                    .mappings()
+                    .all()
+                )
         except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         return [self._row_to_view(row) for row in rows]
@@ -976,13 +1027,17 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session:
                 row = (
-                    await session.execute(
-                        self._select_base().where(
-                            provider.c.owner_id == owner_id,
-                            provider.c.id == provider_id,
+                    (
+                        await session.execute(
+                            self._select_base().where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
                         )
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
         except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         if row is None:
@@ -1036,7 +1091,9 @@ class PostgresProviderStore:
                         endpoint=record.endpoint,
                         model_or_voice=cap_models.get("llm"),
                         capabilities=caps,
-                        capability_models=_pack_capability_models(cap_models),
+                        capability_models=_pack_capability_models(
+                            cap_models, queue=record.queue
+                        ),
                         capability_speech_options=record.speech_options.model_dump(
                             mode="json"
                         ),
@@ -1092,30 +1149,34 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session, session.begin():
                 current = (
-                    await session.execute(
-                        select(
-                            provider.c.id,
-                            provider.c.provider_key,
-                            provider.c.endpoint,
-                            provider.c.capabilities,
-                            provider.c.capability_models,
-                            provider.c.capability,
-                            provider.c.secret_ref_id,
-                            provider.c.key_scope_hash,
-                            provider.c.timeout_seconds,
-                            provider.c.is_default,
-                            provider.c.enabled,
-                            provider.c.allow_fallback,
-                            provider.c.fallback_order,
-                            provider.c.policy_version,
+                    (
+                        await session.execute(
+                            select(
+                                provider.c.id,
+                                provider.c.provider_key,
+                                provider.c.endpoint,
+                                provider.c.capabilities,
+                                provider.c.capability_models,
+                                provider.c.capability,
+                                provider.c.secret_ref_id,
+                                provider.c.key_scope_hash,
+                                provider.c.timeout_seconds,
+                                provider.c.is_default,
+                                provider.c.enabled,
+                                provider.c.allow_fallback,
+                                provider.c.fallback_order,
+                                provider.c.policy_version,
+                            )
+                            .where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
+                            .with_for_update()
                         )
-                        .where(
-                            provider.c.owner_id == owner_id,
-                            provider.c.id == provider_id,
-                        )
-                        .with_for_update()
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if current is None:
                     raise ProviderNotFound("Provider not found")
 
@@ -1195,6 +1256,11 @@ class PostgresProviderStore:
                 ).settings
                 if record.capability_settings is not None:
                     settings = settings.patched(record.capability_settings)
+                queue = (
+                    _stored_queue(current["capability_models"]).patched(record.queue)
+                    if record.queue is not None
+                    else None
+                )
 
                 new_scope = (
                     record.key_scope_hash
@@ -1221,6 +1287,7 @@ class PostgresProviderStore:
                         capability_models=_pack_capability_models(
                             new_models,
                             settings=settings,
+                            queue=queue,
                             existing=current["capability_models"],
                         ),
                         capability=new_capability,
@@ -1330,16 +1397,20 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session, session.begin():
                 rows = (
-                    await session.execute(
-                        select(
-                            provider.c.id,
-                            provider.c.capability,
-                            provider.c.capability_models,
+                    (
+                        await session.execute(
+                            select(
+                                provider.c.id,
+                                provider.c.capability,
+                                provider.c.capability_models,
+                            )
+                            .where(provider.c.capability.has_key("settings"))
+                            .with_for_update()
                         )
-                        .where(provider.c.capability.has_key("settings"))
-                        .with_for_update()
                     )
-                ).mappings().all()
+                    .mappings()
+                    .all()
+                )
                 for row in rows:
                     capability = _stored_capability(
                         row["capability"], row["capability_models"]
@@ -1367,17 +1438,19 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session, session.begin():
                 current = (
-                    await session.execute(
-                        select(
-                            provider.c.capability, provider.c.capability_models
+                    (
+                        await session.execute(
+                            select(provider.c.capability, provider.c.capability_models)
+                            .where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
+                            .with_for_update()
                         )
-                        .where(
-                            provider.c.owner_id == owner_id,
-                            provider.c.id == provider_id,
-                        )
-                        .with_for_update()
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if current is None:
                     raise ProviderNotFound("Provider not found")
                 settings = _stored_capability(
@@ -1408,23 +1481,27 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session:
                 row = (
-                    await session.execute(
-                        select(
-                            provider.c.id,
-                            secret_ref.c.logical_ref,
-                            secret_ref.c.key_version,
-                            secret_ref.c.secret_cipher,
-                        )
-                        .select_from(provider)
-                        .outerjoin(
-                            secret_ref, secret_ref.c.id == provider.c.secret_ref_id
-                        )
-                        .where(
-                            provider.c.owner_id == owner_id,
-                            provider.c.id == provider_id,
+                    (
+                        await session.execute(
+                            select(
+                                provider.c.id,
+                                secret_ref.c.logical_ref,
+                                secret_ref.c.key_version,
+                                secret_ref.c.secret_cipher,
+                            )
+                            .select_from(provider)
+                            .outerjoin(
+                                secret_ref, secret_ref.c.id == provider.c.secret_ref_id
+                            )
+                            .where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
                         )
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
         except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         if row is None:
@@ -1535,82 +1612,87 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session:
                 agg = (
-                    await session.execute(
-                        select(
-                            func.count().label("total_requests"),
-                            func.count()
-                            .filter(usage_ledger.c.outcome == "succeeded")
-                            .label("succeeded_count"),
-                            func.count()
-                            .filter(usage_ledger.c.outcome == "rate_limited")
-                            .label("rate_limited_count"),
-                            func.count()
-                            .filter(usage_ledger.c.outcome == "timeout")
-                            .label("timeout_count"),
-                            func.count()
-                            .filter(usage_ledger.c.outcome == "quota_blocked")
-                            .label("quota_blocked_count"),
-                            func.count()
-                            .filter(
-                                usage_ledger.c.outcome.not_in(
-                                    (
-                                        "succeeded",
-                                        "cancelled",
-                                        "rate_limited",
-                                        "timeout",
-                                        "quota_blocked",
+                    (
+                        await session.execute(
+                            select(
+                                func.count().label("total_requests"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "succeeded")
+                                .label("succeeded_count"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "rate_limited")
+                                .label("rate_limited_count"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "timeout")
+                                .label("timeout_count"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "quota_blocked")
+                                .label("quota_blocked_count"),
+                                func.count()
+                                .filter(
+                                    usage_ledger.c.outcome.not_in(
+                                        (
+                                            "succeeded",
+                                            "cancelled",
+                                            "rate_limited",
+                                            "timeout",
+                                            "quota_blocked",
+                                        )
                                     )
                                 )
+                                .label("failed_count"),
+                                func.coalesce(
+                                    func.sum(usage_ledger.c.total_tokens).filter(
+                                        usage_ledger.c.measured
+                                    ),
+                                    0,
+                                ).label("measured_tokens"),
+                                func.coalesce(
+                                    func.sum(usage_ledger.c.total_tokens).filter(
+                                        ~usage_ledger.c.measured
+                                    ),
+                                    0,
+                                ).label("estimated_tokens"),
+                                func.coalesce(
+                                    func.sum(
+                                        func.coalesce(usage_ledger.c.estimated_cost, 0)
+                                    ),
+                                    0,
+                                )
+                                .cast(Float)
+                                .label("estimated_cost"),
+                                func.coalesce(
+                                    func.max(usage_ledger.c.currency), "USD"
+                                ).label("currency"),
+                            ).where(
+                                usage_ledger.c.owner_id == owner_id,
+                                provider_filter,
                             )
-                            .label("failed_count"),
-                            func.coalesce(
-                                func.sum(usage_ledger.c.total_tokens).filter(
-                                    usage_ledger.c.measured
-                                ),
-                                0,
-                            ).label("measured_tokens"),
-                            func.coalesce(
-                                func.sum(usage_ledger.c.total_tokens).filter(
-                                    ~usage_ledger.c.measured
-                                ),
-                                0,
-                            ).label("estimated_tokens"),
-                            func.coalesce(
-                                func.sum(
-                                    func.coalesce(
-                                        usage_ledger.c.estimated_cost, 0
-                                    )
-                                ),
-                                0,
-                            )
-                            .cast(Float)
-                            .label("estimated_cost"),
-                            func.coalesce(
-                                func.max(usage_ledger.c.currency), "USD"
-                            ).label("currency"),
-                        )
-                        .where(
-                            usage_ledger.c.owner_id == owner_id,
-                            provider_filter,
                         )
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 rows = (
-                    await session.execute(
-                        select(usage_ledger)
-                        .where(
-                            usage_ledger.c.owner_id == owner_id,
-                            provider_filter,
-                            *(
-                                (usage_ledger.c.occurred_at < before,)
-                                if before is not None
-                                else ()
-                            ),
+                    (
+                        await session.execute(
+                            select(usage_ledger)
+                            .where(
+                                usage_ledger.c.owner_id == owner_id,
+                                provider_filter,
+                                *(
+                                    (usage_ledger.c.occurred_at < before,)
+                                    if before is not None
+                                    else ()
+                                ),
+                            )
+                            .order_by(usage_ledger.c.occurred_at.desc())
+                            .limit(limit + 1)
                         )
-                        .order_by(usage_ledger.c.occurred_at.desc())
-                        .limit(limit + 1)
                     )
-                ).mappings().all()
+                    .mappings()
+                    .all()
+                )
         except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         entries = [
@@ -1635,9 +1717,7 @@ class PostgresProviderStore:
             )
             for row in rows[:limit]
         ]
-        next_cursor = (
-            entries[-1].occurred_at if len(rows) > limit and entries else None
-        )
+        next_cursor = entries[-1].occurred_at if len(rows) > limit and entries else None
         return UsageSummary(
             total_requests=int(agg["total_requests"]) if agg else 0,
             succeeded_count=int(agg["succeeded_count"]) if agg else 0,
@@ -1675,13 +1755,17 @@ class PostgresProviderStore:
         try:
             async with self._connection() as session:
                 rows = (
-                    await session.execute(
-                        select(provider_audit.c.record)
-                        .where(provider_audit.c.owner_id == owner_id)
-                        .order_by(provider_audit.c.occurred_at.desc())
-                        .limit(limit)
+                    (
+                        await session.execute(
+                            select(provider_audit.c.record)
+                            .where(provider_audit.c.owner_id == owner_id)
+                            .order_by(provider_audit.c.occurred_at.desc())
+                            .limit(limit)
+                        )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
         except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         return [

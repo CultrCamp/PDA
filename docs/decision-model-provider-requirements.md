@@ -164,6 +164,8 @@ export interface DecisionProviderAdapter {
 | `DECISION_PROVIDER_UNAVAILABLE` | `502 Bad Gateway`, `503 Service Unavailable` | `UNAVAILABLE` | 가능 (지수 백오프) |
 | `DECISION_INTERNAL_ERROR` | `500 Internal Server Error` | `INTERNAL`, `UNKNOWN` | 제한적 가능 (멱등성 보장 시) |
 
+공용 요청 큐의 버퍼가 가득 차면 어댑터는 원격 호출 전에 `REQUEST_QUEUE_FULL`을 반환한다. 이 거부는 재시도, 서킷 브레이커 실패 집계, 보조 프로바이더 페일오버에서 제외한다.
+
 ---
 
 ## 5. 비기능 요구사항 (Non-Functional Requirements)

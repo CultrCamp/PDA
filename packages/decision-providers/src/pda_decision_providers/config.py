@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from pda_request_queue import QueueConfig
+
 type TokenSupplier = Callable[[], str | None]
 
 
@@ -67,18 +69,6 @@ class FallbackConfig:
     strategy: FallbackStrategy = FallbackStrategy.DEFAULT_OUTCOME
     default_outcome: str = "MANUAL_REVIEW"
     secondary_provider_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class QueueConfig:
-    concurrency: int = 1
-    buffer_size: int = 20
-
-    def __post_init__(self) -> None:
-        if self.concurrency < 1:
-            raise ValueError("concurrency must be >= 1")
-        if self.buffer_size < 0:
-            raise ValueError("buffer_size must be >= 0")
 
 
 @dataclass(frozen=True, slots=True)

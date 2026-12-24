@@ -23,6 +23,7 @@ from pda_decision_providers.errors import (
     DecisionErrorCode,
     DecisionInternalError,
     DecisionProviderUnavailable,
+    DecisionQueueFull,
     DecisionTimeout,
     UnsupportedError,
 )
@@ -34,8 +35,8 @@ from pda_decision_providers.model import (
     DecisionOutcome,
     ProviderHealthStatus,
 )
-from pda_decision_providers.queue import RequestQueue
 from pda_decision_providers.redaction import mask_features
+from pda_request_queue import RequestQueue, RequestQueueFull
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ class BaseDecisionProvider(ABC):
     async def evaluate(
         self, request: CanonicalDecisionRequest
     ) -> CanonicalDecisionResponse:
-        return await self._queue.submit(lambda: self._evaluate_guarded(request))
+        return await self._submit(lambda: self._evaluate_guarded(request))
 
     async def batch_evaluate(
         self, requests: list[CanonicalDecisionRequest]
@@ -128,9 +129,15 @@ class BaseDecisionProvider(ABC):
         raise UnsupportedError("get_decision is not supported by this provider")
 
     async def health_check(self) -> ProviderHealthStatus:
-        return await self._health()
+        return await self._submit(self._health)
 
     # -- resilience pipeline ----------------------------------------------
+
+    async def _submit[T](self, job: Callable[[], Awaitable[T]]) -> T:
+        try:
+            return await self._queue.submit(job)
+        except RequestQueueFull as exc:
+            raise DecisionQueueFull("Decision provider queue is full") from exc
 
     async def _evaluate_guarded(
         self, request: CanonicalDecisionRequest

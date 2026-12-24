@@ -174,6 +174,12 @@ Character switching during recovery uses the same single-writer/expected-version
 ## 7. Watchdog and monitoring
 Heartbeat envelope {instance_id, role status, sequence, timestamp, nonce, schema_version}; signed HMAC/managed service auth, TLS, reject replay/time-window and stale sequence; minimal metadata. VPS independent watchdog tracks last_seen, miss threshold (example 3 x 60 s), sends independent CRITICAL via configured channels and recovery event. Distinguish assistant unavailable vs internet failure unknown. Avoid cyclic dependence on home SMTP/PG for emergency channel. Watchdog secret scope excludes AI, PG, MCP keys.
 Monitor mode/state, snapshot age, journal pending/conflict, queue depth, provider 429/errors/TTFT/speed/usage, notification delivered/error, incident count. Prometheus metrics low-cardinality; no user text/URLs/tokens as labels. OTel trace IDs and structured log redaction; Grafana dashboard on existing infra. Emergency local health independent of Grafana.
+
+Set an OpenAI-compatible source's queue through `POST /api/v1/providers` or `PATCH /api/v1/providers/{id}` with `{"queue":{"concurrency":2,"buffer_size":10}}`. Omitted settings default to one active request and 20 waiting requests. A partial patch preserves omitted values. Saved limits apply to the API process immediately and to other processes as they read the updated provider. The Gateway still allows one active LLM execution per durable slot.
+
+For a decision provider, set the same `queue` object in its `decision_providers` JSON entry. `DecisionClient.reload_config(path)` updates the registered adapter and keeps its waiting requests.
+
+The authenticated `/api/v1/ops/metrics` endpoint reports AI provider `ai_provider_queue_depth`, `ai_provider_queue_rejected_total`, and `ai_provider_inflight_slots` alongside the decision adapter metrics collected in the API process.
 CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-audio, playback wait and barge-in-to-stop latency. Track feature application/approximation/omission, fallback, terminal outcomes and usage without text/audio in logs or high-cardinality character IDs as metric labels. Attach character/version/generation to authorized diagnostics/traces only as necessary. A healthy adapter does not establish character quality.
 
 ## 8. Backup and recovery

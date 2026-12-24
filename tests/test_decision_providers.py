@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -26,7 +27,7 @@ from pda_decision_providers.errors import (
     DecisionInvalidInput,
     DecisionQueueFull,
 )
-from pda_decision_providers.metrics import DecisionMetrics
+from pda_decision_providers.metrics import DecisionMetrics, process_decision_metrics
 from pda_decision_providers.model import (
     CanonicalDecisionRequest,
     DecisionOutcome,
@@ -586,22 +587,42 @@ def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
 
     gate = asyncio.Event()
     started = asyncio.Event()
+    primary_calls: list[str] = []
 
     async def handler(request: httpx2.Request) -> httpx2.Response:
+        primary_calls.append(request.method)
+        if request.method == "GET":
+            return httpx2.Response(200, json=_rest_ok_response())
         started.set()
         await gate.wait()
         return httpx2.Response(200, json=_rest_ok_response())
+
+    async def secondary_handler(request: httpx2.Request) -> httpx2.Response:
+        pytest.fail("A full queue must not fail over to a secondary provider")
 
     provider = RestDecisionProvider(
         RestDecisionProviderConfig(
             provider_id="rest-v1",
             base_url="https://decisions.example.test",
             queue=QueueConfig(concurrency=1, buffer_size=2),
+            fallback=FallbackConfig(
+                strategy=FallbackStrategy.SECONDARY_PROVIDER,
+                secondary_provider_id="secondary",
+            ),
         ),
         metrics=DecisionMetrics(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
+    client.register(
+        RestDecisionProvider(
+            RestDecisionProviderConfig(
+                provider_id="secondary", base_url="https://secondary.example.test"
+            ),
+            metrics=DecisionMetrics(),
+            transport=httpx2.MockTransport(secondary_handler),
+        )
+    )
 
     async def run() -> None:
         # 1 running + 2 buffered = 3 accepted.
@@ -611,8 +632,16 @@ def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
         with pytest.raises(DecisionQueueFull) as exc_info:
             await tasks[3]
         assert exc_info.value.code is DecisionErrorCode.QUEUE_FULL
+        assert exc_info.value.code == "REQUEST_QUEUE_FULL"
+        with pytest.raises(DecisionQueueFull):
+            await provider.batch_evaluate([make_request()])
+        with pytest.raises(DecisionQueueFull):
+            await client.get_decision("audit-id")
+        with pytest.raises(DecisionQueueFull):
+            await client.health_check("rest-v1")
         gate.set()
         await asyncio.gather(tasks[0], tasks[1], tasks[2])
+        assert primary_calls == ["POST", "POST", "POST"]
 
     asyncio.run(run())
 
@@ -932,9 +961,15 @@ def test_rest_get_decision_fetches_audit_by_id() -> None:
 def test_rest_batch_evaluate_sends_single_batch_request() -> None:
     calls = 0
     captured: dict[str, Any] = {}
+    evaluating = asyncio.Event()
+    release_evaluation = asyncio.Event()
 
     async def handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
+        if not request.url.path.endswith(":batchEvaluate"):
+            evaluating.set()
+            await release_evaluation.wait()
+            return httpx2.Response(200, json=_rest_ok_response())
         calls += 1
         captured["url"] = str(request.url)
         captured["body"] = json.loads(request.content)
@@ -958,7 +993,17 @@ def test_rest_batch_evaluate_sends_single_batch_request() -> None:
     )
 
     async def run() -> None:
-        responses = await provider.batch_evaluate([make_request(), make_request()])
+        active = asyncio.create_task(provider.evaluate(make_request()))
+        await asyncio.wait_for(evaluating.wait(), timeout=1)
+        items = [make_request(), make_request()]
+        pending = asyncio.create_task(provider.batch_evaluate(items))
+        await asyncio.sleep(0)
+        assert calls == 0
+        items.clear()
+        release_evaluation.set()
+        _, responses = await asyncio.wait_for(
+            asyncio.gather(active, pending), timeout=1
+        )
         assert calls == 1
         assert captured["url"].endswith("/v1/decisions:batchEvaluate")
         assert len(captured["body"]["requests"]) == 2
@@ -1050,49 +1095,130 @@ def test_circuit_open_honors_fail_fast_strategy() -> None:
     asyncio.run(run())
 
 
-def test_config_reload_updates_existing_provider_in_place(tmp_path) -> None:
-    from pda_decision_providers.loader import load_config
+def test_config_reload_updates_existing_provider_in_place(tmp_path: Path) -> None:
+    config_file = tmp_path / "decision.json"
+    settings: dict[str, Any] = {
+        provider_id: {
+            "type": "rest_decisions_v1",
+            "provider_id": provider_id,
+            "base_url": "https://decisions.example.test",
+            "timeout_ms": 2000,
+        }
+        for provider_id in ("decisions-primary", "decisions-secondary")
+    }
+    settings["decisions-secondary"]["queue"] = {"concurrency": 2, "buffer_size": 0}
+    config_file.write_text(
+        json.dumps({"decision_providers": settings}), encoding="utf-8"
+    )
+    client = DecisionClient()
+    assert client.metrics is process_decision_metrics
+    release = asyncio.Event()
+    starts = {name: asyncio.Event() for name in ("one", "two", "three", "four")}
 
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        starts[request.headers["X-Request-Id"]].set()
+        await release.wait()
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    for provider_id in settings:
+        client.register(
+            RestDecisionProvider(
+                RestDecisionProviderConfig(
+                    provider_id=provider_id, base_url="https://decisions.example.test"
+                ),
+                metrics=client.metrics,
+                transport=httpx2.MockTransport(handler),
+            )
+        )
+    client.reload_config(config_file)
+
+    def request(provider: str, name: str) -> CanonicalDecisionRequest:
+        return make_request(
+            target=DecisionTarget(provider_id=provider, model_id="reload"),
+            request_id=name,
+        )
+
+    async def run() -> None:
+        primary = "decisions-primary"
+        secondary = "decisions-secondary"
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(client.evaluate(request(primary, "one")))
+            await starts["one"].wait()
+            tasks.create_task(client.evaluate(request(primary, "two")))
+            await asyncio.sleep(0)
+            assert not starts["two"].is_set()
+            assert (
+                f'decision_adapter_queue_depth{{provider_id="{primary}"}} 1'
+                in process_decision_metrics.render()
+            )
+
+            tasks.create_task(client.evaluate(request(secondary, "three")))
+            tasks.create_task(client.evaluate(request(secondary, "four")))
+            await starts["three"].wait()
+            await starts["four"].wait()
+            with pytest.raises(DecisionQueueFull):
+                await client.evaluate(request(secondary, "rejected-second"))
+
+            settings[primary]["queue"] = {"concurrency": 2, "buffer_size": 0}
+            config_file.write_text(
+                json.dumps({"decision_providers": settings}), encoding="utf-8"
+            )
+            client.reload_config(config_file)
+            await starts["two"].wait()
+            with pytest.raises(DecisionQueueFull):
+                await client.evaluate(request(primary, "rejected-first"))
+
+            metrics = process_decision_metrics.render()
+            for provider in (primary, secondary):
+                assert (
+                    f'decision_adapter_queue_depth{{provider_id="{provider}"}} 0'
+                    in metrics
+                )
+                assert (
+                    f'decision_adapter_inflight_slots{{provider_id="{provider}"}} 2'
+                    in metrics
+                )
+                assert (
+                    f'decision_adapter_queue_rejected_total{{provider_id="{provider}"}} 1.0'
+                    in metrics
+                )
+            release.set()
+
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
+
+
+@pytest.mark.parametrize(
+    ("queue", "field"),
+    [
+        (None, "object"),
+        ([], "object"),
+        ({"concurrency": 0}, "concurrency"),
+        ({"concurrency": "2"}, "concurrency"),
+        ({"buffer_size": -1}, "buffer_size"),
+        ({"buffer_size": False}, "buffer_size"),
+    ],
+)
+def test_config_reload_reports_invalid_queue_with_provider_id(
+    tmp_path: Path, queue: object, field: str
+) -> None:
     config_file = tmp_path / "decision.json"
     config_file.write_text(
         json.dumps(
             {
                 "decision_providers": {
-                    "rest_v1": {
+                    "example": {
                         "type": "rest_decisions_v1",
-                        "provider_id": "rest-v1",
+                        "provider_id": "example-source",
                         "base_url": "https://decisions.example.test",
-                        "timeout_ms": 100,
-                        "queue": {"concurrency": 1, "buffer_size": 20},
+                        "queue": queue,
                     }
                 }
             }
         ),
         encoding="utf-8",
     )
-    client = DecisionClient()
-    client.reload_config(config_file)
-    assert "rest-v1" in client._providers
-    # Reload with a changed queue setting applies to the same instance.
-    config_file.write_text(
-        json.dumps(
-            {
-                "decision_providers": {
-                    "rest_v1": {
-                        "type": "rest_decisions_v1",
-                        "provider_id": "rest-v1",
-                        "base_url": "https://decisions.example.test",
-                        "timeout_ms": 100,
-                        "queue": {"concurrency": 3, "buffer_size": 20},
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    client.reload_config(config_file)
-    loaded = load_config(config_file)
-    assert loaded.rest[0].queue.concurrency == 3
+    with pytest.raises(ValueError, match=rf"example-source.*queue.*{field}"):
+        DecisionClient().reload_config(config_file)
 
 
 def test_token_refreshes_once_on_unauthorized_then_retries() -> None:

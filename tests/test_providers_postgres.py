@@ -20,6 +20,7 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderConflict,
     ProviderCreateRecord,
+    ProviderQueueSettings,
     ProviderSpeechOptions,
     ProviderUpdateRecord,
     STTSpeechOptions,
@@ -78,6 +79,7 @@ async def _exercise(dsn: str) -> None:
         assert created.secret_ref == "secret://provider/pg-openai"
         assert created.capabilities == ["llm", "stt", "tts", "embedding"]
         assert created.capability_models == {"llm": "compat-model-1"}
+        assert created.queue == ProviderQueueSettings()
         assert created.speech_options == ProviderSpeechOptions(
             stt=STTSpeechOptions(language="zh-yue"),
         )
@@ -95,11 +97,19 @@ async def _exercise(dsn: str) -> None:
                 .where(provider.c.id == created.id)
                 .values(
                     capability=text(
-                        "jsonb_set(capability, '{settings}', "
-                        "cast(:settings as jsonb))"
+                        "jsonb_set(capability, '{settings}', cast(:settings as jsonb))"
                     ).bindparams(settings=legacy_settings.model_dump_json())
                 )
             )
+        async with sessions() as session, session.begin():
+            await session.execute(
+                update(provider)
+                .where(provider.c.id == created.id)
+                .values(capability_models=provider.c.capability_models.op("-")("queue"))
+            )
+        assert (
+            await store.get_provider(owner_id, created.id)
+        ).queue == ProviderQueueSettings()
         assert await store.migrate_capability_settings() == 1
         assert await store.migrate_capability_settings() == 0
         assert (
@@ -118,6 +128,7 @@ async def _exercise(dsn: str) -> None:
                 speech_options=ProviderSpeechOptions(
                     stt=STTSpeechOptions(language="cmn-Hans-CN"),
                 ),
+                queue=ProviderQueueSettings(concurrency=3, buffer_size=0),
             ),
         )
         assert updated_speech.speech_options.stt == STTSpeechOptions(
@@ -127,6 +138,17 @@ async def _exercise(dsn: str) -> None:
         assert listed[0].speech_options.stt == STTSpeechOptions(language="cmn-Hans-CN")
         fetched = await store.get_provider(owner_id, created.id)
         assert fetched.speech_options.stt == STTSpeechOptions(language="cmn-Hans-CN")
+        assert fetched.queue == ProviderQueueSettings(concurrency=3, buffer_size=0)
+        assert fetched.capability_models == {"llm": "compat-model-1"}
+        patched_queue = await store.update_provider(
+            owner_id,
+            created.id,
+            ProviderUpdateRecord(queue=ProviderQueueSettings(buffer_size=6)),
+        )
+        assert patched_queue.queue == ProviderQueueSettings(
+            concurrency=3, buffer_size=6
+        )
+        assert patched_queue.capability.settings == legacy_settings
         async with sessions() as session:
             raw_language = (
                 await session.execute(
@@ -324,8 +346,7 @@ async def _exercise_temp_tables(dsn: str) -> None:
                 .where(provider.c.id == created.id)
                 .values(
                     capability=text(
-                        "jsonb_set(capability, '{settings}', "
-                        "cast(:settings as jsonb))"
+                        "jsonb_set(capability, '{settings}', cast(:settings as jsonb))"
                     ).bindparams(settings=legacy.model_dump_json())
                 )
             )
@@ -405,9 +426,7 @@ async def _exercise_typecast_constraint_forward_migration(dsn: str) -> None:
     try:
         async with engine.begin() as connection:
             await connection.execute(
-                text(
-                    "ALTER TABLE provider DROP CONSTRAINT provider_adapter_type_check"
-                )
+                text("ALTER TABLE provider DROP CONSTRAINT provider_adapter_type_check")
             )
             await connection.execute(
                 text(

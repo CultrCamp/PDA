@@ -29,11 +29,14 @@ from pda_providers.llm import (
     LLMRateLimited,
     LLMRequest,
     LLMRequestActive,
+    LLMRequestQueueFull,
+    LLMStreamGuard,
     LLMTextDelta,
     LLMTimeout,
     LLMUsage,
     UnsupportedLLMModel,
 )
+from pda_request_queue import QueueConfig, RequestQueue, RequestQueueFull
 
 type IPResolver = Callable[[str], set[str]]
 type SecretSupplier = Callable[[], str | None]
@@ -278,6 +281,7 @@ class OpenAICompatibleLLMProvider:
         api_key_supplier: SecretSupplier,
         transport: httpx2.AsyncBaseTransport | None = None,
         resolve_ips: IPResolver | None = None,
+        request_queue: RequestQueue | None = None,
     ) -> None:
         self._config = config
         self._api_key_supplier = api_key_supplier
@@ -288,6 +292,11 @@ class OpenAICompatibleLLMProvider:
             resolve_ips=resolve_ips,
         )
         self._active: dict[UUID, _ActiveStream] = {}
+        self._scheduled: set[UUID] = set()
+        self._request_queue = request_queue or RequestQueue(config.queue)
+
+    def update_queue_config(self, config: QueueConfig) -> None:
+        self._request_queue.update_config(config)
 
     def __repr__(self) -> str:
         return f"OpenAICompatibleLLMProvider(base_url={self._base_url!r})"
@@ -320,6 +329,12 @@ class OpenAICompatibleLLMProvider:
         )
 
     async def capabilities(self) -> LLMCapabilities:
+        try:
+            return await self._request_queue.submit(self._capabilities)
+        except RequestQueueFull as exc:
+            raise LLMRequestQueueFull(str(exc)) from exc
+
+    async def _capabilities(self) -> LLMCapabilities:
         base_url = validate_provider_endpoint(
             self._config.base_url,
             resolve_ips=self._resolve_ips,
@@ -363,13 +378,31 @@ class OpenAICompatibleLLMProvider:
             supports_usage_reporting=self._config.include_stream_usage,
         )
 
-    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+    def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        return self.stream_with_guard(request, lambda start: start())
+
+    async def stream_with_guard(
+        self, request: LLMRequest, guard: LLMStreamGuard
+    ) -> AsyncGenerator[LLMEvent]:
+        request_id = request.request_id
+        if request_id in self._scheduled:
+            raise LLMRequestActive("A stream with this request ID is already active")
+        self._scheduled.add(request_id)
+        try:
+            async with self._request_queue.stream(
+                lambda: guard(lambda: self._stream(request))
+            ) as events:
+                async for event in events:
+                    yield event
+        except RequestQueueFull as exc:
+            raise LLMRequestQueueFull(str(exc)) from exc
+        finally:
+            self._scheduled.remove(request_id)
+
+    async def _stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
         if not self._config.supports_streaming:
             raise UnsupportedLLMModel("Streaming is disabled for this provider")
         request_id = request.request_id
-        if request_id in self._active:
-            raise LLMRequestActive("A stream with this request ID is already active")
-
         base_url = validate_provider_endpoint(
             self._config.base_url,
             resolve_ips=self._resolve_ips,

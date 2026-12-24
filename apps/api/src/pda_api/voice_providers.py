@@ -10,6 +10,7 @@ from pda_persistence.characters import CharacterBundle, CharacterConflict
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.llm import LLMEndpointBlocked
+from pda_providers.request_queues import request_queue_for_source
 from pda_providers.speech import (
     SpeechCapabilities,
     SpeechProviderError,
@@ -183,7 +184,18 @@ async def resolve_speech_provider(
     )
     try:
         provider = factory(
-            AdapterContext(config, lambda: secret, transport),
+            AdapterContext(
+                config,
+                lambda: secret,
+                transport,
+                request_queue=(
+                    request_queue_for_source(
+                        item.id, item.queue.to_config(), revision=item.policy_version
+                    )
+                    if item.adapter_type == "openai_compatible"
+                    else None
+                ),
+            ),
             model,
             capabilities,
         )

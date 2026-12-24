@@ -19,8 +19,10 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderConflict,
     ProviderCreateRecord,
+    ProviderQueueSettings,
     ProviderRepository,
     ProviderSpeechOptions,
+    ProviderUnavailable,
     ProviderUpdateRecord,
     ProviderView,
     SlotStatusView,
@@ -39,6 +41,7 @@ from pda_providers.llm import (
 from pda_providers.openai_compatible import (
     validate_provider_endpoint,
 )
+from pda_providers.request_queues import discard_request_queue, request_queue_for_source
 from pda_providers.speech import SpeechProviderError
 from pda_providers.typecast_speech import TypeCastTTSProvider
 
@@ -88,6 +91,13 @@ class ProviderService:
     async def list_providers(self, owner_id: UUID) -> list[ProviderView]:
         return await self._repo.list_providers(owner_id)
 
+    async def queue_metric_provider_ids(self, owner_id: UUID) -> set[UUID]:
+        try:
+            items = await self.list_providers(owner_id)
+        except ProviderUnavailable:
+            return set()
+        return {item.id for item in items if item.adapter_type == "openai_compatible"}
+
     async def usage_summary(
         self,
         owner_id: UUID,
@@ -117,6 +127,7 @@ class ProviderService:
         fallback_order: int,
         usage_policy: UsagePolicyConfig,
         speech_options: ProviderSpeechOptions | None = None,
+        queue: ProviderQueueSettings | None = None,
         trace_id: UUID,
     ) -> ProviderView:
         caps = normalize_capabilities(capabilities)
@@ -143,6 +154,7 @@ class ProviderService:
                 allow_fallback=allow_fallback,
                 fallback_order=fallback_order,
                 speech_options=speech_options or ProviderSpeechOptions(),
+                queue=queue or ProviderQueueSettings(),
                 usage_policy=usage_policy,
             ),
         )
@@ -183,6 +195,7 @@ class ProviderService:
         usage_policy: UsagePolicyConfig | None,
         capability_settings: ProviderCapabilitySettings | None = None,
         speech_options: ProviderSpeechOptions | None = None,
+        queue: ProviderQueueSettings | None = None,
         trace_id: UUID,
     ) -> ProviderView:
         existing = await self._repo.get_provider(owner_id, provider_id)
@@ -238,9 +251,14 @@ class ProviderService:
                 allow_fallback=allow_fallback,
                 fallback_order=fallback_order,
                 speech_options=speech_options,
+                queue=queue,
                 usage_policy=usage_policy,
             ),
         )
+        if queue is not None and updated.adapter_type == "openai_compatible":
+            request_queue_for_source(
+                updated.id, updated.queue.to_config(), revision=updated.policy_version
+            )
         await self._repo.append_audit(
             owner_id,
             ProviderAuditEvent(
@@ -268,6 +286,8 @@ class ProviderService:
     ) -> None:
         existing = await self._repo.get_provider(owner_id, provider_id)
         await self._repo.delete_provider(owner_id, provider_id)
+        if existing.adapter_type == "openai_compatible":
+            discard_request_queue(provider_id)
         await self._repo.append_audit(
             owner_id,
             ProviderAuditEvent(
@@ -319,6 +339,15 @@ class ProviderService:
                     ),
                     api_key_supplier=lambda s=secret: s,
                     transport=self._transport,
+                    request_queue=(
+                        request_queue_for_source(
+                            item.id,
+                            item.queue.to_config(),
+                            revision=item.policy_version,
+                        )
+                        if item.adapter_type == "openai_compatible"
+                        else None
+                    ),
                 )
             )
             caps = await adapter.capabilities()

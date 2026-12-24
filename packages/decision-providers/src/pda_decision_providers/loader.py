@@ -66,11 +66,15 @@ def _fallback(raw: dict[str, Any]) -> FallbackConfig:
     )
 
 
-def _queue(raw: dict[str, Any]) -> QueueConfig:
-    return QueueConfig(
-        concurrency=raw.get("concurrency", 1),
-        buffer_size=raw.get("buffer_size", 20),
-    )
+def _queue(raw: object, provider_id: str) -> QueueConfig:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{provider_id}: queue must be a JSON object")  # noqa: TRY004
+    try:
+        return QueueConfig(
+            **{key: raw[key] for key in ("concurrency", "buffer_size") if key in raw}
+        )
+    except ValueError as exc:
+        raise ValueError(f"{provider_id}: invalid queue setting: {exc}") from exc
 
 
 def _shadow(raw: dict[str, Any]) -> ShadowConfig:
@@ -94,7 +98,7 @@ def parse_config(raw: dict[str, Any]) -> DecisionConfig:
                     retry=_retry(item.get("retry", {})),
                     circuit=_circuit(item.get("circuit", {})),
                     fallback=_fallback(item.get("fallback", {})),
-                    queue=_queue(item.get("queue", {})),
+                    queue=_queue(item.get("queue", {}), item["provider_id"]),
                     default_caller_service=item.get("default_caller_service"),
                     pii_features=tuple(item.get("pii_features", ())),
                     shadow=_shadow(item.get("shadow", {})),
@@ -116,7 +120,7 @@ def parse_config(raw: dict[str, Any]) -> DecisionConfig:
                     retry=_retry(item.get("retry", {})),
                     circuit=_circuit(item.get("circuit", {})),
                     fallback=_fallback(item.get("fallback", {})),
-                    queue=_queue(item.get("queue", {})),
+                    queue=_queue(item.get("queue", {}), item["provider_id"]),
                     default_caller_service=item.get("default_caller_service"),
                     pii_features=tuple(item.get("pii_features", ())),
                     shadow=_shadow(item.get("shadow", {})),

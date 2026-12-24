@@ -228,6 +228,49 @@ async def _registry():
     assert (await speech_capabilities(app, other))["tts"]["available"] is False
 
 
+def test_speech_resolution_keeps_source_queue_across_cache_invalidation():
+    async def run():
+        owner = uuid4()
+        app = FastAPI()
+        store = _store()
+        app.state.providers_store = store
+        app.state.providers_settings = ProviderAPISettings()
+        first_started = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+
+        async def respond(request):
+            calls.append(request.headers["X-Client-Request-Id"])
+            first_started.set()
+            await finish.wait()
+            return httpx2.Response(200, content=b"\x01\x02")
+
+        app.state.providers_transport = httpx2.MockTransport(respond)
+        await _add(store, owner, "speak", "tts", "custom-tts")
+
+        async def synthesize(provider, request):
+            return [chunk async for chunk in provider.synthesize(request)]
+
+        older = cast(TTSProvider, await resolve_speech_provider(app, owner, "tts"))
+        first = SpeechRequest(uuid4(), "first")
+        first_task = asyncio.create_task(synthesize(older, first))
+        await asyncio.wait_for(first_started.wait(), timeout=1)
+
+        invalidate_speech_providers(app)
+        newer = cast(TTSProvider, await resolve_speech_provider(app, owner, "tts"))
+        assert newer is not older
+        second = SpeechRequest(uuid4(), "second")
+        second_task = asyncio.create_task(synthesize(newer, second))
+        await asyncio.sleep(0)
+        assert calls == [str(first.request_id)]
+
+        finish.set()
+        await asyncio.wait_for(asyncio.gather(first_task, second_task), timeout=1)
+        assert calls == [str(first.request_id), str(second.request_id)]
+
+    asyncio.run(run())
+
+
 def test_typecast_tts_provider_uses_cached_voices_without_network():
     asyncio.run(_typecast_resolution())
 

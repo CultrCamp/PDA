@@ -14,6 +14,7 @@ dependencies = [
     "pda-mail",
     "pda-mcp",
     "pda-memory",
+    "pda-request-queue",
     "pda-security",
     "pgvector>=0.4,<1",
 ]
@@ -27,4 +28,5 @@ pda-emotion = { workspace = true }
 pda-mail = { workspace = true }
 pda-mcp = { workspace = true }
 pda-memory = { workspace = true }
+pda-request-queue = { workspace = true }
 pda-security = { workspace = true }

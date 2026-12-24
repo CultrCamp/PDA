@@ -27,6 +27,7 @@ from starlette.exceptions import HTTPException
 from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
+from pda_decision_providers.metrics import process_decision_metrics
 from pda_emotion import (
     EmotionEngine,
     EmotionEventRecord,
@@ -66,6 +67,7 @@ from pda_persistence.retention import (
     RetentionStore,
     RetentionUnavailable,
 )
+from pda_providers.request_queues import render_request_queue_metrics
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
 type ReadinessWorker = WorkerReadiness | Literal["unknown"]
@@ -677,8 +679,15 @@ def create_app(
     )
     async def ops_metrics(request: Request, owner_id: Owner) -> PlainTextResponse:
         snapshot = await collect_diagnostics(request, owner_id)
+        provider_ids: set[UUID] = set()
+        store = getattr(request.app.state, "providers_store", None)
+        if store is not None:
+            service = ProviderService(store, settings=ProviderAPISettings())
+            provider_ids = await service.queue_metric_provider_ids(owner_id)
         return PlainTextResponse(
-            _format_metrics(snapshot),
+            _format_metrics(snapshot)
+            + render_request_queue_metrics(provider_ids)
+            + process_decision_metrics.render(),
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
@@ -921,7 +930,10 @@ def create_app(
                         return
             finally:
                 speech_output.hub.unsubscribe(owner_id, subscription)
-                if notification_hub is not None and notification_subscription is not None:
+                if (
+                    notification_hub is not None
+                    and notification_subscription is not None
+                ):
                     notification_hub.unsubscribe(owner_id, notification_subscription)
 
         return StreamingResponse(
