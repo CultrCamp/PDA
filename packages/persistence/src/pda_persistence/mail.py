@@ -29,6 +29,7 @@ from pda_mail.model import (
     validate_update_mode,
 )
 from pda_persistence.db import (
+    affected_rows,
     is_unique_violation,
     session_scope,
 )
@@ -345,7 +346,7 @@ class PostgresMailStore:
                     mail_account.c.owner_id == owner_id,
                 )
             )
-        if not result.rowcount:
+        if not affected_rows(result):
             raise MailMissing
 
     async def read_secrets(

@@ -1,4 +1,3 @@
-import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -14,11 +13,11 @@ from sqlalchemy import (
     delete,
     func,
     literal,
+    literal_column,
     or_,
     select,
     update,
 )
-
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,7 +40,7 @@ from pda_persistence.chat import (
     WorkerHealth,
     WorkerStatus,
 )
-from pda_persistence.db import session_scope
+from pda_persistence.db import affected_rows, session_scope
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.schema import (
     chat_attempt,
@@ -81,8 +80,8 @@ class Claim:
 def make_interval(*, days: int | None = None, secs: int | None = None):
     """PostgreSQL make_interval() built from named arguments (no raw SQL)."""
     if days is not None:
-        return func.make_interval(days=int(days))
-    return func.make_interval(secs=int(secs or 0))
+        return func.make_interval(literal_column(f"days => {int(days)}"))
+    return func.make_interval(literal_column(f"secs => {int(secs or 0)}"))
 
 
 def _personality_expression(row) -> str:
@@ -710,6 +709,7 @@ class PostgresChat:
             )
             .returning(conversation.c.message_sequence)
         )
+        assert value is not None
         return int(value)
 
     async def submit(
@@ -756,6 +756,7 @@ class PostgresChat:
                     chat_job.c.state.in_(("queued", "running")),
                 )
             )
+            assert pending is not None
             if pending >= 16:
                 raise ChatCapacity
 
@@ -774,6 +775,7 @@ class PostgresChat:
                     .returning(chat_job)
                 )
             ).mappings().first()
+            assert row is not None
             turn = Turn.model_validate(dict(row))
             await self._message(
                 session, turn, sequence, "user", text, owner_id=owner_id
@@ -811,6 +813,7 @@ class PostgresChat:
                         .returning(chat_job)
                     )
                 ).mappings().first()
+                assert row is not None
                 return Turn.model_validate(dict(row))
             return turn
 
@@ -819,11 +822,16 @@ class PostgresChat:
         async with self._connection() as session:
             # The pool resets session locks on release and PostgreSQL releases them on death.
             acquired = await session.scalar(select(func.pg_try_advisory_lock(8162291)))
+            # Session-level advisory locks survive COMMIT. Closing the implicit
+            # transaction keeps the connection idle while the lock is held so
+            # other pool connections are not blocked behind an open snapshot.
+            await session.commit()
             try:
                 yield bool(acquired)
             finally:
                 if acquired:
                     await session.scalar(select(func.pg_advisory_unlock(8162291)))
+                    await session.commit()
 
     async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
         async with self._connection() as session, session.begin():
@@ -916,6 +924,7 @@ class PostgresChat:
                     id=request_id, job_id=row["id"], worker_id=worker_id
                 )
             )
+            assert updated is not None
             turn = Turn.model_validate(dict(updated))
             await self._event(session, turn, "chat.started")
             return Claim(
@@ -1078,6 +1087,7 @@ class PostgresChat:
             .values(ended_at=func.now(), error_code=code)
         )
         await self._event(session, turn, event_type, code=code)
+        assert row is not None
         return Turn.model_validate(dict(row))
 
     async def _insert_active(
@@ -1290,7 +1300,7 @@ class PostgresChat:
                 )
                 .execution_options(synchronize_session=False)
             )
-            return 0 if result.rowcount is None else int(result.rowcount)
+            return affected_rows(result)
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
         """Expire originals past TTL, mark provenance, prune outbox text, archive stale conversations."""
@@ -1364,7 +1374,7 @@ class PostgresChat:
                 )
                 .execution_options(synchronize_session=False)
             )
-            pruned_count = pruned.rowcount if pruned.rowcount is not None else 0
+            pruned_count = affected_rows(pruned)
             archived_count = 0
             if archive_days is not None:
                 cutoff_archive = now - timedelta(days=int(archive_days))

@@ -11,7 +11,7 @@ from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
-from sqlalchemy import Float, delete, func, select, text, update
+from sqlalchemy import Float, any_, delete, func, literal, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -464,21 +464,21 @@ def _pack_capability_models(
     *,
     settings: ProviderCapabilitySettings | None = None,
     existing: Any = None,
-) -> str:
+) -> dict[str, Any]:
     # The v1 model envelope allows extension keys; legacy readers read only models.
     envelope = _json_object(existing)
     envelope.update(schema_version=1, models=models)
     if settings is not None:
         envelope["settings"] = settings.model_dump()
-    return json.dumps(envelope)
+    return envelope
 
 
 def _pack_capability_settings(
     raw_models: Any, settings: ProviderCapabilitySettings
-) -> str:
+) -> dict[str, Any]:
     envelope = _json_object(raw_models)
     envelope["settings"] = settings.model_dump()
-    return json.dumps(envelope)
+    return envelope
 
 
 def _stored_capability(raw_capability: Any, raw_models: Any) -> ProviderCapabilityView:
@@ -1005,7 +1005,7 @@ class PostgresProviderStore:
                         update(provider)
                         .where(
                             provider.c.owner_id == owner_id,
-                            text("'llm' = ANY(capabilities)"),
+                            literal("llm") == any_(provider.c.capabilities),
                             provider.c.is_default.is_(True),
                         )
                         .values(is_default=False, updated_at=now)
@@ -1135,7 +1135,7 @@ class PostgresProviderStore:
                         update(provider)
                         .where(
                             provider.c.owner_id == owner_id,
-                            text("'llm' = ANY(capabilities)"),
+                            literal("llm") == any_(provider.c.capabilities),
                             provider.c.id != provider_id,
                             provider.c.is_default.is_(True),
                         )
@@ -1336,7 +1336,7 @@ class PostgresProviderStore:
                             provider.c.capability,
                             provider.c.capability_models,
                         )
-                        .where(text("capability ? 'settings'"))
+                        .where(provider.c.capability.has_key("settings"))
                         .with_for_update()
                     )
                 ).mappings().all()
@@ -1507,7 +1507,7 @@ class PostgresProviderStore:
         }[metric]
         try:
             async with self._connection() as session:
-                val = await session.scalar(
+                val: Any = await session.scalar(
                     select(expr).where(
                         usage_ledger.c.owner_id == owner_id,
                         usage_ledger.c.provider_id == provider_id,

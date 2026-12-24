@@ -6,6 +6,7 @@ here. Alembic migrations and repository queries share this single source.
 
 from __future__ import annotations
 
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -20,7 +21,6 @@ from sqlalchemy import (
     Integer,
     MetaData,
     PrimaryKeyConstraint,
-    SmallInteger,
     String,
     Table,
     Text,
@@ -34,10 +34,8 @@ from sqlalchemy.dialects.postgresql import (
     JSONB,
     TSVECTOR,
     UUID,
-    ExcludeConstraint,
 )
 from sqlalchemy.dialects.postgresql import BYTEA as _BYTEA
-from pgvector.sqlalchemy import VECTOR
 
 metadata = MetaData()
 
@@ -779,7 +777,7 @@ emotion_state = Table(
     Column("arousal", Double, nullable=False, server_default=text("0.35")),
     Column("dominance", Double, nullable=False, server_default=text("0.5")),
     Column("energy", Double, nullable=False, server_default=text("0.5")),
-    Column("expression_hint", JSONB, nullable=True),
+    Column("expression_hint", JSONB(none_as_null=True), nullable=True),
     Column(
         "last_event_at",
         DateTime(timezone=True),
@@ -840,7 +838,7 @@ emotion_event = Table(
     Column("context_ref", _uuid(), nullable=True),
     Column("source", Text, nullable=False),
     Column("validated_delta", JSONB, nullable=False),
-    Column("expression", JSONB, nullable=True),
+    Column("expression", JSONB(none_as_null=True), nullable=True),
     Column("reason", Text, nullable=False),
     Column(
         "occurred_at",
@@ -1949,6 +1947,53 @@ Index(
     search_vector.c.document_id,
 )
 Index("search_vector_chunk", search_vector.c.area, search_vector.c.chunk_id)
+
+# Views are created by the Alembic revision; the declarations below let the
+# application address them through the shared metadata (no DDL is emitted).
+v_active_fts_candidates = Table(
+    "v_active_fts_candidates",
+    metadata,
+    Column("area", Text),
+    Column("chunk_id", _uuid()),
+    Column("owner_id", _uuid()),
+    Column("document_id", _uuid()),
+    Column("scope_kind", Text),
+    Column("character_id", _uuid()),
+    Column("tsv", TSVECTOR),
+    Column("updated_at", DateTime(timezone=True)),
+    Column("expires_at", DateTime(timezone=True)),
+    Column("confidence", Double),
+    Column("pinned", Boolean),
+    Column("status", Text),
+    Column("deleted_at", DateTime(timezone=True)),
+    Column("chunk_hash", Text),
+    Column("token_estimate", Integer),
+    info={"view": True},
+)
+
+v_active_vector_candidates = Table(
+    "v_active_vector_candidates",
+    metadata,
+    Column("area", Text),
+    Column("chunk_id", _uuid()),
+    Column("owner_id", _uuid()),
+    Column("document_id", _uuid()),
+    Column("space_id", _uuid()),
+    Column("dimension", Integer),
+    Column("metric", Text),
+    Column("embedding", VECTOR),
+    Column("scope_kind", Text),
+    Column("character_id", _uuid()),
+    Column("updated_at", DateTime(timezone=True)),
+    Column("expires_at", DateTime(timezone=True)),
+    Column("confidence", Double),
+    Column("pinned", Boolean),
+    Column("status", Text),
+    Column("deleted_at", DateTime(timezone=True)),
+    Column("chunk_hash", Text),
+    Column("token_estimate", Integer),
+    info={"view": True},
+)
 
 # ---------------------------------------------------------------------------
 # 0018_notifications

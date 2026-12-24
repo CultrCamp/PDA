@@ -22,7 +22,7 @@ from pda_notifications.model import (
 )
 from pda_notifications.policy import NotificationPolicy
 from pda_notifications.store import NotificationConflict, NotificationMissing
-from pda_persistence.db import session_scope
+from pda_persistence.db import affected_rows, session_scope
 from pda_persistence.schema import (
     notification,
     notification_delivery,
@@ -488,7 +488,7 @@ class PostgresNotificationStore:
                     push_subscription.c.owner_id == owner_id,
                 )
             )
-        if not result.rowcount:
+        if not affected_rows(result):
             raise NotificationMissing
 
     async def update_subscription_failure(
@@ -636,6 +636,6 @@ def case_unread():
 
 
 def case_false_when(column, flag: bool):
-    from sqlalchemy import case
+    from sqlalchemy import case, literal
 
-    return case((flag, False), else_=column)
+    return case((literal(flag), False), else_=column)

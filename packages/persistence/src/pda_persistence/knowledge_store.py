@@ -9,24 +9,27 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Float,
     String,
+    Text,
     and_,
+    any_,
     bindparam,
     case,
     cast,
     delete,
     func,
     literal,
+    literal_column,
     or_,
     select,
     update,
 )
-from sqlalchemy import Text
 from sqlalchemy.dialects.postgresql import (
     ARRAY,
-    UUID as PG_UUID,
     insert,
 )
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -111,7 +114,8 @@ def _scope_predicate(table, grant: ScopedSearchGrant):
     """Owner/area/scope/active predicate matching the previous _SCOPE string."""
     return and_(
         table.c.owner_id == grant.owner_id,
-        table.c.area == bindparam("allowed_areas", value=sorted(grant.allowed_areas), type_=ARRAY(Text)),
+        table.c.area
+        == any_(bindparam("allowed_areas", value=sorted(grant.allowed_areas), type_=ARRAY(Text))),
         or_(
             and_(
                 table.c.scope_kind == "owner_shared",
@@ -131,6 +135,19 @@ def _scope_predicate(table, grant: ScopedSearchGrant):
             table.c.expires_at > bindparam("as_of", value=grant.as_of),
         ),
     )
+
+
+def _target_ids_expr(alias=None):
+    doc = alias if alias is not None else knowledge_document
+    return func.array(
+        select(knowledge_document_target.c.target_id)
+        .where(
+            knowledge_document_target.c.document_id == doc.c.id,
+            knowledge_document_target.c.owner_id == doc.c.owner_id,
+        )
+        .order_by(knowledge_document_target.c.target_id)
+        .scalar_subquery()
+    ).label("target_ids")
 
 
 def _document(row) -> StoredKnowledgeDocument:
@@ -173,7 +190,7 @@ def _document_columns(alias=None):
 
 
 def _chunk_metadata_expr(alias=None):
-    c = alias if alias is not None else knowledge_chunk
+    c = alias if alias is not None else knowledge_chunk.c
     return func.jsonb_build_object(
         "id", c.id,
         "document_id", c.document_id,
@@ -241,10 +258,12 @@ class PostgresKnowledgeStore:
                 .where(
                     view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
                     view.c.area
-                    == bindparam(
-                        "allowed_areas",
-                        value=sorted(grant.allowed_areas),
-                        type_=ARRAY(Text),
+                    == any_(
+                        bindparam(
+                            "allowed_areas",
+                            value=sorted(grant.allowed_areas),
+                            type_=ARRAY(Text),
+                        )
                     ),
                     or_(
                         and_(
@@ -310,7 +329,6 @@ class PostgresKnowledgeStore:
             for rank, row in enumerate(rows, 1):
                 fields = dict(row)
                 lexemes = tuple(fields.pop("lexemes"))
-                fields.pop("fts_score", None)
                 candidates.append(
                     FtsCandidate(**fields, lexemes=lexemes, fts_rank=rank)
                 )
@@ -354,10 +372,12 @@ class PostgresKnowledgeStore:
                 .where(
                     view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
                     view.c.area
-                    == bindparam(
-                        "allowed_areas",
-                        value=sorted(grant.allowed_areas),
-                        type_=ARRAY(Text),
+                    == any_(
+                        bindparam(
+                            "allowed_areas",
+                            value=sorted(grant.allowed_areas),
+                            type_=ARRAY(Text),
+                        )
                     ),
                     or_(
                         and_(
@@ -406,10 +426,10 @@ class PostgresKnowledgeStore:
                     | (func.vector_norm(query_vec) == 0),
                     1.0,
                 ),
-                else_=scoped.c.embedding.op("<=>")(query_vec),
+                else_=scoped.c.embedding.op("<=>", return_type=Float)(query_vec),
             )
-            l2 = scoped.c.embedding.op("<->")(query_vec)
-            ip = scoped.c.embedding.op("<#>")(query_vec)
+            l2 = scoped.c.embedding.op("<->", return_type=Float)(query_vec)
+            ip = scoped.c.embedding.op("<#>", return_type=Float)(query_vec)
             distance = case(
                 (scoped.c.metric == "cosine", cosine),
                 (scoped.c.metric == "l2", l2),
@@ -465,10 +485,12 @@ class PostgresKnowledgeStore:
                     knowledge_document.c.owner_id
                     == bindparam("owner_id", value=grant.owner_id),
                     knowledge_document.c.area
-                    == bindparam(
-                        "allowed_areas",
-                        value=sorted(grant.allowed_areas),
-                        type_=ARRAY(Text),
+                    == any_(
+                        bindparam(
+                            "allowed_areas",
+                            value=sorted(grant.allowed_areas),
+                            type_=ARRAY(Text),
+                        )
                     ),
                     or_(
                         and_(
@@ -499,7 +521,7 @@ class PostgresKnowledgeStore:
                     knowledge_document.c.deleted_at.is_(None),
                 ]
             statement = (
-                select(knowledge_document)
+                select(knowledge_document, _target_ids_expr())
                 .where(*conditions)
                 .order_by(knowledge_document.c.id)
             )
@@ -554,6 +576,7 @@ class PostgresKnowledgeStore:
                     knowledge_document_target.c.owner_id == scoped.c.owner_id,
                 )
                 .order_by(knowledge_document_target.c.target_id)
+                .scalar_subquery()
             ).label("target_ids")
             statement = (
                 select(
@@ -583,15 +606,15 @@ class PostgresKnowledgeStore:
 
             view = _metadata.tables["v_active_fts_candidates"]
             statement = select(
-                func.tsvector_to_array(func.ts_filter(view.c.tsv, "{A}")).label(
-                    "title"
-                ),
-                func.tsvector_to_array(func.ts_filter(view.c.tsv, "{B}")).label(
-                    "tags"
-                ),
-                func.tsvector_to_array(func.ts_filter(view.c.tsv, "{C}")).label(
-                    "body"
-                ),
+                func.tsvector_to_array(
+                    func.ts_filter(view.c.tsv, literal_column("'{A}'"))
+                ).label("title"),
+                func.tsvector_to_array(
+                    func.ts_filter(view.c.tsv, literal_column("'{B}'"))
+                ).label("tags"),
+                func.tsvector_to_array(
+                    func.ts_filter(view.c.tsv, literal_column("'{C}'"))
+                ).label("body"),
             ).where(
                 _scope_predicate(view, grant),
                 view.c.chunk_id == chunk_id,
@@ -626,6 +649,7 @@ class PostgresKnowledgeStore:
                     == knowledge_document.c.owner_id,
                 )
                 .order_by(knowledge_document_target.c.target_id)
+                .scalar_subquery()
             ).label("target_ids")
             statement = (
                 select(
@@ -673,6 +697,7 @@ class PostgresKnowledgeStore:
                     == knowledge_document.c.owner_id,
                 )
                 .order_by(knowledge_document_target.c.target_id)
+                .scalar_subquery()
             ).label("target_ids")
             statement = (
                 select(
@@ -875,7 +900,7 @@ class PostgresKnowledgeStore:
                         "An embedding build is already in progress or invalid"
                     ) from exc
                 raise
-            return EmbeddingSpace.model_validate(dict(row))
+            return _space_from_row(row)
 
     async def update_embedding_space(
         self,
@@ -916,7 +941,7 @@ class PostgresKnowledgeStore:
                         search_vector.c.space_id == space.id,
                     )
                 )
-            return EmbeddingSpace.model_validate(dict(row))
+            return _space_from_row(row)
 
     async def switch_active_space_atomic(
         self,
@@ -976,6 +1001,7 @@ class PostgresKnowledgeStore:
                     )
                 )
             ).mappings().first()
+            assert counts is not None
             if counts["total"] != counts["indexed"]:
                 raise EmbeddingSpacePendingChunks(
                     "Embedding space has pending chunks"
@@ -1005,7 +1031,7 @@ class PostgresKnowledgeStore:
                     .returning(embedding_space)
                 )
             ).mappings().first()
-            return EmbeddingSpace.model_validate(dict(row))
+            return _space_from_row(row)
 
     async def get_vector(
         self,
@@ -1014,14 +1040,15 @@ class PostgresKnowledgeStore:
         chunk_id: UUID,
     ) -> Vector | None:
         async with self._connection() as session:
-            vector = await session.scalar(
-                select(cast(search_vector.c.embedding, String)).where(
+            raw = await session.execute(
+                select(cast(search_vector.c.embedding, Text)).where(
                     search_vector.c.area == area,
                     search_vector.c.space_id == space_id,
                     search_vector.c.chunk_id == chunk_id,
                 )
             )
-            return tuple(json.loads(vector)) if vector is not None else None
+            vector = raw.scalar_one_or_none()
+            return tuple(json.loads(str(vector))) if vector is not None else None
 
     async def upsert_vectors(
         self,
@@ -1044,7 +1071,7 @@ class PostgresKnowledgeStore:
             ).mappings().first()
             if row is None:
                 raise EmbeddingSpaceSwitchError("Embedding space is not building")
-            space = EmbeddingSpace.model_validate(dict(row))
+            space = _space_from_row(row)
             await _write_vectors(session, space, vectors)
 
     async def get_index_lag(
@@ -1079,6 +1106,7 @@ class PostgresKnowledgeStore:
                     )
                 )
             ).mappings().first()
+            assert row is not None
             return IndexLagStatus(
                 space_id=space_id,
                 indexed_chunks=row["indexed"],
@@ -1119,6 +1147,7 @@ class PostgresKnowledgeStore:
                     session, owner_id, "knowledge_document", document_id
                 )
             deleted_at = await session.scalar(select(func.now()))
+            assert deleted_at is not None
             version = row["version"] + 1
             chunks = (
                 await session.execute(
@@ -1288,6 +1317,7 @@ class PostgresKnowledgeStore:
                 )
                 .returning(target.c.deleted_at)
             )
+            assert deleted_at is not None
             await session.execute(
                 delete(target_dependency).where(
                     target_dependency.c.owner_id == owner_id,
@@ -1590,7 +1620,7 @@ async def _get_document(
 ) -> StoredKnowledgeDocument:
     row = (
         await session.execute(
-            select(knowledge_document).where(
+            select(knowledge_document, _target_ids_expr()).where(
                 knowledge_document.c.owner_id == owner_id,
                 knowledge_document.c.id == document_id,
                 knowledge_document.c.deleted_at.is_(None),
@@ -1600,6 +1630,12 @@ async def _get_document(
     if row is None:
         raise KnowledgeMissing("Knowledge document not found")
     return _document(row)
+
+
+def _space_from_row(row) -> EmbeddingSpace:
+    data = dict(row)
+    data["dimensions"] = data.pop("dimension")
+    return EmbeddingSpace.model_validate(data)
 
 
 async def _active_space(
@@ -1613,7 +1649,7 @@ async def _active_space(
             )
         )
     ).mappings().first()
-    return EmbeddingSpace.model_validate(dict(row)) if row else None
+    return _space_from_row(row) if row else None
 
 
 async def _replace_index(
@@ -1774,6 +1810,8 @@ async def _get_tombstone(
             )
         )
     ).mappings().first()
+    if row is None:
+        raise KnowledgeMissing("Knowledge tombstone not found")
     return KnowledgeTombstone.model_validate({**dict(row), "owner_id": owner_id})
 
 

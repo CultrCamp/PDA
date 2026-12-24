@@ -516,6 +516,7 @@ class PostgresPersonalityStore:
             .values(version=character_bundle.c.version + 1)
             .returning(character_bundle.c.version)
         )
+        assert character_version is not None
         await session.execute(
             auth_audit.insert().values(
                 event=audit_event,

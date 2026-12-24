@@ -122,6 +122,12 @@ async def session_scope(
         await session.close()
 
 
+def affected_rows(result: Any) -> int:
+    """Return the row count for a DML result without relying on result typing."""
+    count = getattr(result, "rowcount", None)
+    return int(count) if count is not None else 0
+
+
 def is_database_error(error: BaseException) -> bool:
     """Map SQLAlchemy/DBAPI and transport failures to the domain error model."""
     if isinstance(
@@ -155,7 +161,18 @@ def is_foreign_key_violation(error: BaseException) -> bool:
 
 def constraint_name(error: BaseException) -> str:
     orig = getattr(error, "orig", error)
-    return str(getattr(orig, "constraint_name", "") or "")
+    name = getattr(orig, "constraint_name", None)
+    if name:
+        return str(name)
+    message = str(orig)
+    for marker in ('unique constraint "', 'check constraint "', 'constraint "'):
+        index = message.find(marker)
+        if index != -1:
+            rest = message[index + len(marker) :]
+            end = rest.find('"')
+            if end != -1:
+                return rest[:end]
+    return ""
 
 
 def _sqlstate(error: BaseException) -> str | None:
