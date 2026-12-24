@@ -10,8 +10,16 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    PositiveFloat,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 from redis.asyncio import Redis
 
 from pda_persistence.settings import ChatCipher
@@ -41,6 +49,58 @@ def _split_list(value: str | None) -> tuple[str, ...]:
     if not value:
         return ()
     return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def validate_canonical_origin(value: str) -> str:
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or value != f"https://{parsed.netloc.lower()}"
+    ):
+        raise ValueError("PDA_ORIGIN must be a canonical HTTPS origin")
+    return value
+
+
+def validate_postgres_dsn(value: str) -> str:
+    dsn = value.strip()
+    if not dsn:
+        raise ValueError("PDA_POSTGRES_DSN is required")
+    if any(char.isspace() for char in dsn):
+        raise ValueError("PDA_POSTGRES_DSN must not contain whitespace")
+    parsed = urlsplit(dsn)
+    if parsed.scheme not in ("postgresql", "postgres") or not parsed.hostname:
+        raise ValueError("PDA_POSTGRES_DSN must be a PostgreSQL URL")
+    return dsn
+
+
+def validate_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError, ValueError:
+        raise ValueError("PDA_TIMEZONE must be a valid IANA timezone") from None
+    return value
+
+
+def validate_redis_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("redis", "rediss") or not parsed.hostname:
+        raise ValueError("PDA_REDIS_URL must be a redis:// URL")
+    return cleaned
+
+
+def _flag(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ServerEnvConfig(BaseModel):
@@ -89,15 +149,33 @@ class ServerEnvConfig(BaseModel):
     vapid_keys_ref: Path = Path("./deploy/.smoke-secrets/vapid-keys.json")
     vapid_subject: str = "mailto:owner@example.invalid"
 
+    config_file: Path = Path("./deploy/config.yaml")
+    debug: bool = False
+
+    @field_validator("origin")
+    @classmethod
+    def _validate_origin(cls, value: str) -> str:
+        return validate_canonical_origin(value)
+
+    @field_validator("postgres_dsn")
+    @classmethod
+    def _validate_postgres(cls, value: str) -> str:
+        return validate_postgres_dsn(value)
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, value: str) -> str:
+        return validate_timezone(value)
+
+    @field_validator("redis_url")
+    @classmethod
+    def _validate_redis(cls, value: str | None) -> str | None:
+        return validate_redis_url(value)
+
     @model_validator(mode="after")
     def _validate(self) -> ServerEnvConfig:
-        if not self.postgres_dsn.strip():
-            raise ValueError("PDA_POSTGRES_DSN is required")
         if self.redis_db < 0:
             raise ValueError("REDIS_DB must be >= 0")
-        parsed = urlsplit(self.origin)
-        if parsed.scheme != "https" or not parsed.hostname:
-            raise ValueError("PDA_ORIGIN must be a canonical HTTPS origin")
         return self
 
     @classmethod
@@ -189,6 +267,10 @@ class ServerEnvConfig(BaseModel):
             ),
             vapid_subject=get("PDA_VAPID_SUBJECT", "mailto:owner@example.invalid")
             or "mailto:owner@example.invalid",
+            config_file=Path(
+                get("PDA_CONFIG_FILE", "./deploy/config.yaml") or "./deploy/config.yaml"
+            ),
+            debug=_flag(get("PDA_DEBUG")),
         )
 
     @classmethod

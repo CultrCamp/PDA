@@ -34,6 +34,7 @@ from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
+from pda_api.setup import SetupSettings, install_setup
 from pda_api.source_tools import source_runtime
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
@@ -601,6 +602,15 @@ def create_env_app(
         settings=ProviderAPISettings(slot_root=config.provider_slot_root),
         transport=None,
     )
+    config_path = (
+        config.config_file
+        if config.config_file.is_absolute()
+        else ROOT / config.config_file
+    )
+    install_setup(
+        app,
+        settings=SetupSettings(config_path=config_path, server=config),
+    )
 
     install_pwa_static_routes(
         app,
@@ -651,15 +661,6 @@ def _ensure_localhost_cert(cert_dir: Path) -> tuple[Path, Path]:
     return key_path, cert_path
 
 
-def _debug_enabled() -> bool:
-    return os.environ.get("PDA_DEBUG", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
 def _configure_logging(*, debug: bool) -> None:
     logging.basicConfig(
         level=logging.DEBUG if debug else logging.INFO,
@@ -669,14 +670,15 @@ def _configure_logging(*, debug: bool) -> None:
 
 def create_env_app_from_env() -> FastAPI:
     """Import-string factory used by uvicorn reload mode."""
-    _configure_logging(debug=_debug_enabled())
-    return create_env_app(ServerEnvConfig.load(ROOT / ".env"))
+    config = ServerEnvConfig.load(ROOT / ".env")
+    _configure_logging(debug=config.debug)
+    return create_env_app(config)
 
 
 def main() -> None:
-    debug = _debug_enabled()
-    _configure_logging(debug=debug)
     config = ServerEnvConfig.load(ROOT / ".env")
+    debug = config.debug
+    _configure_logging(debug=debug)
     parsed = urlsplit(config.origin)
     port = parsed.port or 443
     host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"

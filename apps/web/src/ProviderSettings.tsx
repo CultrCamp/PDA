@@ -32,8 +32,14 @@ import type {
 
 type ProviderTypeSelection = "openai_compatible" | "typecast" | "decision";
 
-export function ProviderSettings() {
+export function ProviderSettings({
+  onListChange,
+}: {
+  onListChange?: (list: ProviderList) => void;
+}) {
   const [list, setList] = useState<ProviderList | null>(null);
+  const onListChangeRef = useRef(onListChange);
+  onListChangeRef.current = onListChange;
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [slots, setSlots] = useState<Record<string, SlotStatus>>({});
   const [loading, setLoading] = useState(true);
@@ -88,6 +94,7 @@ export function ProviderSettings() {
       ]);
       setList(providersData);
       setUsage(usageData);
+      onListChangeRef.current?.(providersData);
     } catch (failure) {
       setError(
         failure instanceof Error ? failure.message : "Provider 목록을 불러올 수 없습니다.",

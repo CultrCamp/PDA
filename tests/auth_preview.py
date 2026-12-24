@@ -27,7 +27,9 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.providers import ProviderAPISettings, install_providers
 from pda_api.server import install_pwa_static_routes
+from pda_api.setup import SetupSettings, install_setup
 from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.providers import (
     InMemoryProviderStore,
     ProviderCreateRecord,
@@ -180,6 +182,21 @@ def preview():
         store=provider_store,
         settings=ProviderAPISettings(),
         transport=_synthetic_provider_transport(),
+    )
+    setup_dir = TemporaryDirectory(prefix="pda-setup-preview-")
+    app.state.setup_preview_dir = setup_dir
+    install_setup(
+        app,
+        settings=SetupSettings(
+            config_path=Path(setup_dir.name) / "config.yaml",
+            server=ServerEnvConfig.from_mapping(
+                {
+                    "PDA_POSTGRES_DSN": "postgresql://preview@localhost:5432/preview",
+                    "PDA_ORIGIN": ORIGIN,
+                    "PDA_TIMEZONE": "Asia/Seoul",
+                }
+            ),
+        ),
     )
     if not _auth_disabled():
         asyncio.run(service.bootstrap(TOKEN, 4102444800))
