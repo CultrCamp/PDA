@@ -71,8 +71,11 @@ class LLMGateway:
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
         """Stream one request or raise LLMGatewayBusy before provider I/O."""
         if isinstance(self._provider, QueueAwareLLMProvider):
-            if self._slot_store.state().lifecycle_state != "idle":
-                raise LLMGatewayBusy("The previous LLM request still holds the slot")
+            with self._slot_store.locked() as slot:
+                if slot is None or slot.state().lifecycle_state != "idle":
+                    raise LLMGatewayBusy(
+                        "The previous LLM request still holds the slot"
+                    )
             stream = self._provider.stream_with_guard(
                 request, lambda start: self._stream_with_slot(request, start)
             )
@@ -80,9 +83,15 @@ class LLMGateway:
             stream = self._stream_with_slot(
                 request, lambda: self._provider.stream(request)
             )
+        completion: LLMCompleted | None = None
         async with aclosing(stream) as events:
             async for event in events:
+                if isinstance(event, LLMCompleted):
+                    completion = event
+                    break
                 yield event
+        if completion is not None:
+            yield completion
 
     async def _stream_with_slot(
         self, request: LLMRequest, start: LLMStreamFactory

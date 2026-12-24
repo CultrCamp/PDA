@@ -122,14 +122,16 @@ def test_local_queue_rejection_leaves_gateway_slot_idle(
         finish_discovery.set()
         await asyncio.wait_for(models, timeout=1)
         request = make_request()
-        assert (await collect(gateway, request))[-1] == LLMCompleted(request.request_id)
+        async with aclosing(gateway.stream(request)) as stream:
+            assert await anext(stream) == LLMCompleted(request.request_id)
+            assert (await provider.capabilities()).text_models == {"test-model"}
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("cancel_waiter", [False, True])
+@pytest.mark.parametrize("outcome", ["complete", "cancel", "busy"])
 def test_gateway_claims_durable_slot_only_after_provider_queue_wait(
-    slot_store: LLMSlotStore, cancel_waiter: bool
+    slot_store: LLMSlotStore, outcome: str
 ) -> None:
     async def run() -> None:
         discovering = asyncio.Event()
@@ -153,11 +155,19 @@ def test_gateway_claims_durable_slot_only_after_provider_queue_wait(
             transport=httpx2.MockTransport(handle),
         )
         gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=1)
+        winner = make_request()
+
+        async def collect_queued() -> list[LLMEvent]:
+            if outcome == "busy":
+                with pytest.raises(LLMGatewayBusy):
+                    await collect(gateway, request)
+                return []
+            return await collect(gateway, request)
 
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(provider.capabilities())
             await discovering.wait()
-            queued = tasks.create_task(collect(gateway, request))
+            queued = tasks.create_task(collect_queued())
             await asyncio.sleep(0)
             assert not queued.done()
             with slot_store.locked() as slot:
@@ -166,14 +176,24 @@ def test_gateway_claims_durable_slot_only_after_provider_queue_wait(
                 assert slot.state().owner_epoch == 0
             assert http_calls == ["GET"]
 
-            if cancel_waiter:
+            if outcome == "cancel":
                 queued.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await queued
+            elif outcome == "busy":
+                with slot_store.locked() as slot:
+                    assert slot is not None
+                    assert slot.claim(winner.request_id) == 1
 
             finish_discovery.set()
 
-        if cancel_waiter:
+        if outcome == "busy":
+            assert http_calls == ["GET"]
+            assert slot_store.request_id() == winner.request_id
+            assert slot_store.state().owner_epoch == 1
+            await provider.capabilities()  # Queue capacity was returned by the loser.
+            return
+        if outcome == "cancel":
             assert http_calls == ["GET"]
             assert slot_store.state().owner_epoch == 0
             assert (await collect(gateway, request))[-1] == LLMCompleted(
