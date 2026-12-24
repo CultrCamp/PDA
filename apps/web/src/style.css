@@ -319,6 +319,112 @@ button:disabled { opacity: 0.55; cursor: default; }
   overflow-wrap: anywhere;
 }
 
+.appearance-custom-skin-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0;
+}
+
+.appearance-custom-skin-row .appearance-skin-option {
+  flex: 1 1 14rem;
+}
+
+.appearance-custom-skin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.appearance-custom-skin-actions button {
+  padding: 0.35rem 0.6rem;
+  font-size: 0.78rem;
+}
+
+.appearance-contrast-warning {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--color-warning-border);
+  border-radius: 0.5rem;
+  background: var(--color-warning-bg);
+  color: var(--color-text);
+  font-size: 0.8rem;
+}
+
+.appearance-contrast-warning p {
+  margin: 0.15rem 0;
+}
+
+.appearance-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
+.appearance-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.65rem;
+}
+
+.appearance-form-field,
+.appearance-color-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.appearance-form-field label,
+.appearance-color-field label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.appearance-form-field input,
+.appearance-form-field select,
+.appearance-color-field input {
+  min-height: 2.4rem;
+  min-width: 0;
+  font: inherit;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background: var(--color-base);
+  color: var(--color-text);
+}
+
+.appearance-form-field input[aria-invalid="true"],
+.appearance-color-field input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.appearance-color-grid {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.55rem;
+}
+
+.appearance-color-grid legend {
+  padding-inline: 0.25rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.appearance-field-error {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--color-danger);
+}
+
 .appearance-actions {
   display: flex;
   flex-wrap: wrap;

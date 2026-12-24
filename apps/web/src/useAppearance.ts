@@ -4,15 +4,23 @@ import {
   APPEARANCE_STORAGE_KEY,
   BUILTIN_SKINS,
   DEFAULT_APPEARANCE,
+  allSkins,
   colorSchemeFor,
   deriveColorTokens,
   getSkinById,
   readStoredAppearance,
   resolveLayoutId,
   resolveSkinId,
+  withCustomSkin,
+  withoutCustomSkin,
   writeStoredAppearance,
 } from "./appearance";
-import type { AppearanceState, ColorSkin, LayoutId } from "./appearance";
+import type {
+  AppearanceState,
+  ColorSkin,
+  LayoutId,
+  SkinValidationErrors,
+} from "./appearance";
 
 function applyAppearanceToRoot(layout: LayoutId, skin: ColorSkin): void {
   if (typeof document === "undefined") return;
@@ -24,6 +32,10 @@ function applyAppearanceToRoot(layout: LayoutId, skin: ColorSkin): void {
     root.style.setProperty(name, value);
   }
 }
+
+export type SaveCustomSkinResult =
+  | { ok: true; skin: ColorSkin }
+  | { ok: false; errors: SkinValidationErrors };
 
 export function useAppearance() {
   const [state, setState] = useState<AppearanceState>(readStoredAppearance);
@@ -43,7 +55,8 @@ export function useAppearance() {
   }, []);
 
   const layout = resolveLayoutId(state.layout);
-  const skin = getSkinById(resolveSkinId(state.skinId));
+  const customSkins = state.customSkins;
+  const skin = getSkinById(resolveSkinId(state.skinId, customSkins), customSkins);
 
   useEffect(() => {
     applyAppearanceToRoot(layout, skin);
@@ -57,12 +70,38 @@ export function useAppearance() {
 
   const setSkin = useCallback((skinId: string) => {
     const current = readStoredAppearance();
-    const written = writeStoredAppearance({ ...current, skinId: resolveSkinId(skinId) });
+    const written = writeStoredAppearance({
+      ...current,
+      skinId: resolveSkinId(skinId, current.customSkins),
+    });
+    setState(written);
+  }, []);
+
+  const saveCustomSkin = useCallback(
+    (input: unknown, editingId?: string): SaveCustomSkinResult => {
+      const current = readStoredAppearance();
+      const result = withCustomSkin(current, input, editingId);
+      if (!result.ok) return result;
+      const written = writeStoredAppearance(result.state);
+      setState(written);
+      return { ok: true, skin: result.skin };
+    },
+    [],
+  );
+
+  const deleteCustomSkin = useCallback((skinId: string) => {
+    const current = readStoredAppearance();
+    const written = writeStoredAppearance(withoutCustomSkin(current, skinId));
     setState(written);
   }, []);
 
   const resetAppearance = useCallback(() => {
-    const written = writeStoredAppearance(DEFAULT_APPEARANCE);
+    const current = readStoredAppearance();
+    const written = writeStoredAppearance({
+      layout: DEFAULT_APPEARANCE.layout,
+      skinId: DEFAULT_APPEARANCE.skinId,
+      customSkins: current.customSkins,
+    });
     setState(written);
   }, []);
 
@@ -70,9 +109,13 @@ export function useAppearance() {
     layout,
     skin,
     skinId: skin.id,
-    skins: BUILTIN_SKINS,
+    skins: allSkins(customSkins),
+    customSkins,
+    builtinSkins: BUILTIN_SKINS,
     setLayout,
     setSkin,
+    saveCustomSkin,
+    deleteCustomSkin,
     resetAppearance,
   };
 }

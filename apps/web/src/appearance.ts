@@ -44,6 +44,7 @@ export const DEFAULT_SKIN_ID = "Catppuccin/Latte";
 export const CATPPUCCIN_SOURCE_URL = "https://catppuccin.com/palette/";
 export const CATPPUCCIN_LICENSE_NOTICE =
   "Palette source: https://catppuccin.com/palette/ · MIT License · Copyright (c) 2021 Catppuccin";
+export const MAX_SKIN_NAME_LENGTH = 32;
 
 export interface ColorSkin {
   readonly id: string;
@@ -338,24 +339,161 @@ export function isBuiltinSkinId(id: string): boolean {
   return BUILTIN_SKINS.some((skin) => skin.id === id);
 }
 
-export function resolveSkinId(candidate: unknown): string {
-  if (typeof candidate === "string" && isBuiltinSkinId(candidate)) return candidate;
+export function allSkins(customSkins: readonly ColorSkin[] = []): ColorSkin[] {
+  return [...BUILTIN_SKINS, ...customSkins];
+}
+
+export function resolveSkinId(candidate: unknown, customSkins: readonly ColorSkin[] = []): string {
+  if (
+    typeof candidate === "string" &&
+    (isBuiltinSkinId(candidate) || customSkins.some((skin) => skin.id === candidate))
+  ) {
+    return candidate;
+  }
   return DEFAULT_SKIN_ID;
 }
 
-export function getSkinById(id: string | null | undefined): ColorSkin {
-  const resolved = resolveSkinId(id);
-  return BUILTIN_SKINS.find((skin) => skin.id === resolved) ?? DEFAULT_SKIN;
+export function getSkinById(
+  id: string | null | undefined,
+  customSkins: readonly ColorSkin[] = [],
+): ColorSkin {
+  const resolved = resolveSkinId(id, customSkins);
+  return allSkins(customSkins).find((skin) => skin.id === resolved) ?? DEFAULT_SKIN;
+}
+
+export function normalizeHexColor(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = /^#?([0-9a-fA-F]{6})$/.exec(value.trim());
+  return match ? `#${match[1].toLowerCase()}` : null;
+}
+
+export function parsePaletteColors(input: unknown): PaletteColors | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const colors: Partial<PaletteColors> = {};
+  for (const key of PALETTE_COLOR_KEYS) {
+    const normalized = normalizeHexColor(record[key]);
+    if (!normalized) return null;
+    colors[key] = normalized;
+  }
+  return colors as PaletteColors;
+}
+
+export interface CustomSkinInput {
+  readonly scheme: string;
+  readonly palette: string;
+  readonly brightness: string;
+  readonly colors: Readonly<Record<string, string>>;
+}
+
+export interface SkinValidationErrors {
+  scheme?: string;
+  palette?: string;
+  brightness?: string;
+  colors?: Record<string, string>;
+  form?: string;
+}
+
+export type CustomSkinValidation =
+  | { ok: true; skin: ColorSkin }
+  | { ok: false; errors: SkinValidationErrors };
+
+function skinNameError(label: string, value: string): string | null {
+  if (!value) return `${label} 이름을 입력해 주세요.`;
+  if (value.includes("/")) return `${label} 이름에 '/'를 사용할 수 없습니다.`;
+  if (value.length > MAX_SKIN_NAME_LENGTH) {
+    return `${label} 이름은 ${MAX_SKIN_NAME_LENGTH}자 이하여야 합니다.`;
+  }
+  return null;
+}
+
+export function validateCustomSkin(
+  input: unknown,
+  existingSkins: readonly ColorSkin[],
+  excludeId?: string,
+): CustomSkinValidation {
+  const errors: SkinValidationErrors = {};
+  const source =
+    input && typeof input === "object" && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : {};
+  const scheme = typeof source.scheme === "string" ? source.scheme.trim() : "";
+  const palette = typeof source.palette === "string" ? source.palette.trim() : "";
+
+  const schemeError = skinNameError("스킴", scheme);
+  if (schemeError) {
+    errors.scheme = schemeError;
+  } else if (scheme.toLowerCase() === CATPPUCCIN_SCHEME.toLowerCase()) {
+    errors.scheme = `${CATPPUCCIN_SCHEME}은(는) 내장 스킴 이름이라 사용할 수 없습니다.`;
+  }
+
+  const paletteError = skinNameError("팔레트", palette);
+  if (paletteError) errors.palette = paletteError;
+
+  const brightness =
+    source.brightness === "light" || source.brightness === "dark" ? source.brightness : null;
+  if (!brightness) {
+    errors.brightness = "밝기 구분은 light 또는 dark여야 합니다.";
+  }
+
+  const rawColors =
+    source.colors && typeof source.colors === "object" && !Array.isArray(source.colors)
+      ? (source.colors as Record<string, unknown>)
+      : {};
+  const colors: Partial<PaletteColors> = {};
+  const colorErrors: Record<string, string> = {};
+  for (const key of PALETTE_COLOR_KEYS) {
+    const normalized = normalizeHexColor(rawColors[key]);
+    if (!normalized) {
+      colorErrors[key] = "6자리 16진수 색 값이어야 합니다 (예: #1e1e2e).";
+    } else {
+      colors[key] = normalized;
+    }
+  }
+  if (Object.keys(colorErrors).length > 0) errors.colors = colorErrors;
+
+  const id = scheme && palette ? canonicalSkinId(scheme, palette) : "";
+  if (!errors.scheme && !errors.palette && id) {
+    const duplicate = existingSkins.some((skin) => skin.id === id && skin.id !== excludeId);
+    if (duplicate) {
+      errors.palette = `이미 존재하는 스킨입니다: ${id}`;
+    }
+  }
+
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    skin: {
+      id,
+      scheme,
+      palette,
+      brightness: brightness as Brightness,
+      colors: colors as PaletteColors,
+      builtin: false,
+    },
+  };
+}
+
+export function parseCustomSkins(raw: unknown): ColorSkin[] {
+  if (!Array.isArray(raw)) return [];
+  const accepted: ColorSkin[] = [];
+  for (const item of raw) {
+    const result = validateCustomSkin(item, [...BUILTIN_SKINS, ...accepted]);
+    if (result.ok) accepted.push(result.skin);
+  }
+  return accepted;
 }
 
 export interface AppearanceState {
   readonly layout: LayoutId;
   readonly skinId: string;
+  readonly customSkins: readonly ColorSkin[];
 }
 
 export const DEFAULT_APPEARANCE: AppearanceState = {
   layout: DEFAULT_LAYOUT_ID,
   skinId: DEFAULT_SKIN_ID,
+  customSkins: [],
 };
 
 export function parseAppearanceRecord(raw: string | null | undefined): AppearanceState {
@@ -366,9 +504,11 @@ export function parseAppearanceRecord(raw: string | null | undefined): Appearanc
       return { ...DEFAULT_APPEARANCE };
     }
     const record = parsed as Record<string, unknown>;
+    const customSkins = parseCustomSkins(record.customSkins);
     return {
       layout: resolveLayoutId(record.layout),
-      skinId: resolveSkinId(record.skin),
+      skinId: resolveSkinId(record.skin, customSkins),
+      customSkins,
     };
   } catch {
     return { ...DEFAULT_APPEARANCE };
@@ -376,11 +516,67 @@ export function parseAppearanceRecord(raw: string | null | undefined): Appearanc
 }
 
 export function serializeAppearanceRecord(state: AppearanceState): string {
+  const customSkins = state.customSkins.filter((skin) => !skin.builtin);
   return JSON.stringify({
     version: APPEARANCE_STORAGE_VERSION,
     layout: resolveLayoutId(state.layout),
-    skin: resolveSkinId(state.skinId),
+    skin: resolveSkinId(state.skinId, customSkins),
+    customSkins: customSkins.map((skin) => ({
+      id: skin.id,
+      scheme: skin.scheme,
+      palette: skin.palette,
+      brightness: skin.brightness,
+      colors: { ...skin.colors },
+    })),
   });
+}
+
+export function withCustomSkin(
+  state: AppearanceState,
+  input: unknown,
+  editingId?: string,
+): { ok: true; state: AppearanceState; skin: ColorSkin } | { ok: false; errors: SkinValidationErrors } {
+  const existing = allSkins(state.customSkins);
+  const validation = validateCustomSkin(input, existing, editingId);
+  if (!validation.ok) return validation;
+  const skin = validation.skin;
+
+  let customSkins: ColorSkin[];
+  if (editingId) {
+    if (isBuiltinSkinId(editingId)) {
+      return { ok: false, errors: { form: "내장 팔레트는 수정할 수 없습니다." } };
+    }
+    if (!state.customSkins.some((item) => item.id === editingId)) {
+      return { ok: false, errors: { form: "수정할 커스텀 스킨을 찾을 수 없습니다." } };
+    }
+    customSkins = state.customSkins.map((item) => (item.id === editingId ? skin : item));
+  } else {
+    customSkins = [...state.customSkins, skin];
+  }
+
+  const skinId = editingId
+    ? state.skinId === editingId
+      ? skin.id
+      : state.skinId
+    : skin.id;
+  return {
+    ok: true,
+    skin,
+    state: {
+      ...state,
+      customSkins,
+      skinId: resolveSkinId(skinId, customSkins),
+    },
+  };
+}
+
+export function withoutCustomSkin(state: AppearanceState, skinId: string): AppearanceState {
+  if (isBuiltinSkinId(skinId)) return state;
+  const customSkins = state.customSkins.filter((skin) => skin.id !== skinId);
+  if (customSkins.length === state.customSkins.length) return state;
+  const nextSkinId =
+    state.skinId === skinId ? DEFAULT_SKIN_ID : resolveSkinId(state.skinId, customSkins);
+  return { ...state, customSkins, skinId: nextSkinId };
 }
 
 let memoryState: AppearanceState | null = null;
@@ -419,9 +615,11 @@ export function readStoredAppearance(): AppearanceState {
 }
 
 export function writeStoredAppearance(state: AppearanceState): AppearanceState {
+  const customSkins = state.customSkins.filter((skin) => !skin.builtin);
   const resolved: AppearanceState = {
     layout: resolveLayoutId(state.layout),
-    skinId: resolveSkinId(state.skinId),
+    skinId: resolveSkinId(state.skinId, customSkins),
+    customSkins,
   };
   memoryState = resolved;
   const written = safeWriteStorage(serializeAppearanceRecord(resolved));
