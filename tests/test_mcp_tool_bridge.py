@@ -77,7 +77,8 @@ def test_discovered_mcp_tool_runs_through_policy_and_audit_wrapper() -> None:
             resource_id="monitoring",
         )
         assert [tool.definition.tool_id for tool in tools] == ["monitoring.status"]
-        service = ToolService(MemoryToolStore(), ToolRegistry(tools))
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry(tools))
         principal = _principal(integration.owner_id)
         reader = _reader(principal)
         trace = _trace()
@@ -94,7 +95,6 @@ def test_discovered_mcp_tool_runs_through_policy_and_audit_wrapper() -> None:
         assert receipt.status == "succeeded"
         assert receipt.result == {"state": "ok"}
         # Audit records carry the tool namespace by default.
-        store = service.store
         assert all(record.namespace == "tool" for record in store.audit)
 
     asyncio.run(exercise())
@@ -117,7 +117,8 @@ def test_widget_tool_uses_widget_audit_namespace_and_requires_active_integration
             audit_namespace="widget",
         )
         assert tools[0].definition.audit_namespace == "widget"
-        service = ToolService(MemoryToolStore(), ToolRegistry(tools))
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry(tools))
         principal = _principal(integration.owner_id)
         reader = _reader(principal)
         call = await service.prepare(
@@ -130,7 +131,7 @@ def test_widget_tool_uses_widget_audit_namespace_and_requires_active_integration
         await service.execute(
             reader, call.id, "monitoring.status", {"resource_id": "monitoring"}
         )
-        assert all(record.namespace == "widget" for record in service.store.audit)
+        assert all(record.namespace == "widget" for record in store.audit)
 
     asyncio.run(exercise())
 

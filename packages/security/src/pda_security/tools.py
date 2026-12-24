@@ -34,6 +34,9 @@ class ToolArguments(Model):
 
 class Effect(StrEnum):
     SERVER_READ = "server_read"
+    KNOWLEDGE_READ = "knowledge_read"
+    WEB_SEARCH = "web_search"
+    WEATHER_READ = "weather_read"
     SERVER_WRITE = "server_write"
     EMAIL_READ = "email_read"
     EMAIL_WRITE = "email_write"
@@ -174,6 +177,9 @@ IMMUTABLE_DENY = frozenset(
 ALLOW = frozenset(
     {
         Effect.SERVER_READ,
+        Effect.KNOWLEDGE_READ,
+        Effect.WEB_SEARCH,
+        Effect.WEATHER_READ,
         Effect.EMAIL_READ,
         Effect.EMAIL_WRITE,
         Effect.CALENDAR_READ,

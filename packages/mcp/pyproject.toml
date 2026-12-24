@@ -9,6 +9,9 @@ dependencies = [
     "pda-security",
 ]
 
+[project.scripts]
+pda-source = "pda_mcp.sources.__main__:main"
+
 [build-system]
 requires = ["uv_build>=0.14,<0.15"]
 build-backend = "uv_build"

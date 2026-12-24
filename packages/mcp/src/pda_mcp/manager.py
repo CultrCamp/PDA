@@ -62,6 +62,9 @@ class MCPManager:
         self.transport_factory = transport_factory
 
     async def _transport(self, integration: Integration) -> MCPTransport | None:
+        self._check_transport(
+            integration.kind, integration.endpoint, integration.command
+        )
         if self.transport_factory is None:
             return None
         value = self.transport_factory(integration)
@@ -92,11 +95,15 @@ class MCPManager:
         integration_id: UUID,
         name: str,
         arguments: dict[str, object],
+        *,
+        expected_integration: Integration | None = None,
     ) -> dict[str, object]:
         """Invoke one tool on an active integration; fail closed when disabled."""
         integration = await self.repository.get_integration(owner_id, integration_id)
         if not integration.enabled:
             raise MCPServerUnavailable("integration_disabled")
+        if expected_integration is not None and integration != expected_integration:
+            raise MCPServerUnavailable("integration_changed")
         transport = await self._transport(integration)
         if transport is None:
             raise MCPServerUnavailable("transport_unavailable")
@@ -164,6 +171,7 @@ class MCPManager:
         if not updates:
             return current
         updated = current.model_copy(update={**updates, "updated_at": _utc_now()})
+        self._check_transport(updated.kind, updated.endpoint, updated.command)
         stored = await self.repository.update_integration(updated)
         if stored.enabled:
             await self._refresh(stored)

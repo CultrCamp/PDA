@@ -681,16 +681,20 @@ source = { editable = "apps/worker" }
 dependencies = [
     { name = "pda-agent-runtime" },
     { name = "pda-emotion" },
+    { name = "pda-mcp" },
     { name = "pda-memory" },
     { name = "pda-persistence" },
+    { name = "pda-security" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "pda-agent-runtime", editable = "packages/agent-runtime" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-mcp", editable = "packages/mcp" },
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-persistence", editable = "packages/persistence" },
+    { name = "pda-security", editable = "packages/security" },
 ]
 
 [[package]]

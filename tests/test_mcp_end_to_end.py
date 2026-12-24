@@ -97,9 +97,8 @@ def test_two_data_source_mcps_are_isolated_and_audited() -> None:
             "monitoring.status",
             "knowledge.search",
         }
-        service = ToolService(
-            MemoryToolStore(), ToolRegistry(monitoring_tools + knowledge_tools)
-        )
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry(monitoring_tools + knowledge_tools))
         principal = Principal(
             owner_id=owner, session_id=uuid4(), mode="enforce", authenticated=True
         )
@@ -116,7 +115,7 @@ def test_two_data_source_mcps_are_isolated_and_audited() -> None:
         )
         assert receipt.status == "succeeded"
         assert receipt.result == {"state": "ok"}
-        assert service.store.audit
+        assert store.audit
 
         # Toggling widget capability OFF removes widgets but keeps tools.
         await manager.update(

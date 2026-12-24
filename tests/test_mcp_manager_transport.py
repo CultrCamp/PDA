@@ -86,3 +86,32 @@ def test_manager_reports_transport_failure_as_unavailable() -> None:
             )
 
     asyncio.run(exercise())
+
+
+def test_changed_destination_cannot_replace_a_bound_source_at_dispatch() -> None:
+    async def exercise() -> None:
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _: MockMCPTransport(
+                results={"http.read": {"ok": True}}
+            ),
+        )
+        owner = uuid4()
+        item = await manager.register(
+            owner, IntegrationCreate(label="site", endpoint=f"https://{HTTP_HOST}/a")
+        )
+        with pytest.raises(ValueError, match="endpoint_not_allowed"):
+            await manager.update(
+                owner, item.id, IntegrationUpdate(endpoint="https://other.invalid")
+            )
+        assert await manager.get(owner, item.id) == item
+        await manager.update(
+            owner, item.id, IntegrationUpdate(endpoint=f"https://{HTTP_HOST}/b")
+        )
+        with pytest.raises(MCPServerUnavailable, match="integration_changed"):
+            await manager.call_tool(
+                owner, item.id, "http.read", {}, expected_integration=item
+            )
+
+    asyncio.run(exercise())

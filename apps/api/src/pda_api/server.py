@@ -86,7 +86,9 @@ from pda_providers.embedding import (
     EmbeddingResult,
 )
 from pda_providers.request_queues import request_queue_for_source
+from pda_security.tools import Principal, ToolError
 from pda_worker.runtime import DynamicProviderChatWorker
+from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedule
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
@@ -491,10 +493,43 @@ def create_env_app(
                         logger.exception("chat_worker_tick_error")
                     await wakeup.wait()
 
+            async def source_loop(schedule: SourceSchedule) -> None:
+                async def scheduled_actor(*, revalidate: bool = False) -> Principal:
+                    # The grant comes from server configuration. Recheck the owner
+                    # on every claim and dispatch, with no synthetic user session.
+                    async with sessions() as session:
+                        actor = await session.scalar(select(owner.c.id).limit(1))
+                    if actor is None or actor != schedule.binding.owner_id:
+                        raise ToolError("principal_changed")
+                    return Principal(
+                        owner_id=actor,
+                        session_id=None,
+                        mode=config.auth_mode,
+                        authenticated=True,
+                        role="scheduler",
+                        source="agent",
+                    )
+
+                async for receipt in run_source_schedule(
+                    app.state.mcp_manager, tool_store, scheduled_actor, schedule
+                ):
+                    logger.info(
+                        "mcp_schedule call=%s status=%s",
+                        receipt.call_id,
+                        receipt.status,
+                    )
+
+            schedules = load_schedules(config.mcp_schedules_ref)
+            source_tasks = [
+                asyncio.create_task(source_loop(item)) for item in schedules
+            ]
             worker_task = asyncio.create_task(worker_loop())
             try:
                 yield
             finally:
+                for task in source_tasks:
+                    task.cancel()
+                await asyncio.gather(*source_tasks, return_exceptions=True)
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task

@@ -22,13 +22,12 @@ from pda_mcp.store import InMemoryIntegrationStore
 HTTP_HOST = "mcp.example.test"
 
 
-def _manager(**overrides: object) -> MCPManager:
-    options: dict[str, object] = {
-        "command_allowlist": frozenset({"python"}),
-        "http_allowlist": frozenset({HTTP_HOST}),
-    }
-    options.update(overrides)
-    return MCPManager(InMemoryIntegrationStore(), **options)  # type: ignore[arg-type]
+def _manager() -> MCPManager:
+    return MCPManager(
+        InMemoryIntegrationStore(),
+        command_allowlist=frozenset({"python"}),
+        http_allowlist=frozenset({HTTP_HOST}),
+    )
 
 
 def _http(label: str = "monitoring", **overrides: object) -> IntegrationCreate:
