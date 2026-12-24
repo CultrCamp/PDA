@@ -294,8 +294,8 @@ class ChatWorker:
         self, claim: Claim, content: ReplyContent
     ) -> tuple[StoredPart, ...]:
         """Validate structured parts and render widgets; failures fall back to text."""
-        if content.parts_error:
-            return (TextPart(text=content.chat),)
+        if content.parts_error or content.parts is None:
+            return (TextPart.model_construct(text=content.chat),)
         validated = validate_reply_parts(content.chat, content.parts, content.version)
         stored: list[StoredPart] = []
         for part in validated:

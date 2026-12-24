@@ -51,7 +51,6 @@ _SIMPLE_ESCAPES = {
 _OPENERS = {"{": "}", "[": "]"}
 _CLOSERS = {"}", "]"}
 _INVALID = object()
-_CAPTURE_KEYS = frozenset({"parts", "widget", "version"})
 
 
 class ReplyStreamParser:

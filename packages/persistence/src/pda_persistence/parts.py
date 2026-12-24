@@ -83,7 +83,7 @@ type MessagePart = TextPart | WidgetPart
 
 
 def text_only_reply(chat: str) -> tuple[ReplyPart, ...]:
-    return (TextPart(text=chat),)
+    return (TextPart.model_construct(text=chat),)
 
 
 def validate_reply_parts(

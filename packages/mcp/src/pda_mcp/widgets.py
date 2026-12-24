@@ -175,6 +175,9 @@ class _TrackedDict:
     def __getitem__(self, key: str) -> object:
         return self._data[key]
 
+    def get(self, key: str, default: object = None) -> object:
+        return self._data.get(key, default)
+
     def __len__(self) -> int:
         return len(self._data)
 

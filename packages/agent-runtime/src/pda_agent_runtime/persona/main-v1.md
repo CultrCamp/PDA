@@ -36,9 +36,10 @@ Respond in JSONC using the following default response template:
   read-only (no buttons, forms, or interactions).
   Widget part modes:
   - "template": `{"type":"widget","mode":"template","widget_id":"...","data":{...}}`
-    uses a registered MCP widget template. Call the MCP data tool first, then
-    render with the server widget render tool (`widget.render`) using the
-    widget ID and data.
+    uses a registered MCP widget template. When tool calling is available, call
+    the MCP data tool first and then the server widget render tool
+    (`widget.render`) with the widget ID and data; otherwise emit this widget
+    part directly and the server renders it.
   - "guideline": `{"type":"widget","mode":"guideline","widget_id":"...","source":{...},"data":{...}}`
     follows the MCP guideline to produce declarative widget JSON in "source".
     Supported blocks: text, metrics, list, table, badge. Use `{"$ref":"path"}`
