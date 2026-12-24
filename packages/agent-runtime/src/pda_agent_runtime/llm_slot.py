@@ -1,13 +1,35 @@
+"""Durable single-slot store backed by an isolated SQLAlchemy async SQLite engine.
+
+The public API stays synchronous (the gateway is synchronous around the slot),
+so each operation runs on a private background event loop thread (ADR-023).
+The OS lock file still serializes live gateway processes, and the SQLite record
+survives lock release and process death.
+"""
+
+import asyncio
 import errno
 import os
-import sqlite3
-from collections.abc import Generator
-from contextlib import closing, contextmanager
+import threading
+from collections.abc import Coroutine, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
+
+from sqlalchemy import (
+    Column,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    text,
+    update,
+)
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool
 
 if os.name == "nt":
     import msvcrt
@@ -67,29 +89,122 @@ def _exclusive_lock(fd: int) -> Generator[bool]:
             fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+metadata = MetaData()
+
+slot_table = Table(
+    "slot",
+    metadata,
+    Column("singleton", Integer, primary_key=True),
+    Column("subscription_id", String, nullable=False),
+    Column("request_id", String),
+    Column("owner_epoch", Integer, nullable=False, server_default=text("0")),
+    Column("lifecycle_state", String, nullable=False, server_default=text("'idle'")),
+    Column("unknown_reason", Text),
+    Column("started_at", Text),
+    Column("updated_at", Text),
+)
+
+
+_shared_loop: asyncio.AbstractEventLoop | None = None
+_shared_loop_thread: threading.Thread | None = None
+_shared_loop_lock = threading.Lock()
+
+
+def _event_loop() -> asyncio.AbstractEventLoop:
+    """Return the process-wide background event loop for SQLite slot access."""
+    global _shared_loop, _shared_loop_thread
+    with _shared_loop_lock:
+        if _shared_loop is not None:
+            return _shared_loop
+        loop = asyncio.new_event_loop()
+        started = threading.Event()
+
+        def run() -> None:
+            asyncio.set_event_loop(loop)
+            started.set()
+            loop.run_forever()
+
+        thread = threading.Thread(target=run, name="llm-slot-loop", daemon=True)
+        thread.start()
+        started.wait()
+        _shared_loop = loop
+        _shared_loop_thread = thread
+        return loop
+
+
+class _SlotEngine:
+    """Owns one aiosqlite engine for the slot, driven by a background loop."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._engine: AsyncEngine | None = None
+        self._lock = threading.Lock()
+
+    async def _engine_for_loop(self) -> AsyncEngine:
+        if self._engine is None:
+            # mode=rw never creates an empty database when state is unavailable.
+            url = (
+                f"sqlite+aiosqlite:///file:{self._db_path.as_posix()}"
+                "?mode=rw&uri=true&timeout=0"
+            )
+            self._engine = create_async_engine(
+                url,
+                poolclass=NullPool,
+                connect_args={"timeout": 0},
+            )
+        return self._engine
+
+    def run(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
+        loop = _event_loop()
+        future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+        return future.result()
+
+    async def dispose(self) -> None:
+        if self._engine is not None:
+            await self._engine.dispose()
+            self._engine = None
+
+    def close(self) -> None:
+        if self._engine is None:
+            return
+        loop = _event_loop()
+        try:
+            asyncio.run_coroutine_threadsafe(self.dispose(), loop).result(timeout=5)
+        except Exception:
+            pass
+
+
 class _LockedSlot:
-    def __init__(self, connection: sqlite3.Connection) -> None:
-        self._connection = connection
+    def __init__(self, runner: _SlotEngine) -> None:
+        self._runner = runner
 
     def claim(self, request_id: UUID) -> int | None:
         now = _utc_now()
-        row = self._connection.execute(
-            """
-            UPDATE slot
-               SET request_id = ?,
-                   owner_epoch = owner_epoch + 1,
-                   lifecycle_state = 'active',
-                   unknown_reason = NULL,
-                   started_at = ?,
-                   updated_at = ?
-             WHERE singleton = 1
-               AND request_id IS NULL
-               AND lifecycle_state = 'idle'
-            RETURNING owner_epoch
-            """,
-            (str(request_id), now, now),
-        ).fetchone()
-        return int(row[0]) if row is not None else None
+        statement = (
+            update(slot_table)
+            .where(
+                slot_table.c.singleton == 1,
+                slot_table.c.request_id.is_(None),
+                slot_table.c.lifecycle_state == "idle",
+            )
+            .values(
+                request_id=str(request_id),
+                owner_epoch=slot_table.c.owner_epoch + 1,
+                lifecycle_state="active",
+                unknown_reason=None,
+                started_at=now,
+                updated_at=now,
+            )
+            .returning(slot_table.c.owner_epoch)
+        )
+
+        async def run() -> int | None:
+            engine = await self._runner._engine_for_loop()
+            async with engine.begin() as connection:
+                row = (await connection.execute(statement)).first()
+                return int(row[0]) if row is not None else None
+
+        return self._runner.run(run())
 
     def mark_unknown(
         self,
@@ -100,38 +215,58 @@ class _LockedSlot:
     ) -> None:
         now = _utc_now()
         clean_reason = reason.strip()[:120] or "unknown"
-        changed = self._connection.execute(
-            """
-            UPDATE slot
-               SET lifecycle_state = 'unknown',
-                   unknown_reason = ?,
-                   updated_at = ?
-             WHERE singleton = 1
-               AND request_id = ?
-               AND (? IS NULL OR owner_epoch = ?)
-            """,
-            (clean_reason, now, str(request_id), expected_epoch, expected_epoch),
+        conditions = [
+            slot_table.c.singleton == 1,
+            slot_table.c.request_id == str(request_id),
+        ]
+        if expected_epoch is not None:
+            conditions.append(slot_table.c.owner_epoch == expected_epoch)
+        statement = (
+            update(slot_table)
+            .where(*conditions)
+            .values(
+                lifecycle_state="unknown",
+                unknown_reason=clean_reason,
+                updated_at=now,
+            )
         )
-        if changed.rowcount != 1:
+
+        async def run() -> int:
+            engine = await self._runner._engine_for_loop()
+            async with engine.begin() as connection:
+                result = await connection.execute(statement)
+                return int(result.rowcount or 0)
+
+        if self._runner.run(run()) != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
 
     def release(self, request_id: UUID, *, expected_epoch: int | None = None) -> None:
         now = _utc_now()
-        changed = self._connection.execute(
-            """
-            UPDATE slot
-               SET request_id = NULL,
-                   lifecycle_state = 'idle',
-                   unknown_reason = NULL,
-                   started_at = NULL,
-                   updated_at = ?
-             WHERE singleton = 1
-               AND request_id = ?
-               AND (? IS NULL OR owner_epoch = ?)
-            """,
-            (now, str(request_id), expected_epoch, expected_epoch),
+        conditions = [
+            slot_table.c.singleton == 1,
+            slot_table.c.request_id == str(request_id),
+        ]
+        if expected_epoch is not None:
+            conditions.append(slot_table.c.owner_epoch == expected_epoch)
+        statement = (
+            update(slot_table)
+            .where(*conditions)
+            .values(
+                request_id=None,
+                lifecycle_state="idle",
+                unknown_reason=None,
+                started_at=None,
+                updated_at=now,
+            )
         )
-        if changed.rowcount != 1:
+
+        async def run() -> int:
+            engine = await self._runner._engine_for_loop()
+            async with engine.begin() as connection:
+                result = await connection.execute(statement)
+                return int(result.rowcount or 0)
+
+        if self._runner.run(run()) != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
 
     def operator_release(
@@ -144,23 +279,31 @@ class _LockedSlot:
         if not reason.strip():
             raise ValueError("Operator release requires a non-empty reason")
         now = _utc_now()
-        changed = self._connection.execute(
-            """
-            UPDATE slot
-               SET request_id = NULL,
-                   owner_epoch = owner_epoch + 1,
-                   lifecycle_state = 'idle',
-                   unknown_reason = NULL,
-                   started_at = NULL,
-                   updated_at = ?
-             WHERE singleton = 1
-               AND request_id = ?
-               AND owner_epoch = ?
-               AND lifecycle_state IN ('unknown', 'active')
-            """,
-            (now, str(request_id), expected_epoch),
+        statement = (
+            update(slot_table)
+            .where(
+                slot_table.c.singleton == 1,
+                slot_table.c.request_id == str(request_id),
+                slot_table.c.owner_epoch == expected_epoch,
+                slot_table.c.lifecycle_state.in_(("unknown", "active")),
+            )
+            .values(
+                request_id=None,
+                owner_epoch=slot_table.c.owner_epoch + 1,
+                lifecycle_state="idle",
+                unknown_reason=None,
+                started_at=None,
+                updated_at=now,
+            )
         )
-        if changed.rowcount != 1:
+
+        async def run() -> int:
+            engine = await self._runner._engine_for_loop()
+            async with engine.begin() as connection:
+                result = await connection.execute(statement)
+                return int(result.rowcount or 0)
+
+        if self._runner.run(run()) != 1:
             raise LLMSlotUnavailable(
                 "Slot request ID or owner epoch does not match for operator release"
             )
@@ -170,44 +313,49 @@ class _LockedSlot:
         return self.state().request_id
 
     def state(self) -> SlotState:
-        row = self._connection.execute(
-            """
-            SELECT subscription_id, request_id, owner_epoch, lifecycle_state,
-                   unknown_reason, started_at, updated_at
-              FROM slot
-             WHERE singleton = 1
-            """
-        ).fetchone()
-        if row is None:
-            raise LLMSlotUnavailable("The durable LLM slot record is missing")
-        lifecycle = row[3]
-        if lifecycle not in ("idle", "active", "unknown"):
-            raise LLMSlotUnavailable("Unsupported LLM slot lifecycle state")
-        return SlotState(
-            subscription_id=UUID(row[0]),
-            request_id=UUID(row[1]) if row[1] is not None else None,
-            owner_epoch=int(row[2]),
-            lifecycle_state=lifecycle,
-            unknown_reason=row[4],
-            started_at=_parse_ts(row[5]),
-            updated_at=_parse_ts(row[6]),
-        )
+        async def run() -> SlotState:
+            engine = await self._runner._engine_for_loop()
+            async with engine.connect() as connection:
+                row = (
+                    await connection.execute(
+                        slot_table.select().where(slot_table.c.singleton == 1)
+                    )
+                ).mappings().first()
+            if row is None:
+                raise LLMSlotUnavailable("The durable LLM slot record is missing")
+            lifecycle = row["lifecycle_state"]
+            if lifecycle not in ("idle", "active", "unknown"):
+                raise LLMSlotUnavailable("Unsupported LLM slot lifecycle state")
+            return SlotState(
+                subscription_id=UUID(row["subscription_id"]),
+                request_id=(
+                    UUID(row["request_id"]) if row["request_id"] is not None else None
+                ),
+                owner_epoch=int(row["owner_epoch"]),
+                lifecycle_state=lifecycle,
+                unknown_reason=row["unknown_reason"],
+                started_at=_parse_ts(row["started_at"]),
+                updated_at=_parse_ts(row["updated_at"]),
+            )
+
+        return self._runner.run(run())
 
 
-def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
+async def _migrate_v1_to_v2(connection: AsyncConnection) -> None:
     now = _utc_now()
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        connection.execute(
-            "ALTER TABLE slot ADD COLUMN owner_epoch INTEGER NOT NULL DEFAULT 0"
-        )
-        connection.execute(
+    await connection.execute(
+        text("ALTER TABLE slot ADD COLUMN owner_epoch INTEGER NOT NULL DEFAULT 0")
+    )
+    await connection.execute(
+        text(
             "ALTER TABLE slot ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'idle'"
         )
-        connection.execute("ALTER TABLE slot ADD COLUMN unknown_reason TEXT")
-        connection.execute("ALTER TABLE slot ADD COLUMN started_at TEXT")
-        connection.execute("ALTER TABLE slot ADD COLUMN updated_at TEXT")
-        connection.execute(
+    )
+    await connection.execute(text("ALTER TABLE slot ADD COLUMN unknown_reason TEXT"))
+    await connection.execute(text("ALTER TABLE slot ADD COLUMN started_at TEXT"))
+    await connection.execute(text("ALTER TABLE slot ADD COLUMN updated_at TEXT"))
+    await connection.execute(
+        text(
             """
             UPDATE slot
                SET lifecycle_state = CASE
@@ -222,16 +370,13 @@ def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
                      WHEN request_id IS NULL THEN 0
                      ELSE 1
                    END,
-                   updated_at = ?
+                   updated_at = :now
              WHERE singleton = 1
-            """,
-            (now,),
-        )
-        connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-        connection.execute("COMMIT")
-    except BaseException:
-        connection.execute("ROLLBACK")
-        raise
+            """
+        ),
+        {"now": now},
+    )
+    await connection.execute(text(f"PRAGMA user_version = {_SCHEMA_VERSION}"))
 
 
 class LLMSlotStore:
@@ -247,6 +392,7 @@ class LLMSlotStore:
         self._db_path = self._directory / "slot.sqlite3"
         self._lock_path = self._directory / "slot.lock"
         self._subscription_id = subscription_id
+        self._engine = _SlotEngine(self._db_path)
 
     @classmethod
     def initialize(cls, directory: Path, *, subscription_id: UUID) -> LLMSlotStore:
@@ -255,53 +401,48 @@ class LLMSlotStore:
         store._directory.mkdir(mode=0o700)
         store._lock_path.touch(mode=0o600, exist_ok=False)
         now = _utc_now()
-        with closing(sqlite3.connect(store._db_path, autocommit=True)) as connection:
-            connection.execute("PRAGMA synchronous = EXTRA")
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute("""
-                CREATE TABLE slot (
-                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                    subscription_id TEXT NOT NULL,
-                    request_id TEXT,
-                    owner_epoch INTEGER NOT NULL DEFAULT 0 CHECK (owner_epoch >= 0),
-                    lifecycle_state TEXT NOT NULL DEFAULT 'idle'
-                        CHECK (lifecycle_state IN ('idle', 'active', 'unknown')),
-                    unknown_reason TEXT,
-                    started_at TEXT,
-                    updated_at TEXT
-                ) STRICT
-                """)
-            connection.execute(
-                """
-                INSERT INTO slot (singleton, subscription_id, owner_epoch, lifecycle_state, updated_at)
-                VALUES (1, ?, 0, 'idle', ?)
-                """,
-                (str(subscription_id), now),
-            )
-            connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-            connection.execute("COMMIT")
+        # A fresh file is created through a temporary engine that allows creation.
+        create_url = f"sqlite+aiosqlite:///{store._db_path.as_posix()}"
+        engine = create_async_engine(create_url, poolclass=NullPool)
+        try:
+            store._engine.run(_initialize_schema(engine, subscription_id, now))
+        finally:
+            store._engine.run(engine.dispose())
         return store
 
     @contextmanager
     def _open(self) -> Generator[_LockedSlot]:
-        # Read/write mode allows SQLite to recover a hot journal. It never
-        # creates an empty database when existing state is unavailable.
-        uri = f"{self._db_path.as_uri()}?mode=rw"
-        with closing(
-            sqlite3.connect(uri, uri=True, timeout=0, autocommit=True)
-        ) as connection:
-            connection.execute("PRAGMA synchronous = EXTRA")
-            version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version == 1:
-                _migrate_v1_to_v2(connection)
-            elif version != _SCHEMA_VERSION:
-                raise LLMSlotUnavailable("Unsupported LLM slot schema version")
-            identity = connection.execute(
-                "SELECT subscription_id FROM slot WHERE singleton = 1"
-            ).fetchone()
-            if identity != (str(self._subscription_id),):
-                raise LLMSlotUnavailable("The LLM slot subscription does not match")
-            yield _LockedSlot(connection)
+        # mode=rw allows SQLite to recover a hot journal. It never creates an
+        # empty database when existing state is unavailable.
+        version = self._engine.run(self._schema_version())
+        if version == 1:
+            self._engine.run(self._migrate_v1())
+        elif version != _SCHEMA_VERSION:
+            raise LLMSlotUnavailable("Unsupported LLM slot schema version")
+        identity = self._engine.run(self._read_identity())
+        if identity != str(self._subscription_id):
+            raise LLMSlotUnavailable("The LLM slot subscription does not match")
+        yield _LockedSlot(self._engine)
+
+    async def _schema_version(self) -> int:
+        engine = await self._engine._engine_for_loop()
+        async with engine.connect() as connection:
+            return int((await connection.execute(text("PRAGMA user_version"))).scalar_one())
+
+    async def _migrate_v1(self) -> None:
+        engine = await self._engine._engine_for_loop()
+        async with engine.begin() as connection:
+            await _migrate_v1_to_v2(connection)
+
+    async def _read_identity(self) -> str | None:
+        engine = await self._engine._engine_for_loop()
+        async with engine.connect() as connection:
+            row = (
+                await connection.execute(
+                    text("SELECT subscription_id FROM slot WHERE singleton = 1")
+                )
+            ).first()
+            return row[0] if row is not None else None
 
     def request_id(self) -> UUID | None:
         with self._open() as slot:
@@ -356,3 +497,52 @@ class LLMSlotStore:
                 return
             with self._open() as slot:
                 yield slot
+
+    def close(self) -> None:
+        """Release the private event loop thread (used by tests and shutdown)."""
+        self._engine.close()
+
+
+async def _initialize_schema(
+    engine: AsyncEngine, subscription_id: UUID, now: str
+) -> None:
+    async with engine.connect() as connection:
+        await connection.execute(text("PRAGMA synchronous = EXTRA"))
+        await connection.commit()
+        await connection.execute(text("BEGIN IMMEDIATE"))
+        await connection.execute(
+            text(
+                """
+                CREATE TABLE slot (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    subscription_id TEXT NOT NULL,
+                    request_id TEXT,
+                    owner_epoch INTEGER NOT NULL DEFAULT 0 CHECK (owner_epoch >= 0),
+                    lifecycle_state TEXT NOT NULL DEFAULT 'idle'
+                        CHECK (lifecycle_state IN ('idle', 'active', 'unknown')),
+                    unknown_reason TEXT,
+                    started_at TEXT,
+                    updated_at TEXT
+                ) STRICT
+                """
+            )
+        )
+        await connection.execute(
+            text(
+                """
+                INSERT INTO slot (singleton, subscription_id, owner_epoch, lifecycle_state, updated_at)
+                VALUES (1, :subscription_id, 0, 'idle', :now)
+                """
+            ),
+            {"subscription_id": str(subscription_id), "now": now},
+        )
+        await connection.execute(text(f"PRAGMA user_version = {_SCHEMA_VERSION}"))
+        await connection.commit()
+
+
+__all__ = [
+    "LLMSlotStore",
+    "LLMSlotUnavailable",
+    "SlotLifecycle",
+    "SlotState",
+]
