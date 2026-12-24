@@ -40,6 +40,7 @@ from pda_emotion import EmotionEngine
 from pda_mail.service import MailAccountService
 from pda_mcp.manager import MCPManager
 from pda_mcp.transports import build_transport
+from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
@@ -87,7 +88,7 @@ from pda_providers.embedding import (
     EmbeddingResult,
 )
 from pda_providers.request_queues import request_queue_for_source
-from pda_security.tools import Principal, ToolError
+from pda_security.tools import Principal, ToolError, ToolRegistry
 from pda_worker.runtime import DynamicProviderChatWorker
 from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedule
 
@@ -334,14 +335,10 @@ def create_env_app(
                             AdapterContext(
                                 connection,
                                 lambda key=secret: key,
-                                request_queue=(
-                                    request_queue_for_source(
-                                        item.id,
-                                        item.queue.to_config(),
-                                        revision=item.policy_version,
-                                    )
-                                    if item.adapter_type == "openai_compatible"
-                                    else None
+                                request_queue=request_queue_for_source(
+                                    item.id,
+                                    item.queue.to_config(),
+                                    revision=item.policy_version,
                                 ),
                             ),
                             model,
@@ -378,8 +375,9 @@ def create_env_app(
             app.state.mail = mail_store
             app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
             command_allowlist = frozenset(config.mcp_command_allowlist)
+            integration_store = PostgresIntegrationStore(sessions)
             app.state.mcp_manager = MCPManager(
-                PostgresIntegrationStore(sessions),
+                integration_store,
                 command_allowlist=command_allowlist,
                 http_allowlist=frozenset(config.mcp_http_allowlist),
                 max_concurrency=config.mcp_max_concurrency,
@@ -389,6 +387,25 @@ def create_env_app(
                     timeout=config.mcp_timeout_seconds,
                     max_concurrency=config.mcp_max_concurrency,
                 ),
+            )
+            widget_engine = WidgetEngine(integration_store)
+            app.state.widget_engine = widget_engine
+
+            async def resolve_owner() -> UUID:
+                async with sessions() as session:
+                    owner_id = (
+                        await session.execute(select(owner.c.id).limit(1))
+                    ).scalar_one_or_none()
+                if owner_id is None:
+                    raise LookupError("owner_missing")
+                return owner_id
+
+            app.state.tools.registry = ToolRegistry(
+                [
+                    build_widget_render_tool(
+                        widget_engine, resolve_owner, resource_id="widget"
+                    )
+                ]
             )
             vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
             notification_store = PostgresNotificationStore(sessions, chat_cipher)
@@ -447,6 +464,12 @@ def create_env_app(
             else:
                 await chat_store.ensure_owner_conversation(owner_exists)
                 logger.info("owner_already_registered")
+                runtime = getattr(app.state, "decision_runtime", None)
+                if runtime is not None:
+                    try:
+                        await runtime.sync(provider_store, owner_exists)
+                    except Exception:
+                        logger.exception("decision_provider_runtime_sync_failed")
 
             redis_ok = await wakeup.reachable()
             logger.info(
@@ -463,6 +486,7 @@ def create_env_app(
                 emotion=emotion_engine,
                 memory=memory_engine,
                 personality=personality_engine,
+                widget_engine=widget_engine,
             )
 
             last_cleanup = 0.0
@@ -554,6 +578,7 @@ def create_env_app(
                 app.state.tools.mail_send = None
                 app.state.mail = None
                 app.state.mcp_manager = None
+                app.state.widget_engine = None
                 app.state.notification_store = None
                 app.state.notifications = None
                 app.state.notification_policy_store = None

@@ -22,6 +22,7 @@ from pda_agent_runtime.provider_router import (
     compute_key_scope_hash,
 )
 from pda_emotion import EmotionEngine
+from pda_mcp.widgets import WidgetEngine
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import (
@@ -152,6 +153,7 @@ def build_chat_worker(
     emotion: EmotionEngine | None = None,
     memory: MemoryEngine | None = None,
     personality: PersonalityEngine | None = None,
+    widget_engine: WidgetEngine | None = None,
 ) -> ChatWorker:
     router = build_worker_router(
         config,
@@ -166,6 +168,7 @@ def build_chat_worker(
         emotion=emotion,
         memory=memory,
         personality=personality,
+        widget_engine=widget_engine,
     )
 
 
@@ -214,12 +217,8 @@ async def build_router_from_provider_store(
                 ),
                 api_key_supplier=lambda s=secret: s,
                 transport=transport,
-                request_queue=(
-                    request_queue_for_source(
-                        item.id, item.queue.to_config(), revision=item.policy_version
-                    )
-                    if item.adapter_type == "openai_compatible"
-                    else None
+                request_queue=request_queue_for_source(
+                    item.id, item.queue.to_config(), revision=item.policy_version
                 ),
             )
         )
@@ -268,6 +267,7 @@ async def build_worker_from_provider_store(
     emotion: EmotionEngine | None = None,
     memory: MemoryEngine | None = None,
     personality: PersonalityEngine | None = None,
+    widget_engine: WidgetEngine | None = None,
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -283,6 +283,7 @@ async def build_worker_from_provider_store(
         emotion=emotion,
         memory=memory,
         personality=personality,
+        widget_engine=widget_engine,
     )
 
 
@@ -301,6 +302,7 @@ class DynamicProviderChatWorker:
         emotion: EmotionEngine | None = None,
         memory: MemoryEngine | None = None,
         personality: PersonalityEngine | None = None,
+        widget_engine: WidgetEngine | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -311,6 +313,7 @@ class DynamicProviderChatWorker:
         self._emotion = emotion
         self._memory = memory
         self._personality = personality
+        self._widget_engine = widget_engine
 
     async def tick_owner(self, owner_id: UUID) -> bool:
         import logging
@@ -352,5 +355,6 @@ class DynamicProviderChatWorker:
             emotion=self._emotion,
             memory=self._memory,
             personality=self._personality,
+            widget_engine=self._widget_engine,
         )
         return await worker.tick()

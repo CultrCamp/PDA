@@ -87,3 +87,62 @@ def test_empty_reply_returns_empty_content() -> None:
     assert deltas == []
     assert chat == ""
     assert voice == ""
+
+
+def test_captures_versioned_parts_while_streaming_chat_and_voice() -> None:
+    text = (
+        "```jsonc\n"
+        "{\n"
+        '  "version": 1,\n'
+        '  "chat": "서버 상태예요",\n'
+        '  "voice": "서버 상태예요",\n'
+        '  "parts": [\n'
+        '    {"type": "text", "text": "서버 상태예요"},\n'
+        '    {"type": "widget", "mode": "template", "widget_id": "card",\n'
+        '     "data": {"state": "ok", "note": "a\\"b"}},\n'
+        "  ],\n"
+        "}\n"
+        "```"
+    )
+    parser = ReplyStreamParser()
+    deltas: list[ReplyDelta] = []
+    for chunk in list(text):
+        deltas.extend(parser.feed(chunk))
+    finish = parser.finish()
+    deltas.extend(finish.deltas)
+    assert finish.content.chat == "서버 상태예요"
+    assert finish.content.voice == "서버 상태예요"
+    assert finish.content.version == 1
+    assert finish.content.parts_error is False
+    assert finish.content.parts == [
+        {"type": "text", "text": "서버 상태예요"},
+        {
+            "type": "widget",
+            "mode": "template",
+            "widget_id": "card",
+            "data": {"state": "ok", "note": 'a"b'},
+        },
+    ]
+    assert joined(deltas, "chat") == "서버 상태예요"
+
+
+def test_derives_chat_from_text_parts_when_chat_field_missing() -> None:
+    text = '{"version":1,"parts":[{"type":"text","text":"안녕"},{"type":"text","text":"하세요"}]}'
+    deltas, chat, voice = parse(list(text))
+    assert chat == "안녕하세요"
+    assert voice == "안녕하세요"
+    assert joined(deltas, "chat") == "안녕하세요"
+    assert joined(deltas, "voice") == "안녕하세요"
+
+
+def test_invalid_parts_jsonc_marks_parts_error_and_falls_back_to_chat() -> None:
+    text = '{"chat":"본문","voice":"본문","parts":[{"type": "text" "text": "broken"}]}'
+    parser = ReplyStreamParser()
+    deltas = parser.feed(text)
+    finish = parser.finish()
+    deltas.extend(finish.deltas)
+    assert finish.content.chat == "본문"
+    assert finish.content.voice == "본문"
+    assert finish.content.parts_error is True
+    assert finish.content.parts is None
+    assert joined(deltas, "chat") == "본문"

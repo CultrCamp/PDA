@@ -1,17 +1,25 @@
 import { Fragment, useEffect, useState } from "react";
+import { DecisionOptionsFields } from "./DecisionOptionsFields";
 import type { FormEvent } from "react";
 import {
   ALL_AI_CAPABILITIES,
+  ADAPTER_LABELS,
   CAPABILITY_LABELS,
   ERROR_LABELS,
   STATUS_LABELS,
   TYPECAST_TTS_MODELS,
+  defaultDecisionOptions,
+  defaultDecisionPath,
+  isDecisionAdapter,
 } from "./providersApi";
 import type {
   AICapability,
+  DecisionAdapterType,
+  DecisionProviderOptions,
   LimitMode,
-  ProviderItem,
+  ProviderCapability,
   ProviderCapabilitySettings,
+  ProviderItem,
   SlotStatus,
   SpeechOptions,
   STTSpeechOptions,
@@ -21,7 +29,7 @@ import type {
 
 type ProviderCardProps = {
   item: ProviderItem;
-  implementedCapabilities: AICapability[];
+  implementedCapabilities: ProviderCapability[];
   slot?: SlotStatus;
   busy: boolean;
   onTest: (item: ProviderItem) => Promise<void>;
@@ -31,7 +39,7 @@ type ProviderCardProps = {
     patch: {
       endpoint: string;
       speech_options: SpeechOptions;
-      capabilities: AICapability[];
+      capabilities: ProviderCapability[];
       capability_settings: ProviderCapabilitySettings;
       api_key?: string;
       timeout_seconds: number;
@@ -39,6 +47,7 @@ type ProviderCardProps = {
       enabled: boolean;
       allow_fallback: boolean;
       fallback_order: number;
+      decision_options?: DecisionProviderOptions | null;
       usage_policy: {
         mode: LimitMode;
         metric: UsageMetric;
@@ -68,13 +77,19 @@ export function ProviderCard({
   const [capabilitySettings, setCapabilitySettings] = useState(item.capability.settings);
   const [speech, setSpeech] = useState<SpeechOptions>(item.speech_options);
   const [endpoint, setEndpoint] = useState(item.endpoint);
-  const [capabilities, setCapabilities] = useState<AICapability[]>(item.capabilities);
+  const [capabilities, setCapabilities] = useState<ProviderCapability[]>(item.capabilities);
   const [newApiKey, setNewApiKey] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(String(item.timeout_seconds));
   const [isDefault, setIsDefault] = useState(item.is_default);
   const [enabled, setEnabled] = useState(item.enabled);
   const [allowFallback, setAllowFallback] = useState(item.allow_fallback);
   const [fallbackOrder, setFallbackOrder] = useState(String(item.fallback_order));
+  const [decisionOptions, setDecisionOptions] = useState<DecisionProviderOptions>(() =>
+    item.decision_options ??
+    defaultDecisionOptions(
+      isDecisionAdapter(item.adapter_type) ? item.adapter_type : "rest_decisions_v1",
+    ),
+  );
   const [limitMode, setLimitMode] = useState<LimitMode>(item.usage_policy.mode);
   const [limitMetric, setLimitMetric] = useState<UsageMetric>(item.usage_policy.metric);
   const [limitWindow, setLimitWindow] = useState<UsageWindow>(item.usage_policy.window);
@@ -82,13 +97,17 @@ export function ProviderCard({
     item.usage_policy.threshold !== null ? String(item.usage_policy.threshold) : "",
   );
   const [releaseReason, setReleaseReason] = useState("");
-  const [manualModels, setManualModels] = useState<Partial<Record<AICapability, string>>>(
+  const [manualModels, setManualModels] = useState<Partial<Record<ProviderCapability, string>>>(
     item.capability_models,
   );
-  const [customMode, setCustomMode] = useState<Partial<Record<AICapability, boolean>>>({});
+  const [customMode, setCustomMode] = useState<Partial<Record<ProviderCapability, boolean>>>({});
   const [typecastTtsModel, setTypecastTtsModel] = useState(
     item.capability_models.tts ?? TYPECAST_TTS_MODELS[0],
   );
+  const decisionProtocol: DecisionAdapterType = isDecisionAdapter(item.adapter_type)
+    ? item.adapter_type
+    : "rest_decisions_v1";
+  const isDecision = isDecisionAdapter(item.adapter_type);
 
   useEffect(() => {
     const saved = item.capability_models.tts;
@@ -116,6 +135,7 @@ export function ProviderCard({
     setEnabled(item.enabled);
     setAllowFallback(item.allow_fallback);
     setFallbackOrder(String(item.fallback_order));
+    setDecisionOptions(item.decision_options ?? defaultDecisionOptions(decisionProtocol));
     setLimitMode(item.usage_policy.mode);
     setLimitMetric(item.usage_policy.metric);
     setLimitWindow(item.usage_policy.window);
@@ -125,7 +145,14 @@ export function ProviderCard({
     setEditing(true);
   }
 
+  const supportedCapabilities: readonly ProviderCapability[] = isDecision
+    ? ["decision"]
+    : item.adapter_type === "typecast"
+      ? ["tts"]
+      : ALL_AI_CAPABILITIES;
+
   function toggleCap(cap: AICapability) {
+    if (!supportedCapabilities.includes(cap)) return;
     setCapabilities((prev) => {
       if (prev.includes(cap)) {
         return prev.length > 1 ? prev.filter((c) => c !== cap) : prev;
@@ -146,23 +173,30 @@ export function ProviderCard({
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const keyClean = newApiKey.trim();
+    const effectiveCapabilities: ProviderCapability[] = isDecision
+      ? item.capabilities
+      : capabilities.filter((cap) => supportedCapabilities.includes(cap));
+    if (!isDecision && effectiveCapabilities.length === 0) {
+      effectiveCapabilities.push("tts");
+    }
     try {
       await onUpdate(item, {
         capability_settings: capabilitySettings,
         endpoint: endpoint.trim(),
         speech_options: {
           schema_version: 1,
-          stt: capabilities.includes("stt")
+          stt: effectiveCapabilities.includes("stt")
             ? { language: sttOptions.language }
             : null,
         },
-        capabilities,
+        capabilities: effectiveCapabilities,
         ...(keyClean ? { api_key: keyClean } : {}),
         timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
-        is_default: isDefault,
+        is_default: isDecision ? false : isDefault,
         enabled,
-        allow_fallback: allowFallback,
-        fallback_order: Number(fallbackOrder) || 0,
+        allow_fallback: isDecision ? false : allowFallback,
+        fallback_order: isDecision ? 0 : Number(fallbackOrder) || 0,
+        ...(isDecision ? { decision_options: decisionOptions } : {}),
         usage_policy: {
           mode: limitMode,
           metric: limitMetric,
@@ -193,6 +227,7 @@ export function ProviderCard({
           <span className="badge">{STATUS_LABELS[item.capability.last_test_status]}</span>
         </div>
       </div>
+      <p className="provider-meta">Provider Type: {ADAPTER_LABELS[item.adapter_type]}</p>
       <p className="provider-meta">Endpoint: {item.endpoint}</p>
       <p className="provider-meta">
         비밀 참조: {item.has_secret ? `${item.secret_ref} (write-only 저장됨)` : "미설정"} ·
@@ -201,14 +236,25 @@ export function ProviderCard({
           ? ` (${item.usage_policy.threshold} ${item.usage_policy.metric}/${item.usage_policy.window})`
           : ""}
       </p>
-      <p className="provider-meta">
-        스트리밍 어댑터: {item.capability.supports_streaming ? "지원" : "미확인"} ·
-        원격 취소 확인: {item.capability.supports_remote_cancel ? "지원" : "미지원"}
-      </p>
-      <p className="provider-meta">
-        LLM 스트리밍 설정: {item.capability.settings.supports_streaming ? "사용" : "사용 안 함"} ·
-        사용량 보고 요청: {item.capability.settings.supports_usage_reporting ? "사용" : "사용 안 함"}
-      </p>
+      {isDecision ? (
+        <p className="provider-meta">
+          Decision 경로: {item.decision_options?.path ?? defaultDecisionPath(decisionProtocol)} ·
+          평가 모드: {item.decision_options?.evaluate_mode ?? "evaluate"} ·
+          인증: {item.decision_options?.auth_type ?? "bearer_token"} ·
+          Fallback: {item.decision_options?.fallback_strategy ?? "default_outcome"}
+        </p>
+      ) : (
+        <>
+          <p className="provider-meta">
+            스트리밍 어댑터: {item.capability.supports_streaming ? "지원" : "미확인"} ·
+            원격 취소 확인: {item.capability.supports_remote_cancel ? "지원" : "미지원"}
+          </p>
+          <p className="provider-meta">
+            LLM 스트리밍 설정: {item.capability.settings.supports_streaming ? "사용" : "사용 안 함"} ·
+            사용량 보고 요청: {item.capability.settings.supports_usage_reporting ? "사용" : "사용 안 함"}
+          </p>
+        </>
+      )}
       {item.capability.last_test_error_code && (
         <p className="notice" role="alert">
           최근 검사 오류:{" "}
@@ -217,8 +263,18 @@ export function ProviderCard({
         </p>
       )}
 
+      {isDecision ? (
+        <div className="provider-meta">
+          <p>
+            Decision Provider는 서버 런타임의 DecisionClient에 등록되어 판정 요청을 처리합니다.
+            평가 경로·인증·Fallback 전략은 설정·키 편집에서 변경할 수 있습니다.
+          </p>
+        </div>
+      ) : (
       <div className="provider-models">
-        {item.capabilities.map((cap) => {
+        {item.capabilities
+          .filter((cap): cap is AICapability => cap !== "decision")
+          .map((cap) => {
           const selected = item.capability_models[cap] ?? "";
           const ready = implementedCapabilities.includes(cap);
           const discovered = item.capability.text_models;
@@ -335,6 +391,7 @@ export function ProviderCard({
           );
         })}
       </div>
+      )}
 
       {!item.enabled && (
         <p className="provider-meta" role="note">
@@ -348,7 +405,7 @@ export function ProviderCard({
           disabled={busy || !item.enabled}
           onClick={() => void onTest(item)}
         >
-          {busy ? "처리 중" : "연결·모델 검사"}
+          {busy ? "처리 중" : isDecision ? "설정 검사" : "연결·모델 검사"}
         </button>
         <button
           type="button"
@@ -379,38 +436,52 @@ export function ProviderCard({
               onChange={(event) => setEndpoint(event.target.value)}
             />
           </div>
-          <fieldset className="provider-cap-fieldset">
-            <legend>이 소스에서 사용할 AI 기능</legend>
-            <div className="provider-checkboxes">
-              {ALL_AI_CAPABILITIES.map((cap) => (
-                <label key={cap}>
-                  <input
-                    type="checkbox"
-                    checked={capabilities.includes(cap)}
-                    onChange={() => toggleCap(cap)}
-                  />
-                  {CAPABILITY_LABELS[cap]}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <fieldset className="provider-cap-fieldset" disabled={busy}>
-            <legend>세부 capability 설정</legend>
-            <div className="provider-checkboxes">
-              <label>
-                <input type="checkbox" checked={capabilitySettings.supports_streaming}
-                  onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_streaming: event.target.checked }))} />
-                LLM 스트리밍 사용
-              </label>
-              <label>
-                <input type="checkbox" checked={capabilitySettings.supports_usage_reporting}
-                  onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_usage_reporting: event.target.checked }))} />
-                LLM 스트리밍 사용량 보고 요청
-              </label>
-            </div>
-            <p className="provider-meta">저장 후 다음 요청부터 적용합니다. 스트리밍을 끄면 이 소스의 텍스트 대화를 사용할 수 없습니다. 원격 취소 확인은 현재 어댑터에서 지원하지 않습니다.</p>
-            <button type="button" onClick={() => setCapabilitySettings({ supports_streaming: true, supports_usage_reporting: true, supports_remote_cancel: false })}>capability 기본값 복원</button>
-          </fieldset>
+          {isDecision && (
+            <DecisionOptionsFields
+              idPrefix={`edit-${item.id}`}
+              protocol={decisionProtocol}
+              options={decisionOptions}
+              onChange={setDecisionOptions}
+              disabled={busy}
+            />
+          )}
+          {!isDecision && (
+            <>
+              <fieldset className="provider-cap-fieldset">
+                <legend>이 소스에서 사용할 AI 기능</legend>
+                <div className="provider-checkboxes">
+                  {ALL_AI_CAPABILITIES.map((cap) => (
+                    <label key={cap}>
+                      <input
+                        type="checkbox"
+                        checked={capabilities.includes(cap)}
+                        disabled={!supportedCapabilities.includes(cap)}
+                        onChange={() => toggleCap(cap)}
+                      />
+                      {CAPABILITY_LABELS[cap]}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <fieldset className="provider-cap-fieldset" disabled={busy}>
+                <legend>세부 capability 설정</legend>
+                <div className="provider-checkboxes">
+                  <label>
+                    <input type="checkbox" checked={capabilitySettings.supports_streaming}
+                      onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_streaming: event.target.checked }))} />
+                    LLM 스트리밍 사용
+                  </label>
+                  <label>
+                    <input type="checkbox" checked={capabilitySettings.supports_usage_reporting}
+                      onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_usage_reporting: event.target.checked }))} />
+                    LLM 스트리밍 사용량 보고 요청
+                  </label>
+                </div>
+                <p className="provider-meta">저장 후 다음 요청부터 적용합니다. 스트리밍을 끄면 이 소스의 텍스트 대화를 사용할 수 없습니다. 원격 취소 확인은 현재 어댑터에서 지원하지 않습니다.</p>
+                <button type="button" onClick={() => setCapabilitySettings({ supports_streaming: true, supports_usage_reporting: true, supports_remote_cancel: false })}>capability 기본값 복원</button>
+              </fieldset>
+            </>
+          )}
           <div className="provider-form-row">
             <label htmlFor={`edit-key-${item.id}`}>새 API Key (비워두면 기존 키 유지)</label>
             <input
@@ -422,57 +493,59 @@ export function ProviderCard({
               placeholder="키 회전 시에만 입력"
             />
           </div>
-          <div className="provider-form-grid">
-            <div className="provider-form-row">
-              <label htmlFor={`edit-mode-${item.id}`}>사용량 정책</label>
-              <select
-                id={`edit-mode-${item.id}`}
-                value={limitMode}
-                onChange={(event) => setLimitMode(event.target.value as LimitMode)}
-              >
-                <option value="unlimited">Unlimited (무제한)</option>
-                <option value="soft">Soft (초과 경고)</option>
-                <option value="hard">Hard (초과 차단)</option>
-              </select>
-            </div>
-            <div className="provider-form-row">
-              <label htmlFor={`edit-metric-${item.id}`}>단위</label>
-              <select
-                id={`edit-metric-${item.id}`}
-                value={limitMetric}
-                onChange={(event) => setLimitMetric(event.target.value as UsageMetric)}
-              >
-                <option value="requests">요청 수 (requests)</option>
-                <option value="tokens">토큰 (tokens)</option>
-                <option value="cost">비용 (cost)</option>
-              </select>
-            </div>
-            <div className="provider-form-row">
-              <label htmlFor={`edit-window-${item.id}`}>기간</label>
-              <select
-                id={`edit-window-${item.id}`}
-                value={limitWindow}
-                onChange={(event) => setLimitWindow(event.target.value as UsageWindow)}
-              >
-                <option value="day">일간 (day)</option>
-                <option value="month">월간 (month)</option>
-              </select>
-            </div>
-            {limitMode !== "unlimited" && (
+          {!isDecision && (
+            <div className="provider-form-grid">
               <div className="provider-form-row">
-                <label htmlFor={`edit-threshold-${item.id}`}>임계치</label>
-                <input
-                  id={`edit-threshold-${item.id}`}
-                  type="number"
-                  min="0"
-                  step="any"
-                  required
-                  value={limitThreshold}
-                  onChange={(event) => setLimitThreshold(event.target.value)}
-                />
+                <label htmlFor={`edit-mode-${item.id}`}>사용량 정책</label>
+                <select
+                  id={`edit-mode-${item.id}`}
+                  value={limitMode}
+                  onChange={(event) => setLimitMode(event.target.value as LimitMode)}
+                >
+                  <option value="unlimited">Unlimited (무제한)</option>
+                  <option value="soft">Soft (초과 경고)</option>
+                  <option value="hard">Hard (초과 차단)</option>
+                </select>
               </div>
-            )}
-          </div>
+              <div className="provider-form-row">
+                <label htmlFor={`edit-metric-${item.id}`}>단위</label>
+                <select
+                  id={`edit-metric-${item.id}`}
+                  value={limitMetric}
+                  onChange={(event) => setLimitMetric(event.target.value as UsageMetric)}
+                >
+                  <option value="requests">요청 수 (requests)</option>
+                  <option value="tokens">토큰 (tokens)</option>
+                  <option value="cost">비용 (cost)</option>
+                </select>
+              </div>
+              <div className="provider-form-row">
+                <label htmlFor={`edit-window-${item.id}`}>기간</label>
+                <select
+                  id={`edit-window-${item.id}`}
+                  value={limitWindow}
+                  onChange={(event) => setLimitWindow(event.target.value as UsageWindow)}
+                >
+                  <option value="day">일간 (day)</option>
+                  <option value="month">월간 (month)</option>
+                </select>
+              </div>
+              {limitMode !== "unlimited" && (
+                <div className="provider-form-row">
+                  <label htmlFor={`edit-threshold-${item.id}`}>임계치</label>
+                  <input
+                    id={`edit-threshold-${item.id}`}
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    value={limitThreshold}
+                    onChange={(event) => setLimitThreshold(event.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
           <div className="provider-form-grid">
             <div className="provider-form-row">
               <label htmlFor={`edit-timeout-${item.id}`}>타임아웃 (초)</label>
@@ -485,17 +558,19 @@ export function ProviderCard({
                 onChange={(event) => setTimeoutSeconds(event.target.value)}
               />
             </div>
-            <div className="provider-form-row">
-              <label htmlFor={`edit-fallback-order-${item.id}`}>Fallback 순서</label>
-              <input
-                id={`edit-fallback-order-${item.id}`}
-                type="number"
-                min="0"
-                max="100"
-                value={fallbackOrder}
-                onChange={(event) => setFallbackOrder(event.target.value)}
-              />
-            </div>
+            {!isDecision && (
+              <div className="provider-form-row">
+                <label htmlFor={`edit-fallback-order-${item.id}`}>Fallback 순서</label>
+                <input
+                  id={`edit-fallback-order-${item.id}`}
+                  type="number"
+                  min="0"
+                  max="100"
+                  value={fallbackOrder}
+                  onChange={(event) => setFallbackOrder(event.target.value)}
+                />
+              </div>
+            )}
           </div>
           <div className="provider-checkboxes">
             <label>
@@ -506,22 +581,26 @@ export function ProviderCard({
               />
               활성화
             </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={isDefault}
-                onChange={(event) => setIsDefault(event.target.checked)}
-              />
-              기본 Provider
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={allowFallback}
-                onChange={(event) => setAllowFallback(event.target.checked)}
-              />
-              Fallback 허용
-            </label>
+            {!isDecision && (
+              <>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={isDefault}
+                    onChange={(event) => setIsDefault(event.target.checked)}
+                  />
+                  기본 Provider
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={allowFallback}
+                    onChange={(event) => setAllowFallback(event.target.checked)}
+                  />
+                  Fallback 허용
+                </label>
+              </>
+            )}
           </div>
           <button type="submit" disabled={busy}>변경 저장</button>
         </form>

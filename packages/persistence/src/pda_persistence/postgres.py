@@ -1,7 +1,9 @@
+import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidTag
@@ -41,6 +43,13 @@ from pda_persistence.chat import (
     WorkerStatus,
 )
 from pda_persistence.db import affected_rows, session_scope
+from pda_persistence.parts import (
+    MessagePart,
+    StoredPart,
+    TextPart,
+    WidgetPart,
+    WidgetRecord,
+)
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.schema import (
     chat_attempt,
@@ -49,11 +58,13 @@ from pda_persistence.schema import (
     conversation,
     deletion_tombstone,
     message,
+    message_part,
     outbox,
     persona,
     persona_traits,
     personality_state,
     retention_policy,
+    widget_instance,
     worker_heartbeat,
 )
 from pda_persistence.settings import ChatCipher
@@ -574,6 +585,16 @@ class PostgresChat:
                 )
                 if len(results) >= limit:
                     break
+            if results:
+                parts_by_message = await self._load_parts(
+                    session, [item.id for item in results]
+                )
+                results = [
+                    item.model_copy(
+                        update={"parts": parts_by_message.get(item.id, ())}
+                    )
+                    for item in results
+                ]
             return results
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
@@ -594,22 +615,24 @@ class PostgresChat:
                 CHAT_EVENT.validate_python(
                     {
                         **dict(row),
-                        "payload": {
-                            **(
-                                {"text": self._read_text(row, row["event_id"])}
-                                if row["content_cipher"]
-                                else {}
-                            ),
-                            **(
-                                {"code": row["error_code"]}
-                                if row["error_code"] is not None
-                                else {}
-                            ),
-                        },
+                        "payload": self._event_payload(row),
                     }
                 )
                 for row in rows
             ]
+
+    def _event_payload(self, row) -> dict[str, Any]:
+        if row["content_cipher"] is None:
+            payload: dict[str, Any] = {}
+        else:
+            text = self._read_text(row, row["event_id"])
+            if row["type"] == "chat.part":
+                payload = json.loads(text)
+            else:
+                payload = {"text": text}
+        if row["error_code"] is not None:
+            payload["code"] = row["error_code"]
+        return payload
 
     async def _event(
         self,
@@ -618,12 +641,20 @@ class PostgresChat:
         event_type: EventType,
         *,
         delta: str | None = None,
+        payload: dict[str, Any] | None = None,
         code: str | None = None,
     ) -> None:
         event_id = uuid4()
-        content, key_version = (
-            self._cipher.encrypt(delta, event_id.bytes)
+        content_text = (
+            delta
             if delta is not None
+            else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            if payload is not None
+            else None
+        )
+        content, key_version = (
+            self._cipher.encrypt(content_text, event_id.bytes)
+            if content_text is not None
             else (None, None)
         )
         next_sequence = (
@@ -680,7 +711,7 @@ class PostgresChat:
         text: str,
         *,
         owner_id: UUID | None = None,
-    ) -> None:
+    ) -> UUID:
         message_id = uuid4()
         content, key_version = self._cipher.encrypt(text, message_id.bytes)
         days = await self._retention_days(session, owner_id)
@@ -696,6 +727,152 @@ class PostgresChat:
                 expires_at=func.now() + make_interval(days=days),
             )
         )
+        return message_id
+
+    def _encrypt_field(self, value: object, part_id: UUID) -> tuple[bytes, int]:
+        encoded = (
+            value
+            if isinstance(value, str)
+            else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        )
+        return self._cipher.encrypt(encoded, part_id.bytes)
+
+    def _decrypt_field(
+        self, ciphertext: bytes | None, key_version: int | None, part_id: UUID
+    ) -> str | None:
+        if ciphertext is None:
+            return None
+        if key_version is None:
+            raise ValueError("missing_key_version")
+        return self._cipher.decrypt(ciphertext, key_version, part_id.bytes)
+
+    async def _store_parts(
+        self,
+        session: AsyncSession,
+        message_id: UUID,
+        parts: tuple[StoredPart, ...],
+    ) -> None:
+        for position, part in enumerate(parts):
+            part_id = uuid4()
+            if isinstance(part, TextPart):
+                text_cipher, key_version = self._encrypt_field(part.text, part_id)
+                await session.execute(
+                    message_part.insert().values(
+                        id=part_id,
+                        message_id=message_id,
+                        position=position,
+                        part_type="text",
+                        text_or_ref_cipher=text_cipher,
+                        key_version=key_version,
+                        rendered_html_cipher=None,
+                        source_spec_cipher=None,
+                        data_cipher=None,
+                        widget_version=None,
+                        render_status=None,
+                    )
+                )
+                continue
+            widget = part.part
+            html_cipher, key_version = self._encrypt_field(widget.html, part_id)
+            source_value: object | None = None
+            if part.template is not None:
+                source_value = part.template
+            elif part.guideline is not None and part.source is not None:
+                source_value = {
+                    "guideline": part.guideline,
+                    "source": part.source,
+                }
+            elif part.guideline is not None:
+                source_value = part.guideline
+            elif part.source is not None:
+                source_value = part.source
+            source_cipher = (
+                self._encrypt_field(source_value, part_id)[0]
+                if source_value is not None
+                else None
+            )
+            data_cipher = self._encrypt_field(part.data, part_id)[0]
+            await session.execute(
+                message_part.insert().values(
+                    id=part_id,
+                    message_id=message_id,
+                    position=position,
+                    part_type="widget",
+                    text_or_ref_cipher=None,
+                    key_version=key_version,
+                    rendered_html_cipher=html_cipher,
+                    source_spec_cipher=source_cipher,
+                    data_cipher=data_cipher,
+                    widget_version=widget.widget_version,
+                    render_status="succeeded",
+                )
+            )
+            await session.execute(
+                widget_instance.insert().values(
+                    message_part_id=part_id,
+                    widget_id=widget.widget_id,
+                    template_hash=widget.template_hash,
+                    render_mode=widget.mode,
+                    placement=widget.placement,
+                    sanitized_html_cipher=html_cipher,
+                    source_cipher=source_cipher,
+                    data_cipher=data_cipher,
+                    key_version=key_version,
+                )
+            )
+
+    async def _load_parts(
+        self, session: AsyncSession, message_ids: list[UUID]
+    ) -> dict[UUID, tuple[MessagePart, ...]]:
+        if not message_ids:
+            return {}
+        rows = (
+            await session.execute(
+                select(
+                    message_part,
+                    widget_instance.c.widget_id,
+                    widget_instance.c.template_hash,
+                    widget_instance.c.render_mode,
+                    widget_instance.c.placement,
+                )
+                .outerjoin(
+                    widget_instance,
+                    widget_instance.c.message_part_id == message_part.c.id,
+                )
+                .where(message_part.c.message_id.in_(message_ids))
+                .order_by(message_part.c.message_id, message_part.c.position)
+            )
+        ).mappings().all()
+        grouped: dict[UUID, list[MessagePart]] = {}
+        for row in rows:
+            if row["part_type"] == "text":
+                text = (
+                    self._decrypt_field(
+                        row["text_or_ref_cipher"], row["key_version"], row["id"]
+                    )
+                    or ""
+                )
+                grouped.setdefault(row["message_id"], []).append(TextPart(text=text))
+                continue
+            if row["render_mode"] is None:
+                continue
+            html = (
+                self._decrypt_field(
+                    row["rendered_html_cipher"], row["key_version"], row["id"]
+                )
+                or ""
+            )
+            grouped.setdefault(row["message_id"], []).append(
+                WidgetPart(
+                    widget_id=row["widget_id"],
+                    mode=row["render_mode"],
+                    placement=row["placement"] or "inline",
+                    html=html,
+                    template_hash=row["template_hash"] or "",
+                    widget_version=row["widget_version"] or 1,
+                )
+            )
+        return {key: tuple(value) for key, value in grouped.items()}
 
     async def _next_message(
         self, session: AsyncSession, conversation_id: UUID
@@ -1034,16 +1211,17 @@ class PostgresChat:
         *,
         reply: str | None = None,
         code: str | None = None,
+        parts: tuple[StoredPart, ...] = (),
     ) -> None:
         async with self._connection() as session, session.begin():
             cancelled = await self._lease(session, claim)
             if cancelled and event_type == "chat.completed":
-                event_type, reply = "chat.cancelled", None
+                event_type, reply, parts = "chat.cancelled", None, ()
             if reply is not None:
                 sequence = await self._next_message(
                     session, claim.turn.conversation_id
                 )
-                await self._message(
+                message_id = await self._message(
                     session,
                     claim.turn,
                     sequence,
@@ -1051,6 +1229,19 @@ class PostgresChat:
                     reply,
                     owner_id=claim.owner_id,
                 )
+                stored = parts or (TextPart(text=reply),)
+                await self._store_parts(session, message_id, stored)
+                # Widget parts are emitted once at render completion, before the
+                # terminal event, inside the same transaction and only when the
+                # turn was not cancelled (barge-in/generation discard).
+                for item in stored:
+                    if isinstance(item, WidgetRecord):
+                        await self._event(
+                            session,
+                            claim.turn,
+                            "chat.part",
+                            payload={"part": item.part.model_dump(mode="json")},
+                        )
             await self._finish(session, claim.turn, event_type, code=code)
 
     async def _finish(
@@ -1349,6 +1540,11 @@ class PostgresChat:
             if expired:
                 from pda_persistence.schema import memory_source
 
+                await session.execute(
+                    delete(message_part).where(
+                        message_part.c.message_id.in_([row.id for row in expired])
+                    )
+                )
                 await session.execute(
                     update(memory_source)
                     .where(

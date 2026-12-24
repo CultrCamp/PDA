@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { DecisionOptionsFields } from "./DecisionOptionsFields";
 import { ProviderCard } from "./ProviderCard";
 import {
   ALL_AI_CAPABILITIES,
   CAPABILITY_LABELS,
   ERROR_LABELS,
   TYPECAST_TTS_MODELS,
+  defaultDecisionOptions,
+  defaultDecisionPath,
+  isDecisionAdapter,
   providerApiFetch,
 } from "./providersApi";
 import type {
   AICapability,
   AdapterType,
+  DecisionAdapterType,
+  DecisionProviderOptions,
   LimitMode,
   ProviderCapability,
+  ProviderCapabilitySummary,
   ProviderItem,
   ProviderList,
   SlotStatus,
@@ -20,6 +27,8 @@ import type {
   UsageSummary,
   UsageWindow,
 } from "./providersApi";
+
+type ProviderTypeSelection = "openai_compatible" | "typecast" | "decision";
 
 export function ProviderSettings() {
   const [list, setList] = useState<ProviderList | null>(null);
@@ -35,7 +44,12 @@ export function ProviderSettings() {
 
   // Form state (API key is strictly write-only and cleared immediately on submit).
   const [providerKey, setProviderKey] = useState("");
-  const [adapterType, setAdapterType] = useState<AdapterType>("openai_compatible");
+  const [adapterType, setAdapterType] = useState<ProviderTypeSelection>("openai_compatible");
+  const [decisionProtocol, setDecisionProtocol] =
+    useState<DecisionAdapterType>("rest_decisions_v1");
+  const [decisionOptions, setDecisionOptions] = useState<DecisionProviderOptions>(() =>
+    defaultDecisionOptions("rest_decisions_v1"),
+  );
   const [endpoint, setEndpoint] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [capabilities, setCapabilities] = useState<AICapability[]>([
@@ -44,7 +58,7 @@ export function ProviderSettings() {
     "tts",
     "embedding",
   ]);
-  const [capabilityModels, setCapabilityModels] = useState<Partial<Record<AICapability, string>>>(
+  const [capabilityModels, setCapabilityModels] = useState<Partial<Record<ProviderCapability, string>>>(
     {},
   );
   const [timeoutSeconds, setTimeoutSeconds] = useState("60");
@@ -122,9 +136,15 @@ export function ProviderSettings() {
   }, [createOpen, closeCreate]);
 
   const isTypecast = adapterType === "typecast";
-  const effectiveCapabilities: AICapability[] = isTypecast ? ["tts"] : capabilities;
+  const isDecision = adapterType === "decision";
+  const effectiveAdapterType: AdapterType = isDecision ? decisionProtocol : adapterType;
+  const effectiveCapabilities: ProviderCapability[] = isTypecast
+    ? ["tts"]
+    : isDecision
+      ? ["decision"]
+      : capabilities;
 
-  function changeAdapterType(next: AdapterType) {
+  function changeAdapterType(next: ProviderTypeSelection) {
     setAdapterType(next);
     if (next === "typecast") {
       setCapabilities(["tts"]);
@@ -136,11 +156,28 @@ export function ProviderSettings() {
             : TYPECAST_TTS_MODELS[0],
         };
       });
+    } else if (next === "decision") {
+      setCapabilityModels({});
+      setTimeoutSeconds("5");
+      setIsDefault(false);
+      setAllowFallback(false);
+      setDecisionOptions(defaultDecisionOptions(decisionProtocol));
+    } else {
+      setCapabilityModels({});
     }
   }
 
+  function changeDecisionProtocol(next: DecisionAdapterType) {
+    setDecisionProtocol(next);
+    setDecisionOptions((prev) => ({
+      ...prev,
+      path: defaultDecisionPath(next),
+      evaluate_mode: "evaluate",
+    }));
+  }
+
   function toggleCapability(cap: AICapability) {
-    if (isTypecast) return;
+    if (isTypecast || isDecision) return;
     setCapabilities((prev) => {
       if (prev.includes(cap)) {
         return prev.length > 1 ? prev.filter((item) => item !== cap) : prev;
@@ -156,39 +193,46 @@ export function ProviderSettings() {
     setNotice("");
     const parsedThreshold = limitMode === "unlimited" ? null : Number(limitThreshold);
     const keyToSend = apiKey.trim() || null;
-    const cleanedModels: Partial<Record<AICapability, string>> = {};
+    const cleanedModels: Partial<Record<ProviderCapability, string>> = {};
     for (const cap of effectiveCapabilities) {
       const val = (capabilityModels[cap] ?? "").trim();
       if (val) cleanedModels[cap] = val;
     }
+    const payload: Record<string, unknown> = {
+      provider_key: providerKey.trim(),
+      adapter_type: effectiveAdapterType,
+      endpoint: endpoint.trim(),
+      capabilities: effectiveCapabilities,
+      capability_models: cleanedModels,
+      api_key: keyToSend,
+      max_concurrent_requests: 1,
+      timeout_seconds: Number(timeoutSeconds) || 60,
+      is_default: isDecision ? false : isDefault,
+      enabled: true,
+      allow_fallback: isDecision ? false : allowFallback,
+      fallback_order: isDecision ? 0 : Number(fallbackOrder) || 0,
+      usage_policy: {
+        mode: limitMode,
+        metric: limitMetric,
+        window: limitWindow,
+        threshold: parsedThreshold,
+      },
+    };
+    if (isDecision) {
+      payload.decision_options = decisionOptions;
+    }
     try {
       await providerApiFetch<ProviderItem>("", {
         method: "POST",
-        body: JSON.stringify({
-          provider_key: providerKey.trim(),
-          adapter_type: adapterType,
-          endpoint: endpoint.trim(),
-          capabilities: effectiveCapabilities,
-          capability_models: cleanedModels,
-          api_key: keyToSend,
-          max_concurrent_requests: 1,
-          timeout_seconds: Number(timeoutSeconds) || 60,
-          is_default: isDefault,
-          enabled: true,
-          allow_fallback: allowFallback,
-          fallback_order: Number(fallbackOrder) || 0,
-          usage_policy: {
-            mode: limitMode,
-            metric: limitMetric,
-            window: limitWindow,
-            threshold: parsedThreshold,
-          },
-        }),
+        body: JSON.stringify(payload),
       });
       setApiKey("");
       setProviderKey("");
       setEndpoint("");
       setCapabilityModels({});
+      if (isDecision) {
+        setDecisionOptions(defaultDecisionOptions(decisionProtocol));
+      }
       setNotice("Provider를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
       setCreateOpen(false);
       await refresh();
@@ -205,20 +249,26 @@ export function ProviderSettings() {
     setNotice("");
     try {
       const result = await providerApiFetch<{
-        status: ProviderCapability["last_test_status"];
+        status: ProviderCapabilitySummary["last_test_status"];
         models: string[];
         voices?: string[];
         latency_ms: number;
         error_code: string | null;
       }>(`/${provider.id}/test`, { method: "POST" });
       if (result.status === "ok") {
-        const countLabel =
-          provider.adapter_type === "typecast"
-            ? `${result.voices?.length ?? 0}개 보이스`
-            : `${result.models.length}개 활성 모델`;
-        setNotice(
-          `${provider.provider_key}: 연결 확인 완료 (${countLabel}, ${result.latency_ms}ms)`,
-        );
+        if (isDecisionAdapter(provider.adapter_type)) {
+          setNotice(
+            `${provider.provider_key}: Decision Provider 설정 검증 완료 (${result.latency_ms}ms)`,
+          );
+        } else {
+          const countLabel =
+            provider.adapter_type === "typecast"
+              ? `${result.voices?.length ?? 0}개 보이스`
+              : `${result.models.length}개 활성 모델`;
+          setNotice(
+            `${provider.provider_key}: 연결 확인 완료 (${countLabel}, ${result.latency_ms}ms)`,
+          );
+        }
       } else {
         setError(
           `${provider.provider_key}: ${ERROR_LABELS[result.error_code ?? ""] ?? result.error_code ?? "연결 검사 실패"}`,
@@ -344,9 +394,9 @@ export function ProviderSettings() {
   return (
     <div className="provider-settings">
       <p className="provider-policy-banner" role="note">
-        Provider Type을 선택하고 LLM·STT·TTS·Embedding·Vision 기능을 함께 연결할 수
-        있습니다. 모든 AI 요청은 서버 Gateway(동시 1요청 슬롯)에서 처리되며, API 키는 write-only로
-        서버에만 암호화 저장됩니다.
+        Provider Type을 선택하고 LLM·STT·TTS·Embedding·Vision 기능 또는 Decision Provider를
+        연결할 수 있습니다. 모든 AI 요청은 서버 Gateway(동시 1요청 슬롯)에서 처리되며, API 키는
+        write-only로 서버에만 암호화 저장됩니다.
       </p>
       {error && !createOpen && <p className="notice" role="alert">{error}</p>}
       {notice && <p className="provider-notice" role="status">{notice}</p>}
@@ -385,12 +435,28 @@ export function ProviderSettings() {
             <select
               id="provider-type"
               value={adapterType}
-              onChange={(event) => changeAdapterType(event.target.value as AdapterType)}
+              onChange={(event) => changeAdapterType(event.target.value as ProviderTypeSelection)}
             >
               <option value="openai_compatible">OpenAI(호환)</option>
               <option value="typecast">TypeCast TTS</option>
+              <option value="decision">Decision Provider</option>
             </select>
           </div>
+          {isDecision && (
+            <div className="provider-form-row">
+              <label htmlFor="decision-protocol">Decision 프로토콜</label>
+              <select
+                id="decision-protocol"
+                value={decisionProtocol}
+                onChange={(event) =>
+                  changeDecisionProtocol(event.target.value as DecisionAdapterType)
+                }
+              >
+                <option value="rest_decisions_v1">REST (/v1/decisions)</option>
+                <option value="typesafe_systemone_v1">SystemOne (/typesafe/v1/systemone)</option>
+              </select>
+            </div>
+          )}
           <div className="provider-form-row">
             <label htmlFor="provider-key">식별자 (Provider Key)</label>
             <input
@@ -410,13 +476,24 @@ export function ProviderSettings() {
               type="url"
               value={endpoint}
               onChange={(event) => setEndpoint(event.target.value)}
-              placeholder={isTypecast ? "https://api.typecast.ai" : "https://api.example.test/v1"}
+              placeholder={
+                isDecision
+                  ? "https://decisions.example.test"
+                  : isTypecast
+                    ? "https://api.typecast.ai"
+                    : "https://api.example.test/v1"
+              }
               required
               maxLength={512}
             />
             {isTypecast && (
               <p className="provider-meta">
                 TypeCast는 경로를 포함하지 않은 호스트 URL만 입력하세요 (예: https://api.typecast.ai).
+              </p>
+            )}
+            {isDecision && (
+              <p className="provider-meta">
+                Decision Provider의 Base URL은 서버에서 호출하며 사설·로컬 주소는 보안 정책으로 차단됩니다.
               </p>
             )}
           </div>
@@ -432,55 +509,67 @@ export function ProviderSettings() {
               maxLength={1024}
             />
           </div>
-          <fieldset className="provider-cap-fieldset">
-            <legend>이 소스에서 사용할 AI 기능</legend>
-            <div className="provider-checkboxes">
-              {ALL_AI_CAPABILITIES.map((cap) => (
-                <label key={cap}>
-                  <input
-                    type="checkbox"
-                    checked={effectiveCapabilities.includes(cap)}
-                    disabled={isTypecast}
-                    onChange={() => toggleCapability(cap)}
-                  />
-                  {CAPABILITY_LABELS[cap]}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <fieldset className="provider-cap-fieldset">
-            <legend>기능별 모델 ID (비워두고 등록 후 연결·모델 검사에서 선택 가능)</legend>
-            <div className="provider-form-grid">
-              {effectiveCapabilities.map((cap) => (
-                <div key={cap} className="provider-form-row">
-                  <label htmlFor={`create-model-${cap}`}>{CAPABILITY_LABELS[cap]} 모델</label>
-                  {isTypecast && cap === "tts" ? (
-                    <select
-                      id={`create-model-${cap}`}
-                      value={capabilityModels[cap] ?? ""}
-                      onChange={(event) =>
-                        setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
-                      }
-                    >
-                      {TYPECAST_TTS_MODELS.map((model) => (
-                        <option key={model} value={model}>{model}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      id={`create-model-${cap}`}
-                      value={capabilityModels[cap] ?? ""}
-                      onChange={(event) =>
-                        setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
-                      }
-                      placeholder="등록 후 연결 검사로 조회 또는 직접 입력"
-                      maxLength={128}
-                    />
-                  )}
+          {isDecision && (
+            <DecisionOptionsFields
+              idPrefix="create"
+              protocol={decisionProtocol}
+              options={decisionOptions}
+              onChange={setDecisionOptions}
+            />
+          )}
+          {!isDecision && (
+            <>
+              <fieldset className="provider-cap-fieldset">
+                <legend>이 소스에서 사용할 AI 기능</legend>
+                <div className="provider-checkboxes">
+                  {ALL_AI_CAPABILITIES.map((cap) => (
+                    <label key={cap}>
+                      <input
+                        type="checkbox"
+                        checked={effectiveCapabilities.includes(cap)}
+                        disabled={isTypecast}
+                        onChange={() => toggleCapability(cap)}
+                      />
+                      {CAPABILITY_LABELS[cap]}
+                    </label>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </fieldset>
+              </fieldset>
+              <fieldset className="provider-cap-fieldset">
+                <legend>기능별 모델 ID (비워두고 등록 후 연결·모델 검사에서 선택 가능)</legend>
+                <div className="provider-form-grid">
+                  {effectiveCapabilities.map((cap) => (
+                    <div key={cap} className="provider-form-row">
+                      <label htmlFor={`create-model-${cap}`}>{CAPABILITY_LABELS[cap]} 모델</label>
+                      {isTypecast && cap === "tts" ? (
+                        <select
+                          id={`create-model-${cap}`}
+                          value={capabilityModels[cap] ?? ""}
+                          onChange={(event) =>
+                            setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
+                          }
+                        >
+                          {TYPECAST_TTS_MODELS.map((model) => (
+                            <option key={model} value={model}>{model}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          id={`create-model-${cap}`}
+                          value={capabilityModels[cap] ?? ""}
+                          onChange={(event) =>
+                            setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
+                          }
+                          placeholder="등록 후 연결 검사로 조회 또는 직접 입력"
+                          maxLength={128}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </fieldset>
+            </>
+          )}
           <div className="provider-form-grid">
             <div className="provider-form-row">
               <label htmlFor="provider-timeout">타임아웃 (초)</label>
@@ -493,87 +582,93 @@ export function ProviderSettings() {
                 onChange={(event) => setTimeoutSeconds(event.target.value)}
               />
             </div>
-            <div className="provider-form-row">
-              <label htmlFor="provider-fallback-order">Fallback 순서</label>
-              <input
-                id="provider-fallback-order"
-                type="number"
-                min="0"
-                max="100"
-                value={fallbackOrder}
-                onChange={(event) => setFallbackOrder(event.target.value)}
-              />
-            </div>
-          </div>
-          <div className="provider-form-grid">
-            <div className="provider-form-row">
-              <label htmlFor="provider-limit-mode">사용량 정책</label>
-              <select
-                id="provider-limit-mode"
-                value={limitMode}
-                onChange={(event) => setLimitMode(event.target.value as LimitMode)}
-              >
-                <option value="unlimited">Unlimited (무제한)</option>
-                <option value="soft">Soft (초과 경고)</option>
-                <option value="hard">Hard (초과 차단)</option>
-              </select>
-            </div>
-            <div className="provider-form-row">
-              <label htmlFor="provider-limit-metric">단위</label>
-              <select
-                id="provider-limit-metric"
-                value={limitMetric}
-                onChange={(event) => setLimitMetric(event.target.value as UsageMetric)}
-              >
-                <option value="requests">요청 수 (requests)</option>
-                <option value="tokens">토큰 (tokens)</option>
-                <option value="cost">비용 (cost)</option>
-              </select>
-            </div>
-            <div className="provider-form-row">
-              <label htmlFor="provider-limit-window">기간</label>
-              <select
-                id="provider-limit-window"
-                value={limitWindow}
-                onChange={(event) => setLimitWindow(event.target.value as UsageWindow)}
-              >
-                <option value="day">일간 (day)</option>
-                <option value="month">월간 (month)</option>
-              </select>
-            </div>
-            {limitMode !== "unlimited" && (
+            {!isDecision && (
               <div className="provider-form-row">
-                <label htmlFor="provider-limit-threshold">임계치</label>
+                <label htmlFor="provider-fallback-order">Fallback 순서</label>
                 <input
-                  id="provider-limit-threshold"
+                  id="provider-fallback-order"
                   type="number"
                   min="0"
-                  step="any"
-                  required
-                  value={limitThreshold}
-                  onChange={(event) => setLimitThreshold(event.target.value)}
+                  max="100"
+                  value={fallbackOrder}
+                  onChange={(event) => setFallbackOrder(event.target.value)}
                 />
               </div>
             )}
           </div>
-          <div className="provider-checkboxes">
-            <label>
-              <input
-                type="checkbox"
-                checked={isDefault}
-                onChange={(event) => setIsDefault(event.target.checked)}
-              />
-              기본 LLM 소스로 지정
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={allowFallback}
-                onChange={(event) => setAllowFallback(event.target.checked)}
-              />
-              계약·정책 충족 시 Fallback 허용
-            </label>
-          </div>
+          {!isDecision && (
+            <div className="provider-form-grid">
+              <div className="provider-form-row">
+                <label htmlFor="provider-limit-mode">사용량 정책</label>
+                <select
+                  id="provider-limit-mode"
+                  value={limitMode}
+                  onChange={(event) => setLimitMode(event.target.value as LimitMode)}
+                >
+                  <option value="unlimited">Unlimited (무제한)</option>
+                  <option value="soft">Soft (초과 경고)</option>
+                  <option value="hard">Hard (초과 차단)</option>
+                </select>
+              </div>
+              <div className="provider-form-row">
+                <label htmlFor="provider-limit-metric">단위</label>
+                <select
+                  id="provider-limit-metric"
+                  value={limitMetric}
+                  onChange={(event) => setLimitMetric(event.target.value as UsageMetric)}
+                >
+                  <option value="requests">요청 수 (requests)</option>
+                  <option value="tokens">토큰 (tokens)</option>
+                  <option value="cost">비용 (cost)</option>
+                </select>
+              </div>
+              <div className="provider-form-row">
+                <label htmlFor="provider-limit-window">기간</label>
+                <select
+                  id="provider-limit-window"
+                  value={limitWindow}
+                  onChange={(event) => setLimitWindow(event.target.value as UsageWindow)}
+                >
+                  <option value="day">일간 (day)</option>
+                  <option value="month">월간 (month)</option>
+                </select>
+              </div>
+              {limitMode !== "unlimited" && (
+                <div className="provider-form-row">
+                  <label htmlFor="provider-limit-threshold">임계치</label>
+                  <input
+                    id="provider-limit-threshold"
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    value={limitThreshold}
+                    onChange={(event) => setLimitThreshold(event.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          {!isDecision && (
+            <div className="provider-checkboxes">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={isDefault}
+                  onChange={(event) => setIsDefault(event.target.checked)}
+                />
+                기본 LLM 소스로 지정
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={allowFallback}
+                  onChange={(event) => setAllowFallback(event.target.checked)}
+                />
+                계약·정책 충족 시 Fallback 허용
+              </label>
+            </div>
+          )}
           <button type="submit" disabled={busyId !== null}>
             {busyId === "create" ? "저장 중" : "Provider 저장"}
           </button>

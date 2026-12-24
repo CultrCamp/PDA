@@ -21,7 +21,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-015](adrs/ADR-015.md) | 위젯 엔진과 structured 응답 | FR-06/07/11/13/17, NFR-05/10 |
 | [ADR-016](adrs/ADR-016.md) | MCP 관리자와 데이터소스별 독립 MCP | FR-01/02/07/08/09/11/13/16, NFR-05/08 |
 | [ADR-017](adrs/ADR-017.md) | 사용자 책임·즉시 사용·활성/비활성 제어 | FR-01/02/06/11/16, NFR-05 |
-| [ADR-018](adrs/ADR-018.md) | 레이아웃 프리셋과 컬러 스킨 | FR-13 |
+| [ADR-018](adrs/ADR-018.md) | 레이아웃 팩과 컬러 스킴 | FR-13 |
 | [ADR-019](adrs/ADR-019.md) | 채팅 화면 UI 아키텍처 및 멀티 디바이스 컴포넌트 계약 | FR-01/02/06/07/10/13/14/17/21 |
 | [ADR-020](adrs/ADR-020.md) | 캐릭터 카드 채우기에서 말하기 스타일 제외 | FR-03/21 |
 | [ADR-021](adrs/ADR-021.md) | 메일 송수신 라이브러리와 용도별 정책 | FR-11/16/18, NFR-05/08 |
@@ -29,6 +29,9 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-023](adrs/ADR-023.md) | SQLAlchemy 전면 도입, 비동기 Alembic 마이그레이션, raw SQL 금지 | FR-09/24~26, NFR-05/10 |
 | [ADR-024](adrs/ADR-024.md) | 프로바이더 공용 요청 큐와 스트리밍 수명 | FR-14/23, NFR-03/10 |
 | [ADR-025](adrs/ADR-025.md) | 번들 MCP와 MCP 목록 | FR-01/02/07/08/11/13/16, NFR-05/13 |
+| [ADR-026](adrs/ADR-026.md) | 초기 설정 페이지와 설치용 YAML 생성 | FR-24/25/26 |
+| [ADR-027](adrs/ADR-027.md) | Adopt Semantic Design Tokens for the Theme System | FR-13, NFR-14 |
+| [ADR-028](adrs/ADR-028.md) | 라이선스·출처 고지 페이지 | FR-13/24/25/26 |
 
 ## 상태와 번호
 

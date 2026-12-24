@@ -62,7 +62,7 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await llmSelect.selectOption("compat-gpt-mini");
   await expect(llmSelect).toHaveValue("compat-gpt-mini");
 
-  const embedSelect = card.getByLabel("Embedding (검색 벡터) 모델 (Phase 2+ 파이프라인 연결 예정)");
+  const embedSelect = card.getByLabel("Embedding (검색 벡터) 모델");
   await embedSelect.selectOption("compat-llama-70b");
   await expect(embedSelect).toHaveValue("compat-llama-70b");
 
@@ -145,6 +145,32 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
 
   await page.getByRole("button", { name: "슬롯 상태 확인" }).click();
   await expect(page.getByText("슬롯 상태:")).toBeVisible();
+
+  // Register a Decision Provider from the same modal and verify immediate test/edit.
+  await page.getByRole("button", { name: "새 Provider 등록" }).click();
+  await page.getByLabel("Provider Type").selectOption("decision");
+  await page.getByLabel("Decision 프로토콜").selectOption("rest_decisions_v1");
+  await page.getByLabel("식별자 (Provider Key)").fill("decision-rest");
+  await page.getByLabel("Base URL (서버에서 호출)").fill("https://decisions.example.test");
+  await page.getByLabel("API Key (Write-only)").fill("decision-e2e-secret");
+  await page.getByLabel("평가 경로").fill("/v1/decisions");
+  await page.getByLabel("Fallback 전략").selectOption("fail_fast");
+  await page.getByRole("button", { name: "Provider 저장" }).click();
+  await expect(page.getByRole("dialog", { name: "새 Provider 등록" })).toBeHidden();
+  const decisionCard = page.locator(".provider-card").filter({ hasText: "decision-rest" });
+  await expect(decisionCard).toBeVisible();
+  await expect(
+    decisionCard.getByText("Decision 경로: /v1/decisions", { exact: false }),
+  ).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("decision-e2e-secret");
+  await decisionCard.getByRole("button", { name: "설정 검사" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Decision Provider 설정 검증 완료" }),
+  ).toBeVisible();
+  await decisionCard.getByRole("button", { name: "설정·키 편집" }).click();
+  await decisionCard.getByLabel("인증 방식").selectOption("service_token");
+  await decisionCard.getByRole("button", { name: "변경 저장" }).click();
+  await expect(decisionCard.getByText("인증: service_token", { exact: false })).toBeVisible();
 
   await page.screenshot({ path: "test-results/settings-providers.png", fullPage: true });
   expect(externalHosts).toEqual([]);

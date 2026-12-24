@@ -1,15 +1,18 @@
 import asyncio
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx2
 import pytest
 
+from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.voice_providers import (
     resolve_speech_provider,
     speech_capabilities,
 )
+from pda_providers.request_queues import request_queue_for_source
 from pda_providers.typecast_speech import USER_AGENT
+from pda_request_queue import QueueConfig
 from test_providers_api import ORIGIN, _make_app
 
 HEADERS = {"x-test-auth": "owner", "origin": ORIGIN}
@@ -102,6 +105,115 @@ def test_typecast_test_persists_voices_and_invalidates_cache(tmp_path: Path):
             test_audit = next(a for a in audits if a.action == "provider.tested")
             assert test_audit.metadata["voices_count"] == 2
             assert test_audit.metadata["adapter_type"] == "typecast"
+
+    asyncio.run(run())
+
+
+def test_typecast_rejects_unsupported_capabilities(tmp_path: Path):
+    async def run():
+        owner = uuid4()
+        app, _store, _ = _make_app(tmp_path, owner_id=owner)
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            rejected = await client.post(
+                "/api/v1/providers",
+                headers=HEADERS,
+                json={
+                    "provider_key": "typecast-llm",
+                    "adapter_type": "typecast",
+                    "endpoint": "https://api.typecast.ai",
+                    "capabilities": ["llm"],
+                    "capability_models": {"llm": "ssfm-v31"},
+                },
+            )
+            assert rejected.status_code == 422, rejected.text
+            assert rejected.json()["code"] == "unsupported_capability"
+
+            created = await _register_typecast(client, key="typecast-valid")
+            patched = await client.patch(
+                f"/api/v1/providers/{created['id']}",
+                headers=HEADERS,
+                json={"capabilities": ["tts", "stt"]},
+            )
+            assert patched.status_code == 422, patched.text
+            assert patched.json()["code"] == "unsupported_capability"
+
+    asyncio.run(run())
+
+
+def test_typecast_test_and_queue_settings_use_shared_source_queue(tmp_path: Path):
+    async def run():
+        owner = uuid4()
+        seen = []
+        hold = asyncio.Event()
+        started = asyncio.Event()
+
+        def upstream(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return httpx2.Response(200, json={"voices": [{"voice_id": "voice-1"}]})
+
+        transport = httpx2.MockTransport(upstream)
+        app, store, _ = _make_app(tmp_path, owner_id=owner, transport=transport)
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await _register_typecast(client, key="typecast-queue")
+            provider_id = UUID(created["id"])
+            changed = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=HEADERS,
+                json={"queue": {"concurrency": 1, "buffer_size": 0}},
+            )
+            assert changed.status_code == 200, changed.text
+            queue = request_queue_for_source(
+                provider_id,
+                QueueConfig(concurrency=1, buffer_size=0),
+                revision=changed.json()["policy_version"],
+            )
+
+            async def blocker():
+                started.set()
+                await hold.wait()
+
+            task = asyncio.create_task(queue.submit(blocker))
+            await asyncio.wait_for(started.wait(), timeout=1)
+            blocked = await client.post(
+                f"/api/v1/providers/{provider_id}/test", headers=HEADERS
+            )
+            assert blocked.status_code == 200, blocked.text
+            assert blocked.json()["status"] == "error"
+            assert seen == []
+            hold.set()
+            await task
+
+            tested = await client.post(
+                f"/api/v1/providers/{provider_id}/test", headers=HEADERS
+            )
+            assert tested.status_code == 200, tested.text
+            assert tested.json()["status"] == "ok"
+            assert tested.json()["voices"] == ["voice-1"]
+            assert len(seen) == 1
+
+            service = ProviderService(
+                store,
+                settings=ProviderAPISettings(),
+                transport=transport,
+            )
+            assert provider_id in await service.queue_metric_provider_ids(owner)
+
+            updated = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=HEADERS,
+                json={"queue": {"concurrency": 2, "buffer_size": 5}},
+            )
+            assert updated.status_code == 200, updated.text
+            live = request_queue_for_source(
+                provider_id,
+                QueueConfig(concurrency=1, buffer_size=20),
+                revision=updated.json()["policy_version"],
+            )
+            assert live.config == QueueConfig(concurrency=2, buffer_size=5)
 
     asyncio.run(run())
 

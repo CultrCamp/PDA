@@ -151,6 +151,8 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
         self.update_retry_config(config.retry)
         self.update_fallback_config(config.fallback)
         self.update_circuit_config(config.circuit)
+        self.update_auth_config(config.auth)
+        self._tls = build_tls_context(config.auth)
 
     def _url(self) -> str:
         return f"{self._config.base_url.rstrip('/')}{self._config.endpoint_path}"

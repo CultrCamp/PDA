@@ -50,6 +50,7 @@ class _FakeStore:
         self.deltas: list[str] = []
         self.voices: list[str] = []
         self.finished: list[tuple[EventType, str | None, str | None]] = []
+        self.parts: list[tuple[object, ...]] = []
 
     @asynccontextmanager
     async def worker_lock(self) -> AsyncGenerator[bool]:
@@ -87,8 +88,10 @@ class _FakeStore:
         *,
         reply: str | None = None,
         code: str | None = None,
+        parts: tuple[object, ...] = (),
     ) -> None:
         self.finished.append((event_type, reply, code))
+        self.parts.append(parts)
 
 
 class _UnconfirmedCancelProvider:
@@ -356,9 +359,9 @@ def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks
             self.check_lease()
             return True
 
-        async def finish(self, claim, event_type, *, reply=None, code=None):
+        async def finish(self, claim, event_type, *, reply=None, code=None, parts=()):
             self.check_lease()
-            await super().finish(claim, event_type, reply=reply, code=code)
+            await super().finish(claim, event_type, reply=reply, code=code, parts=parts)
 
     class SlowProvider(MockLLMProvider):
         async def stream(self, request):
@@ -676,7 +679,7 @@ def test_failed_reply_logs_and_fails_closed_when_finish_loses_lease(
         async def renew_lease(self, claim):
             raise ChatUnavailable
 
-        async def finish(self, claim, event_type, *, reply=None, code=None):
+        async def finish(self, claim, event_type, *, reply=None, code=None, parts=()):
             raise ChatUnavailable
 
     owner_id = uuid4()
@@ -1159,3 +1162,166 @@ def test_chat_logging_logs_raw_request_and_response_when_env_set(
     assert len(response_records) == 1
     assert "raw request" in request_records[0].getMessage()
     assert "raw response" in response_records[0].getMessage()
+
+
+def test_worker_renders_structured_widget_parts_and_stores_sources(
+    tmp_path: Path,
+) -> None:
+    async def exercise():
+        claim = replace(_running_claim(), system_prompt="")
+        store = _FakeStore(claim_result=claim, history=[("user", "상태 알려줘")])
+        provider = MockLLMProvider(
+            model="mock-text",
+            deltas=(
+                '{"version":1,"chat":"상태 확인","voice":"상태 확인",',
+                '"parts":[{"type":"text","text":"상태 확인"},',
+                '{"type":"widget","mode":"generated","template":"<p>{{ state }}</p>",',
+                '"data":{"state":"<b>ok</b>"},"placement":"screen"}]}',
+            ),
+        )
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(tmp_path / "parts-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        from pda_persistence.parts import TextPart, WidgetRecord
+
+        assert "".join(store.deltas) == "상태 확인"
+        assert "".join(store.voices) == "상태 확인"
+        assert store.finished == [("chat.completed", "상태 확인", None)]
+        stored = store.parts[-1]
+        assert isinstance(stored[0], TextPart)
+        assert isinstance(stored[1], WidgetRecord)
+        widget = stored[1]
+        assert widget.part.mode == "generated"
+        assert widget.part.placement == "screen"
+        assert widget.part.html == "<p>&lt;b&gt;ok&lt;/b&gt;</p>"
+        assert widget.template == "<p>{{ state }}</p>"
+        assert widget.data == {"state": "<b>ok</b>"}
+        assert widget.source is None
+
+    asyncio.run(exercise())
+
+
+def test_worker_invalid_parts_fall_back_to_text_only(tmp_path: Path) -> None:
+    async def exercise():
+        claim = replace(_running_claim(), system_prompt="")
+        store = _FakeStore(claim_result=claim, history=[("user", "Hi")])
+        provider = MockLLMProvider(
+            model="mock-text",
+            deltas=(
+                '{"version":1,"chat":"텍스트만","voice":"텍스트만","parts":[',
+                '{"type":"widget","mode":"template"}]}',
+            ),
+        )
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(tmp_path / "invalid-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        from pda_persistence.parts import TextPart
+
+        assert store.finished == [("chat.completed", "텍스트만", None)]
+        assert store.parts[-1] == (TextPart(text="텍스트만"),)
+
+    asyncio.run(exercise())
+
+
+def test_worker_widget_render_failure_omits_widget_and_keeps_text(
+    tmp_path: Path,
+) -> None:
+    async def exercise():
+        claim = replace(_running_claim(), system_prompt="")
+        store = _FakeStore(claim_result=claim, history=[("user", "Hi")])
+        provider = MockLLMProvider(
+            model="mock-text",
+            deltas=(
+                '{"version":1,"chat":"본문 유지","voice":"본문 유지","parts":[',
+                '{"type":"text","text":"본문 유지"},',
+                '{"type":"widget","mode":"generated","template":"<p>{{ missing }}</p>"}]}',
+            ),
+        )
+        owner = uuid4()
+        slot = LLMSlotStore.initialize(tmp_path / "fail-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store), MainAgent(gateway, "mock-text"), owner
+        )
+        assert await worker.tick()
+        from pda_persistence.parts import TextPart
+
+        assert store.finished == [("chat.completed", "본문 유지", None)]
+        assert store.parts[-1] == (TextPart(text="본문 유지"),)
+
+    asyncio.run(exercise())
+
+
+def test_worker_renders_registered_mcp_template_widget(tmp_path: Path) -> None:
+    async def exercise():
+        from pda_mcp.manager import MCPManager
+        from pda_mcp.model import IntegrationCreate, IntegrationKind
+        from pda_mcp.store import InMemoryIntegrationStore
+        from pda_mcp.widgets import WidgetEngine
+        from pda_persistence.parts import WidgetRecord
+
+        integrations = InMemoryIntegrationStore()
+        manager = MCPManager(
+            integrations, http_allowlist=frozenset({"mcp.example.test"})
+        )
+
+        async def discover(integration, config):
+            return [{"name": "status"}]
+
+        async def widgets(integration, config):
+            return [
+                {
+                    "widget_id": "card",
+                    "mode": "template",
+                    "template": "<p>{{ state }}</p>",
+                    "version": 2,
+                }
+            ]
+
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        owner = uuid4()
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+                widget_enabled=True,
+            ),
+        )
+        claim = replace(_running_claim(), system_prompt="")
+        store = _FakeStore(claim_result=claim, history=[("user", "상태")])
+        provider = MockLLMProvider(
+            model="mock-text",
+            deltas=(
+                '{"version":1,"chat":"확인","voice":"확인","parts":[',
+                '{"type":"text","text":"확인"},',
+                '{"type":"widget","mode":"template","widget_id":"card",',
+                '"data":{"state":"ok"}}]}',
+            ),
+        )
+        slot = LLMSlotStore.initialize(tmp_path / "mcp-slot", subscription_id=owner)
+        gateway = LLMGateway(provider, slot_store=slot, timeout_seconds=2)
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(gateway, "mock-text"),
+            owner,
+            widget_engine=WidgetEngine(integrations),
+        )
+        assert await worker.tick()
+        stored = store.parts[-1]
+        assert isinstance(stored[1], WidgetRecord)
+        assert stored[1].part.widget_id == "card"
+        assert stored[1].part.widget_version == 2
+        assert stored[1].part.html == "<p>ok</p>"
+
+    asyncio.run(exercise())

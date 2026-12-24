@@ -7,6 +7,8 @@ import dataclasses
 import logging
 from pathlib import Path
 
+import httpx2
+
 from pda_decision_providers.config import (
     RestDecisionProviderConfig,
     TypesafeSystemOneProviderConfig,
@@ -42,14 +44,40 @@ class DecisionClient:
         self,
         *,
         metrics: DecisionMetrics | None = None,
+        transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         self._metrics = metrics if metrics is not None else process_decision_metrics
+        self._transport = transport
         self._providers: dict[str, DecisionProviderAdapter] = {}
         self._model_routes: dict[str, str] = {}
 
     @property
     def metrics(self) -> DecisionMetrics:
         return self._metrics
+
+    @property
+    def provider_ids(self) -> tuple[str, ...]:
+        return tuple(self._providers)
+
+    def remove_provider(self, provider_id: str) -> None:
+        self._providers.pop(provider_id, None)
+        self._model_routes = {
+            model_id: routed
+            for model_id, routed in self._model_routes.items()
+            if routed != provider_id
+        }
+
+    def set_model_routes(self, routes: dict[str, str]) -> None:
+        self._model_routes = dict(routes)
+
+    def set_provider_routes(self, provider_id: str, model_ids: tuple[str, ...]) -> None:
+        self._model_routes = {
+            model_id: routed
+            for model_id, routed in self._model_routes.items()
+            if routed != provider_id
+        }
+        for model_id in model_ids:
+            self._model_routes[model_id] = provider_id
 
     def register(
         self,
@@ -64,7 +92,9 @@ class DecisionClient:
     def register_rest(
         self, config: RestDecisionProviderConfig, *, model_ids: tuple[str, ...] = ()
     ) -> RestDecisionProvider:
-        adapter = RestDecisionProvider(config, metrics=self._metrics)
+        adapter = RestDecisionProvider(
+            config, metrics=self._metrics, transport=self._transport
+        )
         self.register(adapter, model_ids=model_ids)
         return adapter
 
@@ -74,7 +104,9 @@ class DecisionClient:
         *,
         model_ids: tuple[str, ...] = (),
     ) -> TypesafeSystemOneProvider:
-        adapter = TypesafeSystemOneProvider(config, metrics=self._metrics)
+        adapter = TypesafeSystemOneProvider(
+            config, metrics=self._metrics, transport=self._transport
+        )
         self.register(adapter, model_ids=model_ids)
         return adapter
 

@@ -1,0 +1,335 @@
+"""Sandboxed widget engine: three render paths, limits, sanitization, tool (ADR-015)."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from uuid import uuid4
+
+import pytest
+from pydantic import JsonValue
+
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import (
+    IntegrationCreate,
+    IntegrationKind,
+    IntegrationUpdate,
+)
+from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.widgets import (
+    WidgetEngine,
+    WidgetRenderError,
+    WidgetRequest,
+    build_widget_render_tool,
+    render_declarative,
+    render_template,
+    sanitize_html,
+)
+from pda_persistence.tools import MemoryToolStore
+from pda_security.service import ToolService
+from pda_security.tools import Principal, ToolRegistry, Trace
+
+HTTP_HOST = "mcp.example.test"
+
+
+def _manager(store: InMemoryIntegrationStore) -> MCPManager:
+    manager = MCPManager(store, http_allowlist=frozenset({HTTP_HOST}))
+
+    async def discover(integration, config):
+        return [{"name": "status"}]
+
+    async def widgets(integration, config):
+        return [
+            {
+                "widget_id": "card",
+                "mode": "template",
+                "template": "<section><p>{{ state }}</p></section>",
+                "placement": "screen",
+                "version": 3,
+            },
+            {
+                "widget_id": "guide",
+                "mode": "guideline",
+                "guideline": "render status cards",
+                "placement": "inline",
+            },
+        ]
+
+    manager.discover = discover
+    manager.discover_widgets = widgets
+    return manager
+
+
+def _integration() -> IntegrationCreate:
+    return IntegrationCreate(
+        label="monitoring",
+        kind=IntegrationKind.MCP_HTTP,
+        endpoint=f"https://{HTTP_HOST}/mcp",
+        widget_enabled=True,
+    )
+
+
+def test_registered_template_path_resolves_widget_and_metadata() -> None:
+    async def exercise() -> None:
+        store = InMemoryIntegrationStore()
+        manager = _manager(store)
+        owner = uuid4()
+        await manager.register(owner, _integration())
+        engine = WidgetEngine(store)
+        rendered = await engine.render(
+            owner,
+            WidgetRequest(
+                mode="template",
+                widget_id="card",
+                data={"state": "<b>ok</b>"},
+            ),
+        )
+        assert rendered.mode == "template"
+        assert rendered.placement == "screen"
+        assert rendered.version == 3
+        assert rendered.widget_id == "card"
+        assert rendered.html == "<section><p>&lt;b&gt;ok&lt;/b&gt;</p></section>"
+        assert rendered.template == "<section><p>{{ state }}</p></section>"
+
+        # Missing widget, wrong mode and disabled integration fail closed.
+        with pytest.raises(WidgetRenderError, match="widget_not_found"):
+            await engine.render(
+                owner, WidgetRequest(mode="template", widget_id="missing")
+            )
+        with pytest.raises(WidgetRenderError, match="widget_mode_mismatch"):
+            await engine.render(
+                owner, WidgetRequest(mode="template", widget_id="guide")
+            )
+        await manager.update(
+            owner,
+            (await manager.list_integrations(owner))[0].id,
+            IntegrationUpdate(enabled=False),
+        )
+        with pytest.raises(WidgetRenderError, match="widget_not_found"):
+            await engine.render(owner, WidgetRequest(mode="template", widget_id="card"))
+
+    asyncio.run(exercise())
+
+
+def test_guideline_path_renders_declarative_json_with_data_refs() -> None:
+    async def exercise() -> None:
+        store = InMemoryIntegrationStore()
+        manager = _manager(store)
+        owner = uuid4()
+        await manager.register(owner, _integration())
+        engine = WidgetEngine(store)
+        source = {
+            "title": "서버 상태",
+            "blocks": [
+                {"type": "badge", "label": {"$ref": "status"}, "tone": "ok"},
+                {
+                    "type": "metrics",
+                    "items": [{"label": "CPU", "value": {"$ref": "cpu"}}],
+                },
+                {"type": "list", "items": [{"$ref": "notes.0"}, "직접 값"]},
+                {
+                    "type": "table",
+                    "columns": ["이름", "값"],
+                    "rows": [[{"$ref": "rows.0.name"}, {"$ref": "rows.0.value"}]],
+                },
+                {"type": "text", "text": {"$ref": "danger"}},
+            ],
+        }
+        data = {
+            "status": "정상",
+            "cpu": 12,
+            "notes": ["첫 메모"],
+            "rows": [{"name": "a", "value": "b"}],
+            "danger": "<script>alert(1)</script>",
+        }
+        rendered = await engine.render(
+            owner,
+            WidgetRequest(
+                mode="guideline",
+                widget_id="guide",
+                source=source,
+                data=data,
+            ),
+        )
+        assert rendered.mode == "guideline"
+        assert rendered.guideline == "render status cards"
+        assert rendered.widget_id == "guide"
+        assert rendered.source == source
+        assert rendered.data == data
+        assert "정상" in rendered.html and "CPU" in rendered.html
+        assert "<script" not in rendered.html
+        assert "&lt;script&gt;" in rendered.html
+
+        with pytest.raises(WidgetRenderError, match="widget_data_missing"):
+            await engine.render(
+                owner,
+                WidgetRequest(
+                    mode="guideline",
+                    widget_id="guide",
+                    source={"blocks": [{"type": "text", "text": {"$ref": "nope"}}]},
+                    data={},
+                ),
+            )
+
+    asyncio.run(exercise())
+
+
+def test_generated_template_path_stores_source_and_data() -> None:
+    async def exercise() -> None:
+        engine = WidgetEngine()
+        rendered = await engine.render(
+            uuid4(),
+            WidgetRequest(
+                mode="generated",
+                template="<p>{{ value }}</p>",
+                data={"value": "ok"},
+                placement="screen",
+            ),
+        )
+        assert rendered.mode == "generated"
+        assert rendered.widget_id is None
+        assert rendered.placement == "screen"
+        assert rendered.html == "<p>ok</p>"
+        assert rendered.template == "<p>{{ value }}</p>"
+        assert rendered.data == {"value": "ok"}
+        assert len(rendered.template_hash) == 64
+
+        with pytest.raises(WidgetRenderError, match="widget_template_required"):
+            await engine.render(uuid4(), WidgetRequest(mode="generated"))
+
+    asyncio.run(exercise())
+
+
+def test_sanitizer_removes_scripts_event_handlers_and_unsafe_urls() -> None:
+    dirty = (
+        '<div onclick="alert(1)" style="background:url(x)">'
+        "<script>alert(1)</script>"
+        '<a href="javascript:alert(1)">bad</a>'
+        '<a href="https://example.invalid/ok">good</a>'
+        "<iframe src='https://evil.invalid'></iframe>"
+        '<img src="x" onerror="alert(1)">'
+        "</div>"
+    )
+    cleaned = sanitize_html(dirty)
+    assert "<script" not in cleaned
+    assert "onclick" not in cleaned
+    assert "onerror" not in cleaned
+    assert "<iframe" not in cleaned
+    assert "<img" not in cleaned
+    assert "javascript:" not in cleaned
+    assert 'href="https://example.invalid/ok"' in cleaned
+    assert 'rel="noopener noreferrer"' in cleaned
+
+
+def test_template_autoescape_and_double_encoding_stay_text() -> None:
+    html = render_template(
+        "<p>{{ value }}</p>",
+        {"value": "&lt;script&gt;alert(1)&lt;/script&gt;"},
+    )
+    assert html == "<p>&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;</p>"
+
+    raw = render_template(
+        "<p>{{ value }}</p>",
+        {"value": "<img src=x onerror=alert(1)>"},
+    )
+    assert raw == "<p>&lt;img src=x onerror=alert(1)&gt;</p>"
+
+    # A template trying to bypass autoescape with |safe is still sanitized.
+    safe = render_template(
+        "<p>{{ value|safe }}</p>", {"value": "<script>alert(1)</script>ok"}
+    )
+    assert safe == "<p>ok</p>"
+
+
+def test_template_injection_and_strict_undefined_fail() -> None:
+    with pytest.raises(WidgetRenderError, match="render_failed"):
+        render_template("{{ ''.__class__.__mro__[1].__subclasses__() }}", {})
+    with pytest.raises(WidgetRenderError, match="render_failed"):
+        render_template("<p>{{ missing_variable }}</p>", {})
+
+
+def test_template_limits_reject_loops_size_and_missing_data() -> None:
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template("{% for i in range(100000) %}{{ i }}{% endfor %}", {})
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template(
+            "{% for i in range(100) %}{% for j in range(100) %}{% endfor %}{% endfor %}",
+            {},
+        )
+    with pytest.raises(WidgetRenderError, match="template_too_large"):
+        render_template("x" * 65537, {})
+    with pytest.raises(WidgetRenderError, match="widget_data_too_large"):
+        render_template("<p>{{ x }}</p>", {"x": "y" * 33000})
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("z" * 20000, {})
+    with pytest.raises(WidgetRenderError, match="widget_data_too_deep"):
+        deep: object = 1
+        for _ in range(12):
+            deep = {"x": deep}
+        render_template("<p>x</p>", {"root": deep})
+
+
+def test_render_timeout_is_enforced(monkeypatch: pytest.MonkeyPatch) -> None:
+    def slow(template: str, data: object, **kwargs: object) -> str:
+        del template, data, kwargs
+        time.sleep(0.5)
+        return "<p>late</p>"
+
+    monkeypatch.setattr("pda_mcp.widgets.render_template", slow)
+
+    async def exercise() -> None:
+        engine = WidgetEngine(timeout_seconds=0.05)
+        with pytest.raises(WidgetRenderError, match="render_timeout"):
+            await engine.render(
+                uuid4(),
+                WidgetRequest(mode="generated", template="<p>x</p>"),
+            )
+
+    asyncio.run(exercise())
+
+
+def test_declarative_renderer_rejects_invalid_blocks_and_shapes() -> None:
+    with pytest.raises(WidgetRenderError, match="widget_source_invalid"):
+        render_declarative({"blocks": [{"type": "script", "text": "x"}]}, {})
+    with pytest.raises(WidgetRenderError, match="widget_source_invalid"):
+        render_declarative(
+            {"blocks": [{"type": "table", "columns": ["a"], "rows": [["x", "y"]]}]},
+            {},
+        )
+    with pytest.raises(WidgetRenderError, match="widget_source_invalid"):
+        render_declarative({"blocks": [], "extra": 1}, {})
+
+
+def test_render_tool_runs_through_policy_audit_and_widget_namespace() -> None:
+    async def exercise() -> None:
+        engine = WidgetEngine()
+        owner = uuid4()
+        tool = build_widget_render_tool(engine, owner)
+        assert tool.definition.tool_id == "widget.render"
+        assert tool.definition.audit_namespace == "widget"
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry([tool]))
+        principal = Principal(
+            owner_id=owner, session_id=uuid4(), mode="enforce", authenticated=True
+        )
+
+        async def reader(*, revalidate: bool = False) -> Principal:
+            del revalidate
+            return principal
+
+        trace = Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4())
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "widget",
+            "mode": "generated",
+            "template": "<p>{{ value }}</p>",
+            "data": {"value": "<b>x</b>"},
+        }
+        call = await service.prepare(reader, trace, "widget.render", arguments, uuid4())
+        receipt = await service.execute(reader, call.id, "widget.render", arguments)
+        assert receipt.status == "succeeded"
+        assert receipt.result is not None
+        assert receipt.result["html"] == "<p>&lt;b&gt;x&lt;/b&gt;</p>"
+        assert receipt.result["mode"] == "generated"
+        assert any(a.namespace == "widget" for a in store.audit)
+
+    asyncio.run(exercise())

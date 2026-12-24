@@ -3,18 +3,21 @@
 import asyncio
 import json
 import logging
-import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
 import httpx2
 
-from pda_providers.openai_compatible import (
+from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.http_support import (
     IPResolver,
-    OpenAICompatibleConfig,
     SecretSupplier,
     _SSRFSafeTransport,
+    error_message,
+    log_field,
+    read_bounded,
+    redact,
     validate_provider_endpoint,
 )
 from pda_providers.speech import (
@@ -28,7 +31,6 @@ from pda_request_queue import QueueConfig, RequestQueue, RequestQueueFull
 
 logger = logging.getLogger(__name__)
 
-_ERROR_BODY_LIMIT = 4096
 _PCM_CONTENT_TYPES = frozenset(
     {
         "audio/pcm",
@@ -40,44 +42,6 @@ _PCM_CONTENT_TYPES = frozenset(
         "binary/octet-stream",
     }
 )
-_REDACTIONS = (
-    (re.compile(r"(?i)(bearer\s+)\S+"), r"\1[redacted]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]+"), "[redacted]"),
-    (re.compile(r"\b[A-Za-z0-9_-]{32,}\b"), "[redacted]"),
-)
-
-
-def _redact(text: str, terms: tuple[str, ...] = ()) -> str:
-    for term in terms:
-        if len(term) >= 2:
-            text = text.replace(term, "[redacted]")
-    for pattern, replacement in _REDACTIONS:
-        text = pattern.sub(replacement, text)
-    return text[:300]
-
-
-def _error_message(body: bytes) -> str | None:
-    try:
-        parsed = json.loads(body)
-    except ValueError, UnicodeDecodeError:
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    error = parsed.get("error")
-    if isinstance(error, dict) and isinstance(error.get("message"), str):
-        return error["message"]
-    message = parsed.get("message")
-    return message if isinstance(message, str) else None
-
-
-async def _read_bounded(response: httpx2.Response) -> bytes:
-    data = bytearray()
-    async for chunk in response.aiter_bytes():
-        remaining = _ERROR_BODY_LIMIT - len(data)
-        if remaining <= 0:
-            break
-        data.extend(chunk[:remaining])
-    return bytes(data)
 
 
 def _is_pcm_content_type(content_type: str) -> bool:
@@ -88,14 +52,10 @@ def _is_pcm_content_type(content_type: str) -> bool:
     )
 
 
-def _log_field(value: str) -> str:
-    return "".join(char if char.isprintable() else "?" for char in value)[:64]
-
-
 class _SpeechHTTP:
     def __init__(
         self,
-        config: OpenAICompatibleConfig,
+        config: ProviderConnectionConfig,
         model: str,
         *,
         api_key_supplier: SecretSupplier,
@@ -179,12 +139,12 @@ class _SpeechHTTP:
                 ):
                     if response.status_code != 200:
                         if response.status_code == 400:
-                            message = _error_message(await _read_bounded(response))
+                            message = error_message(await read_bounded(response))
                             logger.warning(
                                 "speech provider rejected request: status=400 request_id=%s%s message=%s",
                                 request_id,
                                 f" {request_context}" if request_context else "",
-                                _redact(message, redact_terms)
+                                redact(message, redact_terms)
                                 if message is not None
                                 else "[unavailable]",
                             )
@@ -208,13 +168,13 @@ class _SpeechHTTP:
                             or content_type.endswith("+json")
                             or content_type in {"application/json", "text/json"}
                         ):
-                            message = _error_message(await _read_bounded(response))
+                            message = error_message(await read_bounded(response))
                             if message is not None:
                                 logger.warning(
                                     "speech provider returned JSON body: request_id=%s%s message=%s",
                                     request_id,
                                     f" {request_context}" if request_context else "",
-                                    _redact(message, redact_terms),
+                                    redact(message, redact_terms),
                                 )
                             raise SpeechProviderError("invalid_response")
                         if not _is_pcm_content_type(content_type):
@@ -279,11 +239,9 @@ class OpenAICompatibleTTSProvider(_SpeechHTTP):
             payload["voice"] = request.voice
         if request.style is not None:
             payload["instructions"] = request.style
-        voice_log = (
-            _log_field(request.voice) if request.voice is not None else "[unset]"
-        )
+        voice_log = log_field(request.voice) if request.voice is not None else "[unset]"
         request_context = (
-            f"model={_log_field(self.model)} voice={voice_log} "
+            f"model={log_field(self.model)} voice={voice_log} "
             f"response_format=pcm sample_rate={self.options.sample_rate} "
             f"{speech_text_diagnostics(request.text)}"
         )

@@ -29,6 +29,7 @@ const TTS_FAILURE_REASONS: Record<string, string> = {
   timeout: 'TTS 응답 시간이 초과되었습니다',
   transport_error: 'TTS 엔드포인트에 연결할 수 없습니다',
   provider_error: 'TTS Provider 오류가 발생했습니다',
+  REQUEST_QUEUE_FULL: 'TTS Provider 요청 대기열이 가득 찼습니다',
   provider_unavailable: 'TTS Provider를 사용할 수 없습니다',
   response_too_large: 'TTS 응답이 크기 한도를 초과했습니다',
   audio_limit: 'TTS 응답이 길이 한도를 초과했습니다',

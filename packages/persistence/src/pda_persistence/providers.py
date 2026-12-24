@@ -10,7 +10,14 @@ from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import Float, any_, delete, func, literal, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +38,12 @@ from pda_persistence.settings import ChatCipher
 from pda_request_queue import QueueConfig
 
 type AICapability = Literal["llm", "stt", "tts", "embedding", "vision"]
-type ProviderAdapterType = Literal["openai_compatible", "typecast"]
+type DecisionProviderCapability = Literal["decision"]
+type ProviderCapability = AICapability | DecisionProviderCapability
+type DecisionAdapterType = Literal["rest_decisions_v1", "typesafe_systemone_v1"]
+type ProviderAdapterType = (
+    Literal["openai_compatible", "typecast"] | DecisionAdapterType
+)
 type LimitMode = Literal["unlimited", "soft", "hard"]
 type UsageMetric = Literal["requests", "tokens", "cost"]
 type UsageWindow = Literal["day", "month"]
@@ -44,7 +56,23 @@ ALL_AI_CAPABILITIES: tuple[AICapability, ...] = (
     "embedding",
     "vision",
 )
+ALL_PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
+    *ALL_AI_CAPABILITIES,
+    "decision",
+)
 IMPLEMENTED_CAPABILITIES: tuple[AICapability, ...] = ("llm", "stt", "tts", "embedding")
+DECISION_ADAPTER_TYPES: tuple[DecisionAdapterType, ...] = (
+    "rest_decisions_v1",
+    "typesafe_systemone_v1",
+)
+
+
+def is_decision_adapter_type(adapter_type: str) -> bool:
+    return adapter_type in DECISION_ADAPTER_TYPES
+
+
+class ProviderInvalidInput(ValueError):
+    """The provider request is structurally valid but violates provider rules."""
 
 
 class ProviderNotFound(LookupError):
@@ -64,27 +92,27 @@ class ProviderUnavailable(RuntimeError):
 
 
 def normalize_capabilities(
-    capabilities: list[AICapability] | tuple[AICapability, ...],
-) -> list[AICapability]:
-    ordered: list[AICapability] = []
-    for cap in ALL_AI_CAPABILITIES:
+    capabilities: list[ProviderCapability] | tuple[ProviderCapability, ...],
+) -> list[ProviderCapability]:
+    ordered: list[ProviderCapability] = []
+    for cap in ALL_PROVIDER_CAPABILITIES:
         if cap in capabilities:
             ordered.append(cap)
     if not ordered:
-        raise ValueError("At least one AI capability is required")
+        raise ValueError("At least one provider capability is required")
     return ordered
 
 
-def primary_capability(capabilities: list[AICapability]) -> AICapability:
+def primary_capability(capabilities: list[ProviderCapability]) -> ProviderCapability:
     return "llm" if "llm" in capabilities else capabilities[0]
 
 
 def normalize_capability_models(
-    models: dict[AICapability, str],
-    allowed: list[AICapability],
-) -> dict[AICapability, str]:
+    models: dict[ProviderCapability, str],
+    allowed: list[ProviderCapability],
+) -> dict[ProviderCapability, str]:
     allowed_set = set(allowed)
-    cleaned: dict[AICapability, str] = {}
+    cleaned: dict[ProviderCapability, str] = {}
     for cap, model in models.items():
         if cap in allowed_set and model.strip():
             cleaned[cap] = model.strip()
@@ -171,7 +199,7 @@ _DEFAULT_QUEUE = QueueConfig()
 
 
 class ProviderQueueSettings(BaseModel):
-    """Local request queue limits for a registered OpenAI-compatible source."""
+    """Local request queue limits for a registered AI provider source."""
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, revalidate_instances="always"
@@ -189,8 +217,101 @@ class ProviderQueueSettings(BaseModel):
         )
 
 
+class DecisionProviderOptions(BaseModel):
+    """Registration settings for a decision model provider (ADR-022)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    path: str = Field(default="", max_length=256)
+    evaluate_mode: Literal["evaluate", "record"] = "evaluate"
+    auth_type: Literal["none", "bearer_token", "service_token", "mtls"] = "bearer_token"
+    ca_cert_path: str | None = Field(default=None, max_length=512)
+    client_cert_path: str | None = Field(default=None, max_length=512)
+    client_key_path: str | None = Field(default=None, max_length=512)
+    fallback_strategy: Literal["default_outcome", "secondary_provider", "fail_fast"] = (
+        "default_outcome"
+    )
+    default_outcome: Literal[
+        "ALLOW", "BLOCK", "QUARANTINE", "MANUAL_REVIEW", "APPROVE", "DENY"
+    ] = "MANUAL_REVIEW"
+    secondary_provider_key: str | None = Field(
+        default=None,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9._-]+$",
+    )
+    shadow_provider_key: str | None = Field(
+        default=None,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9._-]+$",
+    )
+    pii_features: list[str] = Field(default_factory=list, max_length=64)
+    model_routes: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        if not value:
+            return value
+        if not value.startswith("/") or any(ch in value for ch in "?# \t\r\n"):
+            raise ValueError("decision provider path must be an absolute URL path")
+        return value
+
+    @field_validator("ca_cert_path", "client_cert_path", "client_key_path")
+    @classmethod
+    def _normalize_optional_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("pii_features", "model_routes")
+    @classmethod
+    def _validate_string_list(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value]
+        if any(not item for item in cleaned):
+            raise ValueError("list entries must be non-empty strings")
+        if any(len(item) > 128 for item in cleaned):
+            raise ValueError("list entries must be at most 128 characters")
+        return list(dict.fromkeys(cleaned))
+
+    @model_validator(mode="after")
+    def _validate_fallback(self) -> DecisionProviderOptions:
+        if self.fallback_strategy == "secondary_provider" and not (
+            self.secondary_provider_key and self.secondary_provider_key.strip()
+        ):
+            raise ValueError(
+                "secondary_provider fallback requires secondary_provider_key"
+            )
+        if self.auth_type == "mtls" and not (
+            self.client_cert_path and self.client_key_path
+        ):
+            raise ValueError("mtls auth requires client_cert_path and client_key_path")
+        return self
+
+
+def default_decision_options(
+    adapter_type: ProviderAdapterType,
+) -> DecisionProviderOptions:
+    if adapter_type == "typesafe_systemone_v1":
+        return DecisionProviderOptions(path="/typesafe/v1/systemone")
+    return DecisionProviderOptions(path="/v1/decisions")
+
+
+def resolve_decision_options(
+    adapter_type: ProviderAdapterType,
+    options: DecisionProviderOptions | None,
+) -> DecisionProviderOptions:
+    base = default_decision_options(adapter_type)
+    if options is None:
+        return base
+    data = options.model_dump()
+    if not data["path"]:
+        data["path"] = base.path
+    return DecisionProviderOptions.model_validate(data)
+
+
 class ProviderView(BaseModel):
-    """Public AI provider source DTO; never includes plaintext secrets."""
+    """Public provider source DTO; never includes plaintext secrets."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -198,8 +319,8 @@ class ProviderView(BaseModel):
     provider_key: str
     adapter_type: ProviderAdapterType
     endpoint: str
-    capabilities: list[AICapability]
-    capability_models: dict[AICapability, str]
+    capabilities: list[ProviderCapability]
+    capability_models: dict[ProviderCapability, str]
     secret_ref: str | None
     has_secret: bool
     secret_rotated_at: datetime | None
@@ -213,6 +334,7 @@ class ProviderView(BaseModel):
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
     queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
+    decision_options: DecisionProviderOptions | None = None
     policy_version: int
     created_at: datetime
     updated_at: datetime
@@ -291,8 +413,8 @@ class ProviderCreateRecord:
     provider_key: str
     adapter_type: ProviderAdapterType
     endpoint: str
-    capabilities: list[AICapability]
-    capability_models: dict[AICapability, str]
+    capabilities: list[ProviderCapability]
+    capability_models: dict[ProviderCapability, str]
     api_key: str | None
     key_scope_hash: str | None
     timeout_seconds: float
@@ -303,6 +425,7 @@ class ProviderCreateRecord:
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = field(default_factory=ProviderSpeechOptions)
     queue: ProviderQueueSettings = field(default_factory=ProviderQueueSettings)
+    decision_options: DecisionProviderOptions | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -311,14 +434,20 @@ class ProviderCreateRecord:
         object.__setattr__(
             self, "queue", ProviderQueueSettings.model_validate(self.queue)
         )
+        if self.decision_options is not None:
+            object.__setattr__(
+                self,
+                "decision_options",
+                DecisionProviderOptions.model_validate(self.decision_options),
+            )
 
 
 @dataclass(frozen=True, slots=True)
 class ProviderUpdateRecord:
     capability_settings: ProviderCapabilitySettings | None = None
     endpoint: str | None = None
-    capabilities: list[AICapability] | None = None
-    capability_models: dict[AICapability, str] | None = None
+    capabilities: list[ProviderCapability] | None = None
+    capability_models: dict[ProviderCapability, str] | None = None
     api_key: str | None = None
     clear_secret: bool = False
     key_scope_hash: str | None = None
@@ -331,6 +460,7 @@ class ProviderUpdateRecord:
     speech_options: ProviderSpeechOptions | None = None
     usage_policy: UsagePolicyConfig | None = None
     queue: ProviderQueueSettings | None = None
+    decision_options: DecisionProviderOptions | None = None
 
     def __post_init__(self) -> None:
         if self.speech_options is not None:
@@ -340,6 +470,12 @@ class ProviderUpdateRecord:
         if self.queue is not None:
             object.__setattr__(
                 self, "queue", ProviderQueueSettings.model_validate(self.queue)
+            )
+        if self.decision_options is not None:
+            object.__setattr__(
+                self,
+                "decision_options",
+                DecisionProviderOptions.model_validate(self.decision_options),
             )
 
 
@@ -493,10 +629,11 @@ def _json_object(raw: Any) -> dict[str, Any]:
 
 
 def _pack_capability_models(
-    models: dict[AICapability, str],
+    models: dict[ProviderCapability, str],
     *,
     settings: ProviderCapabilitySettings | None = None,
     queue: ProviderQueueSettings | None = None,
+    decision: DecisionProviderOptions | None = None,
     existing: Any = None,
 ) -> dict[str, Any]:
     # The v1 model envelope allows extension keys; legacy readers read only models.
@@ -506,6 +643,8 @@ def _pack_capability_models(
         envelope["settings"] = settings.model_dump()
     if queue is not None:
         envelope["queue"] = queue.model_dump()
+    if decision is not None:
+        envelope["decision"] = decision.model_dump()
     return envelope
 
 
@@ -531,13 +670,20 @@ def _stored_queue(raw_models: Any) -> ProviderQueueSettings:
     )
 
 
-def _unpack_capability_models(raw: Any) -> dict[AICapability, str]:
+def _stored_decision(raw_models: Any) -> DecisionProviderOptions | None:
+    raw = _json_object(raw_models).get("decision")
+    if raw is None:
+        return None
+    return DecisionProviderOptions.model_validate(raw)
+
+
+def _unpack_capability_models(raw: Any) -> dict[ProviderCapability, str]:
     parsed = json.loads(raw) if isinstance(raw, str) else (raw or {})
     inner = parsed.get("models") if isinstance(parsed, dict) else {}
     if not isinstance(inner, dict):
         return {}
-    result: dict[AICapability, str] = {}
-    for cap in ALL_AI_CAPABILITIES:
+    result: dict[ProviderCapability, str] = {}
+    for cap in ALL_PROVIDER_CAPABILITIES:
         val = inner.get(cap)
         if isinstance(val, str) and val.strip():
             result[cap] = val.strip()
@@ -655,6 +801,7 @@ class InMemoryProviderStore:
             capability=ProviderCapabilityView(),
             speech_options=record.speech_options,
             queue=record.queue,
+            decision_options=record.decision_options,
             usage_policy=record.usage_policy,
             policy_version=1,
             created_at=now,
@@ -790,6 +937,9 @@ class InMemoryProviderStore:
                 "queue": stored.view.queue.patched(record.queue)
                 if record.queue is not None
                 else stored.view.queue,
+                "decision_options": record.decision_options
+                if record.decision_options is not None
+                else stored.view.decision_options,
                 "usage_policy": (
                     record.usage_policy
                     if record.usage_policy is not None
@@ -960,6 +1110,7 @@ class PostgresProviderStore:
             ),
             usage_policy=usage_policy,
             queue=_stored_queue(row["capability_models"]),
+            decision_options=_stored_decision(row["capability_models"]),
             policy_version=row["policy_version"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -1092,7 +1243,9 @@ class PostgresProviderStore:
                         model_or_voice=cap_models.get("llm"),
                         capabilities=caps,
                         capability_models=_pack_capability_models(
-                            cap_models, queue=record.queue
+                            cap_models,
+                            queue=record.queue,
+                            decision=record.decision_options,
                         ),
                         capability_speech_options=record.speech_options.model_dump(
                             mode="json"
@@ -1288,6 +1441,7 @@ class PostgresProviderStore:
                             new_models,
                             settings=settings,
                             queue=queue,
+                            decision=record.decision_options,
                             existing=current["capability_models"],
                         ),
                         capability=new_capability,
