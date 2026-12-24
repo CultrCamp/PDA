@@ -135,6 +135,35 @@ export type SpeechOptions = {
   stt: STTSpeechOptions | null;
 };
 
+export type ProviderQueueSettings = {
+  concurrency: number;
+  buffer_size: number;
+};
+
+export const DEFAULT_PROVIDER_QUEUE: ProviderQueueSettings = {
+  concurrency: 1,
+  buffer_size: 20,
+};
+
+export function parseProviderQueueSettings(
+  concurrency: string,
+  bufferSize: string,
+  fallback: ProviderQueueSettings,
+): ProviderQueueSettings {
+  const parsedConcurrency = concurrency.trim() === "" ? Number.NaN : Number(concurrency);
+  const parsedBufferSize = bufferSize.trim() === "" ? Number.NaN : Number(bufferSize);
+  return {
+    concurrency:
+      Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1
+        ? parsedConcurrency
+        : fallback.concurrency,
+    buffer_size:
+      Number.isInteger(parsedBufferSize) && parsedBufferSize >= 0
+        ? parsedBufferSize
+        : fallback.buffer_size,
+  };
+}
+
 export type ProviderItem = {
   speech_options: SpeechOptions;
   id: string;
@@ -154,6 +183,7 @@ export type ProviderItem = {
   fallback_order: number;
   capability: ProviderCapabilitySummary;
   usage_policy: UsagePolicy;
+  queue: ProviderQueueSettings;
   decision_options: DecisionProviderOptions | null;
   policy_version: number;
 };
