@@ -1,9 +1,9 @@
 """Code-owned provider adapters. External settings never load arbitrary plugins."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 import httpx2
 
@@ -38,7 +38,18 @@ class AdapterContext:
     request_queue: RequestQueue | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class AdapterTestResult:
+    models: list[str] = field(default_factory=list)
+    voices: list[str] = field(default_factory=list)
+    supports_streaming: bool = False
+    supports_remote_cancel: bool = False
+    supports_usage_reporting: bool = False
+
+
 class ProviderAdapter(Protocol):
+    supported_capabilities: frozenset[str]
+
     def create_llm(self, context: AdapterContext) -> LLMProvider: ...
 
     def create_embedding(
@@ -53,8 +64,26 @@ class ProviderAdapter(Protocol):
         self, context: AdapterContext, model: str, capabilities: SpeechCapabilities
     ) -> TTSProvider: ...
 
+    def speech_capabilities(
+        self,
+        capability: str,
+        *,
+        cached_voices: tuple[str, ...] = (),
+        voice: str | None = None,
+    ) -> SpeechCapabilities: ...
+
+    async def test(
+        self,
+        context: AdapterContext,
+        *,
+        capability_models: Mapping[Any, str],
+        cached_voices: tuple[str, ...] = (),
+    ) -> AdapterTestResult: ...
+
 
 class OpenAICompatibleAdapter:
+    supported_capabilities = frozenset({"llm", "stt", "tts", "embedding", "vision"})
+
     def create_llm(self, context: AdapterContext) -> LLMProvider:
         return OpenAICompatibleLLMProvider(
             context.config,
@@ -99,8 +128,42 @@ class OpenAICompatibleAdapter:
             request_queue=context.request_queue,
         )
 
+    def speech_capabilities(
+        self,
+        capability: str,
+        *,
+        cached_voices: tuple[str, ...] = (),
+        voice: str | None = None,
+    ) -> SpeechCapabilities:
+        if capability == "tts":
+            return SpeechCapabilities(
+                voices=(voice,) if voice else (),
+                supports_style=True,
+            )
+        if capability == "stt":
+            return SpeechCapabilities(supports_language=True)
+        raise ValueError("Unsupported speech capability")
+
+    async def test(
+        self,
+        context: AdapterContext,
+        *,
+        capability_models: Mapping[Any, str],
+        cached_voices: tuple[str, ...] = (),
+    ) -> AdapterTestResult:
+        adapter = self.create_llm(context)
+        caps = await adapter.capabilities()
+        return AdapterTestResult(
+            models=sorted(caps.text_models),
+            supports_streaming=caps.supports_streaming,
+            supports_remote_cancel=caps.supports_remote_cancel,
+            supports_usage_reporting=caps.supports_usage_reporting,
+        )
+
 
 class TypecastAdapter:
+    supported_capabilities = frozenset({"tts"})
+
     def create_llm(self, context: AdapterContext) -> LLMProvider:
         raise UnsupportedLLMModel("TypeCast provides TTS only")
 
@@ -123,6 +186,49 @@ class TypecastAdapter:
             api_key_supplier=context.api_key_supplier,
             transport=context.transport,
             capabilities=capabilities,
+            request_queue=context.request_queue,
+        )
+
+    def speech_capabilities(
+        self,
+        capability: str,
+        *,
+        cached_voices: tuple[str, ...] = (),
+        voice: str | None = None,
+    ) -> SpeechCapabilities:
+        if capability != "tts":
+            raise ValueError("TypeCast supports TTS only")
+        return SpeechCapabilities(
+            voices=cached_voices,
+            supports_language=True,
+            supports_style=True,
+            supports_timing=False,
+            sample_rate=32_000,
+            audio_format="pcm_s16le",
+        )
+
+    async def test(
+        self,
+        context: AdapterContext,
+        *,
+        capability_models: Mapping[Any, str],
+        cached_voices: tuple[str, ...] = (),
+    ) -> AdapterTestResult:
+        capabilities = self.speech_capabilities("tts", cached_voices=cached_voices)
+        provider = cast(
+            TypeCastTTSProvider,
+            self.create_tts(
+                context,
+                capability_models.get("tts", ""),
+                capabilities,
+            ),
+        )
+        voices = await provider.list_voices()
+        return AdapterTestResult(
+            voices=voices,
+            supports_streaming=True,
+            supports_remote_cancel=False,
+            supports_usage_reporting=False,
         )
 
 

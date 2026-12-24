@@ -398,6 +398,88 @@ async def _typecast_synthesis():
     assert not any(path.endswith("/v3/voices") for path in paths)
 
 
+def test_typecast_speech_resolution_keeps_source_queue_across_cache_invalidation():
+    async def run():
+        import struct
+
+        pcm = b"\x01\x02\x03\x04"
+        fmt = struct.pack("<HHIIHH", 1, 1, 32000, 64000, 2, 16)
+        body = (
+            b"WAVE"
+            + b"fmt "
+            + struct.pack("<I", len(fmt))
+            + fmt
+            + b"data"
+            + struct.pack("<I", len(pcm))
+            + pcm
+        )
+        wav = b"RIFF" + struct.pack("<I", len(body)) + body
+        owner = uuid4()
+        app = FastAPI()
+        store = _store()
+        app.state.providers_store = store
+        app.state.providers_settings = ProviderAPISettings()
+        first_started = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+
+        async def respond(request):
+            calls.append(request.url.path)
+            first_started.set()
+            await finish.wait()
+            return httpx2.Response(
+                200, content=wav, headers={"content-type": "audio/wav"}
+            )
+
+        app.state.providers_transport = httpx2.MockTransport(respond)
+        created = await _add(
+            store,
+            owner,
+            "typecast-queue",
+            "tts",
+            "ssfm-v31",
+            adapter_type="typecast",
+        )
+        await store.update_capability(
+            owner,
+            created.id,
+            ProviderCapabilityView(voices=["voice-1"]),
+        )
+
+        async def synthesize(provider, request):
+            return [chunk async for chunk in provider.synthesize(request)]
+
+        older = cast(TTSProvider, await resolve_speech_provider(app, owner, "tts"))
+        first_task = asyncio.create_task(
+            synthesize(
+                older,
+                SpeechRequest(uuid4(), "first", voice="voice-1"),
+            )
+        )
+        await asyncio.wait_for(first_started.wait(), timeout=1)
+
+        invalidate_speech_providers(app)
+        newer = cast(TTSProvider, await resolve_speech_provider(app, owner, "tts"))
+        assert newer is not older
+        second_task = asyncio.create_task(
+            synthesize(
+                newer,
+                SpeechRequest(uuid4(), "second", voice="voice-1"),
+            )
+        )
+        await asyncio.sleep(0)
+        assert calls == ["/typecast-queue/v1/text-to-speech/stream"]
+
+        finish.set()
+        await asyncio.wait_for(asyncio.gather(first_task, second_task), timeout=1)
+        assert calls == [
+            "/typecast-queue/v1/text-to-speech/stream",
+            "/typecast-queue/v1/text-to-speech/stream",
+        ]
+
+    asyncio.run(run())
+
+
 def test_speech_provider_cache_respects_ttl(monkeypatch):
     asyncio.run(_cache_ttl(monkeypatch))
 

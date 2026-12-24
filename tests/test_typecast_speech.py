@@ -14,6 +14,7 @@ from pda_providers.typecast_speech import (
     TypeCastTTSProvider,
     parse_voice_ids,
 )
+from pda_request_queue import QueueConfig, RequestQueue
 
 AUDIO_WAV = {"content-type": "audio/wav"}
 
@@ -21,9 +22,7 @@ AUDIO_WAV = {"content-type": "audio/wav"}
 def make_wav(pcm: bytes, *, extra_chunks: bytes = b"") -> bytes:
     fmt_payload = struct.pack("<HHIIHH", 1, 1, 32000, 64000, 2, 16)
     chunks = b"fmt " + struct.pack("<I", len(fmt_payload)) + fmt_payload + extra_chunks
-    body = (
-        b"WAVE" + chunks + b"data" + struct.pack("<I", len(pcm)) + pcm
-    )
+    body = b"WAVE" + chunks + b"data" + struct.pack("<I", len(pcm)) + pcm
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
@@ -77,9 +76,7 @@ def voice_caps(**overrides) -> SpeechCapabilities:
 def test_wav_header_is_stripped_and_raw_pcm_is_streamed():
     pcm = b"\x01\x02\x03\x04\x05\x06"
     provider = make_provider(
-        lambda _: httpx2.Response(
-            200, content=make_wav(pcm), headers=AUDIO_WAV
-        ),
+        lambda _: httpx2.Response(200, content=make_wav(pcm), headers=AUDIO_WAV),
         capabilities=voice_caps(),
     )
     assert asyncio.run(collect(provider)) == [pcm]
@@ -142,9 +139,7 @@ def test_missing_data_chunk_within_header_bound_is_invalid_response():
 def test_oversized_header_is_invalid_response():
     content = b"RIFF\x00\x00\x00\x00WAVE" + b"JUNK" + struct.pack("<I", 5000)
     provider = make_provider(
-        lambda _: httpx2.Response(
-            200, content=content + b"x" * 64, headers=AUDIO_WAV
-        ),
+        lambda _: httpx2.Response(200, content=content + b"x" * 64, headers=AUDIO_WAV),
         capabilities=voice_caps(),
     )
     with pytest.raises(SpeechProviderError, match="invalid_response"):
@@ -154,9 +149,7 @@ def test_oversized_header_is_invalid_response():
 @pytest.mark.parametrize("pcm", [b"", b"\x01"])
 def test_odd_trailing_or_zero_pcm_is_invalid_audio(pcm):
     provider = make_provider(
-        lambda _: httpx2.Response(
-            200, content=make_wav(pcm), headers=AUDIO_WAV
-        ),
+        lambda _: httpx2.Response(200, content=make_wav(pcm), headers=AUDIO_WAV),
         capabilities=voice_caps(),
     )
     with pytest.raises(SpeechProviderError, match="invalid_audio"):
@@ -264,9 +257,7 @@ def test_payload_shape_and_language_mapping():
 
     def handler(request):
         seen.append(json.loads(request.content))
-        return httpx2.Response(
-            200, content=make_wav(b"\x01\x02"), headers=AUDIO_WAV
-        )
+        return httpx2.Response(200, content=make_wav(b"\x01\x02"), headers=AUDIO_WAV)
 
     provider = make_provider(handler, capabilities=voice_caps())
     asyncio.run(collect(provider))
@@ -299,9 +290,7 @@ def test_style_maps_to_preset_prompt():
 
     def handler(request):
         seen.append(json.loads(request.content))
-        return httpx2.Response(
-            200, content=make_wav(b"\x01\x02"), headers=AUDIO_WAV
-        )
+        return httpx2.Response(200, content=make_wav(b"\x01\x02"), headers=AUDIO_WAV)
 
     provider = make_provider(handler, capabilities=voice_caps())
     asyncio.run(
@@ -324,9 +313,7 @@ def test_validation_rejects_before_network_call():
 
     def handler(request):
         calls.append(request)
-        return httpx2.Response(
-            200, content=make_wav(b"\x01\x02"), headers=AUDIO_WAV
-        )
+        return httpx2.Response(200, content=make_wav(b"\x01\x02"), headers=AUDIO_WAV)
 
     provider = make_provider(handler, capabilities=voice_caps())
     bad_requests = [
@@ -387,6 +374,104 @@ def test_closing_synthesis_immediately_closes_http_stream():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("end", ["exhaust", "close", "cancel"])
+def test_typecast_synthesis_holds_shared_queue_until_the_stream_closes(end):
+    from contextlib import aclosing
+
+    async def run():
+        first_chunk = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+        pcm = b"\x01\x02\x03\x04"
+        wav = make_wav(pcm)
+
+        class Stream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield wav[:20]
+                yield wav[20:]
+
+            async def aclose(self):
+                calls.append("closed")
+
+        def handler(request):
+            calls.append(request.url.path)
+            if request.url.path.endswith("/v3/voices"):
+                return httpx2.Response(200, json={"voices": [{"voice_id": "voice-1"}]})
+            return httpx2.Response(200, stream=Stream(), headers=AUDIO_WAV)
+
+        queue = RequestQueue(QueueConfig(buffer_size=0))
+        provider = make_provider(
+            handler, capabilities=voice_caps(), request_queue=queue
+        )
+
+        async def consume():
+            async with aclosing(
+                provider.synthesize(SpeechRequest(uuid4(), "hello", voice="voice-1"))
+            ) as chunks:
+                assert await anext(chunks) == pcm
+                first_chunk.set()
+                await finish.wait()
+                if end == "exhaust":
+                    assert [chunk async for chunk in chunks] == []
+
+        speech = asyncio.create_task(consume())
+        await asyncio.wait_for(first_chunk.wait(), timeout=1)
+        with pytest.raises(SpeechProviderError, match="REQUEST_QUEUE_FULL"):
+            await asyncio.wait_for(
+                collect(
+                    provider,
+                    SpeechRequest(uuid4(), "next", voice="voice-1"),
+                ),
+                timeout=1,
+            )
+        with pytest.raises(SpeechProviderError, match="REQUEST_QUEUE_FULL"):
+            await asyncio.wait_for(provider.list_voices(), timeout=1)
+        assert calls == ["/v1/text-to-speech/stream"]
+
+        if end == "cancel":
+            speech.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await speech
+        else:
+            finish.set()
+            await asyncio.wait_for(speech, timeout=1)
+
+        assert await asyncio.wait_for(provider.list_voices(), timeout=1) == ["voice-1"]
+        assert calls[-1] == "/v3/voices"
+
+    asyncio.run(run())
+
+
+def test_typecast_list_voices_rejects_when_queue_is_full():
+    async def run():
+        calls = []
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        def handler(request):
+            calls.append(request.url.path)
+            return httpx2.Response(200, json={"voices": [{"voice_id": "voice-1"}]})
+
+        queue = RequestQueue(QueueConfig(concurrency=1, buffer_size=0))
+        provider = make_provider(handler, request_queue=queue)
+
+        async def hold():
+            started.set()
+            await finish.wait()
+
+        task = asyncio.create_task(queue.submit(hold))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        with pytest.raises(SpeechProviderError, match="REQUEST_QUEUE_FULL"):
+            await asyncio.wait_for(provider.list_voices(), timeout=1)
+        assert calls == []
+        finish.set()
+        await task
+        assert await provider.list_voices() == ["voice-1"]
+        assert calls == ["/v3/voices"]
+
+    asyncio.run(run())
+
+
 def test_backend_400_logs_redacted_error_message(caplog):
     secret = "typecast-secret-key"
     user_text = "private user sentence"
@@ -401,9 +486,7 @@ def test_backend_400_logs_redacted_error_message(caplog):
             },
         )
 
-    provider = make_provider(
-        handler, capabilities=voice_caps(), key=secret
-    )
+    provider = make_provider(handler, capabilities=voice_caps(), key=secret)
     with (
         caplog.at_level(logging.WARNING, logger="pda_providers.typecast_speech"),
         pytest.raises(SpeechProviderError, match="invalid_request"),

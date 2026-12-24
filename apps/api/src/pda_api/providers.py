@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstrai
 from starlette.exceptions import HTTPException
 
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
-from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.provider_service import (
+    ProviderAPISettings,
+    ProviderService,
+    ProviderValidationError,
+)
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
@@ -219,6 +223,12 @@ def install_providers(
         elif exc.code != "provider_disabled":
             message = "이미 등록된 Provider 식별자입니다."
         return _error_response(request, 409, exc.code, message)
+
+    @app.exception_handler(ProviderValidationError)
+    async def handle_validation(
+        request: Request, exc: ProviderValidationError
+    ) -> JSONResponse:
+        return _error_response(request, 422, exc.code, str(exc))
 
     @app.exception_handler(ProviderUnavailable)
     async def handle_unavailable(
