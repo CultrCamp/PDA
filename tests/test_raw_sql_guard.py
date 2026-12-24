@@ -1,9 +1,9 @@
 """Static guard: application code must not build raw SQL strings (ADR-023).
 
-Alembic migration internals (`migrations/`) are exempt. A small allowlist
-covers the places where SQLAlchemy has no expression form (declarative
-`server_default`/partial-index predicates, advisory locks, and SQLite PRAGMA
-statements in the isolated slot store).
+Alembic migration internals (`migrations/`) are exempt. The allowlist matches
+the raw SQL exceptions approved in ADR-023 (2026-12-24 user approval):
+declarative `server_default`/partial-index predicates, advisory locks, and
+SQLite PRAGMA/schema statements in the isolated slot store.
 """
 
 from __future__ import annotations
