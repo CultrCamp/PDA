@@ -5,7 +5,6 @@ import {
   ALL_AI_CAPABILITIES,
   ADAPTER_LABELS,
   CAPABILITY_LABELS,
-  DEFAULT_PROVIDER_QUEUE,
   ERROR_LABELS,
   STATUS_LABELS,
   TYPECAST_TTS_MODELS,
@@ -85,10 +84,10 @@ export function ProviderCard({
   const [newApiKey, setNewApiKey] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(String(item.timeout_seconds));
   const [queueConcurrency, setQueueConcurrency] = useState(
-    String(item.queue?.concurrency ?? DEFAULT_PROVIDER_QUEUE.concurrency),
+    String(item.queue.concurrency),
   );
   const [queueBufferSize, setQueueBufferSize] = useState(
-    String(item.queue?.buffer_size ?? DEFAULT_PROVIDER_QUEUE.buffer_size),
+    String(item.queue.buffer_size),
   );
   const [isDefault, setIsDefault] = useState(item.is_default);
   const [enabled, setEnabled] = useState(item.enabled);
@@ -141,12 +140,8 @@ export function ProviderCard({
     setCapabilities(item.capabilities);
     setNewApiKey("");
     setTimeoutSeconds(String(item.timeout_seconds));
-    setQueueConcurrency(
-      String(item.queue?.concurrency ?? DEFAULT_PROVIDER_QUEUE.concurrency),
-    );
-    setQueueBufferSize(
-      String(item.queue?.buffer_size ?? DEFAULT_PROVIDER_QUEUE.buffer_size),
-    );
+    setQueueConcurrency(String(item.queue.concurrency));
+    setQueueBufferSize(String(item.queue.buffer_size));
     setIsDefault(item.is_default);
     setEnabled(item.enabled);
     setAllowFallback(item.allow_fallback);
@@ -208,11 +203,7 @@ export function ProviderCard({
         capabilities: effectiveCapabilities,
         ...(keyClean ? { api_key: keyClean } : {}),
         timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
-        queue: parseProviderQueueSettings(
-          queueConcurrency,
-          queueBufferSize,
-          item.queue ?? DEFAULT_PROVIDER_QUEUE,
-        ),
+        queue: parseProviderQueueSettings(queueConcurrency, queueBufferSize, item.queue),
         is_default: isDecision ? false : isDefault,
         enabled,
         allow_fallback: isDecision ? false : allowFallback,
@@ -251,8 +242,7 @@ export function ProviderCard({
       <p className="provider-meta">Provider Type: {ADAPTER_LABELS[item.adapter_type]}</p>
       <p className="provider-meta">Endpoint: {item.endpoint}</p>
       <p className="provider-meta">
-        요청 큐: 동시 {item.queue?.concurrency ?? DEFAULT_PROVIDER_QUEUE.concurrency}요청 ·
-        대기 버퍼 {item.queue?.buffer_size ?? DEFAULT_PROVIDER_QUEUE.buffer_size}
+        요청 큐: 동시 {item.queue.concurrency}요청 · 대기 버퍼 {item.queue.buffer_size}
       </p>
       <p className="provider-meta">
         비밀 참조: {item.has_secret ? `${item.secret_ref} (write-only 저장됨)` : "미설정"} ·
