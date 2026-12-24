@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -28,6 +28,7 @@ from pda_providers.llm import (
     LLMCompleted,
     LLMEndpointBlocked,
     LLMEvent,
+    LLMMessage,
     LLMProviderError,
     LLMRateLimited,
     LLMRequest,
@@ -36,6 +37,10 @@ from pda_providers.llm import (
     LLMStreamGuard,
     LLMTextDelta,
     LLMTimeout,
+    LLMToolCall,
+    LLMToolCallDelta,
+    LLMToolChoice,
+    LLMToolDefinition,
     LLMUsage,
     UnsupportedLLMModel,
 )
@@ -102,6 +107,134 @@ def _extract_usage(payload: dict[str, Any]) -> LLMUsage | None:
         total_tokens=total_int,
         measured=True,
     )
+
+
+@dataclass(slots=True)
+class _ToolCallState:
+    id: str | None = None
+    name: str | None = None
+    arguments: list[str] = field(default_factory=list)
+
+
+def _serialize_message(message: LLMMessage) -> dict[str, Any]:
+    if message.role == "tool":
+        return {
+            "role": "tool",
+            "tool_call_id": message.tool_call_id,
+            "content": message.text,
+        }
+    if message.tool_calls:
+        return {
+            "role": "assistant",
+            "content": message.text if message.text else None,
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in message.tool_calls
+            ],
+        }
+    return {"role": message.role, "content": message.text}
+
+
+def _serialize_tool(tool: LLMToolDefinition) -> dict[str, Any]:
+    function: dict[str, Any] = {
+        "name": tool.name,
+        "parameters": tool.parameters,
+    }
+    if tool.description:
+        function["description"] = tool.description
+    if tool.strict is not None:
+        function["strict"] = tool.strict
+    return {"type": "function", "function": function}
+
+
+def _serialize_tool_choice(choice: LLMToolChoice) -> object:
+    if isinstance(choice, str):
+        return choice
+    return {"type": "function", "function": {"name": choice.name}}
+
+
+def _parse_tool_call_deltas(
+    request_id: UUID,
+    raw_calls: object,
+    accumulator: dict[int, _ToolCallState],
+) -> list[LLMToolCallDelta]:
+    if not isinstance(raw_calls, list):
+        raise LLMProviderError("Provider emitted invalid tool_calls delta")
+    deltas: list[LLMToolCallDelta] = []
+    for item in raw_calls:
+        if not isinstance(item, dict):
+            raise LLMProviderError("Provider emitted invalid tool_calls delta")
+        index = item.get("index")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise LLMProviderError("Provider emitted invalid tool call index")
+        call_id = item.get("id")
+        if call_id is not None and (
+            not isinstance(call_id, str) or not call_id.strip()
+        ):
+            raise LLMProviderError("Provider emitted invalid tool call id")
+        call_type = item.get("type")
+        if call_type is not None and call_type != "function":
+            raise LLMProviderError("Provider emitted unsupported tool call type")
+        function = item.get("function")
+        name: str | None = None
+        arguments = ""
+        if function is not None:
+            if not isinstance(function, dict):
+                raise LLMProviderError("Provider emitted invalid tool call function")
+            raw_name = function.get("name")
+            if raw_name is not None:
+                if not isinstance(raw_name, str) or not raw_name.strip():
+                    raise LLMProviderError("Provider emitted invalid tool call name")
+                name = raw_name
+            raw_arguments = function.get("arguments")
+            if raw_arguments is not None:
+                if not isinstance(raw_arguments, str):
+                    raise LLMProviderError(
+                        "Provider emitted invalid tool call arguments"
+                    )
+                arguments = raw_arguments
+        state = accumulator.setdefault(index, _ToolCallState())
+        if call_id is not None:
+            if state.id is not None and state.id != call_id:
+                raise LLMProviderError("Provider changed a tool call ID mid-stream")
+            state.id = call_id
+        if name is not None:
+            if state.name is not None and state.name != name:
+                raise LLMProviderError("Provider changed a tool call name mid-stream")
+            state.name = name
+        state.arguments.append(arguments)
+        deltas.append(
+            LLMToolCallDelta(
+                request_id=request_id,
+                index=index,
+                id=call_id,
+                name=name,
+                arguments=arguments,
+            )
+        )
+    return deltas
+
+
+def _completed_tool_calls(
+    accumulator: dict[int, _ToolCallState],
+) -> tuple[LLMToolCall, ...]:
+    calls: list[LLMToolCall] = []
+    for index in sorted(accumulator):
+        state = accumulator[index]
+        if state.id is None or state.name is None:
+            raise LLMProviderError("Provider emitted incomplete tool call")
+        calls.append(
+            LLMToolCall(
+                id=state.id,
+                name=state.name,
+                arguments="".join(state.arguments),
+            )
+        )
+    return tuple(calls)
 
 
 class OpenAICompatibleLLMProvider:
@@ -242,12 +375,15 @@ class OpenAICompatibleLLMProvider:
         )
         body: dict[str, Any] = {
             "model": request.model,
-            "messages": [
-                {"role": message.role, "content": message.text}
-                for message in request.messages
-            ],
+            "messages": [_serialize_message(message) for message in request.messages],
             "stream": True,
         }
+        if request.tools:
+            body["tools"] = [_serialize_tool(tool) for tool in request.tools]
+        if request.tool_choice is not None:
+            body["tool_choice"] = _serialize_tool_choice(request.tool_choice)
+        if request.parallel_tool_calls is not None:
+            body["parallel_tool_calls"] = request.parallel_tool_calls
         if self._config.include_stream_usage:
             body["stream_options"] = {"include_usage": True}
 
@@ -257,6 +393,8 @@ class OpenAICompatibleLLMProvider:
         saw_done = False
         remote_id: str | None = None
         usage: LLMUsage | None = None
+        finish_reason: str | None = None
+        tool_states: dict[int, _ToolCallState] = {}
 
         try:
             async with self._client() as client:
@@ -334,6 +472,22 @@ class OpenAICompatibleLLMProvider:
                                         if isinstance(content, str) and content:
                                             received_delta = True
                                             yield LLMTextDelta(request_id, content)
+                                        raw_tool_calls = delta.get("tool_calls")
+                                        if raw_tool_calls is not None:
+                                            for tool_delta in _parse_tool_call_deltas(
+                                                request_id,
+                                                raw_tool_calls,
+                                                tool_states,
+                                            ):
+                                                received_delta = True
+                                                yield tool_delta
+                                    raw_finish = first.get("finish_reason")
+                                    if raw_finish is not None:
+                                        if not isinstance(raw_finish, str):
+                                            raise LLMProviderError(
+                                                "Provider emitted invalid finish_reason"
+                                            )
+                                        finish_reason = raw_finish
                 except LLMEndpointBlocked:
                     raise
                 except httpx2.TimeoutException as exc:
@@ -352,7 +506,17 @@ class OpenAICompatibleLLMProvider:
         if not saw_done:
             raise LLMProviderError("Provider stream ended before [DONE]")
 
-        yield LLMCompleted(request_id, usage=usage, remote_id=remote_id)
+        tool_calls = _completed_tool_calls(tool_states)
+        if finish_reason == "tool_calls" and not tool_calls:
+            raise LLMProviderError("Provider reported tool_calls without tool calls")
+
+        yield LLMCompleted(
+            request_id,
+            usage=usage,
+            remote_id=remote_id,
+            finish_reason=finish_reason,
+            tool_calls=tool_calls,
+        )
 
     async def cancel(self, request_id: UUID) -> CancelResult:
         """Close local HTTP stream if active; remote termination remains UNCONFIRMED."""

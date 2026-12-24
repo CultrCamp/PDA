@@ -19,6 +19,8 @@ from pydantic import (
     model_validator,
 )
 
+from pda_security.tools import Effect
+
 type Identifier = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 ]
@@ -153,6 +155,7 @@ class IntegrationTool(Model):
     name: Identifier
     description: str = ""
     schema_hash: str = ""
+    effect: Effect = Effect.SERVER_READ
     enabled: bool = True
 
 

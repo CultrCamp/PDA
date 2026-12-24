@@ -3,19 +3,43 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from base64 import b64encode
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from secrets import token_bytes
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
 from chat_fixture import seed
+from pda_agent_runtime.llm_gateway import LLMGateway
+from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.main_agent import MainAgent
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import IntegrationCreate, IntegrationKind
+from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.transports import MockMCPTransport
+from pda_mcp.widgets import WidgetEngine
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.parts import TextPart, WidgetPart, WidgetRecord
 from pda_persistence.resources import open_chat
 from pda_persistence.schema import message_part, widget_instance
 from pda_persistence.settings import ChatSettings
+from pda_persistence.tools import MemoryToolStore
+from pda_providers.llm import (
+    CancelResult,
+    LLMCapabilities,
+    LLMEvent,
+    LLMRequest,
+    LLMToolCall,
+)
+from pda_providers.mock_llm import MockLLMProvider
+from pda_security.service import ToolService
+from pda_security.tools import ToolRegistry
+from pda_worker.chat import ChatWorker
+from pda_worker.chat_tools import tool_alias
+from test_chat_tool_loop import _ScriptedProvider
 
 
 def _settings(tmp_path: Path, postgres_dsn: str, fake_redis_url: str) -> ChatSettings:
@@ -206,5 +230,269 @@ def test_ephemeral_store_keeps_widget_parts_in_memory_only() -> None:
         events = await store.events(owner, 0, 50)
         types = [event.type for event in events if event.stream_id == turn.id]
         assert types.index("chat.part") < types.index("chat.completed")
+
+    asyncio.run(exercise())
+
+
+async def _widget_turn_manager(owner: UUID):
+    integrations = InMemoryIntegrationStore()
+    transport = MockMCPTransport(
+        tools=[{"name": "status", "description": "Read status"}],
+        widgets=[
+            {
+                "widget_id": "card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+                "placement": "screen",
+                "version": 2,
+            }
+        ],
+        results={"status": {"state": "<b>ok</b>"}},
+    )
+    manager = MCPManager(
+        integrations,
+        http_allowlist=frozenset({"mcp.example.test"}),
+        transport_factory=lambda _: transport,
+    )
+    await manager.register(
+        owner,
+        IntegrationCreate(
+            label="monitoring",
+            kind=IntegrationKind.MCP_HTTP,
+            endpoint="https://mcp.example.test/mcp",
+            widget_enabled=True,
+        ),
+    )
+    return manager, WidgetEngine(integrations)
+
+
+def _widget_turn_scripts() -> list[dict[str, object]]:
+    return [
+        {
+            "tool_calls": (
+                LLMToolCall(
+                    id="call-data",
+                    name=tool_alias("monitoring.status"),
+                    arguments='{"payload":{}}',
+                ),
+            )
+        },
+        {
+            "tool_calls": (
+                LLMToolCall(
+                    id="call-widget",
+                    name=tool_alias("widget.render"),
+                    arguments=(
+                        '{"mode":"template","widget_id":"card",'
+                        '"data":{"state":"<b>ok</b>"}}'
+                    ),
+                ),
+            )
+        },
+        {"deltas": ('{"version":1,"chat":"상태입니다.","voice":"상태입니다."}',)},
+    ]
+
+
+def test_tool_rendered_widget_persists_events_and_replays_on_second_device(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    settings = _settings(tmp_path, postgres_dsn, fake_redis_url)
+
+    async def exercise() -> None:
+        await seed(settings)
+        owner = settings.owner_id
+        manager, widget_engine = await _widget_turn_manager(owner)
+        provider = _ScriptedProvider(_widget_turn_scripts())
+        async with open_chat(settings) as (store, _wakeup):
+            await store.submit(owner, uuid4(), "상태 알려줘", uuid4())
+            gateway = LLMGateway(
+                provider,
+                slot_store=LLMSlotStore(
+                    settings.gateway_slot_directory, subscription_id=owner
+                ),
+                timeout_seconds=2,
+            )
+            worker = ChatWorker(
+                store,
+                MainAgent(gateway, "mock-text"),
+                owner,
+                widget_engine=widget_engine,
+                tool_service=ToolService(MemoryToolStore(), ToolRegistry()),
+                mcp_manager=manager,
+            )
+            assert await worker.tick() is True
+
+        async with open_chat(settings) as (other_device, _wakeup):
+            messages = await other_device.messages(owner, 0, 10)
+            assistant = [message for message in messages if message.role == "assistant"]
+            assert len(assistant) == 1
+            assert assistant[0].text == "상태입니다."
+            assert isinstance(assistant[0].parts[0], TextPart)
+            widget_part = assistant[0].parts[1]
+            assert isinstance(widget_part, WidgetPart)
+            assert widget_part.widget_id == "card"
+            assert widget_part.mode == "template"
+            assert widget_part.placement == "screen"
+            assert widget_part.html == "<p>&lt;b&gt;ok&lt;/b&gt;</p>"
+            assert widget_part.widget_version == 2
+            events = await other_device.events(owner, 0, 100)
+            part_events = [event for event in events if event.type == "chat.part"]
+            assert len(part_events) == 1
+            assert part_events[0].payload.part == widget_part
+            types = [event.type for event in events]
+            assert types.index("chat.part") < types.index("chat.completed")
+
+        engine = create_engine(postgres_dsn)
+        try:
+            sessions = create_sessionmaker(engine)
+            async with sessions() as session:
+                part_rows = (
+                    (await session.execute(select(message_part))).mappings().all()
+                )
+                widget_rows = (
+                    (await session.execute(select(widget_instance))).mappings().all()
+                )
+        finally:
+            await engine.dispose()
+        widget_part_row = next(row for row in part_rows if row["part_type"] == "widget")
+        assert widget_part_row["source_spec_cipher"] is not None
+        assert widget_part_row["data_cipher"] is not None
+        assert widget_part_row["widget_version"] == 2
+        assert b"<p>{{ state }}</p>" not in widget_part_row["source_spec_cipher"]
+        source_text = store._decrypt_field(
+            widget_part_row["source_spec_cipher"],
+            widget_part_row["key_version"],
+            widget_part_row["id"],
+        )
+        data_text = store._decrypt_field(
+            widget_part_row["data_cipher"],
+            widget_part_row["key_version"],
+            widget_part_row["id"],
+        )
+        assert source_text is not None and "<p>{{ state }}</p>" in source_text
+        assert data_text is not None
+        assert json.loads(data_text) == {"state": "<b>ok</b>"}
+        widget_row = next(row for row in widget_rows if row["widget_id"] == "card")
+        assert widget_row["render_mode"] == "template"
+        assert widget_row["placement"] == "screen"
+        assert widget_row["template_hash"]
+
+    asyncio.run(exercise())
+
+
+class _CancelBeforeFinalProvider:
+    def __init__(
+        self,
+        *,
+        store,
+        owner: UUID,
+        turn_id: UUID,
+        data_alias: str,
+        widget_alias: str,
+    ) -> None:
+        self._store = store
+        self._owner = owner
+        self._turn_id = turn_id
+        self._data_alias = data_alias
+        self._widget_alias = widget_alias
+        self.requests: list[LLMRequest] = []
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({"mock-text"}))
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            inner = MockLLMProvider(
+                model="mock-text",
+                deltas=(),
+                tool_calls=(
+                    LLMToolCall(
+                        id="call-data",
+                        name=self._data_alias,
+                        arguments='{"payload":{}}',
+                    ),
+                ),
+            )
+        elif len(self.requests) == 2:
+            inner = MockLLMProvider(
+                model="mock-text",
+                deltas=(),
+                tool_calls=(
+                    LLMToolCall(
+                        id="call-widget",
+                        name=self._widget_alias,
+                        arguments=(
+                            '{"mode":"template","widget_id":"card",'
+                            '"data":{"state":"<b>ok</b>"}}'
+                        ),
+                    ),
+                ),
+            )
+        else:
+            await self._store.cancel(self._owner, self._turn_id)
+            inner = MockLLMProvider(model="mock-text", deltas=("취소될 답변",))
+        async for event in inner.stream(request):
+            yield event
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
+
+def test_cancelled_tool_widget_generation_emits_no_part_or_message(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    settings = _settings(tmp_path, postgres_dsn, fake_redis_url)
+
+    async def exercise() -> None:
+        await seed(settings)
+        owner = settings.owner_id
+        manager, widget_engine = await _widget_turn_manager(owner)
+        tool_store = MemoryToolStore()
+        async with open_chat(settings) as (store, _wakeup):
+            turn = await store.submit(owner, uuid4(), "상태 알려줘", uuid4())
+            provider = _CancelBeforeFinalProvider(
+                store=store,
+                owner=owner,
+                turn_id=turn.id,
+                data_alias=tool_alias("monitoring.status"),
+                widget_alias=tool_alias("widget.render"),
+            )
+            gateway = LLMGateway(
+                provider,
+                slot_store=LLMSlotStore(
+                    settings.gateway_slot_directory, subscription_id=owner
+                ),
+                timeout_seconds=2,
+            )
+            worker = ChatWorker(
+                store,
+                MainAgent(gateway, "mock-text"),
+                owner,
+                widget_engine=widget_engine,
+                tool_service=ToolService(tool_store, ToolRegistry()),
+                mcp_manager=manager,
+            )
+            assert await worker.tick() is True
+
+            messages = await store.messages(owner, 0, 10)
+            assert not any(message.role == "assistant" for message in messages)
+            events = await store.events(owner, 0, 100)
+            turn_events = [event for event in events if event.stream_id == turn.id]
+            assert [event.type for event in turn_events] == [
+                "chat.queued",
+                "chat.started",
+                "chat.cancelled",
+            ]
+            assert not any(event.type == "chat.part" for event in turn_events)
+        widget_audits = [
+            audit for audit in tool_store.audit if audit.tool_id == "widget.render"
+        ]
+        assert [audit.event for audit in widget_audits] == [
+            "proposed",
+            "claimed",
+            "succeeded",
+        ]
 
     asyncio.run(exercise())

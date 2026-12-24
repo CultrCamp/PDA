@@ -487,6 +487,9 @@ def create_env_app(
                 memory=memory_engine,
                 personality=personality_engine,
                 widget_engine=widget_engine,
+                tool_service=app.state.tools,
+                mcp_manager=app.state.mcp_manager,
+                principal_mode=config.auth_mode,
             )
 
             last_cleanup = 0.0

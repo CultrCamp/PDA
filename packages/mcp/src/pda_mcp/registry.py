@@ -65,7 +65,11 @@ def build_registered_tools(
             audit_namespace=audit_namespace,
         )
         registered.append(
-            RegisteredTool(definition=definition, invoke=_invoke(transport, item.name))
+            RegisteredTool(
+                definition=definition,
+                invoke=_invoke(transport, item.name),
+                description=item.description,
+            )
         )
     return registered
 

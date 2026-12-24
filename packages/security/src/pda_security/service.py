@@ -301,16 +301,33 @@ class ToolService:
             if not isinstance(result, dict) or len(canonical(result)) > 32768:
                 raise ValueError("Invalid tool result")
         except asyncio.CancelledError:
-            await self.finish(call, "unknown")
+            await self.finish(call, "unknown", code="execution_cancelled")
             raise
+        except TimeoutError:
+            await self.finish(call, "unknown", code="execution_timeout")
+            return ExecutionReceipt(
+                call_id=call.id,
+                status="unknown",
+                result=None,
+                error_code="tool_timeout",
+            )
         except Exception:  # noqa: BLE001 - external adapter failures leave the effect outcome unknown.
-            await self.finish(call, "unknown")
-            return ExecutionReceipt(call_id=call.id, status="unknown", result=None)
+            await self.finish(call, "unknown", code="execution_failed")
+            return ExecutionReceipt(
+                call_id=call.id,
+                status="unknown",
+                result=None,
+                error_code="tool_adapter_failed",
+            )
         await self.finish(call, "succeeded")
         return ExecutionReceipt(call_id=call.id, status="succeeded", result=result)
 
     async def finish(
-        self, call: ToolCall, status: Literal["succeeded", "unknown", "blocked"]
+        self,
+        call: ToolCall,
+        status: Literal["succeeded", "unknown", "blocked"],
+        *,
+        code: str | None = None,
     ) -> None:
         async with self.store.transaction(call.id, call.principal.owner_id) as tx:
             if tx.call.status != "running":
@@ -322,7 +339,7 @@ class ToolService:
                     call.trace,
                     call.tool_id,
                     "denied" if status == "blocked" else status,
-                    "execution_" + status,
+                    code or "execution_" + status,
                     call=call,
                     namespace=self._namespace_of(call.tool_id),
                 )

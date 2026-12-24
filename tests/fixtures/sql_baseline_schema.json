@@ -878,6 +878,14 @@
    "integration_tool"
   ],
   [
+   "integration_tool_effect_check",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_effect_not_null",
+   "integration_tool"
+  ],
+  [
    "integration_tool_enabled_not_null",
    "integration_tool"
   ],
@@ -5421,6 +5429,12 @@
   ],
   [
    "integration_tool",
+   "effect",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_tool",
    "enabled",
    "boolean",
    "NO"
@@ -8534,5 +8548,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "d2198181a87ac2ebfac6ea217a8cb095d8fff697b79356ab2417e32e3cc230ac"
+ "definitions_digest": "04373275154f25ef3f8a9a61fe452886da188b3b9a8a2eea5c5e4fbc7ecd460b"
 }
