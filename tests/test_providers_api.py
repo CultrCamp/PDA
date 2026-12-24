@@ -954,6 +954,11 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
     async def upstream(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
         if (
+            request.method == "GET"
+            and str(request.url) == "https://decisions.example.test"
+        ):
+            return httpx2.Response(200, json={"status": "ok"})
+        if (
             request.method == "POST"
             and str(request.url)
             == "https://decisions.example.test/v1/decisions:evaluate"
@@ -998,6 +1003,9 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
                         "auth_type": "bearer_token",
                         "fallback_strategy": "default_outcome",
                         "default_outcome": "MANUAL_REVIEW",
+                        "shadow_provider_key": "decision-shadow",
+                        "pii_features": ["email"],
+                        "model_routes": ["mcp-filter"],
                     },
                 },
             )
@@ -1009,9 +1017,15 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
                 "path": "/v1/decisions",
                 "evaluate_mode": "evaluate",
                 "auth_type": "bearer_token",
+                "ca_cert_path": None,
+                "client_cert_path": None,
+                "client_key_path": None,
                 "fallback_strategy": "default_outcome",
                 "default_outcome": "MANUAL_REVIEW",
                 "secondary_provider_key": None,
+                "shadow_provider_key": "decision-shadow",
+                "pii_features": ["email"],
+                "model_routes": ["mcp-filter"],
             }
             assert body["has_secret"] is True
             assert "decision-secret-token" not in created.text
@@ -1021,7 +1035,7 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
             assert runtime.client.provider_ids == ("decision-rest",)
             request = CanonicalDecisionRequest(
                 target=DecisionTarget(
-                    provider_id="decision-rest", model_id="mcp-content-filter"
+                    provider_id="unknown-route", model_id="mcp-filter"
                 ),
                 subject=DecisionSubject(entity_type="mcp_item", entity_id="42"),
                 features={"riskScore": 0.8},
@@ -1069,6 +1083,20 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
             assert updated.json()["decision_options"]["auth_type"] == "service_token"
             assert updated.json()["queue"] == {"concurrency": 2, "buffer_size": 5}
             assert runtime.client.provider_ids == ("decision-rest",)
+
+            partial = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={"decision_options": {"shadow_provider_key": "decision-shadow-2"}},
+            )
+            assert partial.status_code == 200, partial.text
+            partial_options = partial.json()["decision_options"]
+            assert partial_options["shadow_provider_key"] == "decision-shadow-2"
+            assert partial_options["evaluate_mode"] == "record"
+            assert partial_options["auth_type"] == "service_token"
+            assert partial_options["fallback_strategy"] == "fail_fast"
+            assert partial_options["default_outcome"] == "ALLOW"
+            assert partial_options["model_routes"] == ["mcp-filter"]
 
             disabled = await client.patch(
                 f"/api/v1/providers/{provider_id}",
@@ -1128,6 +1156,17 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
                 },
             )
             assert bad_systemone_mode.status_code == 422
+            bad_mtls = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "bad-mtls",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://decisions.example.test",
+                    "decision_options": {"auth_type": "mtls"},
+                },
+            )
+            assert bad_mtls.status_code == 422
 
     asyncio.run(run())
 

@@ -38,8 +38,8 @@ from pda_persistence.settings import ChatCipher
 from pda_request_queue import QueueConfig
 
 type AICapability = Literal["llm", "stt", "tts", "embedding", "vision"]
-type DecisionCapability = Literal["decision"]
-type ProviderCapability = AICapability | DecisionCapability
+type DecisionProviderCapability = Literal["decision"]
+type ProviderCapability = AICapability | DecisionProviderCapability
 type DecisionAdapterType = Literal["rest_decisions_v1", "typesafe_systemone_v1"]
 type ProviderAdapterType = (
     Literal["openai_compatible", "typecast"] | DecisionAdapterType
@@ -224,7 +224,10 @@ class DecisionProviderOptions(BaseModel):
 
     path: str = Field(default="", max_length=256)
     evaluate_mode: Literal["evaluate", "record"] = "evaluate"
-    auth_type: Literal["none", "bearer_token", "service_token"] = "bearer_token"
+    auth_type: Literal["none", "bearer_token", "service_token", "mtls"] = "bearer_token"
+    ca_cert_path: str | None = Field(default=None, max_length=512)
+    client_cert_path: str | None = Field(default=None, max_length=512)
+    client_key_path: str | None = Field(default=None, max_length=512)
     fallback_strategy: Literal["default_outcome", "secondary_provider", "fail_fast"] = (
         "default_outcome"
     )
@@ -236,6 +239,13 @@ class DecisionProviderOptions(BaseModel):
         max_length=64,
         pattern=r"^[a-zA-Z0-9._-]+$",
     )
+    shadow_provider_key: str | None = Field(
+        default=None,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9._-]+$",
+    )
+    pii_features: list[str] = Field(default_factory=list, max_length=64)
+    model_routes: list[str] = Field(default_factory=list, max_length=64)
 
     @field_validator("path")
     @classmethod
@@ -246,6 +256,24 @@ class DecisionProviderOptions(BaseModel):
             raise ValueError("decision provider path must be an absolute URL path")
         return value
 
+    @field_validator("ca_cert_path", "client_cert_path", "client_key_path")
+    @classmethod
+    def _normalize_optional_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("pii_features", "model_routes")
+    @classmethod
+    def _validate_string_list(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value]
+        if any(not item for item in cleaned):
+            raise ValueError("list entries must be non-empty strings")
+        if any(len(item) > 128 for item in cleaned):
+            raise ValueError("list entries must be at most 128 characters")
+        return list(dict.fromkeys(cleaned))
+
     @model_validator(mode="after")
     def _validate_fallback(self) -> DecisionProviderOptions:
         if self.fallback_strategy == "secondary_provider" and not (
@@ -254,6 +282,10 @@ class DecisionProviderOptions(BaseModel):
             raise ValueError(
                 "secondary_provider fallback requires secondary_provider_key"
             )
+        if self.auth_type == "mtls" and not (
+            self.client_cert_path and self.client_key_path
+        ):
+            raise ValueError("mtls auth requires client_cert_path and client_key_path")
         return self
 
 

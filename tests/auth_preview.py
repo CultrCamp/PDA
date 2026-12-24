@@ -68,6 +68,8 @@ def _synthetic_provider_transport() -> httpx2.MockTransport:
                     ],
                 },
             )
+        if str(request.url) == "https://decisions.example.test":
+            return httpx2.Response(200, json={"status": "ok"})
         if str(request.url) == "https://bad-auth.example.test/v1/models":
             return httpx2.Response(401, json={"error": {"message": "unauthorized"}})
         if _voice_registry_enabled() and str(request.url) == (

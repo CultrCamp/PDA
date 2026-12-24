@@ -28,8 +28,8 @@ from pda_api.provider_service import ProviderAPISettings
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.characters import CharacterBundle
 from pda_persistence.providers import (
-    AICapability,
     InMemoryProviderStore,
+    ProviderCapability,
     ProviderCreateRecord,
     ProviderSpeechOptions,
     STTSpeechOptions,
@@ -190,8 +190,8 @@ def register_speech_provider(
     store: InMemoryProviderStore,
     owner: UUID,
     *,
-    capabilities: list[AICapability] | None = None,
-    models: dict[AICapability, str] | None = None,
+    capabilities: list[ProviderCapability] | None = None,
+    models: dict[ProviderCapability, str] | None = None,
     speech_options: ProviderSpeechOptions | None = None,
 ) -> UUID:
     return asyncio.run(

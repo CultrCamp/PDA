@@ -67,6 +67,18 @@ class DecisionClient:
             if routed != provider_id
         }
 
+    def set_model_routes(self, routes: dict[str, str]) -> None:
+        self._model_routes = dict(routes)
+
+    def set_provider_routes(self, provider_id: str, model_ids: tuple[str, ...]) -> None:
+        self._model_routes = {
+            model_id: routed
+            for model_id, routed in self._model_routes.items()
+            if routed != provider_id
+        }
+        for model_id in model_ids:
+            self._model_routes[model_id] = provider_id
+
     def register(
         self,
         adapter: DecisionProviderAdapter,

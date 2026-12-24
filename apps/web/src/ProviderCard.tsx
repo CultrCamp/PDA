@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
+import { DecisionOptionsFields } from "./DecisionOptionsFields";
 import type { FormEvent } from "react";
 import {
   ALL_AI_CAPABILITIES,
@@ -14,14 +15,10 @@ import {
 import type {
   AICapability,
   DecisionAdapterType,
-  DecisionAuthType,
-  DecisionEvaluateMode,
-  DecisionFallbackStrategy,
-  DecisionOutcome,
   DecisionProviderOptions,
   LimitMode,
+  ProviderCapability,
   ProviderCapabilitySettings,
-  ProviderFeature,
   ProviderItem,
   SlotStatus,
   SpeechOptions,
@@ -32,7 +29,7 @@ import type {
 
 type ProviderCardProps = {
   item: ProviderItem;
-  implementedCapabilities: ProviderFeature[];
+  implementedCapabilities: ProviderCapability[];
   slot?: SlotStatus;
   busy: boolean;
   onTest: (item: ProviderItem) => Promise<void>;
@@ -42,7 +39,7 @@ type ProviderCardProps = {
     patch: {
       endpoint: string;
       speech_options: SpeechOptions;
-      capabilities: ProviderFeature[];
+      capabilities: ProviderCapability[];
       capability_settings: ProviderCapabilitySettings;
       api_key?: string;
       timeout_seconds: number;
@@ -80,7 +77,7 @@ export function ProviderCard({
   const [capabilitySettings, setCapabilitySettings] = useState(item.capability.settings);
   const [speech, setSpeech] = useState<SpeechOptions>(item.speech_options);
   const [endpoint, setEndpoint] = useState(item.endpoint);
-  const [capabilities, setCapabilities] = useState<ProviderFeature[]>(item.capabilities);
+  const [capabilities, setCapabilities] = useState<ProviderCapability[]>(item.capabilities);
   const [newApiKey, setNewApiKey] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(String(item.timeout_seconds));
   const [isDefault, setIsDefault] = useState(item.is_default);
@@ -100,10 +97,10 @@ export function ProviderCard({
     item.usage_policy.threshold !== null ? String(item.usage_policy.threshold) : "",
   );
   const [releaseReason, setReleaseReason] = useState("");
-  const [manualModels, setManualModels] = useState<Partial<Record<ProviderFeature, string>>>(
+  const [manualModels, setManualModels] = useState<Partial<Record<ProviderCapability, string>>>(
     item.capability_models,
   );
-  const [customMode, setCustomMode] = useState<Partial<Record<ProviderFeature, boolean>>>({});
+  const [customMode, setCustomMode] = useState<Partial<Record<ProviderCapability, boolean>>>({});
   const [typecastTtsModel, setTypecastTtsModel] = useState(
     item.capability_models.tts ?? TYPECAST_TTS_MODELS[0],
   );
@@ -427,118 +424,13 @@ export function ProviderCard({
             />
           </div>
           {isDecision && (
-            <>
-              <div className="provider-form-row">
-                <label htmlFor={`edit-decision-path-${item.id}`}>평가 경로</label>
-                <input
-                  id={`edit-decision-path-${item.id}`}
-                  value={decisionOptions.path}
-                  onChange={(event) =>
-                    setDecisionOptions((prev) => ({ ...prev, path: event.target.value }))
-                  }
-                  pattern="^/.*"
-                  required
-                  maxLength={256}
-                />
-              </div>
-              {decisionProtocol === "rest_decisions_v1" && (
-                <div className="provider-form-row">
-                  <label htmlFor={`edit-decision-evaluate-mode-${item.id}`}>평가 모드</label>
-                  <select
-                    id={`edit-decision-evaluate-mode-${item.id}`}
-                    value={decisionOptions.evaluate_mode}
-                    onChange={(event) =>
-                      setDecisionOptions((prev) => ({
-                        ...prev,
-                        evaluate_mode: event.target.value as DecisionEvaluateMode,
-                      }))
-                    }
-                  >
-                    <option value="evaluate">단순 평가 (:evaluate)</option>
-                    <option value="record">이력 저장 (/v1/decisions)</option>
-                  </select>
-                </div>
-              )}
-              <div className="provider-form-row">
-                <label htmlFor={`edit-decision-auth-type-${item.id}`}>인증 방식</label>
-                <select
-                  id={`edit-decision-auth-type-${item.id}`}
-                  value={decisionOptions.auth_type}
-                  onChange={(event) =>
-                    setDecisionOptions((prev) => ({
-                      ...prev,
-                      auth_type: event.target.value as DecisionAuthType,
-                    }))
-                  }
-                >
-                  <option value="bearer_token">Bearer Token</option>
-                  <option value="service_token">Service Token</option>
-                  <option value="none">없음</option>
-                </select>
-              </div>
-              <div className="provider-form-grid">
-                <div className="provider-form-row">
-                  <label htmlFor={`edit-decision-fallback-strategy-${item.id}`}>Fallback 전략</label>
-                  <select
-                    id={`edit-decision-fallback-strategy-${item.id}`}
-                    value={decisionOptions.fallback_strategy}
-                    onChange={(event) =>
-                      setDecisionOptions((prev) => ({
-                        ...prev,
-                        fallback_strategy: event.target.value as DecisionFallbackStrategy,
-                        secondary_provider_key:
-                          event.target.value === "secondary_provider"
-                            ? prev.secondary_provider_key
-                            : null,
-                      }))
-                    }
-                  >
-                    <option value="default_outcome">기본 안전 결과</option>
-                    <option value="secondary_provider">보조 프로바이더</option>
-                    <option value="fail_fast">즉시 실패</option>
-                  </select>
-                </div>
-                {decisionOptions.fallback_strategy === "default_outcome" && (
-                  <div className="provider-form-row">
-                    <label htmlFor={`edit-decision-default-outcome-${item.id}`}>기본 결과</label>
-                    <select
-                      id={`edit-decision-default-outcome-${item.id}`}
-                      value={decisionOptions.default_outcome}
-                      onChange={(event) =>
-                        setDecisionOptions((prev) => ({
-                          ...prev,
-                          default_outcome: event.target.value as DecisionOutcome,
-                        }))
-                      }
-                    >
-                      {(["MANUAL_REVIEW", "ALLOW", "BLOCK", "QUARANTINE", "APPROVE", "DENY"] as const).map(
-                        (outcome) => (
-                          <option key={outcome} value={outcome}>{outcome}</option>
-                        ),
-                      )}
-                    </select>
-                  </div>
-                )}
-              </div>
-              {decisionOptions.fallback_strategy === "secondary_provider" && (
-                <div className="provider-form-row">
-                  <label htmlFor={`edit-decision-secondary-provider-${item.id}`}>보조 Provider Key</label>
-                  <input
-                    id={`edit-decision-secondary-provider-${item.id}`}
-                    value={decisionOptions.secondary_provider_key ?? ""}
-                    onChange={(event) =>
-                      setDecisionOptions((prev) => ({
-                        ...prev,
-                        secondary_provider_key: event.target.value || null,
-                      }))
-                    }
-                    pattern="^[a-zA-Z0-9._-]+$"
-                    required
-                    maxLength={64}
-                  />
-                </div>
-              )}
-            </>
+            <DecisionOptionsFields
+              idPrefix={`edit-${item.id}`}
+              protocol={decisionProtocol}
+              options={decisionOptions}
+              onChange={setDecisionOptions}
+              disabled={busy}
+            />
           )}
           {!isDecision && (
             <>

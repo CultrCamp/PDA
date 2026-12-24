@@ -16,6 +16,7 @@ from pda_api.decision_runtime import (
     build_decision_provider_config,
     create_decision_adapter,
 )
+from pda_decision_providers.auth import auth_headers, build_tls_context
 from pda_decision_providers.errors import DecisionError, DecisionErrorCode
 from pda_decision_providers.metrics import DecisionMetrics
 from pda_persistence.providers import (
@@ -40,6 +41,7 @@ from pda_persistence.providers import (
     TestStatus,
     UsagePolicyConfig,
     UsageSummary,
+    default_decision_options,
     is_decision_adapter_type,
     normalize_capabilities,
     resolve_decision_options,
@@ -108,7 +110,25 @@ def _resolve_decision_options(
         raise ProviderInvalidInput(
             "SystemOne Decision Provider는 evaluate 모드만 지원합니다."
         )
+    if resolved.auth_type == "mtls":
+        for label, path in (
+            ("client_cert_path", resolved.client_cert_path),
+            ("client_key_path", resolved.client_key_path),
+            ("ca_cert_path", resolved.ca_cert_path),
+        ):
+            if path and not Path(path).is_file():
+                raise ProviderInvalidInput(
+                    f"mTLS {label} 파일을 찾을 수 없습니다: {path}"
+                )
     return resolved
+
+
+def _implemented_capabilities(item: ProviderView) -> list[AICapability]:
+    return [
+        cap
+        for cap in item.capabilities
+        if cap != "decision" and cap in IMPLEMENTED_CAPABILITIES
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,15 +167,14 @@ class ProviderService:
         self._transport = transport
         self._decision_runtime = decision_runtime
 
-    async def _sync_decision_runtime(self, owner_id: UUID) -> None:
+    async def _apply_decision_runtime(self, owner_id: UUID, item: ProviderView) -> None:
         if self._decision_runtime is None:
             return
-        try:
-            await self._decision_runtime.sync(self._repo, owner_id)
-        except Exception:
-            logger.exception(
-                "decision_provider_runtime_sync_failed owner_id=%s", owner_id
-            )
+        if not is_decision_adapter_type(item.adapter_type) or not item.enabled:
+            self._decision_runtime.remove_provider(item.provider_key)
+            return
+        secret = await self._repo.read_secret(owner_id, item.id)
+        self._decision_runtime.upsert_provider(item, secret)
 
     async def list_providers(self, owner_id: UUID) -> list[ProviderView]:
         return await self._repo.list_providers(owner_id)
@@ -248,7 +267,7 @@ class ProviderService:
                 },
             ),
         )
-        await self._sync_decision_runtime(owner_id)
+        await self._apply_decision_runtime(owner_id, created)
         return created
 
     async def update_provider(
@@ -286,11 +305,21 @@ class ProviderService:
         )
         _validate_adapter_capabilities(existing.adapter_type, target_caps)
         if is_decision_adapter_type(existing.adapter_type):
-            resolved_decision = (
-                _resolve_decision_options(existing.adapter_type, decision_options)
-                if decision_options is not None
-                else None
-            )
+            if decision_options is not None:
+                base_options = existing.decision_options or default_decision_options(
+                    existing.adapter_type
+                )
+                merged_options = base_options.model_validate(
+                    {
+                        **base_options.model_dump(),
+                        **decision_options.model_dump(exclude_unset=True),
+                    }
+                )
+                resolved_decision = _resolve_decision_options(
+                    existing.adapter_type, merged_options
+                )
+            else:
+                resolved_decision = None
         else:
             if decision_options is not None:
                 raise ProviderInvalidInput(
@@ -368,7 +397,7 @@ class ProviderService:
                 },
             ),
         )
-        await self._sync_decision_runtime(owner_id)
+        await self._apply_decision_runtime(owner_id, updated)
         return updated
 
     async def delete_provider(
@@ -394,7 +423,8 @@ class ProviderService:
                 },
             ),
         )
-        await self._sync_decision_runtime(owner_id)
+        if self._decision_runtime is not None:
+            self._decision_runtime.remove_provider(existing.provider_key)
 
     async def test_provider(
         self, owner_id: UUID, provider_id: UUID, *, trace_id: UUID
@@ -480,11 +510,7 @@ class ProviderService:
                 metadata={"models_count": len(models), "latency_ms": latency},
             ),
         )
-        implemented: list[AICapability] = [
-            cap
-            for cap in item.capabilities
-            if cap != "decision" and cap in IMPLEMENTED_CAPABILITIES
-        ]
+        implemented = _implemented_capabilities(item)
         return ProviderTestResult(
             provider_id=provider_id,
             status=status,
@@ -520,10 +546,32 @@ class ProviderService:
             if not health.healthy:
                 status = "error"
                 error_code = "provider_error"
+            else:
+                timeout = min(item.timeout_seconds, 10.0)
+                tls_context = build_tls_context(config.auth)
+                async with httpx2.AsyncClient(
+                    timeout=httpx2.Timeout(timeout=timeout, connect=timeout),
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=self._transport,
+                    verify=tls_context if tls_context is not None else True,
+                ) as client:
+                    response = await client.get(
+                        item.endpoint, headers=auth_headers(config.auth)
+                    )
+                if response.status_code in (401, 403):
+                    status = "error"
+                    error_code = "auth_failed"
+                elif response.status_code >= 500:
+                    status = "error"
+                    error_code = "provider_error"
         except DecisionError as exc:
             status = "error"
             error_code = _DECISION_TEST_ERROR_CODES.get(exc.code, "provider_error")
-        except ValueError:
+        except httpx2.TimeoutException:
+            status = "error"
+            error_code = "timeout"
+        except httpx2.HTTPError, OSError, ValueError:
             status = "error"
             error_code = "provider_error"
         latency = int((time.monotonic() - started) * 1000)
@@ -556,11 +604,7 @@ class ProviderService:
                 },
             ),
         )
-        implemented: list[AICapability] = [
-            cap
-            for cap in item.capabilities
-            if cap != "decision" and cap in IMPLEMENTED_CAPABILITIES
-        ]
+        implemented = _implemented_capabilities(item)
         return ProviderTestResult(
             provider_id=provider_id,
             status=status,
@@ -640,11 +684,7 @@ class ProviderService:
                 },
             ),
         )
-        implemented: list[AICapability] = [
-            cap
-            for cap in item.capabilities
-            if cap != "decision" and cap in IMPLEMENTED_CAPABILITIES
-        ]
+        implemented = _implemented_capabilities(item)
         return ProviderTestResult(
             provider_id=provider_id,
             status=status,
