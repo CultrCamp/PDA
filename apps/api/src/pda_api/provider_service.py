@@ -90,6 +90,13 @@ class ProviderService:
     async def list_providers(self, owner_id: UUID) -> list[ProviderView]:
         return await self._repo.list_providers(owner_id)
 
+    async def queue_metric_provider_ids(self, owner_id: UUID) -> set[UUID]:
+        try:
+            items = await self.list_providers(owner_id)
+        except ProviderUnavailable:
+            return set()
+        return {item.id for item in items if item.adapter_type == "openai_compatible"}
+
     async def usage_summary(
         self,
         owner_id: UUID,

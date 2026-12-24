@@ -680,13 +680,8 @@ def create_app(
         provider_ids: set[UUID] = set()
         store = getattr(request.app.state, "providers_store", None)
         if store is not None:
-            try:
-                items = await store.list_providers(owner_id)
-            except ProviderUnavailable:
-                items = []
-            provider_ids = {
-                item.id for item in items if item.adapter_type == "openai_compatible"
-            }
+            service = ProviderService(store, settings=ProviderAPISettings())
+            provider_ids = await service.queue_metric_provider_ids(owner_id)
         return PlainTextResponse(
             _format_metrics(snapshot)
             + render_request_queue_metrics(provider_ids)
