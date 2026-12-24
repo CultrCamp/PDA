@@ -471,6 +471,11 @@ ACTIONS = {
     "logout",
 }
 
+AUTHENTICATION_VERIFICATION = {
+    "login": UserVerificationRequirement.DISCOURAGED,
+    "reauth": UserVerificationRequirement.REQUIRED,
+}
+
 
 def dispatch(
     service: AuthService,
@@ -534,11 +539,7 @@ def dispatch(
         else:
             options, internal = service.server.authenticate_begin(
                 credentials=credentials,
-                user_verification=(
-                    UserVerificationRequirement.DISCOURAGED
-                    if purpose == "login"
-                    else UserVerificationRequirement.REQUIRED
-                ),
+                user_verification=AUTHENTICATION_VERIFICATION[purpose],
             )
         flow = secrets.token_urlsafe(32)
         state.challenges[digest(flow)] = Challenge(
