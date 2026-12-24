@@ -13,14 +13,18 @@ from fastapi.testclient import TestClient
 
 from pda_api.server import (
     ROOT,
-    create_env_app,
+    create_server_app,
+    create_server_app_from_config,
     load_boot_install_config,
 )
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import (
+    InstallConfig,
     InstallConfigError,
     InstallProviderConfig,
     load_install_config,
+    resolve_config_path,
+    write_install_config,
 )
 from test_auth import Authenticator, post
 
@@ -154,18 +158,17 @@ class _SyntheticProvider:
 def _server_config(
     tmp_path: Path, postgres_dsn: str, redis_url: str
 ) -> ServerEnvConfig:
-    return ServerEnvConfig.from_mapping(
+    return ServerEnvConfig.model_validate(
         {
-            "PDA_POSTGRES_DSN": postgres_dsn,
-            "PDA_REDIS_URL": redis_url,
-            "PDA_ORIGIN": ORIGIN,
-            "PDA_TIMEZONE": "Asia/Seoul",
-            "PDA_CHAT_KEYS_REF": str(tmp_path / "chat-keys.json"),
-            "PDA_PROVIDER_KEYS_REF": str(tmp_path / "provider-keys.json"),
-            "PDA_PROVIDER_SLOT_ROOT": str(tmp_path / "slots"),
-            "PDA_VAPID_KEYS_REF": str(tmp_path / "vapid-keys.json"),
-            "PDA_CONFIG_FILE": str(tmp_path / "config.yaml"),
-            "PDA_LLM_CONNECT_TIMEOUT_SECONDS": "5",
+            "postgres_dsn": postgres_dsn,
+            "redis_url": redis_url,
+            "origin": ORIGIN,
+            "timezone": "Asia/Seoul",
+            "chat_keys_ref": tmp_path / "chat-keys.json",
+            "provider_keys_ref": tmp_path / "provider-keys.json",
+            "provider_slot_root": tmp_path / "slots",
+            "vapid_keys_ref": tmp_path / "vapid-keys.json",
+            "llm_connect_timeout_seconds": 5.0,
         }
     )
 
@@ -237,7 +240,7 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
 
     with _SyntheticProvider(SECRET) as provider:
         endpoint = f"http://127.0.0.1:{provider.port}/v1"
-        app = create_env_app(
+        app = create_server_app(
             config,
             migrations_dir=ROOT / "migrations",
             setup_token_output=token_path,
@@ -285,7 +288,7 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
         assert install.providers[0].provider_key == "synthetic"
         assert install.providers[0].api_key == SECRET
 
-        restarted = create_env_app(
+        restarted = create_server_app(
             install.server,
             migrations_dir=ROOT / "migrations",
             setup_token_output=tmp_path / "token2.txt",
@@ -354,7 +357,7 @@ def test_boot_rejects_invalid_provider_settings_with_identifiable_error(
     config_path = tmp_path / "config.yaml"
     token_path = tmp_path / "setup-token.txt"
     config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
-    app = create_env_app(
+    app = create_server_app(
         config,
         migrations_dir=ROOT / "migrations",
         setup_token_output=token_path,
@@ -367,7 +370,7 @@ def test_boot_rejects_invalid_provider_settings_with_identifiable_error(
         provider_key="blocked",
         endpoint="http://169.254.169.254/v1",
     )
-    restarted = create_env_app(
+    restarted = create_server_app(
         config,
         migrations_dir=ROOT / "migrations",
         setup_token_output=tmp_path / "token2.txt",
@@ -382,3 +385,75 @@ def test_boot_rejects_invalid_provider_settings_with_identifiable_error(
         pass
     assert error.value.code == "provider_apply_failed"
     assert "install_provider_apply_failed" in caplog.text
+
+
+def test_bootstrap_config_file_keeps_setup_open_until_completed(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    token_path = tmp_path / "setup-token.txt"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    app = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        setup_token_output=token_path,
+        config_path=config_path,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        _register_owner(client, token_path.read_text().strip())
+        status = client.get("/api/v1/setup/status")
+        assert status.status_code == 200
+        assert status.json()["completed"] is False
+        assert status.json()["config_file"] == "config.yaml"
+
+
+def test_env_vars_and_dotenv_do_not_affect_config_and_pda_config_file_selects_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "selected.yaml"
+    server = ServerEnvConfig.model_validate(
+        {
+            "postgres_dsn": "postgresql://owner@db.example.test:5432/pda",
+            "origin": "https://companion.example.test",
+            "timezone": "Europe/Berlin",
+            "auth_mode": "enforce",
+            "chat_logging": False,
+        }
+    )
+    write_install_config(config_path, InstallConfig(server=server, providers=()))
+    (tmp_path / ".env").write_text(
+        "PDA_POSTGRES_DSN=postgresql://evil@127.0.0.1:1/evil\n"
+        "PDA_ORIGIN=https://evil.example.test\n"
+        "PDA_AUTH_MODE=disabled\n"
+        "PDA_CONFIG_FILE=/nonexistent/should-not-be-read-from-dotenv.yaml\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PDA_CONFIG_FILE", str(config_path))
+    monkeypatch.setenv("PDA_POSTGRES_DSN", "postgresql://evil@127.0.0.1:1/evil")
+    monkeypatch.setenv("PDA_ORIGIN", "https://evil.example.test")
+    monkeypatch.setenv("PDA_AUTH_MODE", "disabled")
+    monkeypatch.setenv("PDA_DEBUG", "1")
+    monkeypatch.setenv("PDA_CHAT_LOGGING", "1")
+    monkeypatch.setenv("REDIS_HOST", "evil.example.test")
+
+    assert resolve_config_path() == config_path
+    loaded = load_boot_install_config(config_path)
+    assert loaded.server.postgres_dsn == server.postgres_dsn
+    assert loaded.server.origin == server.origin
+    assert loaded.server.timezone == server.timezone
+
+    app = create_server_app_from_config()
+    assert app.state.setup_settings.server.postgres_dsn == server.postgres_dsn
+    assert app.state.setup_settings.server.origin == server.origin
+    assert app.state.setup_settings.server.debug is False
+    assert app.state.setup_settings.server.chat_logging is False
+    assert app.state.setup_settings.config_path == config_path
+    assert app.state.auth.settings.origin == server.origin
+    assert app.state.auth.settings.mode == "enforce"
+
+    monkeypatch.delenv("PDA_CONFIG_FILE")
+    assert resolve_config_path() == Path("deploy/config.yaml")

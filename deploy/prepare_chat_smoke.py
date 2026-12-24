@@ -19,6 +19,8 @@ def main() -> None:
         "chat_keys_ref": "/run/smoke/keys.json",
         "active_key_version": 1,
         "gateway_slot_directory": "/state/chat-slot",
+        "owner_ref": "/run/smoke/owner-password",
+        "origin": "http://localhost:8080",
     }
     for name, value in {
         "postgres-password": password,

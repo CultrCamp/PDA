@@ -20,6 +20,8 @@ class ChatSettings(BaseModel):
     chat_keys_ref: Path
     active_key_version: PositiveInt
     gateway_slot_directory: Path
+    owner_ref: Path | None = None
+    origin: str | None = None
 
     @classmethod
     def read(cls, path: Path) -> ChatSettings:

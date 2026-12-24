@@ -189,11 +189,11 @@ def preview():
         app,
         settings=SetupSettings(
             config_path=Path(setup_dir.name) / "config.yaml",
-            server=ServerEnvConfig.from_mapping(
+            server=ServerEnvConfig.model_validate(
                 {
-                    "PDA_POSTGRES_DSN": "postgresql://preview@localhost:5432/preview",
-                    "PDA_ORIGIN": ORIGIN,
-                    "PDA_TIMEZONE": "Asia/Seoul",
+                    "postgres_dsn": "postgresql://preview@localhost:5432/preview",
+                    "origin": ORIGIN,
+                    "timezone": "Asia/Seoul",
                 }
             ),
         ),

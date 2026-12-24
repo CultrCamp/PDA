@@ -139,7 +139,7 @@ export interface DecisionProviderAdapter {
 | `requestId` | Header: `X-Request-Id` | Body: `metadata.request_id` | 미입력 시 어댑터가 UUID v4 자동 생성 |
 | `traceId` | Header: `X-Trace-Id` | Header: `X-Trace-Id` | W3C Trace Context 표준 준수 |
 | `idempotencyKey` | Header: `Idempotency-Key` | (선택) `metadata.request_id` 재사용 | 비멱등 엔드포인트 재시도 방지용 |
-| `callerService` | (선택) Header: `X-Caller-Service` | Body: `metadata.caller_service` | 서비스 환경변수에서 기본값 로드 |
+| `callerService` | (선택) Header: `X-Caller-Service` | Body: `metadata.caller_service` | 설정 파일에서 기본값 로드 |
 | `timestamp` | (생략 가능) | Body: `metadata.timestamp` | ISO-8601 UTC(`Z`) 형식 강제 |
 | `target.modelId` | Body: `model_id` | 프로바이더/정책 라우팅 키로 사용 | 설정 테이블 통해 매핑 |
 | `target.modelVersion` | Body: `model_version` | (생략 또는 정책 버전에 포함) | 생략 시 엔진 기본 운영 버전 적용 |

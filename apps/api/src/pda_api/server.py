@@ -72,7 +72,7 @@ from pda_persistence.install_config import (
     InstallConfigError,
     InstallProviderConfig,
     load_install_config,
-    specified_config_path,
+    resolve_config_path,
 )
 from pda_persistence.integrations import PostgresIntegrationStore
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
@@ -93,6 +93,7 @@ from pda_persistence.resources import Wakeup
 from pda_persistence.retention import PostgresRetentionStore
 from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import owner
+from pda_persistence.setup_state import PostgresSetupStateStore
 from pda_persistence.tools import PostgresToolStore
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
@@ -264,7 +265,7 @@ def install_pwa_static_routes(
             )
 
 
-def create_env_app(
+def create_server_app(
     config: ServerEnvConfig,
     *,
     migrations_dir: Path | None = None,
@@ -278,11 +279,7 @@ def create_env_app(
     dist_path = web_dist_dir or (ROOT / "apps/web/dist")
     models_path = web_models_dir or (ROOT / "apps/web/public/models")
     token_path = setup_token_output or (ROOT / "deploy/.smoke-secrets/setup-token.txt")
-    resolved_config_path = config_path or (
-        config.config_file
-        if config.config_file.is_absolute()
-        else ROOT / config.config_file
-    )
+    resolved_config_path = config_path or resolve_config_path()
 
     auth_settings = AuthSettings(
         origin=config.origin,
@@ -314,6 +311,7 @@ def create_env_app(
         )
         sessions = create_sessionmaker(engine)
         try:
+            app.state.setup_state = PostgresSetupStateStore(sessions)
             auth_store = PostgresAuthStore(sessions)
             ephemeral_store = EphemeralConversationStore(
                 ttl_seconds=config.ephemeral_ttl_seconds
@@ -535,6 +533,7 @@ def create_env_app(
                 slot_root=config.provider_slot_root,
                 connect_timeout_seconds=config.llm_connect_timeout_seconds,
                 include_stream_usage=config.llm_include_stream_usage,
+                chat_logging=config.chat_logging,
                 emotion=emotion_engine,
                 memory=memory_engine,
                 personality=personality_engine,
@@ -639,6 +638,7 @@ def create_env_app(
                 app.state.notification_policy_store = None
                 app.state.vapid_keys = None
                 app.state.push_dispatcher = None
+                app.state.setup_state = None
         finally:
             await engine.dispose()
             if redis_client is not None:
@@ -729,20 +729,16 @@ def load_boot_install_config(path: Path) -> InstallConfig:
         raise SystemExit(2) from None
 
 
-def create_env_app_from_env() -> FastAPI:
+def create_server_app_from_config() -> FastAPI:
     """Import-string factory used by uvicorn reload mode."""
-    yaml_path = specified_config_path()
-    if yaml_path is not None:
-        install = load_boot_install_config(yaml_path)
-        _configure_logging(debug=install.server.debug)
-        return create_env_app(
-            install.server,
-            config_path=yaml_path,
-            boot_providers=install.providers,
-        )
-    config = ServerEnvConfig.load(ROOT / ".env")
-    _configure_logging(debug=config.debug)
-    return create_env_app(config)
+    yaml_path = resolve_config_path()
+    install = load_boot_install_config(yaml_path)
+    _configure_logging(debug=install.server.debug)
+    return create_server_app(
+        install.server,
+        config_path=yaml_path,
+        boot_providers=install.providers,
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -755,18 +751,9 @@ def main(argv: list[str] | None = None) -> None:
         help="Path to the install configuration YAML (overrides PDA_CONFIG_FILE)",
     )
     args = parser.parse_args(argv)
-    yaml_path = specified_config_path(args.config)
-    if yaml_path is not None:
-        install = load_boot_install_config(yaml_path)
-        config = install.server
-        boot_providers: tuple[InstallProviderConfig, ...] | None = install.providers
-        resolved_config_path: Path | None = yaml_path
-        if config.debug:
-            os.environ[CONFIG_FILE_ENV] = str(yaml_path)
-    else:
-        config = ServerEnvConfig.load(ROOT / ".env")
-        boot_providers = None
-        resolved_config_path = None
+    yaml_path = resolve_config_path(args.config)
+    install = load_boot_install_config(yaml_path)
+    config = install.server
     debug = config.debug
     _configure_logging(debug=debug)
     parsed = urlsplit(config.origin)
@@ -776,8 +763,9 @@ def main(argv: list[str] | None = None) -> None:
         ROOT / "deploy/.smoke-secrets/local-tls"
     )
     if debug:
+        os.environ[CONFIG_FILE_ENV] = str(yaml_path)
         uvicorn.run(
-            "pda_api.server:create_env_app_from_env",
+            "pda_api.server:create_server_app_from_config",
             factory=True,
             host=host,
             port=port,
@@ -799,10 +787,10 @@ def main(argv: list[str] | None = None) -> None:
             ],
         )
         return
-    app = create_env_app(
+    app = create_server_app(
         config,
-        config_path=resolved_config_path,
-        boot_providers=boot_providers,
+        config_path=yaml_path,
+        boot_providers=install.providers,
     )
     uvicorn.run(
         app,

@@ -57,13 +57,14 @@ uv run --locked ty check apps/api apps/worker packages tests deploy
 
 ### Run the API server
 
-The server reads `PDA_*` settings from the repository `.env`, creates local TLS certificates and key rings on first start, and applies pending migrations. When no owner exists yet, it writes a one-time setup token to `deploy/.smoke-secrets/setup-token.txt`. `PDA_POSTGRES_DSN` is required; `PDA_ORIGIN` must be an HTTPS origin.
+The server reads its configuration from the versioned install YAML (`deploy/config.yaml` by default). Select another file with `--config <path>` or the `PDA_CONFIG_FILE` environment variable; this is the only environment variable the service reads. The server does not load `.env` files or apply other environment overrides. On first start it creates local TLS certificates and key rings and applies pending migrations. When no owner exists yet, it writes a one-time setup token to `deploy/.smoke-secrets/setup-token.txt`. `server.postgres_dsn` is required and `server.origin` must be a canonical HTTPS origin.
 
 ```bash
-uv run --locked python -m pda_api.server
+uv run --locked python -m pda_api.server --config deploy/config.yaml
+PDA_CONFIG_FILE=deploy/config.yaml uv run --locked python -m pda_api.server
 ```
 
-`PDA_DEBUG=1` enables reload and debug logging. `dev.sh` and `dev.ps1` build the web client and start the server in debug mode.
+Set `server.debug: true` in the YAML for reload and debug logging. `dev.sh` and `dev.ps1` build the web client and start the server from the selected YAML.
 
 ### Run the web client
 
@@ -73,29 +74,37 @@ npm ci
 npm run dev
 ```
 
-Vite proxies `/api` to `PDA_API_ORIGIN` (default `http://127.0.0.1:8000`).
+Vite proxies `/api` to `https://localhost:9444`.
 
 ## Configuration
 
-The API server loads settings from the repository `.env` through `ServerEnvConfig` in `packages/persistence/src/pda_persistence/env_config.py`. Environment variables override `.env` values.
+The server reads a versioned install YAML (`schema_version: 1`) validated by `packages/persistence/src/pda_persistence/install_config.py`. `deploy/config.yaml` is gitignored because it contains connection passwords and Provider API keys. The initial setup wizard generates it; for first-time setup a minimal bootstrap file with `server` settings and `providers: []` is enough to start the server and reach the wizard. Startup, error codes, transition, and rollback are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-| Variable | Default | Required | Description |
+`server` fields (defaults shown; `postgres_dsn` is required):
+
+| Field | Default | Required | Description |
 | --- | --- | --- | --- |
-| `PDA_POSTGRES_DSN` | — | Yes | PostgreSQL connection string |
-| `PDA_ORIGIN` | `https://localhost:9444` | No | Canonical HTTPS origin for cookies and WebAuthn |
-| `PDA_AUTH_MODE` | `enforce` | No | `enforce` or `disabled`; `disabled` must be set explicitly |
-| `PDA_REDIS_URL` | — | No | Redis URL; falls back to `REDIS_HOST`/`REDIS_PORT` |
-| `PDA_TIMEZONE` | `Asia/Seoul` | No | Display timezone |
-| `PDA_CHAT_KEYS_REF` | `./deploy/.smoke-secrets/chat-keys.json` | No | AEAD key ring path for chat content |
-| `PDA_PROVIDER_KEYS_REF` | `./deploy/.smoke-secrets/provider-keys.json` | No | Key ring path for provider credentials |
-| `PDA_VAPID_KEYS_REF` | `./deploy/.smoke-secrets/vapid-keys.json` | No | Web Push key pair path |
-| `PDA_VAPID_SUBJECT` | `mailto:owner@example.invalid` | No | VAPID contact subject |
-| `PDA_DEBUG` | — | No | `1`/`true` enables reload and debug logging |
-| `PDA_LLM_TIMEOUT_SECONDS` | `60` | No | LLM request timeout |
-| `PDA_LLM_CONNECT_TIMEOUT_SECONDS` | `10` | No | LLM connection timeout |
-| `PDA_TOOL_CALL_TTL` | `300` | No | Tool call authorization lifetime |
-| `PDA_TOOL_TIMEOUT_SECONDS` | `10` | No | Tool execution timeout |
-| `PDA_EPHEMERAL_TTL_SECONDS` | `1800` | No | Ephemeral conversation TTL |
+| `postgres_dsn` | — | Yes | PostgreSQL connection string |
+| `origin` | `https://localhost:9444` | No | Canonical HTTPS origin for cookies and WebAuthn |
+| `auth_mode` | `enforce` | No | `enforce` or `disabled`; `disabled` must be set explicitly |
+| `redis_url` / `redis_host` / `redis_port` | — / — / `6379` | No | Redis connection; `redis_url` takes precedence over host fields |
+| `timezone` | `Asia/Seoul` | No | Display timezone (IANA) |
+| `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | No | AEAD key ring path for chat content |
+| `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | No | Key ring path for provider credentials |
+| `provider_slot_root` | `./deploy/.smoke-secrets/provider-slots` | No | Durable single-request slot directory |
+| `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | No | Web Push key pair path |
+| `vapid_subject` | `mailto:owner@example.invalid` | No | VAPID contact subject |
+| `debug` | `false` | No | Reload and debug logging |
+| `chat_logging` | `false` | No | Log raw chat request/response text |
+| `llm_timeout_seconds` | `60` | No | LLM request timeout |
+| `llm_connect_timeout_seconds` | `10` | No | LLM connection timeout |
+| `tool_call_ttl` | `300` | No | Tool call authorization lifetime |
+| `tool_timeout_seconds` | `10` | No | Tool execution timeout |
+| `ephemeral_ttl_seconds` | `1800` | No | Ephemeral conversation TTL |
+
+Additional `server` fields: `redis_username`, `redis_password`, `redis_db`, `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+
+The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 
 Key ring, VAPID, and provider key files are created on first start with `0600` permissions and excluded from git. Never commit real credentials or personal data.
 

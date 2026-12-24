@@ -15,7 +15,9 @@ def test_reload_entrypoint_never_loads_a_test_server(tmp_path, monkeypatch):
     fixture.write_text("raise AssertionError('test server loaded by runtime')")
     monkeypatch.setattr(main, "__file__", str(root / "apps/api/src/pda_api/main.py"))
     monkeypatch.setattr("sys.argv", ["uvicorn", "pda_api.main:app", "--reload"])
-    monkeypatch.delenv("PDA_AUTH_CONFIG", raising=False)
+    config = root / "auth-config.json"
+    config.write_text("raise AssertionError('PDA_AUTH_CONFIG must be ignored')")
+    monkeypatch.setenv("PDA_AUTH_CONFIG", str(config))
     app = main._app_for_process()
     assert not any(
         getattr(route, "path", "") == "/api/v1/mock-login" for route in app.routes

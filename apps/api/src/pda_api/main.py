@@ -1,11 +1,9 @@
 import asyncio
 import json
 import logging
-import os
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
@@ -1013,11 +1011,6 @@ def create_app(
 
 
 def _app_for_process() -> FastAPI:
-    config = os.environ.get("PDA_AUTH_CONFIG")
-    if config:
-        from pda_api.auth_process import configured_app
-
-        return configured_app(Path(config))
     return create_app()
 
 

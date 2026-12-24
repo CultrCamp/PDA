@@ -31,6 +31,11 @@ from pda_persistence.install_config import (
     write_install_config,
 )
 from pda_persistence.providers import ProviderRepository, ProviderUnavailable
+from pda_persistence.setup_state import (
+    InMemorySetupStateStore,
+    SetupStateStore,
+    SetupStateUnavailable,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +287,7 @@ async def _build_install_config(
     )
 
 
-def _is_completed(path: Path) -> bool:
+def _file_valid(path: Path) -> bool:
     if not path.exists():
         return False
     try:
@@ -330,12 +335,24 @@ def install_setup(
     *,
     settings: SetupSettings,
     authorize: OwnerAuthorize | None = None,
+    state: SetupStateStore | None = None,
 ) -> None:
     app.state.setup_settings = settings
+    app.state.setup_state = state or InMemorySetupStateStore()
 
     def current_settings(request: Request) -> SetupSettings:
         value = getattr(request.app.state, "setup_settings", None)
         return value if isinstance(value, SetupSettings) else settings
+
+    def current_state(request: Request) -> SetupStateStore:
+        value = getattr(request.app.state, "setup_state", None)
+        if value is None:
+            raise SetupError(
+                503,
+                "storage_unavailable",
+                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+            )
+        return value
 
     async def owner(request: Request) -> UUID:
         if authorize is not None:
@@ -373,20 +390,28 @@ def install_setup(
     @app.get("/api/v1/setup/status")
     async def setup_status(request: Request, owner_id: Owner) -> SetupStatusResponse:
         cfg = current_settings(request)
-        completed = False
+        file_valid = False
         config_error: str | None = None
         if cfg.config_path.exists():
             try:
                 load_install_config(cfg.config_path)
-                completed = True
+                file_valid = True
             except InstallConfigError as exc:
                 config_error = exc.code
+        try:
+            state_completed = await current_state(request).is_completed()
+        except SetupStateUnavailable:
+            raise SetupError(
+                503,
+                "storage_unavailable",
+                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+            ) from None
         try:
             ready = await _provider_ready(repository(request), owner_id)
         except ProviderUnavailable, SetupError:
             ready = False
         return SetupStatusResponse(
-            completed=completed,
+            completed=state_completed and file_valid,
             schema_version=INSTALL_SCHEMA_VERSION,
             config_file=cfg.config_path.name,
             config_error=config_error,
@@ -408,7 +433,18 @@ def install_setup(
         request: Request, body: ServerConnectionInput, owner_id: Owner
     ) -> SetupCompleteResponse:
         cfg = current_settings(request)
-        if _is_completed(cfg.config_path):
+        state = current_state(request)
+        try:
+            already_completed = await state.is_completed() and _file_valid(
+                cfg.config_path
+            )
+        except SetupStateUnavailable:
+            raise SetupError(
+                503,
+                "storage_unavailable",
+                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+            ) from None
+        if already_completed:
             raise SetupError(
                 409,
                 "setup_already_completed",
@@ -459,6 +495,15 @@ def install_setup(
                 500,
                 "install_config_write_failed",
                 "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
+            ) from None
+        try:
+            await state.mark_completed()
+        except SetupStateUnavailable:
+            logger.error("setup_state_write_failed")
+            raise SetupError(
+                503,
+                "storage_unavailable",
+                "초기 설정 상태를 저장할 수 없습니다.",
             ) from None
         logger.info("setup_completed schema_version=%s", INSTALL_SCHEMA_VERSION)
         return SetupCompleteResponse(schema_version=INSTALL_SCHEMA_VERSION)

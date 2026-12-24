@@ -93,11 +93,7 @@ def _bind(path: Path, target: str, *, readonly: bool = False) -> str:
 def _app_common_args() -> list[str]:
     return [
         "-e",
-        "PDA_SMOKE_CONFIG=/run/smoke/chat.json",
-        "-e",
-        "PDA_SMOKE_OWNER_REF=/run/smoke/owner-password",
-        "-e",
-        "PDA_SMOKE_ORIGIN=http://localhost:8080",
+        "PDA_CONFIG_FILE=/run/smoke/chat.json",
         "-v",
         _bind(SECRETS_DIR, "/run/smoke", readonly=True),
         "-v",

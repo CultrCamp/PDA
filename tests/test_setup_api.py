@@ -77,7 +77,6 @@ def _make_app(
             "redis_url": redis_url,
             "origin": ORIGIN,
             "timezone": "Asia/Seoul",
-            "config_file": config_path,
         }
     )
     install_setup(

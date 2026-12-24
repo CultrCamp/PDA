@@ -57,13 +57,14 @@ uv run --locked ty check apps/api apps/worker packages tests deploy
 
 ### API 서버 실행
 
-서버는 저장소 `.env`에서 `PDA_*` 설정을 읽습니다. 첫 시작 시 로컬 TLS 인증서와 키 링을 생성하고 대기 중인 마이그레이션을 적용합니다. 아직 소유자가 등록되지 않았으면 일회용 설정 토큰을 `deploy/.smoke-secrets/setup-token.txt`에 기록합니다. `PDA_POSTGRES_DSN`은 필수이며, `PDA_ORIGIN`은 HTTPS origin이어야 합니다.
+서버는 버전이 있는 설치용 YAML(기본 `deploy/config.yaml`)에서 설정을 읽습니다. 다른 파일은 `--config <경로>` 인자 또는 `PDA_CONFIG_FILE` 환경변수로 지정합니다. 서비스가 읽는 환경변수는 이 설정 파일 위치 하나뿐이며 `.env` 파일이나 다른 환경변수 override는 적용하지 않습니다. 첫 시작 시 로컬 TLS 인증서와 키 링을 생성하고 대기 중인 마이그레이션을 적용합니다. 아직 소유자가 등록되지 않았으면 일회용 설정 토큰을 `deploy/.smoke-secrets/setup-token.txt`에 기록합니다. `server.postgres_dsn`은 필수이며 `server.origin`은 canonical HTTPS origin이어야 합니다.
 
 ```bash
-uv run --locked python -m pda_api.server
+uv run --locked python -m pda_api.server --config deploy/config.yaml
+PDA_CONFIG_FILE=deploy/config.yaml uv run --locked python -m pda_api.server
 ```
 
-`PDA_DEBUG=1`을 설정하면 리로드와 디버그 로깅이 활성화됩니다. `dev.sh`와 `dev.ps1`은 웹 클라이언트를 빌드한 뒤 서버를 디버그 모드로 실행합니다.
+YAML에 `server.debug: true`를 설정하면 리로드와 디버그 로깅이 활성화됩니다. `dev.sh`와 `dev.ps1`은 웹 클라이언트를 빌드한 뒤 선택한 YAML로 서버를 실행합니다.
 
 ### 웹 클라이언트 실행
 
@@ -73,29 +74,37 @@ npm ci
 npm run dev
 ```
 
-Vite는 `/api` 요청을 `PDA_API_ORIGIN`(기본값 `http://127.0.0.1:8000`)으로 프록시합니다.
+Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 
 ## 설정
 
-API 서버는 `packages/persistence/src/pda_persistence/env_config.py`의 `ServerEnvConfig`를 통해 저장소 `.env`에서 설정을 읽습니다. 환경 변수가 `.env`에 설정된 값보다 우선합니다.
+서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 초기 설정 마법사가 이 파일을 생성하며, 최초 설치 시에는 `server` 설정과 `providers: []`만 담은 최소 YAML로 서버를 시작해 마법사에 진입할 수 있습니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.
 
-| 변수 | 기본값 | 필수 | 설명 |
+`server` 필드(기본값 기준, `postgres_dsn` 필수):
+
+| 필드 | 기본값 | 필수 | 설명 |
 | --- | --- | --- | --- |
-| `PDA_POSTGRES_DSN` | — | 예 | PostgreSQL 연결 문자열 |
-| `PDA_ORIGIN` | `https://localhost:9444` | 아니오 | 쿠키와 WebAuthn에 사용하는 canonical HTTPS origin |
-| `PDA_AUTH_MODE` | `enforce` | 아니오 | `enforce` 또는 `disabled`. `disabled`는 명시적으로 설정한 경우에만 적용됩니다 |
-| `PDA_REDIS_URL` | — | 아니오 | Redis URL. 미설정 시 `REDIS_HOST`와 `REDIS_PORT`를 사용합니다 |
-| `PDA_TIMEZONE` | `Asia/Seoul` | 아니오 | 표시 시간대 |
-| `PDA_CHAT_KEYS_REF` | `./deploy/.smoke-secrets/chat-keys.json` | 아니오 | 대화 내용 암호화용 AEAD 키 링 경로 |
-| `PDA_PROVIDER_KEYS_REF` | `./deploy/.smoke-secrets/provider-keys.json` | 아니오 | 프로바이더 자격 증명용 키 링 경로 |
-| `PDA_VAPID_KEYS_REF` | `./deploy/.smoke-secrets/vapid-keys.json` | 아니오 | Web Push 키 쌍 경로 |
-| `PDA_VAPID_SUBJECT` | `mailto:owner@example.invalid` | 아니오 | VAPID 연락처 subject |
-| `PDA_DEBUG` | — | 아니오 | `1` 또는 `true`이면 리로드와 디버그 로깅 활성화 |
-| `PDA_LLM_TIMEOUT_SECONDS` | `60` | 아니오 | LLM 요청 타임아웃 |
-| `PDA_LLM_CONNECT_TIMEOUT_SECONDS` | `10` | 아니오 | LLM 연결 타임아웃 |
-| `PDA_TOOL_CALL_TTL` | `300` | 아니오 | 도구 호출 승인 유효 시간 |
-| `PDA_TOOL_TIMEOUT_SECONDS` | `10` | 아니오 | 도구 실행 타임아웃 |
-| `PDA_EPHEMERAL_TTL_SECONDS` | `1800` | 아니오 | 임시 대화 TTL |
+| `postgres_dsn` | — | 예 | PostgreSQL 연결 문자열 |
+| `origin` | `https://localhost:9444` | 아니오 | 쿠키와 WebAuthn에 사용하는 canonical HTTPS origin |
+| `auth_mode` | `enforce` | 아니오 | `enforce` 또는 `disabled`. `disabled`는 명시적으로 설정한 경우에만 적용됩니다 |
+| `redis_url` / `redis_host` / `redis_port` | — / — / `6379` | 아니오 | Redis 연결. `redis_url`이 host 필드보다 우선합니다 |
+| `timezone` | `Asia/Seoul` | 아니오 | 표시 시간대(IANA) |
+| `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | 아니오 | 대화 내용 암호화용 AEAD 키 링 경로 |
+| `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | 아니오 | 프로바이더 자격 증명용 키 링 경로 |
+| `provider_slot_root` | `./deploy/.smoke-secrets/provider-slots` | 아니오 | 단일 요청 슬롯 영속 디렉터리 |
+| `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | 아니오 | Web Push 키 쌍 경로 |
+| `vapid_subject` | `mailto:owner@example.invalid` | 아니오 | VAPID 연락처 subject |
+| `debug` | `false` | 아니오 | 리로드와 디버그 로깅 |
+| `chat_logging` | `false` | 아니오 | 채팅 요청·응답 원문 로그 |
+| `llm_timeout_seconds` | `60` | 아니오 | LLM 요청 타임아웃 |
+| `llm_connect_timeout_seconds` | `10` | 아니오 | LLM 연결 타임아웃 |
+| `tool_call_ttl` | `300` | 아니오 | 도구 호출 승인 유효 시간 |
+| `tool_timeout_seconds` | `10` | 아니오 | 도구 실행 타임아웃 |
+| `ephemeral_ttl_seconds` | `1800` | 아니오 | 임시 대화 TTL |
+
+그 밖의 `server` 필드: `redis_username`, `redis_password`, `redis_db`, `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+
+선택적 `providers` 목록은 Provider 소스(`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`)를 담습니다. 서버는 시작 시 등록된 소유자에 대해 이 항목을 생성·갱신합니다.
 
 키 링, VAPID, 프로바이더 키 파일은 첫 시작 시 `0600` 권한으로 생성되며 git에서 제외됩니다. 실제 자격 증명과 개인 데이터는 커밋하지 않습니다.
 
