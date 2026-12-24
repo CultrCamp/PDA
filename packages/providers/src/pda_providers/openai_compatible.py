@@ -30,6 +30,7 @@ from pda_providers.llm import (
     LLMRequest,
     LLMRequestActive,
     LLMRequestQueueFull,
+    LLMStreamGuard,
     LLMTextDelta,
     LLMTimeout,
     LLMUsage,
@@ -377,14 +378,19 @@ class OpenAICompatibleLLMProvider:
             supports_usage_reporting=self._config.include_stream_usage,
         )
 
-    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+    def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        return self.stream_with_guard(request, lambda start: start())
+
+    async def stream_with_guard(
+        self, request: LLMRequest, guard: LLMStreamGuard
+    ) -> AsyncGenerator[LLMEvent]:
         request_id = request.request_id
         if request_id in self._scheduled:
             raise LLMRequestActive("A stream with this request ID is already active")
         self._scheduled.add(request_id)
         try:
             async with self._request_queue.stream(
-                lambda: self._stream(request)
+                lambda: guard(lambda: self._stream(request))
             ) as events:
                 async for event in events:
                     yield event

@@ -116,6 +116,7 @@ def test_local_queue_rejection_leaves_gateway_slot_idle(
         with pytest.raises(LLMRequestQueueFull):
             await collect(gateway, make_request())
         assert gateway.slot_state().lifecycle_state == "idle"
+        assert gateway.slot_state().owner_epoch == 0
         assert requests == ["GET"]
 
         finish_discovery.set()
@@ -124,6 +125,66 @@ def test_local_queue_rejection_leaves_gateway_slot_idle(
         assert (await collect(gateway, request))[-1] == LLMCompleted(request.request_id)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel_waiter", [False, True])
+def test_gateway_claims_durable_slot_only_after_provider_queue_wait(
+    slot_store: LLMSlotStore, cancel_waiter: bool
+) -> None:
+    async def run() -> None:
+        discovering = asyncio.Event()
+        finish_discovery = asyncio.Event()
+        request = make_request()
+        http_calls: list[str] = []
+
+        async def handle(http_request: httpx2.Request) -> httpx2.Response:
+            http_calls.append(http_request.method)
+            if http_request.method == "GET":
+                discovering.set()
+                await finish_discovery.wait()
+                return httpx2.Response(200, json={"data": [{"id": "test-model"}]})
+            assert slot_store.request_id() == request.request_id
+            assert slot_store.state().owner_epoch == 1
+            return httpx2.Response(200, content=b"data: [DONE]\n\n")
+
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig("https://llm.example.test/v1"),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handle),
+        )
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=1)
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(provider.capabilities())
+            await discovering.wait()
+            queued = tasks.create_task(collect(gateway, request))
+            await asyncio.sleep(0)
+            assert not queued.done()
+            with slot_store.locked() as slot:
+                assert slot is not None
+                assert slot.state().lifecycle_state == "idle"
+                assert slot.state().owner_epoch == 0
+            assert http_calls == ["GET"]
+
+            if cancel_waiter:
+                queued.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await queued
+
+            finish_discovery.set()
+
+        if cancel_waiter:
+            assert http_calls == ["GET"]
+            assert slot_store.state().owner_epoch == 0
+            assert (await collect(gateway, request))[-1] == LLMCompleted(
+                request.request_id
+            )
+        else:
+            assert queued.result()[-1] == LLMCompleted(request.request_id)
+        assert http_calls == ["GET", "POST"]
+        assert slot_store.state().lifecycle_state == "idle"
+
+    asyncio.run(asyncio.wait_for(run(), timeout=4))
 
 
 def test_concurrent_request_cannot_reach_provider_until_completion(

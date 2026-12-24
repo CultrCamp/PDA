@@ -1,7 +1,7 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID
 
 from pda_request_queue import RequestQueueFull
@@ -150,4 +150,17 @@ class LLMProvider(Protocol):
 
         A missing request or closed local connection does not prove this.
         """
+        ...
+
+
+type LLMStreamFactory = Callable[[], AsyncGenerator[LLMEvent]]
+type LLMStreamGuard = Callable[[LLMStreamFactory], AsyncGenerator[LLMEvent]]
+
+
+@runtime_checkable
+class QueueAwareLLMProvider(LLMProvider, Protocol):
+    def stream_with_guard(
+        self, request: LLMRequest, guard: LLMStreamGuard
+    ) -> AsyncGenerator[LLMEvent]:
+        """Wrap the lazy provider stream after queue admission, before any I/O."""
         ...
