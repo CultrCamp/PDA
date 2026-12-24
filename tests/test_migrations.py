@@ -1,6 +1,7 @@
 """Alembic migration baseline tests (ADR-023)."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from pda_persistence.alembic_runner import (
     MigrationError,
+    _is_ignorable_migration_error,
     apply_migrations,
     current_revision,
     head_revision,
@@ -337,3 +339,115 @@ def test_alembic_schema_matches_legacy_sql_baseline(postgres_dsn: str) -> None:
         assert digest == baseline["definitions_digest"]
 
     asyncio.run(exercise())
+
+
+def test_apply_migrations_adopts_legacy_schema_version_history(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "6e19d47974b1")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(text("DROP TABLE alembic_version"))
+                await connection.execute(
+                    text(
+                        "CREATE TABLE schema_version ("
+                        "version integer PRIMARY KEY, "
+                        "applied_at timestamptz NOT NULL DEFAULT now())"
+                    )
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO schema_version(version) "
+                        "SELECT generate_series(1, 17)"
+                    )
+                )
+        finally:
+            await engine.dispose()
+        assert await current_revision(postgres_dsn) is None
+        assert await apply_migrations(postgres_dsn) == [head_revision()]
+        assert await current_revision(postgres_dsn) == head_revision()
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                tables = await connection.run_sync(
+                    lambda sync: set(inspect(sync).get_table_names())
+                )
+        finally:
+            await engine.dispose()
+        assert {"integration", "message_part"} <= tables
+
+    asyncio.run(exercise())
+
+
+def test_apply_migrations_rejects_unmapped_legacy_schema_version(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "CREATE TABLE schema_version ("
+                        "version integer PRIMARY KEY, "
+                        "applied_at timestamptz NOT NULL DEFAULT now())"
+                    )
+                )
+                await connection.execute(
+                    text("INSERT INTO schema_version(version) VALUES (1), (3)")
+                )
+        finally:
+            await engine.dispose()
+        with pytest.raises(MigrationError, match="not contiguous"):
+            await apply_migrations(postgres_dsn)
+
+    asyncio.run(exercise())
+
+
+def test_apply_migrations_warns_on_already_existing_objects(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(
+                    lambda sync: metadata.tables["owner"].create(sync)
+                )
+        finally:
+            await engine.dispose()
+        assert await apply_migrations(postgres_dsn) == [head_revision()]
+        assert await current_revision(postgres_dsn) == head_revision()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ('relation "owner" already exists', True),
+        ('relation "owner" does not exist', True),
+        ("column not exists", True),
+        (
+            'column "version" is of type integer but expression is of type text',
+            False,
+        ),
+        ("column type mismatch", False),
+        ("cannot cast automatically to type integer", False),
+    ],
+)
+def test_is_ignorable_migration_error(message: str, expected: bool) -> None:
+    assert _is_ignorable_migration_error(RuntimeError(message)) is expected
+
+
+def test_is_ignorable_migration_error_keeps_type_mismatch_sqlstate_fatal() -> None:
+    class TypeMismatchError(RuntimeError):
+        orig = SimpleNamespace(sqlstate="42804")
+
+    assert _is_ignorable_migration_error(TypeMismatchError("relation already exists")) is False
