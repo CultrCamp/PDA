@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -110,6 +110,14 @@ class ChatToolEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class ChatToolDenial:
+    alias: str
+    tool_id: str
+    code: str
+    audit_namespace: Literal["tool", "widget"]
+
+
+@dataclass(frozen=True, slots=True)
 class ChatToolSession:
     service: ToolService
     principal: Principal
@@ -117,6 +125,7 @@ class ChatToolSession:
     job_id: UUID
     entries: dict[str, ChatToolEntry]
     definitions: tuple[LLMToolDefinition, ...]
+    denied: dict[str, ChatToolDenial] = field(default_factory=dict)
     revalidate_principal: _Revalidator | None = None
 
     async def _reader(self, *, revalidate: bool = False) -> Principal:
@@ -214,6 +223,15 @@ class ChatToolSession:
         trace = self._trace(request_id)
         entry = self.entries.get(call.name)
         if entry is None:
+            denial = self.denied.get(call.name)
+            if denial is not None:
+                return await self._deny(
+                    trace,
+                    call,
+                    denial.tool_id,
+                    denial.code,
+                    namespace=denial.audit_namespace,
+                )
             return await self._deny(trace, call, call.name, "unknown_tool")
 
         if len(call.arguments.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
@@ -335,7 +353,7 @@ class ChatToolSession:
             )
             return _success_content(call.name, result)
 
-        code = getattr(receipt, "error_code", None) or "tool_adapter_failed"
+        code = receipt.error_code or "tool_adapter_failed"
         self._log(
             trace=trace,
             call=call,
@@ -413,26 +431,45 @@ async def build_chat_tool_session(
             tools_by_id.setdefault(registered.definition.tool_id, registered)
 
     entries: dict[str, ChatToolEntry] = {}
+    denied: dict[str, ChatToolDenial] = {}
     definitions: list[LLMToolDefinition] = []
     offered: list[RegisteredTool] = []
     for registered in tools_by_id.values():
         definition = registered.definition
-        if not definition.enabled:
+        alias = tool_alias(definition.tool_id)
+        denial_code: str | None = None
+        resource_id: str | None = None
+        if definition.effect in IMMUTABLE_DENY:
+            denial_code = "immutable_deny"
+        elif not definition.enabled:
+            denial_code = "tool_disabled"
+        elif principal.role not in definition.roles:
+            denial_code = "tool_scope_denied"
+        elif definition.effect not in ALLOW:
+            denial_code = "policy_missing"
+        elif len(definition.resources) != 1:
+            denial_code = "resource_scope_denied"
+        else:
+            resource_id = next(iter(definition.resources))
+            if not valid_identifier(resource_id):
+                denial_code = "resource_scope_denied"
+        if denial_code is None:
+            parameters = _model_parameters(definition.argument_type)
+            if parameters is None:
+                denial_code = "invalid_arguments"
+        if denial_code is not None:
+            if alias not in entries and alias not in denied:
+                denied[alias] = ChatToolDenial(
+                    alias=alias,
+                    tool_id=definition.tool_id,
+                    code=denial_code,
+                    audit_namespace=definition.audit_namespace,
+                )
             continue
-        if definition.effect in IMMUTABLE_DENY or definition.effect not in ALLOW:
-            continue
-        if principal.role not in definition.roles:
-            continue
-        if len(definition.resources) != 1:
-            continue
-        resource_id = next(iter(definition.resources))
-        if not valid_identifier(resource_id):
+        if alias in entries or alias in denied or resource_id is None:
             continue
         parameters = _model_parameters(definition.argument_type)
-        if parameters is None:
-            continue
-        alias = tool_alias(definition.tool_id)
-        if alias in entries:
+        if parameters is None:  # pragma: no cover - checked above.
             continue
         entries[alias] = ChatToolEntry(
             alias=alias,
@@ -466,5 +503,6 @@ async def build_chat_tool_session(
         job_id=job_id,
         entries=entries,
         definitions=tuple(definitions),
+        denied=denied,
         revalidate_principal=revalidate_principal,
     )

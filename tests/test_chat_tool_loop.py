@@ -138,6 +138,7 @@ class _ScriptedProvider:
             model=MODEL,
             deltas=script.get("deltas", ()),
             tool_calls=script.get("tool_calls", ()),
+            failure=script.get("failure"),
         )
         async for event in provider.stream(request):
             yield event

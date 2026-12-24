@@ -275,6 +275,7 @@ class ExecutionReceipt(Model):
     call_id: UUID
     status: Literal["succeeded", "unknown"]
     result: dict[str, JsonValue] | None
+    error_code: str | None = None
 
 
 def canonical(value: object) -> bytes:
