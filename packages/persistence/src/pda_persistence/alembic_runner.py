@@ -45,17 +45,17 @@ def head_revision(directory: Path | None = None) -> str:
     return heads[0]
 
 
+def _read_revision(sync_connection) -> str | None:
+    context = MigrationContext.configure(sync_connection)
+    return context.get_current_revision()
+
+
 async def current_revision(dsn: str) -> str | None:
     """Return the database revision, or None when no Alembic history exists."""
     engine = create_null_pool_engine(dsn, timeout=3, command_timeout=30)
     try:
         async with engine.connect() as connection:
-
-            def read(sync_connection) -> str | None:
-                context = MigrationContext.configure(sync_connection)
-                return context.get_current_revision()
-
-            return await connection.run_sync(read)
+            return await connection.run_sync(_read_revision)
     finally:
         await engine.dispose()
 
@@ -80,7 +80,7 @@ async def apply_migrations(
             )
             await connection.commit()
             try:
-                before = await current_revision(dsn)
+                before = await connection.run_sync(_read_revision)
 
                 def upgrade(sync_connection) -> None:
                     cfg = migration_config(path)
@@ -89,7 +89,7 @@ async def apply_migrations(
 
                 await connection.run_sync(upgrade)
                 await connection.commit()
-                after = await current_revision(dsn)
+                after = await connection.run_sync(_read_revision)
                 if after != head:
                     raise MigrationError(
                         "Schema revision check failed after migration: "

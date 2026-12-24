@@ -179,6 +179,28 @@ class _LockedSlot:
     def __init__(self, runner: _SlotEngine) -> None:
         self._runner = runner
 
+    @staticmethod
+    def _owner_conditions(request_id: UUID, expected_epoch: int | None) -> list:
+        conditions = [
+            slot_table.c.singleton == 1,
+            slot_table.c.request_id == str(request_id),
+        ]
+        if expected_epoch is not None:
+            conditions.append(slot_table.c.owner_epoch == expected_epoch)
+        return conditions
+
+    async def _rowcount(self, statement) -> int:
+        engine = await self._runner._engine_for_loop()
+        async with engine.begin() as connection:
+            result = await connection.execute(statement)
+            return int(result.rowcount or 0)
+
+    async def _claim(self, statement) -> int | None:
+        engine = await self._runner._engine_for_loop()
+        async with engine.begin() as connection:
+            row = (await connection.execute(statement)).first()
+            return int(row[0]) if row is not None else None
+
     def claim(self, request_id: UUID) -> int | None:
         now = _utc_now()
         statement = (
@@ -199,13 +221,7 @@ class _LockedSlot:
             .returning(slot_table.c.owner_epoch)
         )
 
-        async def run() -> int | None:
-            engine = await self._runner._engine_for_loop()
-            async with engine.begin() as connection:
-                row = (await connection.execute(statement)).first()
-                return int(row[0]) if row is not None else None
-
-        return self._runner.run(run())
+        return self._runner.run(self._claim(statement))
 
     def mark_unknown(
         self,
@@ -216,42 +232,23 @@ class _LockedSlot:
     ) -> None:
         now = _utc_now()
         clean_reason = reason.strip()[:120] or "unknown"
-        conditions = [
-            slot_table.c.singleton == 1,
-            slot_table.c.request_id == str(request_id),
-        ]
-        if expected_epoch is not None:
-            conditions.append(slot_table.c.owner_epoch == expected_epoch)
         statement = (
             update(slot_table)
-            .where(*conditions)
+            .where(*self._owner_conditions(request_id, expected_epoch))
             .values(
                 lifecycle_state="unknown",
                 unknown_reason=clean_reason,
                 updated_at=now,
             )
         )
-
-        async def run() -> int:
-            engine = await self._runner._engine_for_loop()
-            async with engine.begin() as connection:
-                result = await connection.execute(statement)
-                return int(result.rowcount or 0)
-
-        if self._runner.run(run()) != 1:
+        if self._runner.run(self._rowcount(statement)) != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
 
     def release(self, request_id: UUID, *, expected_epoch: int | None = None) -> None:
         now = _utc_now()
-        conditions = [
-            slot_table.c.singleton == 1,
-            slot_table.c.request_id == str(request_id),
-        ]
-        if expected_epoch is not None:
-            conditions.append(slot_table.c.owner_epoch == expected_epoch)
         statement = (
             update(slot_table)
-            .where(*conditions)
+            .where(*self._owner_conditions(request_id, expected_epoch))
             .values(
                 request_id=None,
                 lifecycle_state="idle",
@@ -260,14 +257,7 @@ class _LockedSlot:
                 updated_at=now,
             )
         )
-
-        async def run() -> int:
-            engine = await self._runner._engine_for_loop()
-            async with engine.begin() as connection:
-                result = await connection.execute(statement)
-                return int(result.rowcount or 0)
-
-        if self._runner.run(run()) != 1:
+        if self._runner.run(self._rowcount(statement)) != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
 
     def operator_release(
@@ -298,13 +288,7 @@ class _LockedSlot:
             )
         )
 
-        async def run() -> int:
-            engine = await self._runner._engine_for_loop()
-            async with engine.begin() as connection:
-                result = await connection.execute(statement)
-                return int(result.rowcount or 0)
-
-        if self._runner.run(run()) != 1:
+        if self._runner.run(self._rowcount(statement)) != 1:
             raise LLMSlotUnavailable(
                 "Slot request ID or owner epoch does not match for operator release"
             )
