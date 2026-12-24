@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,6 +9,7 @@ from pda_memory import (
     MemoryEngine,
     MemoryProposal,
     MemoryQuery,
+    MemoryRevision,
     MemorySource,
 )
 from pda_persistence.alembic_runner import apply_migrations
@@ -36,6 +37,8 @@ async def exercise(dsn: str) -> None:
     url = dsn
     assert await apply_migrations(url, Path("migrations")) != []
     owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
+    conversation_id, turn_id = uuid4(), uuid4()
+    other_persona_id, other_character_id = uuid4(), uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)
     db_engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
     sessions = create_sessionmaker(db_engine)
@@ -62,18 +65,40 @@ async def exercise(dsn: str) -> None:
             )
             await session.execute(
                 insert(conversation).values(
-                    id=uuid4(),
+                    id=conversation_id,
                     owner_id=owner_id,
                     persona_id=persona_id,
                     character_id=character_id,
+                )
+            )
+            await session.execute(
+                insert(persona).values(
+                    id=other_persona_id,
+                    owner_id=owner_id,
+                    name="Second",
+                    core_version=1,
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(persona_id=other_persona_id, tone="calm")
+            )
+            await session.execute(
+                insert(character_bundle).values(
+                    id=other_character_id,
+                    owner_id=owner_id,
+                    persona_id=other_persona_id,
+                    name="Second",
+                    model_id="hanaka-haru",
+                    rig_path="/models/hanaka-haru/rig.json",
                 )
             )
         store = PostgresMemoryStore(sessions)
         engine = MemoryEngine(store, clock=lambda: now)
         source = MemorySource(
             source_kind="conversation",
-            conversation_id=uuid4(),
-            turn_id=uuid4(),
+            source_character_id=character_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
             source_time=now,
             citation_label="synthetic",
         )
@@ -83,13 +108,19 @@ async def exercise(dsn: str) -> None:
                 type="semantic",
                 area="personal",
                 scope_kind="owner_shared",
+                origin_character_id=character_id,
                 content="User prefers synthetic tea.",
                 sources=(source,),
                 fact_kind="explicit",
                 confidence=0.9,
                 importance=0.6,
+                valid_from=now,
+                valid_to=now + timedelta(hours=1),
             ),
             actor="memory_role",
+            origin_character_id=character_id,
+            origin_conversation_id=conversation_id,
+            origin_turn_id=turn_id,
             now=now,
         )
         assert shared.applied and shared.memory is not None
@@ -101,11 +132,15 @@ async def exercise(dsn: str) -> None:
                 type="semantic",
                 area="personal",
                 scope_kind="owner_shared",
+                origin_character_id=character_id,
                 content="  user prefers synthetic tea. ",
                 sources=(source,),
                 importance=0.9,
             ),
             actor="memory_role",
+            origin_character_id=character_id,
+            origin_conversation_id=conversation_id,
+            origin_turn_id=turn_id,
             now=now,
         )
         assert duplicate.kind == "merged"
@@ -120,19 +155,34 @@ async def exercise(dsn: str) -> None:
                 area="self",
                 scope_kind="character",
                 character_id=character_id,
+                origin_character_id=character_id,
                 content="Character enjoys quiet evenings.",
-                sources=(
-                    MemorySource(
-                        source_kind="conversation",
-                        source_character_id=character_id,
-                        source_time=now,
-                    ),
-                ),
+                valid_from=now,
+                valid_to=now + timedelta(hours=1),
+                sources=(source,),
             ),
             actor="memory_role",
+            origin_character_id=character_id,
+            origin_conversation_id=conversation_id,
+            origin_turn_id=turn_id,
             now=now,
         )
         assert character_memory.applied and character_memory.memory is not None
+
+        other_memory = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="episodic",
+                area="personal",
+                scope_kind="character",
+                character_id=other_character_id,
+                content="Second character visited the synthetic park.",
+                sources=(MemorySource(source_kind="manual"),),
+            ),
+            actor="user",
+            now=now,
+        )
+        assert other_memory.applied and other_memory.memory is not None
 
         visible = await engine.search(
             owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
@@ -142,9 +192,20 @@ async def exercise(dsn: str) -> None:
             "Character enjoys quiet evenings.",
         }
         other = await engine.search(
-            owner_id, MemoryQuery(limit=20), allowed_character_id=uuid4()
+            owner_id, MemoryQuery(limit=20), allowed_character_id=other_character_id
         )
-        assert [item.content for item in other] == ["User prefers synthetic tea."]
+        assert {item.content for item in other} == {
+            "User prefers synthetic tea.",
+            "Second character visited the synthetic park.",
+        }
+        assert (
+            await engine.search(
+                owner_id,
+                MemoryQuery(limit=20, valid_at=now + timedelta(hours=2)),
+                allowed_character_id=character_id,
+            )
+            == []
+        )
 
         updated = await engine.apply(
             owner_id,
@@ -237,17 +298,119 @@ async def exercise(dsn: str) -> None:
         assert tombstoned.applied is False
         assert tombstoned.reason == "tombstoned"
 
+        private = character_memory.memory
+        private_deleted = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="delete",
+                type=private.type,
+                area=private.area,
+                scope_kind="character",
+                character_id=character_id,
+                existing_id=private.id,
+                expected_version=private.version,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert private_deleted.applied
+        assert await engine.history(owner_id, private.id) == []
+        private_revival = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="update",
+                type=private.type,
+                area=private.area,
+                scope_kind="character",
+                character_id=character_id,
+                content="revive private memory",
+                sources=(source,),
+                existing_id=private.id,
+                expected_version=2,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert private_revival.reason == "tombstoned"
+
+        # The public store accepts retention deadlines, which proposals do not expose.
+        # Persist one deadline in each scope and query through the engine across it.
+        expiry = now + timedelta(hours=1)
+        ttl_ids = set()
+        for template in (memory, private):
+            ttl_id, revision_id = uuid4(), uuid4()
+            revision = MemoryRevision(
+                id=revision_id,
+                memory_id=ttl_id,
+                content=f"TTL {template.scope_kind}",
+                sources=(source,),
+                fact_kind="explicit",
+                confidence=0.9,
+                valid_from=now,
+                valid_to=expiry,
+                actor="user",
+                created_at=now,
+            )
+            await store.create(
+                owner_id,
+                template.model_copy(
+                    update={
+                        "id": ttl_id,
+                        "current_revision_id": revision_id,
+                        "content": revision.content,
+                        "version": 1,
+                        "expires_at": expiry,
+                        "valid_from": now,
+                        "valid_to": expiry,
+                        "sources": (source,),
+                    }
+                ),
+                revision,
+                now=now,
+            )
+            ttl_ids.add(ttl_id)
+        before_expiry = await engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=character_id, now=now
+        )
+        assert ttl_ids <= {item.id for item in before_expiry}
+        after_expiry = await engine.search(
+            owner_id,
+            MemoryQuery(limit=20),
+            allowed_character_id=character_id,
+            now=expiry,
+        )
+        assert ttl_ids.isdisjoint(item.id for item in after_expiry)
+        expired_visible = await engine.search(
+            owner_id,
+            MemoryQuery(limit=20, include_expired=True),
+            allowed_character_id=character_id,
+            now=expiry,
+        )
+        assert ttl_ids <= {item.id for item in expired_visible}
+
         exported = await engine.export(owner_id)
-        assert len(exported.tombstones) == 1
-        assert exported.tombstones[0].propagation_state == "propagated"
-        assert len(exported.memories) == 3
+        assert {item.entity_id for item in exported.tombstones} == {
+            memory.id,
+            private.id,
+        }
+        assert all(
+            item.propagation_state == "propagated" for item in exported.tombstones
+        )
+        assert len(exported.memories) == 6
+        assert all(
+            item.memory_id not in {memory.id, private.id} for item in exported.revisions
+        )
         assert exported.links == ()
         async with sessions() as session:
             outbox_row = (
-                await session.execute(
-                    select(outbox.c.topic).where(outbox.c.entity_id == memory.id)
+                (
+                    await session.execute(
+                        select(outbox.c.topic).where(outbox.c.entity_id == memory.id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert outbox_row is not None
             assert outbox_row["topic"] == "memory.deleted"
     finally:
@@ -261,6 +424,19 @@ async def exercise(dsn: str) -> None:
         assert record is not None and record.status == "deleted"
         revisions = await restarted.revisions(owner_id, memory.id)
         assert revisions == []
+        restarted_engine = MemoryEngine(restarted, clock=lambda: expiry)
+        assert (await restarted_engine.get(owner_id, private.id)).status == "deleted"
+        assert await restarted_engine.history(owner_id, private.id) == []
+        restored_visible = await restarted_engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=character_id
+        )
+        assert {memory.id, private.id, *ttl_ids}.isdisjoint(
+            item.id for item in restored_visible
+        )
+        second_visible = await restarted_engine.search(
+            owner_id, MemoryQuery(limit=20), allowed_character_id=other_character_id
+        )
+        assert other_memory.memory.id in {item.id for item in second_visible}
     finally:
         await db_engine.dispose()
 
@@ -328,7 +504,9 @@ async def exercise_personality(dsn: str) -> None:
         chat = PostgresChat(sessions, cipher)
         store = PostgresPersonalityStore(sessions, chat, clock=lambda: now)
         engine = PersonalityEngine(store, clock=lambda: now)
-        emotion_engine = EmotionEngine(PostgresEmotionStore(sessions), clock=lambda: now)
+        emotion_engine = EmotionEngine(
+            PostgresEmotionStore(sessions), clock=lambda: now
+        )
 
         current = await engine.current(owner_id, character_id)
         assert current.version == 1
@@ -461,12 +639,16 @@ async def exercise_personality(dsn: str) -> None:
         assert base_history[1].system_prompt == ""
         async with sessions() as session:
             audit = (
-                await session.execute(
-                    select(auth_audit).where(
-                        auth_audit.c.event == "character.personality_calibrated"
+                (
+                    await session.execute(
+                        select(auth_audit).where(
+                            auth_audit.c.event == "character.personality_calibrated"
+                        )
                     )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         assert len(audit) == 1
         assert "archivist" not in str(dict(audit[0]))
         emotion_events = await emotion_engine.history(persona_id)

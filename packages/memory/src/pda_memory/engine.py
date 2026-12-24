@@ -38,7 +38,7 @@ from pda_memory.store import (
     PersonalityStore,
 )
 
-_CORE_TYPES = {"episodic", "relational", "self"}
+_CORE_TYPES = {"short_term", "episodic", "relational", "self"}
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -67,9 +67,17 @@ class MemoryEngine:
         proposal: MemoryProposal,
         *,
         actor: MemoryActor,
+        origin_character_id: UUID | None = None,
+        origin_conversation_id: UUID | None = None,
+        origin_turn_id: UUID | None = None,
         temporary: bool = False,
         now: datetime | None = None,
     ) -> MemoryOutcome:
+        """Apply a proposal; automatic origins must come from trusted server state.
+
+        Conversation sources can cite only the supplied originating turn. User
+        operations rely on the caller's explicit resource authorization instead.
+        """
         at = now or self._clock()
         if temporary:
             return MemoryOutcome(
@@ -78,6 +86,45 @@ class MemoryEngine:
         invalid = self._scope_error(proposal)
         if invalid is not None:
             return MemoryOutcome(applied=False, kind="skipped", reason=invalid)
+        if actor != "user":
+            if origin_character_id is None:
+                return MemoryOutcome(
+                    applied=False, kind="skipped", reason="trusted_origin_required"
+                )
+            if proposal.origin_character_id != origin_character_id or (
+                proposal.scope_kind == "character"
+                and proposal.character_id != origin_character_id
+            ):
+                return MemoryOutcome(
+                    applied=False, kind="skipped", reason="origin_character_mismatch"
+                )
+            for source in proposal.sources:
+                if source.source_character_id not in {None, origin_character_id}:
+                    return MemoryOutcome(
+                        applied=False,
+                        kind="skipped",
+                        reason="source_character_mismatch",
+                    )
+                has_conversation_source = source.source_kind == "conversation" or any(
+                    pointer is not None
+                    for pointer in (
+                        source.conversation_id,
+                        source.turn_id,
+                        source.message_id,
+                    )
+                )
+                if has_conversation_source and (
+                    origin_conversation_id is None
+                    or origin_turn_id is None
+                    or source.source_character_id != origin_character_id
+                    or source.conversation_id != origin_conversation_id
+                    or source.turn_id != origin_turn_id
+                    or source.message_id is not None
+                    or source.ref_id is not None
+                ):
+                    return MemoryOutcome(
+                        applied=False, kind="skipped", reason="source_origin_mismatch"
+                    )
 
         if proposal.op == "create":
             return await self._create(owner_id, proposal, actor=actor, now=at)
@@ -259,7 +306,12 @@ class MemoryEngine:
     ) -> MemoryRecord:
         assert proposal.existing_id is not None
         existing = await self._store.get(owner_id, proposal.existing_id)
-        if existing is None:
+        if existing is None or (
+            existing.scope_kind != proposal.scope_kind
+            or existing.character_id != proposal.character_id
+            or existing.area != proposal.area
+            or existing.type != proposal.type
+        ):
             raise MemoryMissing
         return existing
 

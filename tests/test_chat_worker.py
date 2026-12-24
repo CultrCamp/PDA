@@ -989,6 +989,9 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
                 proposal: object,
                 *,
                 actor: str,
+                origin_character_id: UUID | None = None,
+                origin_conversation_id: UUID | None = None,
+                origin_turn_id: UUID | None = None,
                 temporary: bool = False,
             ):
                 memory_applied.append(temporary)

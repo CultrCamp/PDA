@@ -110,9 +110,20 @@ _DOCUMENT_COLUMNS = (
     "updated_at",
     "deleted_at",
 )
+
+
+def _resource_predicate(document_id, grant: ScopedSearchGrant):
+    if grant.allowed_document_ids is None:
+        return literal(True)
+    return document_id.in_(sorted(grant.allowed_document_ids))
+
+
 def _scope_predicate(table, grant: ScopedSearchGrant):
     """Owner/area/scope/active predicate matching the previous _SCOPE string."""
     return and_(
+        _resource_predicate(
+            table.c.id if "id" in table.c else table.c.document_id, grant
+        ),
         table.c.owner_id == grant.owner_id,
         table.c.area
         == any_(bindparam("allowed_areas", value=sorted(grant.allowed_areas), type_=ARRAY(Text))),
@@ -256,6 +267,7 @@ class PostgresKnowledgeStore:
                     view.c.tsv,
                 )
                 .where(
+                    _resource_predicate(view.c.document_id, grant),
                     view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
                     view.c.area
                     == any_(
@@ -370,6 +382,7 @@ class PostgresKnowledgeStore:
                     view.c.space_id,
                 )
                 .where(
+                    _resource_predicate(view.c.document_id, grant),
                     view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
                     view.c.area
                     == any_(
@@ -482,6 +495,7 @@ class PostgresKnowledgeStore:
             conditions = [_scope_predicate(knowledge_document, grant)]
             if include_expired:
                 conditions = [
+                    _resource_predicate(knowledge_document.c.id, grant),
                     knowledge_document.c.owner_id
                     == bindparam("owner_id", value=grant.owner_id),
                     knowledge_document.c.area

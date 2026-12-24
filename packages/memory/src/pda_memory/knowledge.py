@@ -256,11 +256,17 @@ type _ScopedChunk = tuple[StoredKnowledgeDocument, StoredKnowledgeChunk]
 
 @dataclass(frozen=True)
 class ScopedSearchGrant:
+    """Server-authorized scope; document IDs narrow access, never grant it.
+
+    None permits all documents within the remaining gates; an empty set permits none.
+    """
+
     owner_id: UUID
     allowed_areas: frozenset[MemoryArea]
     scope_mode: ScopeMode
     active_character_id: UUID | None
     as_of: datetime
+    allowed_document_ids: frozenset[UUID] | None = None
 
     def __post_init__(self) -> None:
         if self.scope_mode not in ("active_context", "shared_only", "character_only"):
@@ -275,6 +281,10 @@ class ScopedSearchGrant:
         if self.active_character_id is None or self.scope_mode == "shared_only":
             areas = areas.difference(("self",))
         object.__setattr__(self, "allowed_areas", areas)
+        if self.allowed_document_ids is not None:
+            object.__setattr__(
+                self, "allowed_document_ids", frozenset(self.allowed_document_ids)
+            )
 
     @classmethod
     def for_context(
@@ -284,9 +294,17 @@ class ScopedSearchGrant:
         areas: Iterable[MemoryArea] | None = None,
         scope_mode: ScopeMode = "active_context",
         as_of: datetime | None = None,
+        allowed_document_ids: Iterable[UUID] | None = None,
     ) -> Self:
         allowed = frozenset(get_args(MemoryArea) if areas is None else areas)
-        return cls(owner_id, allowed, scope_mode, active_character_id, as_of or _now())
+        return cls(
+            owner_id,
+            allowed,
+            scope_mode,
+            active_character_id,
+            as_of or _now(),
+            None if allowed_document_ids is None else frozenset(allowed_document_ids),
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -333,6 +351,11 @@ def _visible(
     include_expired: bool = False,
 ) -> bool:
     if doc.owner_id != grant.owner_id or doc.area not in grant.allowed_areas:
+        return False
+    if (
+        grant.allowed_document_ids is not None
+        and doc.id not in grant.allowed_document_ids
+    ):
         return False
     if doc.scope_kind == "owner_shared":
         permitted = doc.character_id is None and grant.scope_mode != "character_only"
