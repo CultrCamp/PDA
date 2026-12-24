@@ -348,6 +348,58 @@ def test_webauthn_requires_exact_origin_presence_and_verification(origin, flags)
         )
 
 
+def test_passkey_login_skips_user_verification_but_reauth_requires_it():
+    app, store, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        setup_options = post(client, "setup-options", {"token": token}).json()
+        assert (
+            setup_options["publicKey"]["authenticatorSelection"]["userVerification"]
+            == "required"
+        )
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": device.respond(setup_options, register=True)},
+            ).status_code
+            == 200
+        )
+        assert post(client, "logout").status_code == 200
+        login_options = post(client, "login-options").json()
+        assert login_options["publicKey"]["userVerification"] == "discouraged"
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": device.respond(login_options, flags=0x01)},
+            ).status_code
+            == 200
+        )
+        for item in store.state.sessions.values():
+            item.verified = time.time() - 301
+        reauth_options = post(client, "reauth-options").json()
+        assert reauth_options["publicKey"]["userVerification"] == "required"
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": device.respond(reauth_options, flags=0x01)},
+            ).status_code
+            == 401
+        )
+        reauth_options = post(client, "reauth-options").json()
+        assert reauth_options["publicKey"]["userVerification"] == "required"
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": device.respond(reauth_options)},
+            ).status_code
+            == 200
+        )
+
+
 def test_auth_expiry_csrf_and_database_outage():
     app, store, token = fixture()
     with TestClient(app, base_url=ORIGIN) as client:

@@ -534,7 +534,11 @@ def dispatch(
         else:
             options, internal = service.server.authenticate_begin(
                 credentials=credentials,
-                user_verification=UserVerificationRequirement.REQUIRED,
+                user_verification=(
+                    UserVerificationRequirement.DISCOURAGED
+                    if purpose == "login"
+                    else UserVerificationRequirement.REQUIRED
+                ),
             )
         flow = secrets.token_urlsafe(32)
         state.challenges[digest(flow)] = Challenge(
