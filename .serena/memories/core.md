@@ -3,8 +3,8 @@
 Monorepo for a single-user personal AI companion. Python 3.15 (`uv` workspace) backend + React/TS/Vite web client + Live2D adapter.
 
 ## Authoritative docs (read before design/implementation)
-- `docs/SRS.md` — requirements (FR/NFR IDs)
-- `docs/ADR.md` — architecture decisions (ADR-001..018)
+- `docs/SRS.md` — requirements index (FR/NFR IDs); per-item files in `docs/srs/`
+- `docs/ADR.md` — architecture decisions index; per-decision files in `docs/adrs/` (ADR-001..023)
 - `docs/ROADMAP.md` — phase exit criteria
 - `docs/SECURITY.md` — auth/threat model
 - `docs/AGENT_SPEC.md`, `docs/DATA_MODEL.md`, `docs/IA.md`, `docs/DEPLOYMENT.md`

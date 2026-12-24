@@ -1,7 +1,7 @@
 # Information Architecture — AI Companion
 버전 1.3 / 2026-12-23 KST | FR-03/04/06/07/10/11/13/15/17/18/21/26/27
 
-캐릭터/CSI 화면은 [SRS](SRS.md), [ADR-013/014](ADR.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. Live2D·성격·음성 구성을 묶음으로 선택하며 서버 전체 활성 캐릭터 하나를 모든 기기에 표시한다. 아래 경로는 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
+캐릭터/CSI 화면은 [SRS](srs/README.md), [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. Live2D·성격·음성 구성을 묶음으로 선택하며 서버 전체 활성 캐릭터 하나를 모든 기기에 표시한다. 아래 경로는 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
 
 ## 1. 화면 구성
 
