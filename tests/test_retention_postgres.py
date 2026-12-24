@@ -3,15 +3,25 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
+from sqlalchemy import func, insert, select
 
 from pda_memory import MemoryEngine, MemoryProposal, MemorySource
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.memory import PostgresMemoryStore
-from pda_persistence.migrations import apply_migrations
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.retention import PostgresRetentionStore
 from pda_persistence.routing import RoutingChat
+from pda_persistence.schema import (
+    conversation,
+    deletion_tombstone,
+    message,
+    outbox,
+    owner,
+    persona,
+    persona_traits,
+)
 from pda_persistence.settings import ChatCipher
 
 
@@ -24,29 +34,32 @@ def test_postgres_retention_cleanup_archive_delete_and_ephemeral(
 
 async def exercise(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, Path("migrations")) == list(range(1, 20))
+    assert await apply_migrations(url, Path("migrations")) != []
     owner_id, persona_id = uuid4(), uuid4()
     now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
     cipher = ChatCipher({1: bytes(range(32))}, 1)
-    async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-        await pool.execute(
-            "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
-            persona_id,
-            owner_id,
-        )
-        await pool.execute(
-            "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise')",
-            persona_id,
-        )
-        await pool.execute(
-            "INSERT INTO conversation (id, owner_id, persona_id) VALUES ($1,$2,$3)",
-            uuid4(),
-            owner_id,
-            persona_id,
-        )
-        chat = PostgresChat(pool, cipher)
-        retention = PostgresRetentionStore(pool)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(
+                    persona_id=persona_id, tone="concise"
+                )
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(), owner_id=owner_id, persona_id=persona_id
+                )
+            )
+        chat = PostgresChat(sessions, cipher)
+        retention = PostgresRetentionStore(sessions)
         default = await retention.get(owner_id)
         assert default.retention_days == 30
         assert default.version == 0
@@ -79,7 +92,7 @@ async def exercise(dsn: str) -> None:
             (expires_at - messages[0].created_at) - timedelta(days=7)
         ) < timedelta(seconds=10)
 
-        memory_engine = MemoryEngine(PostgresMemoryStore(pool), clock=lambda: now)
+        memory_engine = MemoryEngine(PostgresMemoryStore(sessions), clock=lambda: now)
         created = await memory_engine.apply(
             owner_id,
             MemoryProposal(
@@ -109,11 +122,15 @@ async def exercise(dsn: str) -> None:
         result = await chat.cleanup_expired(owner_id, later)
         assert result.messages_expired == 2
         assert result.conversations_archived == 1
-        async with pool.acquire() as connection:
-            stale = await connection.fetchrow(
-                "SELECT status, active FROM conversation WHERE id=$1",
-                turn.conversation_id,
-            )
+        async with sessions() as session:
+            stale = (
+                await session.execute(
+                    select(conversation.c.status, conversation.c.active).where(
+                        conversation.c.id == turn.conversation_id
+                    )
+                )
+            ).mappings().first()
+            assert stale is not None
             assert stale["status"] == "archived"
             assert stale["active"] is False
         expired = await chat.messages(owner_id, 0, 10)
@@ -138,16 +155,23 @@ async def exercise(dsn: str) -> None:
         )
         assert deleted.applied is True
         assert await memory_engine.history(owner_id, memory_id) == []
-        async with pool.acquire() as connection:
-            tombstone = await connection.fetchrow(
-                """SELECT propagation_state FROM deletion_tombstone
-                   WHERE entity_type='memory' AND entity_id=$1""",
-                memory_id,
-            )
+        async with sessions() as session:
+            tombstone = (
+                await session.execute(
+                    select(deletion_tombstone.c.propagation_state).where(
+                        deletion_tombstone.c.entity_type == "memory",
+                        deletion_tombstone.c.entity_id == memory_id,
+                    )
+                )
+            ).mappings().first()
+            assert tombstone is not None
             assert tombstone["propagation_state"] == "propagated"
-            event = await connection.fetchrow(
-                "SELECT topic FROM outbox WHERE entity_id=$1", memory_id
-            )
+            event = (
+                await session.execute(
+                    select(outbox.c.topic).where(outbox.c.entity_id == memory_id)
+                )
+            ).mappings().first()
+            assert event is not None
             assert event["topic"] == "memory.deleted"
 
         # Archiving the active conversation starts a fresh active one.
@@ -164,22 +188,34 @@ async def exercise(dsn: str) -> None:
         await chat.delete_conversation(owner_id, new_active.id, later)
         replacement = await chat.active(owner_id)
         assert replacement.id != new_active.id
-        async with pool.acquire() as connection:
-            tombstone = await connection.fetchrow(
-                """SELECT propagation_state FROM deletion_tombstone
-                   WHERE entity_type='conversation' AND entity_id=$1""",
-                new_active.id,
-            )
+        async with sessions() as session:
+            tombstone = (
+                await session.execute(
+                    select(deletion_tombstone.c.propagation_state).where(
+                        deletion_tombstone.c.entity_type == "conversation",
+                        deletion_tombstone.c.entity_id == new_active.id,
+                    )
+                )
+            ).mappings().first()
+            assert tombstone is not None
             assert tombstone["propagation_state"] == "propagated"
-            event = await connection.fetchrow(
-                "SELECT topic FROM outbox WHERE entity_id=$1", new_active.id
-            )
+            event = (
+                await session.execute(
+                    select(outbox.c.topic).where(outbox.c.entity_id == new_active.id)
+                )
+            ).mappings().first()
+            assert event is not None
             assert event["topic"] == "conversation.deleted"
 
         # Temporary turns route through memory and never insert durable rows.
-        routing = RoutingChat(pool, cipher, EphemeralConversationStore())
-        conversations_before = await pool.fetchval("SELECT count(*) FROM conversation")
-        messages_before = await pool.fetchval("SELECT count(*) FROM message")
+        routing = RoutingChat(sessions, cipher, EphemeralConversationStore())
+        async with sessions() as session:
+            conversations_before = (
+                await session.execute(select(func.count()).select_from(conversation))
+            ).scalar_one()
+            messages_before = (
+                await session.execute(select(func.count()).select_from(message))
+            ).scalar_one()
         status = await routing.ephemeral_start(owner_id)
         assert status.active is True
         temp_turn = await routing.submit(owner_id, uuid4(), "temporary text", uuid4())
@@ -187,11 +223,13 @@ async def exercise(dsn: str) -> None:
         assert temp_claim is not None and temp_claim.ephemeral is True
         assert temp_claim.turn.id == temp_turn.id
         await routing.finish(temp_claim, "chat.completed", reply="temporary reply")
-        assert (
-            await pool.fetchval("SELECT count(*) FROM conversation")
-            == conversations_before
-        )
-        assert await pool.fetchval("SELECT count(*) FROM message") == messages_before
+        async with sessions() as session:
+            assert (
+                await session.execute(select(func.count()).select_from(conversation))
+            ).scalar_one() == conversations_before
+            assert (
+                await session.execute(select(func.count()).select_from(message))
+            ).scalar_one() == messages_before
         assert (await routing.active(owner_id)).ephemeral is True
         assert [m.text for m in await routing.messages(owner_id, 0, 10)] == [
             "temporary text",
@@ -201,3 +239,5 @@ async def exercise(dsn: str) -> None:
         stopped = await routing.ephemeral_stop(owner_id)
         assert stopped.active is False
         assert (await routing.active(owner_id)).id == replacement.id
+    finally:
+        await engine.dispose()

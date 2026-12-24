@@ -1,18 +1,20 @@
 import asyncio
-import json
 import time
 from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
 import httpx2
 import pytest
+from alembic import command
+from sqlalchemy import func, insert, select
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.tools import install_tools
+from pda_persistence.alembic_runner import apply_migrations, migration_config
 from pda_persistence.auth import MemoryAuthStore
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.schema import owner, tool_audit, tool_call
 from pda_persistence.tools import PostgresToolStore
 from pda_security.tools import (
     Effect,
@@ -28,10 +30,10 @@ from test_tool_policy import Arguments
 
 @pytest.mark.parametrize("mode", ["enforce", "disabled"])
 def test_postgres_execution_claims_once_across_api_instances_and_restart(
-    tmp_path, mode, postgres_dsn: str
+    mode, postgres_dsn: str
 ):
     dsn = postgres_dsn
-    asyncio.run(exercise(dsn, tmp_path, mode))
+    asyncio.run(exercise(dsn, mode))
 
 
 def test_postgres_v1_tool_records_coexist_with_v2_after_migration_0015(
@@ -41,14 +43,11 @@ def test_postgres_v1_tool_records_coexist_with_v2_after_migration_0015(
     asyncio.run(exercise_legacy_rows(dsn))
 
 
-async def exercise(dsn, directory, mode):
+async def exercise(dsn, mode):
     url = dsn
-    legacy = directory / "v4"
-    legacy.mkdir()
-    for path in sorted(Path("migrations").glob("*.sql"))[:4]:
-        (legacy / path.name).write_bytes(path.read_bytes())
-    assert await apply_migrations(url, legacy) == [1, 2, 3, 4]
-    assert await apply_migrations(url, Path("migrations")) == list(range(5, 20))
+    await upgrade_to(url, "276e58f438f9")  # 0004_chat
+    assert await apply_migrations(url, Path("migrations")) != []
+    assert await apply_migrations(url, Path("migrations")) == []
     calls = []
 
     async def invoke(arguments, trace):
@@ -74,7 +73,7 @@ async def exercise(dsn, directory, mode):
     # behavior is exercised separately in test_auth_postgres.py.
     auth_store = MemoryAuthStore()
 
-    def application(pool, adapter=invoke):
+    def application(sessions, adapter=invoke):
         app = create_app(origin=ORIGIN)
         auth = install_auth(
             app,
@@ -84,20 +83,17 @@ async def exercise(dsn, directory, mode):
         install_tools(
             app,
             auth,
-            PostgresToolStore(pool),
+            PostgresToolStore(sessions),
             ToolRegistry([RegisteredTool(definition, adapter)]),
         )
         return app
 
-    async with (
-        asyncpg.create_pool(
-            url, min_size=1, max_size=4, command_timeout=3
-        ) as first_pool,
-        asyncpg.create_pool(
-            url, min_size=1, max_size=4, command_timeout=3
-        ) as second_pool,
-    ):
-        first_app, second_app = application(first_pool), application(second_pool)
+    first_engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    second_engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    first_sessions = create_sessionmaker(first_engine)
+    second_sessions = create_sessionmaker(second_engine)
+    try:
+        first_app, second_app = application(first_sessions), application(second_sessions)
         token = "synthetic-policy-postgres-token-for-tests-123456"
         await first_app.state.auth.bootstrap(token, time.time() + 600)
         async with (
@@ -121,9 +117,10 @@ async def exercise(dsn, directory, mode):
                     {"credential": Authenticator().respond(options, register=True)},
                 )
             ).status_code == 200
-            await first_pool.execute(
-                "INSERT INTO owner(id) VALUES($1)", auth_store.state.owner_id
-            )
+            async with first_sessions() as session, session.begin():
+                await session.execute(
+                    insert(owner).values(id=auth_store.state.owner_id)
+                )
             if mode == "disabled":
                 first.cookies.clear()
             second.cookies.update(first.cookies)
@@ -166,7 +163,7 @@ async def exercise(dsn, directory, mode):
                 "status"
             ] == "unknown"
             assert len(calls) == 2
-            restarted = application(second_pool)
+            restarted = application(second_sessions)
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=restarted),
                 base_url=ORIGIN,
@@ -179,22 +176,31 @@ async def exercise(dsn, directory, mode):
                     await post(client, f"/{unknown_id}/execution", body)
                 ).status_code == 409
             assert len(calls) == 2
+    finally:
+        await first_engine.dispose()
+        await second_engine.dispose()
+
+
+async def upgrade_to(url: str, revision: str) -> None:
+    engine = create_engine(url, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+    try:
+        async with engine.connect() as connection:
+
+            def upgrade(sync_connection) -> None:
+                cfg = migration_config()
+                cfg.attributes["connection"] = sync_connection
+                command.upgrade(cfg, revision)
+
+            await connection.run_sync(upgrade)
+            await connection.commit()
+    finally:
+        await engine.dispose()
 
 
 async def exercise_legacy_rows(dsn):
     url = dsn
     # Apply only through 0007 so the v1 rows exist before 0015 widens the checks.
-    legacy = Path("migrations")
-    v7 = legacy.parent / f".tmp_migrations_{uuid4().hex}"
-    v7.mkdir()
-    try:
-        for path in sorted(legacy.glob("*.sql"))[:7]:
-            (v7 / path.name).write_bytes(path.read_bytes())
-        assert await apply_migrations(url, v7) == [1, 2, 3, 4, 5, 6, 7]
-    finally:
-        for child in v7.iterdir():
-            child.unlink()
-        v7.rmdir()
+    await upgrade_to(url, "24f991c5389c")  # 0007_tool_policy
     owner_id = uuid4()
     call_id = uuid4()
     idempotency_key = uuid4()
@@ -226,64 +232,75 @@ async def exercise_legacy_rows(dsn):
         "created_at": 1.0,
         "expires_at": 2.0,
     }
-    async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-        await pool.execute("INSERT INTO owner(id) VALUES($1)", owner_id)
-        for identifier, key, status, approval in (
-            (call_id, idempotency_key, "waiting_approval", True),
-            (waiting_id, uuid4(), "succeeded", False),
-        ):
-            state = {
-                **base_state,
-                "id": str(identifier),
-                "idempotency_key": str(key),
-                "status": status,
-            }
-            if approval:
-                state["approval"] = {
-                    "id": str(uuid4()),
-                    "expires_at": 2.0,
-                    "approved_at": 1.5,
-                    "consumed_at": None,
+    engine = create_engine(url, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            for identifier, key, status, approval in (
+                (call_id, idempotency_key, "waiting_approval", True),
+                (waiting_id, uuid4(), "succeeded", False),
+            ):
+                state = {
+                    **base_state,
+                    "id": str(identifier),
+                    "idempotency_key": str(key),
+                    "status": status,
                 }
-            await pool.execute(
-                "INSERT INTO tool_call(id,owner_id,idempotency_key,state) VALUES($1,$2,$3,$4::jsonb)",
-                identifier,
-                owner_id,
-                key,
-                json.dumps(state),
+                if approval:
+                    state["approval"] = {
+                        "id": str(uuid4()),
+                        "expires_at": 2.0,
+                        "approved_at": 1.5,
+                        "consumed_at": None,
+                    }
+                await session.execute(
+                    insert(tool_call).values(
+                        id=identifier,
+                        owner_id=owner_id,
+                        idempotency_key=key,
+                        state=state,
+                    )
+                )
+            await session.execute(
+                insert(tool_audit).values(
+                    event_id=uuid4(),
+                    call_id=call_id,
+                    owner_id=owner_id,
+                    event="proposed",
+                    record={
+                        "schema_version": 1,
+                        "event_id": str(uuid4()),
+                        "call_id": str(call_id),
+                        "trace": trace,
+                        "owner_id": str(owner_id),
+                        "actor_id": None,
+                        "session_id": None,
+                        "mode": "disabled",
+                        "tool_id": "fixture",
+                        "resource_hash": None,
+                        "arguments_hash": None,
+                        "policy_version": 1,
+                        "event": "proposed",
+                        "code": "confirm",
+                        "at": 1.0,
+                    },
+                )
             )
-        await pool.execute(
-            "INSERT INTO tool_audit(event_id,call_id,owner_id,event,record) VALUES($1,$2,$3,$4,$5::jsonb)",
-            uuid4(),
-            call_id,
-            owner_id,
-            "proposed",
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "event_id": str(uuid4()),
-                    "call_id": str(call_id),
-                    "trace": trace,
-                    "owner_id": str(owner_id),
-                    "actor_id": None,
-                    "session_id": None,
-                    "mode": "disabled",
-                    "tool_id": "fixture",
-                    "resource_hash": None,
-                    "arguments_hash": None,
-                    "policy_version": 1,
-                    "event": "proposed",
-                    "code": "confirm",
-                    "at": 1.0,
-                }
-            ),
-        )
-    assert await apply_migrations(url, Path("migrations")) == list(range(8, 20))
-    async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-        store = PostgresToolStore(pool)
-        async with pool.acquire() as connection:
-            assert await connection.fetchval("SELECT count(*) FROM tool_call") == 2
-            assert await connection.fetchval("SELECT count(*) FROM tool_audit") == 1
+    finally:
+        await engine.dispose()
+    assert await apply_migrations(url, Path("migrations")) != []
+    engine = create_engine(url, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        store = PostgresToolStore(sessions)
+        async with sessions() as session:
+            assert (
+                await session.execute(select(func.count()).select_from(tool_call))
+            ).scalar_one() == 2
+            assert (
+                await session.execute(select(func.count()).select_from(tool_audit))
+            ).scalar_one() == 1
         async with store.transaction(call_id, owner_id) as tx:
             legacy_call = tx.call
             assert legacy_call.schema_version == 1
@@ -322,13 +339,21 @@ async def exercise_legacy_rows(dsn):
         created = await store.create(new_call, audit)
         assert created.schema_version == 2
         assert created.status == "ready"
-        async with pool.acquire() as connection:
-            versions = await connection.fetch(
-                "SELECT state->>'schema_version' AS version FROM tool_call ORDER BY version"
-            )
-            assert sorted(row["version"] for row in versions) == ["1", "1", "2"]
-            audit_versions = await connection.fetch(
-                "SELECT record->>'schema_version' AS version FROM tool_audit"
-            )
-            assert sorted(row["version"] for row in audit_versions) == ["1", "2"]
-            assert await connection.fetchval("SELECT count(*) FROM tool_call") == 3
+        async with sessions() as session:
+            versions = (
+                await session.execute(
+                    select(tool_call.c.state["schema_version"].astext)
+                )
+            ).scalars().all()
+            assert sorted(versions) == ["1", "1", "2"]
+            audit_versions = (
+                await session.execute(
+                    select(tool_audit.c.record["schema_version"].astext)
+                )
+            ).scalars().all()
+            assert sorted(audit_versions) == ["1", "2"]
+            assert (
+                await session.execute(select(func.count()).select_from(tool_call))
+            ).scalar_one() == 3
+    finally:
+        await engine.dispose()

@@ -8,18 +8,20 @@ from pathlib import Path
 from secrets import compare_digest
 from uuid import UUID, uuid4
 
-import asyncpg
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.security import HTTPBasic
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, insert, select
 
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_api.main import create_app
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.resources import open_chat
+from pda_persistence.schema import conversation, owner, persona, persona_traits
 from pda_persistence.settings import ChatSettings
 from pda_providers.llm import (
     CancelResult,
@@ -85,42 +87,54 @@ async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> No
             candidate = Path(__file__).resolve().parents[1] / "migrations"
         migrations_dir = candidate
     await apply_migrations(dsn, migrations_dir)
-    connection = await asyncpg.connect(dsn, timeout=3, command_timeout=3)
+    engine = create_engine(dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
     try:
-        async with connection.transaction():
-            await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
-            owner = await connection.fetchval("SELECT id FROM owner")
+        async with sessions() as session, session.begin():
+            await session.execute(select(func.pg_advisory_xact_lock(8162292)))
+            existing = (
+                await session.execute(select(owner.c.id))
+            ).scalar_one_or_none()
             directory = settings.gateway_slot_directory
-            if owner == settings.owner_id:
-                LLMSlotStore(directory, subscription_id=settings.owner_id).request_id()
+            if existing == settings.owner_id:
+                LLMSlotStore(
+                    directory, subscription_id=settings.owner_id
+                ).request_id()
                 return
-            if owner is not None:
+            if existing is not None:
                 raise RuntimeError("Smoke fixture requires an isolated database")
-            persona = uuid4()
-            await connection.execute(
-                "INSERT INTO owner (id) VALUES ($1)", settings.owner_id
+            persona_id = uuid4()
+            await session.execute(
+                insert(owner).values(id=settings.owner_id)
             )
-            await connection.execute(
-                "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
-                persona,
-                settings.owner_id,
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id,
+                    owner_id=settings.owner_id,
+                    name="Main",
+                    core_version=1,
+                )
             )
-            await connection.execute(
-                "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise and kind')",
-                persona,
+            await session.execute(
+                insert(persona_traits).values(
+                    persona_id=persona_id, tone="concise and kind"
+                )
             )
-            await connection.execute(
-                "INSERT INTO conversation (id, owner_id, persona_id) VALUES ($1,$2,$3)",
-                uuid4(),
-                settings.owner_id,
-                persona,
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(),
+                    owner_id=settings.owner_id,
+                    persona_id=persona_id,
+                )
             )
             if not directory.exists():
                 LLMSlotStore.initialize(directory, subscription_id=settings.owner_id)
             else:
-                LLMSlotStore(directory, subscription_id=settings.owner_id).request_id()
+                LLMSlotStore(
+                    directory, subscription_id=settings.owner_id
+                ).request_id()
     finally:
-        await connection.close()
+        await engine.dispose()
 
 
 def worker(store: PostgresChat, settings: ChatSettings) -> ChatWorker:

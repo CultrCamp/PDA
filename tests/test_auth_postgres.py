@@ -1,15 +1,16 @@
 import asyncio
 from pathlib import Path
 
-import asyncpg
 import httpx2
 import pytest
+from alembic import command
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.auth_process import ProcessSettings, bootstrap
 from pda_api.main import create_app
+from pda_persistence.alembic_runner import apply_migrations, migration_config
 from pda_persistence.auth import PostgresAuthStore
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from test_auth import ORIGIN, Authenticator
 
 
@@ -22,17 +23,26 @@ def test_postgres_setup_and_recovery_are_atomic_across_connections(
 
 async def exercise(dsn, directory):
     url = dsn
-    legacy = directory / "v3"
-    legacy.mkdir()
-    for name in ("0001_base.sql", "0002_providers.sql", "0003_characters.sql"):
-        (legacy / name).write_bytes((Path("migrations") / name).read_bytes())
-    assert await apply_migrations(url, legacy) == [1, 2, 3]
-    assert await apply_migrations(url, Path("migrations")) == list(range(4, 20))
+    # Upgrade to an earlier revision, then continue to head.
+    engine = create_engine(url, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+    try:
+        async with engine.connect() as connection:
+
+            def upgrade(sync_connection) -> None:
+                cfg = migration_config()
+                cfg.attributes["connection"] = sync_connection
+                command.upgrade(cfg, "7bfa25c8f5ae")
+
+            await connection.run_sync(upgrade)
+            await connection.commit()
+    finally:
+        await engine.dispose()
+    assert await apply_migrations(url, Path("migrations")) == ["6d80da5e79c0"]
     assert await apply_migrations(url, Path("migrations")) == []
-    async with asyncpg.create_pool(
-        url, min_size=2, max_size=4, command_timeout=3
-    ) as pool:
-        store = PostgresAuthStore(pool)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        store = PostgresAuthStore(sessions)
         app = create_app(origin=ORIGIN)
         service = install_auth(
             app, AuthSettings(origin=ORIGIN, attempt_limit=100), store
@@ -98,7 +108,7 @@ async def exercise(dsn, directory):
             assert sorted(result.status_code for result in recovery) == [200, 401]
             # A fresh service instance reads the same committed singleton.
             restarted = create_app(origin=ORIGIN)
-            install_auth(restarted, service.settings, PostgresAuthStore(pool))
+            install_auth(restarted, service.settings, PostgresAuthStore(sessions))
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=restarted), base_url=ORIGIN
             ) as client:
@@ -112,3 +122,5 @@ async def exercise(dsn, directory):
                         headers={"Origin": ORIGIN},
                     )
                 ).status_code == 404
+    finally:
+        await engine.dispose()

@@ -1,17 +1,16 @@
 import asyncio
 import math
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
 import pytest
+from sqlalchemy import insert
 
 from pda_emotion import EmotionDelta, EmotionEngine, EmotionProposal
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.emotion import PostgresEmotionStore
-from pda_persistence.migrations import apply_migrations
-
-MIGRATIONS_DIR = Path("migrations")
+from pda_persistence.schema import conversation, owner, persona
 
 
 def test_postgres_emotion_ownership_idempotency_and_restart(postgres_dsn: str) -> None:
@@ -21,25 +20,27 @@ def test_postgres_emotion_ownership_idempotency_and_restart(postgres_dsn: str) -
 
 async def exercise(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, MIGRATIONS_DIR) == list(range(1, 20))
+    assert await apply_migrations(url) != []
 
     owner_id, persona_id = uuid4(), uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)
     clock = [now]
-    async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-        await pool.execute(
-            "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1, $2, 'Main', 1)",
-            persona_id,
-            owner_id,
-        )
-        await pool.execute(
-            "INSERT INTO conversation (id, owner_id, persona_id) VALUES ($1, $2, $3)",
-            uuid4(),
-            owner_id,
-            persona_id,
-        )
-        store = PostgresEmotionStore(pool, clock=lambda: clock[0])
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(), owner_id=owner_id, persona_id=persona_id
+                )
+            )
+        store = PostgresEmotionStore(sessions, clock=lambda: clock[0])
         first = EmotionEngine(store, instance_id=uuid4(), clock=lambda: clock[0])
         second = EmotionEngine(store, instance_id=uuid4(), clock=lambda: clock[0])
         proposal = EmotionProposal(
@@ -80,10 +81,16 @@ async def exercise(dsn: str) -> None:
         assert snapshot.emotion.valence == pytest.approx(expected_valence)
         history = await store.history_for_owner(owner_id)
         assert [record.owner_epoch for record in history] == [2, 1]
+    finally:
+        await engine.dispose()
 
-    # A brand-new pool/store restores the same persisted state.
-    async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-        restarted = PostgresEmotionStore(pool, clock=lambda: clock[0])
+    # A brand-new engine/store restores the same persisted state.
+    engine = create_engine(url, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        restarted = PostgresEmotionStore(sessions, clock=lambda: clock[0])
         restored = await restarted.snapshot_for_owner(owner_id)
         assert restored.emotion.valence == pytest.approx(expected_valence)
         assert await restarted.get_expression_intensity(owner_id) == 0.4
+    finally:
+        await engine.dispose()
