@@ -6,7 +6,7 @@ Phase 1 · FR-12/26/27 · ADR-002/006/010 · NFR-05/08.
 ## 구현
 
 - 운영자 CLI가 난수 Setup Token을 새 파일에만 기록한다. URL/인수/표준 출력에는 토큰을 넣지 않는다. 10분 TTL, hash 저장, 등록 완료 시 폐기한다. 만료된 미완료 토큰은 CLI로 교체할 수 있다.
-- `fido2==2.3.0`으로 canonical RP hostname, 정확한 origin, cross-origin iframe 거부, UP/UV 필수, challenge TTL·일회성을 적용한다. 장치의 비밀키는 서버로 전달하지 않는다.
+- `fido2==2.3.0`으로 canonical RP hostname, 정확한 origin, cross-origin iframe 거부, UP 필수와 등록·재인증 UV 필수(로그인 UV는 ADR-006에 따라 미요구), challenge TTL·일회성을 적용한다. 장치의 비밀키는 서버로 전달하지 않는다.
 - 세션은 난수 opaque ID와 CSRF token의 hash만 저장한다. `__Host-` 쿠키, Secure/HttpOnly(session)/SameSite=strict, idle/absolute 만료, 회전·개별/전체 철회를 적용한다. 회전은 absolute 만료와 최근 재인증 시각을 연장하지 않는다.
 - 복구 코드는 salt+hash, TTL, 일회성·전역 rate limit을 적용한다. 복구 시 기존 세션을 폐기하고 짧은 등록 전용 세션을 발행한다. 새 Passkey 등록 전에는 대화에 접근할 수 없다.
 - 기기 추가·철회, 복구 코드 발행, 세션 철회는 최근 Passkey 재인증을 요구한다. 기기 철회는 해당 기기의 세션도 철회한다. 마지막 Passkey 삭제는 거부한다.

@@ -73,7 +73,10 @@ class Authenticator:
             }
         ).encode()
         self.counter += 1
-        flags = flags if flags is not None else (0x45 if register else 5)
+        if flags is None:
+            flags = AuthenticatorData.FLAG.UP | AuthenticatorData.FLAG.UV
+            if register:
+                flags |= AuthenticatorData.FLAG.AT
         credential = (
             AttestedCredentialData.create(
                 bytes(16), self.id, ES256.from_cryptography_key(self.key.public_key())
@@ -128,14 +131,22 @@ def fixture(**settings):
     return app, store, token
 
 
-def setup(client, token, device):
-    options = post(client, "setup-options", {"token": token})
-    assert options.status_code == 200
+def complete(client, options, device, *, flags=None, register=False, origin=ORIGIN):
     return post(
         client,
         "complete",
-        {"credential": device.respond(options.json(), register=True)},
+        {
+            "credential": device.respond(
+                options, register=register, origin=origin, flags=flags
+            )
+        },
     )
+
+
+def setup(client, token, device):
+    options = post(client, "setup-options", {"token": token})
+    assert options.status_code == 200
+    return complete(client, options.json(), device, register=True)
 
 
 def test_setup_consumes_token_and_creates_secure_session_without_public_signup():
@@ -319,7 +330,12 @@ def test_login_reauth_rotation_recovery_and_revocation():
 
 
 @pytest.mark.parametrize(
-    "origin,flags", [("https://evil.test", None), (ORIGIN, 0x41), (ORIGIN, 0x44)]
+    "origin,flags",
+    [
+        ("https://evil.test", None),
+        (ORIGIN, AuthenticatorData.FLAG.UP | AuthenticatorData.FLAG.AT),
+        (ORIGIN, AuthenticatorData.FLAG.UV | AuthenticatorData.FLAG.AT),
+    ],
 )
 def test_webauthn_requires_exact_origin_presence_and_verification(origin, flags):
     app, _, token = fixture()
@@ -327,25 +343,48 @@ def test_webauthn_requires_exact_origin_presence_and_verification(origin, flags)
         options = post(client, "setup-options", {"token": token}).json()
         device = Authenticator()
         assert (
-            post(
+            complete(
                 client,
-                "complete",
-                {
-                    "credential": device.respond(
-                        options, register=True, origin=origin, flags=flags
-                    )
-                },
+                options,
+                device,
+                register=True,
+                origin=origin,
+                flags=flags,
             ).status_code
             == 401
         )
+        assert complete(client, options, device, register=True).status_code == 401
+
+
+def test_passkey_login_skips_user_verification_but_reauth_requires_it():
+    app, _, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        setup_options = post(client, "setup-options", {"token": token}).json()
         assert (
-            post(
-                client,
-                "complete",
-                {"credential": device.respond(options, register=True)},
-            ).status_code
-            == 401
+            setup_options["publicKey"]["authenticatorSelection"]["userVerification"]
+            == "required"
         )
+        assert complete(client, setup_options, device, register=True).status_code == 200
+        assert post(client, "logout").status_code == 200
+        login_options = post(client, "login-options").json()
+        assert login_options["publicKey"]["userVerification"] == "discouraged"
+        assert (
+            complete(
+                client,
+                login_options,
+                device,
+                flags=AuthenticatorData.FLAG.UP,
+            ).status_code
+            == 200
+        )
+        for flags, status in ((AuthenticatorData.FLAG.UP, 401), (None, 200)):
+            reauth_options = post(client, "reauth-options").json()
+            assert reauth_options["publicKey"]["userVerification"] == "required"
+            assert (
+                complete(client, reauth_options, device, flags=flags).status_code
+                == status
+            )
 
 
 def test_auth_expiry_csrf_and_database_outage():

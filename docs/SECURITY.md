@@ -23,7 +23,7 @@ authentication:
 기본 enforce이며 알 수 없는 설정이나 인증 DB 장애는 fail closed한다. disabled는 사용자가 서버 설정으로 명시할 때만 적용한다. 자동 downgrade나 healthcheck 우회는 금지한다. disabled에서도 도구 범위·상위 DENY·감사·rate limit을 유지하지만 접근 주체의 인증은 보장하지 못한다. 자체 인증과 외부 보호 계층을 구분한다.
 
 ### 2.2 초기 등록/복구/세션
-최초 Setup Token은 암호학적 난수, 해시 저장/만료/일회용, 동시 검증 원자적. TLS, operator가 전달; token URL/log 노출 방지. Passkey 등록에서 RP ID는 canonical HTTPS hostname, origin 정확히 비교, user presence/verification 확인. challenge replay/expiry 검증. 단일 사용자만 생성 후 setup route disabled. Passkey 등록/삭제, OIDC 연결 변경, 복구코드 발행, 보안 정책 변경은 인증 상태 재확인. 복구코드는 난수·해시·일회성, rate limit. DB에 credential public key/counter/flags, device label; private key는 장치.
+최초 Setup Token은 암호학적 난수, 해시 저장/만료/일회용, 동시 검증 원자적. TLS, operator가 전달; token URL/log 노출 방지. Passkey 등록·재인증에서 RP ID는 canonical HTTPS hostname, origin 정확히 비교, user presence/verification 확인. Passkey 로그인은 user presence만 확인하고 user verification을 요구하지 않는다(ADR-006). 다만 Windows Hello·동기화 Passkey 같은 플랫폼 인증기의 기기 잠금은 플랫폼 정책을 따른다. challenge replay/expiry 검증. 단일 사용자만 생성 후 setup route disabled. Passkey 등록/삭제, OIDC 연결 변경, 복구코드 발행, 보안 정책 변경은 인증 상태 재확인. 복구코드는 난수·해시·일회성, rate limit. DB에 credential public key/counter/flags, device label; private key는 장치.
 서버 세션 opaque id 해시 저장, idle/absolute expiry/회전/취소, 쿠키 Secure, HttpOnly, 적절한 SameSite, CSRF 검증 및 SPA API origin 제한. WS handshake도 세션/Origin 검증하며 종료/취소 시 연결 폐기. 설정 변경·가입 없음; 등록된 기기 목록, 모든 세션 폐기. 사용자 공급 OIDC claim 자체로 admin 권한 자동 상승 금지.
 
 ### 2.3 OIDC RP
