@@ -78,6 +78,7 @@ from pda_providers.embedding import (
     EmbeddingRequest,
     EmbeddingResult,
 )
+from pda_providers.request_queues import request_queue_for_source
 from pda_worker.runtime import DynamicProviderChatWorker
 
 logger = logging.getLogger(__name__)
@@ -316,7 +317,15 @@ def create_env_app(
                                 connect_timeout_seconds=config.llm_connect_timeout_seconds,
                             )
                             adapter = get_adapter(item.adapter_type).create_embedding(
-                                AdapterContext(connection, lambda key=secret: key),
+                                AdapterContext(
+                                    connection,
+                                    lambda key=secret: key,
+                                    request_queue=(
+                                        request_queue_for_source(item.id)
+                                        if item.adapter_type == "openai_compatible"
+                                        else None
+                                    ),
+                                ),
                                 model,
                                 dimensions,
                             )

@@ -16,6 +16,7 @@ from pda_providers.llm import (
     LLMRateLimited,
     LLMRequest,
     LLMRequestCancelled,
+    LLMRequestQueueFull,
     LLMTimeout,
     UnsupportedLLMModel,
 )
@@ -95,6 +96,7 @@ class LLMGateway:
                             LLMRateLimited,
                             LLMAuthenticationError,
                             LLMEndpointBlocked,
+                            LLMRequestQueueFull,
                         ):
                             ended = not received_delta
                             unknown_reason = "partial_failure"

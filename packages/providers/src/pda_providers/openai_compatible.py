@@ -291,6 +291,7 @@ class OpenAICompatibleLLMProvider:
             resolve_ips=resolve_ips,
         )
         self._active: dict[UUID, _ActiveStream] = {}
+        self._scheduled: set[UUID] = set()
         self._request_queue = request_queue or RequestQueue(config.queue)
 
     def update_queue_config(self, config: QueueConfig) -> None:
@@ -377,8 +378,10 @@ class OpenAICompatibleLLMProvider:
         )
 
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
-        if request.request_id in self._active:
+        request_id = request.request_id
+        if request_id in self._scheduled:
             raise LLMRequestActive("A stream with this request ID is already active")
+        self._scheduled.add(request_id)
         try:
             async with self._request_queue.stream(
                 lambda: self._stream(request)
@@ -387,14 +390,13 @@ class OpenAICompatibleLLMProvider:
                     yield event
         except RequestQueueFull as exc:
             raise LLMRequestQueueFull(str(exc)) from exc
+        finally:
+            self._scheduled.remove(request_id)
 
     async def _stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
         if not self._config.supports_streaming:
             raise UnsupportedLLMModel("Streaming is disabled for this provider")
         request_id = request.request_id
-        if request_id in self._active:
-            raise LLMRequestActive("A stream with this request ID is already active")
-
         base_url = validate_provider_endpoint(
             self._config.base_url,
             resolve_ips=self._resolve_ips,

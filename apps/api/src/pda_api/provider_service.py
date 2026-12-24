@@ -39,6 +39,7 @@ from pda_providers.llm import (
 from pda_providers.openai_compatible import (
     validate_provider_endpoint,
 )
+from pda_providers.request_queues import request_queue_for_source
 from pda_providers.speech import SpeechProviderError
 from pda_providers.typecast_speech import TypeCastTTSProvider
 
@@ -319,6 +320,11 @@ class ProviderService:
                     ),
                     api_key_supplier=lambda s=secret: s,
                     transport=self._transport,
+                    request_queue=(
+                        request_queue_for_source(item.id)
+                        if item.adapter_type == "openai_compatible"
+                        else None
+                    ),
                 )
             )
             caps = await adapter.capabilities()

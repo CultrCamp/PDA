@@ -31,6 +31,7 @@ from pda_persistence.providers import (
 )
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.request_queues import request_queue_for_source
 from pda_worker.chat import ChatWorker
 
 
@@ -210,6 +211,11 @@ async def build_router_from_provider_store(
                 ),
                 api_key_supplier=lambda s=secret: s,
                 transport=transport,
+                request_queue=(
+                    request_queue_for_source(item.id)
+                    if item.adapter_type == "openai_compatible"
+                    else None
+                ),
             )
         )
         gateway = LLMGateway(

@@ -11,6 +11,7 @@ from pda_providers.llm import (
     LLMAuthenticationError,
     LLMCompleted,
     LLMEndpointBlocked,
+    LLMEvent,
     LLMMessage,
     LLMProvider,
     LLMProviderError,
@@ -84,6 +85,45 @@ def test_llm_stream_and_model_discovery_share_the_request_queue() -> None:
             assert calls == ["POST", "closed"]
         assert (await asyncio.wait_for(models, timeout=1)).text_models == {"model"}
         assert calls == ["POST", "closed", "GET"]
+
+    asyncio.run(run())
+
+
+def test_duplicate_stream_is_rejected_while_first_attempt_is_queued() -> None:
+    async def run() -> None:
+        discovering = asyncio.Event()
+        release_discovery = asyncio.Event()
+        calls: list[str] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request.method)
+            if request.method == "GET":
+                discovering.set()
+                await release_discovery.wait()
+                return httpx2.Response(200, json={"data": [{"id": "model"}]})
+            return httpx2.Response(200, content=_sse_stream("[DONE]"))
+
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig("https://llm.example.test/v1"),
+            api_key_supplier=lambda: None,
+            transport=httpx2.MockTransport(handler),
+        )
+        request = make_request()
+
+        async def consume() -> list[LLMEvent]:
+            return [event async for event in provider.stream(request)]
+
+        handle = asyncio.create_task(provider.capabilities())
+        await asyncio.wait_for(discovering.wait(), timeout=1)
+        queued = asyncio.create_task(consume())
+        await asyncio.sleep(0)
+
+        with pytest.raises(LLMRequestActive):
+            async with asyncio.timeout(1):
+                await consume()
+        release_discovery.set()
+        await asyncio.wait_for(asyncio.gather(handle, queued), timeout=1)
+        assert calls == ["GET", "POST"]
 
     asyncio.run(run())
 
