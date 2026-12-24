@@ -108,3 +108,106 @@ test("built-in layout presets apply immediately, persist per device, and fall ba
     await other.close();
   }
 });
+
+test("Catppuccin palettes apply app-wide with color-scheme, persist, and fall back to Latte", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openAppearanceSettings(page);
+
+  // Default selection is Catppuccin/Latte with light color-scheme.
+  await expect(page.getByRole("radio", { name: /Catppuccin\/Latte/ })).toBeChecked();
+  await expect(page.getByRole("status").filter({ hasText: "현재 컬러 스킨" })).toContainText(
+    "Catppuccin/Latte",
+  );
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
+    "light",
+  );
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue("--color-base").trim(),
+    ),
+  ).toBe("#eff1f5");
+
+  // Select Mocha: dark palette applies immediately to the whole document.
+  await page.getByRole("radio", { name: /Catppuccin\/Mocha/ }).check();
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
+    "dark",
+  );
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue("--color-base").trim(),
+    ),
+  ).toBe("#1e1e2e");
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
+  ).toBe("rgb(17, 17, 27)");
+  expect(await page.evaluate(() => getComputedStyle(document.body).color)).toBe(
+    "rgb(205, 214, 244)",
+  );
+
+  // Persists after reload and applies to conversation and history screens.
+  await page.reload();
+  await expect(page.getByRole("radio", { name: /Catppuccin\/Mocha/ })).toBeChecked();
+  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  expect(
+    await page.locator("main.companion").evaluate((element) => getComputedStyle(element).color),
+  ).toBe("rgb(205, 214, 244)");
+  await page.getByRole("link", { name: "이력", exact: true }).click();
+  await expect(page.locator(".history-page")).toBeVisible();
+  expect(
+    await page.locator(".history-page").evaluate((element) => getComputedStyle(element).color),
+  ).toBe("rgb(205, 214, 244)");
+
+  // Frappé and Macchiato are selectable from the same scheme group.
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("button", { name: "화면 설정", exact: true }).click();
+  await page.getByRole("radio", { name: /Catppuccin\/Frappé/ }).check();
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue("--color-base").trim(),
+    ),
+  ).toBe("#303446");
+  await page.getByRole("radio", { name: /Catppuccin\/Macchiato/ }).check();
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue("--color-base").trim(),
+    ),
+  ).toBe("#24273a");
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
+    "dark",
+  );
+
+  // Built-in palettes are read-only: no edit or delete controls for them.
+  await expect(page.getByRole("button", { name: /Catppuccin.*삭제/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Catppuccin.*수정/ })).toHaveCount(0);
+
+  // Unknown stored skin falls back to Catppuccin/Latte without errors.
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "pda:appearance",
+      JSON.stringify({ version: 1, layout: "default", skin: "Catppuccin/Unknown" }),
+    ),
+  );
+  await page.reload();
+  await expect(page.getByRole("radio", { name: /Catppuccin\/Latte/ })).toBeChecked();
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
+    "light",
+  );
+
+  // Keyboard selection within the skin radio group.
+  await page.getByRole("radio", { name: /Catppuccin\/Latte/ }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("radio", { name: /Catppuccin\/Frappé/ })).toBeChecked();
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue("--color-base").trim(),
+    ),
+  ).toBe("#303446");
+
+  // Reset restores both layout and the default Latte skin.
+  await page.getByRole("button", { name: "기본값으로 되돌리기" }).click();
+  await expect(page.getByRole("radio", { name: /Catppuccin\/Latte/ })).toBeChecked();
+  await expect(page.locator("html")).toHaveAttribute("data-layout", "default");
+});

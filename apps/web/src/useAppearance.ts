@@ -2,16 +2,27 @@ import { useCallback, useEffect, useState } from "react";
 import {
   APPEARANCE_EVENT,
   APPEARANCE_STORAGE_KEY,
+  BUILTIN_SKINS,
   DEFAULT_APPEARANCE,
+  colorSchemeFor,
+  deriveColorTokens,
+  getSkinById,
   readStoredAppearance,
   resolveLayoutId,
+  resolveSkinId,
   writeStoredAppearance,
 } from "./appearance";
-import type { AppearanceState, LayoutId } from "./appearance";
+import type { AppearanceState, ColorSkin, LayoutId } from "./appearance";
 
-function applyLayoutToRoot(layout: LayoutId): void {
+function applyAppearanceToRoot(layout: LayoutId, skin: ColorSkin): void {
   if (typeof document === "undefined") return;
-  document.documentElement.dataset.layout = resolveLayoutId(layout);
+  const root = document.documentElement;
+  root.dataset.layout = resolveLayoutId(layout);
+  root.style.colorScheme = colorSchemeFor(skin.brightness);
+  const tokens = deriveColorTokens(skin.colors);
+  for (const [name, value] of Object.entries(tokens)) {
+    root.style.setProperty(name, value);
+  }
 }
 
 export function useAppearance() {
@@ -32,10 +43,11 @@ export function useAppearance() {
   }, []);
 
   const layout = resolveLayoutId(state.layout);
+  const skin = getSkinById(resolveSkinId(state.skinId));
 
   useEffect(() => {
-    applyLayoutToRoot(layout);
-  }, [layout]);
+    applyAppearanceToRoot(layout, skin);
+  }, [layout, skin]);
 
   const setLayout = useCallback((next: LayoutId) => {
     const current = readStoredAppearance();
@@ -43,9 +55,24 @@ export function useAppearance() {
     setState(written);
   }, []);
 
-  const resetLayout = useCallback(() => {
-    setLayout(DEFAULT_APPEARANCE.layout);
-  }, [setLayout]);
+  const setSkin = useCallback((skinId: string) => {
+    const current = readStoredAppearance();
+    const written = writeStoredAppearance({ ...current, skinId: resolveSkinId(skinId) });
+    setState(written);
+  }, []);
 
-  return { layout, setLayout, resetLayout };
+  const resetAppearance = useCallback(() => {
+    const written = writeStoredAppearance(DEFAULT_APPEARANCE);
+    setState(written);
+  }, []);
+
+  return {
+    layout,
+    skin,
+    skinId: skin.id,
+    skins: BUILTIN_SKINS,
+    setLayout,
+    setSkin,
+    resetAppearance,
+  };
 }

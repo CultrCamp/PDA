@@ -1,5 +1,11 @@
 import { useAppearance } from "./useAppearance";
-import { LAYOUT_IDS, resolveLayoutId } from "./appearance";
+import {
+  CATPPUCCIN_LICENSE_NOTICE,
+  CATPPUCCIN_SCHEME,
+  CATPPUCCIN_SOURCE_URL,
+  LAYOUT_IDS,
+  resolveLayoutId,
+} from "./appearance";
 import type { LayoutId } from "./appearance";
 
 const LAYOUT_OPTIONS: Record<LayoutId, { label: string; description: string }> = {
@@ -18,7 +24,7 @@ const LAYOUT_OPTIONS: Record<LayoutId, { label: string; description: string }> =
 };
 
 export function AppearanceSettings() {
-  const { layout, setLayout, resetLayout } = useAppearance();
+  const { layout, skinId, skins, setLayout, setSkin, resetAppearance } = useAppearance();
   const current = resolveLayoutId(layout);
 
   return (
@@ -50,12 +56,54 @@ export function AppearanceSettings() {
         <p className="provider-meta" role="status">
           현재 레이아웃: <strong>{current}</strong>
         </p>
-        <div className="appearance-actions">
-          <button type="button" onClick={resetLayout}>
-            기본값으로 되돌리기
-          </button>
-        </div>
       </section>
+
+      <section className="appearance-section" aria-label="컬러 스킨">
+        <h2>컬러 스킨</h2>
+        <p className="provider-meta">
+          선택한 컬러 스킨은 이 기기에만 저장되며 앱 전체에 즉시 적용됩니다. 내장 팔레트는
+          읽기 전용입니다.
+        </p>
+        <fieldset className="appearance-skin-options">
+          <legend>{CATPPUCCIN_SCHEME}</legend>
+          {skins.map((skin) => (
+            <label key={skin.id} className="appearance-skin-option">
+              <input
+                type="radio"
+                name="appearance-skin"
+                value={skin.id}
+                checked={skinId === skin.id}
+                onChange={() => setSkin(skin.id)}
+              />
+              <span className="appearance-skin-swatch" aria-hidden="true">
+                <span style={{ background: skin.colors.base }} />
+                <span style={{ background: skin.colors.text }} />
+                <span style={{ background: skin.colors.mauve }} />
+              </span>
+              <span className="appearance-option-text">
+                <strong>{skin.id}</strong>
+                <span>{skin.brightness === "dark" ? "어두운 팔레트 (dark)" : "밝은 팔레트 (light)"}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <p className="provider-meta" role="status">
+          현재 컬러 스킨: <strong>{skinId}</strong>
+        </p>
+        <p className="appearance-attribution">
+          팔레트 출처:{" "}
+          <a href={CATPPUCCIN_SOURCE_URL} target="_blank" rel="noreferrer noopener">
+            catppuccin.com/palette
+          </a>{" "}
+          · {CATPPUCCIN_LICENSE_NOTICE}
+        </p>
+      </section>
+
+      <div className="appearance-actions">
+        <button type="button" onClick={resetAppearance}>
+          기본값으로 되돌리기
+        </button>
+      </div>
     </div>
   );
 }
