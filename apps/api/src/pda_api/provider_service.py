@@ -170,6 +170,9 @@ class ProviderService:
     async def list_providers(self, owner_id: UUID) -> list[ProviderView]:
         return await self._repo.list_providers(owner_id)
 
+    async def read_secret(self, owner_id: UUID, provider_id: UUID) -> str | None:
+        return await self._repo.read_secret(owner_id, provider_id)
+
     async def queue_metric_provider_ids(self, owner_id: UUID) -> set[UUID]:
         try:
             items = await self.list_providers(owner_id)
@@ -735,6 +738,37 @@ class ProviderService:
         )
 
 
+async def _update_install_provider(
+    service: ProviderService,
+    owner_id: UUID,
+    provider_id: UUID,
+    config: InstallProviderConfig,
+    *,
+    trace_id: UUID,
+    rotate_secret: bool,
+) -> None:
+    await service.update_provider(
+        owner_id,
+        provider_id,
+        endpoint=config.endpoint,
+        capabilities=list(config.capabilities),
+        capability_models=dict(config.capability_models),
+        api_key=config.api_key if rotate_secret else None,
+        clear_secret=rotate_secret and config.api_key is None,
+        timeout_seconds=config.timeout_seconds,
+        is_default=config.is_default,
+        enabled=config.enabled,
+        allow_fallback=config.allow_fallback,
+        fallback_order=config.fallback_order,
+        usage_policy=config.usage_policy,
+        capability_settings=config.capability_settings,
+        speech_options=config.speech_options,
+        queue=config.queue,
+        decision_options=config.decision_options,
+        trace_id=trace_id,
+    )
+
+
 async def apply_install_providers(
     service: ProviderService,
     owner_id: UUID,
@@ -769,48 +803,41 @@ async def apply_install_providers(
                 decision_options=config.decision_options,
                 trace_id=trace_id,
             )
-            provider_id = created.id
             if config.capability_settings != ProviderCapabilitySettings():
-                await service.update_provider(
+                await _update_install_provider(
+                    service,
                     owner_id,
-                    provider_id,
-                    endpoint=config.endpoint,
-                    capabilities=list(config.capabilities),
-                    capability_models=dict(config.capability_models),
-                    api_key=config.api_key,
-                    clear_secret=config.api_key is None,
-                    timeout_seconds=config.timeout_seconds,
-                    is_default=config.is_default,
-                    enabled=config.enabled,
-                    allow_fallback=config.allow_fallback,
-                    fallback_order=config.fallback_order,
-                    usage_policy=config.usage_policy,
-                    capability_settings=config.capability_settings,
-                    speech_options=config.speech_options,
-                    queue=config.queue,
-                    decision_options=config.decision_options,
+                    created.id,
+                    config,
                     trace_id=trace_id,
+                    rotate_secret=False,
                 )
         else:
-            await service.update_provider(
-                owner_id,
-                current.id,
-                endpoint=config.endpoint,
-                capabilities=list(config.capabilities),
-                capability_models=dict(config.capability_models),
-                api_key=config.api_key,
-                clear_secret=config.api_key is None,
-                timeout_seconds=config.timeout_seconds,
-                is_default=config.is_default,
-                enabled=config.enabled,
-                allow_fallback=config.allow_fallback,
-                fallback_order=config.fallback_order,
-                usage_policy=config.usage_policy,
-                capability_settings=config.capability_settings,
-                speech_options=config.speech_options,
-                queue=config.queue,
-                decision_options=config.decision_options,
-                trace_id=trace_id,
+            current_secret = await service.read_secret(owner_id, current.id)
+            unchanged = (
+                current.endpoint == config.endpoint
+                and current.capabilities == list(config.capabilities)
+                and current.capability_models == dict(config.capability_models)
+                and current.capability.settings == config.capability_settings
+                and current_secret == config.api_key
+                and current.timeout_seconds == config.timeout_seconds
+                and current.is_default == config.is_default
+                and current.enabled == config.enabled
+                and current.allow_fallback == config.allow_fallback
+                and current.fallback_order == config.fallback_order
+                and current.speech_options == config.speech_options
+                and current.queue == config.queue
+                and current.usage_policy == config.usage_policy
+                and current.decision_options == config.decision_options
             )
+            if not unchanged:
+                await _update_install_provider(
+                    service,
+                    owner_id,
+                    current.id,
+                    config,
+                    trace_id=trace_id,
+                    rotate_secret=current_secret != config.api_key,
+                )
         applied += 1
     return applied
