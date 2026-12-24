@@ -5,12 +5,14 @@ import {
   ALL_AI_CAPABILITIES,
   ADAPTER_LABELS,
   CAPABILITY_LABELS,
+  DEFAULT_PROVIDER_QUEUE,
   ERROR_LABELS,
   STATUS_LABELS,
   TYPECAST_TTS_MODELS,
   defaultDecisionOptions,
   defaultDecisionPath,
   isDecisionAdapter,
+  parseProviderQueueSettings,
 } from "./providersApi";
 import type {
   AICapability,
@@ -20,6 +22,7 @@ import type {
   ProviderCapability,
   ProviderCapabilitySettings,
   ProviderItem,
+  ProviderQueueSettings,
   SlotStatus,
   SpeechOptions,
   STTSpeechOptions,
@@ -43,6 +46,7 @@ type ProviderCardProps = {
       capability_settings: ProviderCapabilitySettings;
       api_key?: string;
       timeout_seconds: number;
+      queue: ProviderQueueSettings;
       is_default: boolean;
       enabled: boolean;
       allow_fallback: boolean;
@@ -80,6 +84,12 @@ export function ProviderCard({
   const [capabilities, setCapabilities] = useState<ProviderCapability[]>(item.capabilities);
   const [newApiKey, setNewApiKey] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState(String(item.timeout_seconds));
+  const [queueConcurrency, setQueueConcurrency] = useState(
+    String(item.queue?.concurrency ?? DEFAULT_PROVIDER_QUEUE.concurrency),
+  );
+  const [queueBufferSize, setQueueBufferSize] = useState(
+    String(item.queue?.buffer_size ?? DEFAULT_PROVIDER_QUEUE.buffer_size),
+  );
   const [isDefault, setIsDefault] = useState(item.is_default);
   const [enabled, setEnabled] = useState(item.enabled);
   const [allowFallback, setAllowFallback] = useState(item.allow_fallback);
@@ -131,6 +141,12 @@ export function ProviderCard({
     setCapabilities(item.capabilities);
     setNewApiKey("");
     setTimeoutSeconds(String(item.timeout_seconds));
+    setQueueConcurrency(
+      String(item.queue?.concurrency ?? DEFAULT_PROVIDER_QUEUE.concurrency),
+    );
+    setQueueBufferSize(
+      String(item.queue?.buffer_size ?? DEFAULT_PROVIDER_QUEUE.buffer_size),
+    );
     setIsDefault(item.is_default);
     setEnabled(item.enabled);
     setAllowFallback(item.allow_fallback);
@@ -192,6 +208,11 @@ export function ProviderCard({
         capabilities: effectiveCapabilities,
         ...(keyClean ? { api_key: keyClean } : {}),
         timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
+        queue: parseProviderQueueSettings(
+          queueConcurrency,
+          queueBufferSize,
+          item.queue ?? DEFAULT_PROVIDER_QUEUE,
+        ),
         is_default: isDecision ? false : isDefault,
         enabled,
         allow_fallback: isDecision ? false : allowFallback,
@@ -221,7 +242,7 @@ export function ProviderCard({
           {item.capabilities.map((cap) => (
             <span key={cap} className="badge">{cap.toUpperCase()}</span>
           ))}
-          {hasLlm && <span className="badge">동시 1요청</span>}
+          {hasLlm && <span className="badge">LLM 슬롯 1</span>}
           {item.is_default && <span className="badge badge-primary">기본</span>}
           {!item.enabled && <span className="badge">비활성</span>}
           <span className="badge">{STATUS_LABELS[item.capability.last_test_status]}</span>
@@ -229,6 +250,10 @@ export function ProviderCard({
       </div>
       <p className="provider-meta">Provider Type: {ADAPTER_LABELS[item.adapter_type]}</p>
       <p className="provider-meta">Endpoint: {item.endpoint}</p>
+      <p className="provider-meta">
+        요청 큐: 동시 {item.queue?.concurrency ?? DEFAULT_PROVIDER_QUEUE.concurrency}요청 ·
+        대기 버퍼 {item.queue?.buffer_size ?? DEFAULT_PROVIDER_QUEUE.buffer_size}
+      </p>
       <p className="provider-meta">
         비밀 참조: {item.has_secret ? `${item.secret_ref} (write-only 저장됨)` : "미설정"} ·
         정책: {item.usage_policy.mode}
@@ -558,6 +583,30 @@ export function ProviderCard({
                 onChange={(event) => setTimeoutSeconds(event.target.value)}
               />
             </div>
+            <div className="provider-form-row">
+              <label htmlFor={`edit-queue-concurrency-${item.id}`}>동시 요청 상한</label>
+              <input
+                id={`edit-queue-concurrency-${item.id}`}
+                type="number"
+                min="1"
+                step="1"
+                required
+                value={queueConcurrency}
+                onChange={(event) => setQueueConcurrency(event.target.value)}
+              />
+            </div>
+            <div className="provider-form-row">
+              <label htmlFor={`edit-queue-buffer-${item.id}`}>대기 큐 크기</label>
+              <input
+                id={`edit-queue-buffer-${item.id}`}
+                type="number"
+                min="0"
+                step="1"
+                required
+                value={queueBufferSize}
+                onChange={(event) => setQueueBufferSize(event.target.value)}
+              />
+            </div>
             {!isDecision && (
               <div className="provider-form-row">
                 <label htmlFor={`edit-fallback-order-${item.id}`}>Fallback 순서</label>
@@ -572,6 +621,10 @@ export function ProviderCard({
               </div>
             )}
           </div>
+          <p className="provider-meta">
+            요청 큐: 동시 실행 상한과 대기 버퍼 크기입니다. 저장 후 다음 요청부터 적용되며 대기 중인
+            요청은 유지됩니다.
+          </p>
           <div className="provider-checkboxes">
             <label>
               <input

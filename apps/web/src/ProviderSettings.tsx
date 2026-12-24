@@ -5,11 +5,13 @@ import { ProviderCard } from "./ProviderCard";
 import {
   ALL_AI_CAPABILITIES,
   CAPABILITY_LABELS,
+  DEFAULT_PROVIDER_QUEUE,
   ERROR_LABELS,
   TYPECAST_TTS_MODELS,
   defaultDecisionOptions,
   defaultDecisionPath,
   isDecisionAdapter,
+  parseProviderQueueSettings,
   providerApiFetch,
 } from "./providersApi";
 import type {
@@ -62,6 +64,12 @@ export function ProviderSettings() {
     {},
   );
   const [timeoutSeconds, setTimeoutSeconds] = useState("60");
+  const [queueConcurrency, setQueueConcurrency] = useState(
+    String(DEFAULT_PROVIDER_QUEUE.concurrency),
+  );
+  const [queueBufferSize, setQueueBufferSize] = useState(
+    String(DEFAULT_PROVIDER_QUEUE.buffer_size),
+  );
   const [isDefault, setIsDefault] = useState(true);
   const [allowFallback, setAllowFallback] = useState(false);
   const [fallbackOrder, setFallbackOrder] = useState("0");
@@ -207,6 +215,11 @@ export function ProviderSettings() {
       api_key: keyToSend,
       max_concurrent_requests: 1,
       timeout_seconds: Number(timeoutSeconds) || 60,
+      queue: parseProviderQueueSettings(
+        queueConcurrency,
+        queueBufferSize,
+        DEFAULT_PROVIDER_QUEUE,
+      ),
       is_default: isDecision ? false : isDefault,
       enabled: true,
       allow_fallback: isDecision ? false : allowFallback,
@@ -230,6 +243,8 @@ export function ProviderSettings() {
       setProviderKey("");
       setEndpoint("");
       setCapabilityModels({});
+      setQueueConcurrency(String(DEFAULT_PROVIDER_QUEUE.concurrency));
+      setQueueBufferSize(String(DEFAULT_PROVIDER_QUEUE.buffer_size));
       if (isDecision) {
         setDecisionOptions(defaultDecisionOptions(decisionProtocol));
       }
@@ -395,8 +410,9 @@ export function ProviderSettings() {
     <div className="provider-settings">
       <p className="provider-policy-banner" role="note">
         Provider Type을 선택하고 LLM·STT·TTS·Embedding·Vision 기능 또는 Decision Provider를
-        연결할 수 있습니다. 모든 AI 요청은 서버 Gateway(동시 1요청 슬롯)에서 처리되며, API 키는
-        write-only로 서버에만 암호화 저장됩니다.
+        연결할 수 있습니다. LLM 요청은 서버 Gateway의 단일 슬롯으로 직렬화되며, Provider별 요청
+        큐 설정으로 동시 실행 상한과 대기 버퍼 크기를 조정할 수 있습니다. API 키는 write-only로
+        서버에만 암호화 저장됩니다.
       </p>
       {error && !createOpen && <p className="notice" role="alert">{error}</p>}
       {notice && <p className="provider-notice" role="status">{notice}</p>}
@@ -582,6 +598,30 @@ export function ProviderSettings() {
                 onChange={(event) => setTimeoutSeconds(event.target.value)}
               />
             </div>
+            <div className="provider-form-row">
+              <label htmlFor="provider-queue-concurrency">동시 요청 상한</label>
+              <input
+                id="provider-queue-concurrency"
+                type="number"
+                min="1"
+                step="1"
+                required
+                value={queueConcurrency}
+                onChange={(event) => setQueueConcurrency(event.target.value)}
+              />
+            </div>
+            <div className="provider-form-row">
+              <label htmlFor="provider-queue-buffer">대기 큐 크기</label>
+              <input
+                id="provider-queue-buffer"
+                type="number"
+                min="0"
+                step="1"
+                required
+                value={queueBufferSize}
+                onChange={(event) => setQueueBufferSize(event.target.value)}
+              />
+            </div>
             {!isDecision && (
               <div className="provider-form-row">
                 <label htmlFor="provider-fallback-order">Fallback 순서</label>
@@ -596,6 +636,11 @@ export function ProviderSettings() {
               </div>
             )}
           </div>
+          <p className="provider-meta">
+            요청 큐 기본값은 동시 1요청·대기 20건입니다. 동시 요청 상한은 동시에 실행할 외부 호출 수이고,
+            대기 큐 크기는 실행을 기다리는 요청의 상한입니다. 저장 후 다음 요청부터 적용되며 대기 중인
+            요청은 유지됩니다.
+          </p>
           {!isDecision && (
             <div className="provider-form-grid">
               <div className="provider-form-row">

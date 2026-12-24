@@ -44,11 +44,14 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await page.getByLabel("식별자 (Provider Key)").fill("homelab-ai");
   await page.getByLabel("Base URL (서버에서 호출)").fill("https://compat.example.test/v1");
   await page.getByLabel("API Key (Write-only)").fill(secretValue);
+  await page.getByLabel("동시 요청 상한").fill("2");
+  await page.getByLabel("대기 큐 크기").fill("5");
   await page.getByRole("button", { name: "Provider 저장" }).click();
 
   await expect(page.getByRole("dialog", { name: "새 Provider 등록" })).toBeHidden();
   await expect(page.getByText("homelab-ai", { exact: true })).toBeVisible();
   await expect(page.getByText("secret://provider/homelab-ai (write-only 저장됨)")).toBeVisible();
+  await expect(page.getByText("요청 큐: 동시 2요청 · 대기 버퍼 5")).toBeVisible();
   await page.getByRole("button", { name: "새 Provider 등록" }).click();
   await expect(page.getByLabel("API Key (Write-only)")).toHaveValue("");
   await page.getByRole("button", { name: "새 Provider 등록 닫기" }).click();
@@ -74,13 +77,18 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await editCard.getByLabel("새 API Key (비워두면 기존 키 유지)").fill(rotatedSecret);
   await editCard.getByLabel("사용량 정책").selectOption("soft");
   await editCard.getByLabel("임계치").fill("50");
+  await editCard.getByLabel("동시 요청 상한").fill("3");
+  await editCard.getByLabel("대기 큐 크기").fill("0");
   await editCard.getByLabel("LLM 스트리밍 사용량 보고 요청", { exact: true }).uncheck();
   await editCard.getByRole("button", { name: "변경 저장" }).click();
   await expect(page.getByText("정책: soft (50 requests/day)")).toBeVisible();
+  await expect(page.getByText("요청 큐: 동시 3요청 · 대기 버퍼 0")).toBeVisible();
   await expect(page.locator("body")).not.toContainText(rotatedSecret);
 
   await page.reload();
   await page.getByRole("button", { name: "설정·키 편집" }).click();
+  await expect(editCard.getByLabel("동시 요청 상한")).toHaveValue("3");
+  await expect(editCard.getByLabel("대기 큐 크기")).toHaveValue("0");
   await expect(card.getByLabel("STT 인식 언어")).toHaveValue("en");
   await expect(card.getByLabel("TTS 음성", { exact: true })).toHaveCount(0);
   await expect(card.getByLabel("TTS 말하기 스타일", { exact: true })).toHaveCount(0);
@@ -162,6 +170,9 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await expect(
     decisionCard.getByText("Decision 경로: /v1/decisions", { exact: false }),
   ).toBeVisible();
+  await expect(
+    decisionCard.getByText("요청 큐: 동시 1요청 · 대기 버퍼 20"),
+  ).toBeVisible();
   await expect(page.locator("body")).not.toContainText("decision-e2e-secret");
   await decisionCard.getByRole("button", { name: "설정 검사" }).click();
   await expect(
@@ -169,8 +180,13 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   ).toBeVisible();
   await decisionCard.getByRole("button", { name: "설정·키 편집" }).click();
   await decisionCard.getByLabel("인증 방식").selectOption("service_token");
+  await decisionCard.getByLabel("동시 요청 상한").fill("2");
+  await decisionCard.getByLabel("대기 큐 크기").fill("3");
   await decisionCard.getByRole("button", { name: "변경 저장" }).click();
   await expect(decisionCard.getByText("인증: service_token", { exact: false })).toBeVisible();
+  await expect(
+    decisionCard.getByText("요청 큐: 동시 2요청 · 대기 버퍼 3"),
+  ).toBeVisible();
 
   await page.screenshot({ path: "test-results/settings-providers.png", fullPage: true });
   expect(externalHosts).toEqual([]);
