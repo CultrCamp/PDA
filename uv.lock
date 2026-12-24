@@ -14,6 +14,7 @@ members = [
     "pda-notifications",
     "pda-persistence",
     "pda-providers",
+    "pda-request-queue",
     "pda-security",
     "pda-worker",
 ]
@@ -306,6 +307,7 @@ dependencies = [
     { name = "pda-memory" },
     { name = "pda-notifications" },
     { name = "pda-providers" },
+    { name = "pda-request-queue" },
     { name = "pda-worker" },
 ]
 
@@ -328,6 +330,7 @@ requires-dist = [
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-notifications", editable = "packages/notifications" },
     { name = "pda-providers", editable = "packages/providers" },
+    { name = "pda-request-queue", editable = "packages/request-queue" },
     { name = "pda-worker", editable = "apps/worker" },
 ]
 
@@ -486,6 +489,11 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "httpx2", specifier = ">=2,<3" }]
+
+[[package]]
+name = "pda-request-queue"
+version = "0.3.0"
+source = { editable = "packages/request-queue" }
 
 [[package]]
 name = "pda-security"
