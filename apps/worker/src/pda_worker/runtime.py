@@ -217,12 +217,8 @@ async def build_router_from_provider_store(
                 ),
                 api_key_supplier=lambda s=secret: s,
                 transport=transport,
-                request_queue=(
-                    request_queue_for_source(
-                        item.id, item.queue.to_config(), revision=item.policy_version
-                    )
-                    if item.adapter_type == "openai_compatible"
-                    else None
+                request_queue=request_queue_for_source(
+                    item.id, item.queue.to_config(), revision=item.policy_version
                 ),
             )
         )

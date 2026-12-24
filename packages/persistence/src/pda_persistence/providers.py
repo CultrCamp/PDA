@@ -171,7 +171,7 @@ _DEFAULT_QUEUE = QueueConfig()
 
 
 class ProviderQueueSettings(BaseModel):
-    """Local request queue limits for a registered OpenAI-compatible source."""
+    """Local request queue limits for a registered AI provider source."""
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, revalidate_instances="always"

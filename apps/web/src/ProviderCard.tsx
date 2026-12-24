@@ -125,7 +125,11 @@ export function ProviderCard({
     setEditing(true);
   }
 
+  const supportedCapabilities: readonly AICapability[] =
+    item.adapter_type === "typecast" ? ["tts"] : ALL_AI_CAPABILITIES;
+
   function toggleCap(cap: AICapability) {
+    if (!supportedCapabilities.includes(cap)) return;
     setCapabilities((prev) => {
       if (prev.includes(cap)) {
         return prev.length > 1 ? prev.filter((c) => c !== cap) : prev;
@@ -146,17 +150,21 @@ export function ProviderCard({
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const keyClean = newApiKey.trim();
+    const effectiveCapabilities = capabilities.filter((cap) =>
+      supportedCapabilities.includes(cap),
+    );
+    if (effectiveCapabilities.length === 0) effectiveCapabilities.push("tts");
     try {
       await onUpdate(item, {
         capability_settings: capabilitySettings,
         endpoint: endpoint.trim(),
         speech_options: {
           schema_version: 1,
-          stt: capabilities.includes("stt")
+          stt: effectiveCapabilities.includes("stt")
             ? { language: sttOptions.language }
             : null,
         },
-        capabilities,
+        capabilities: effectiveCapabilities,
         ...(keyClean ? { api_key: keyClean } : {}),
         timeout_seconds: Number(timeoutSeconds) || item.timeout_seconds,
         is_default: isDefault,
@@ -387,6 +395,7 @@ export function ProviderCard({
                   <input
                     type="checkbox"
                     checked={capabilities.includes(cap)}
+                    disabled={!supportedCapabilities.includes(cap)}
                     onChange={() => toggleCap(cap)}
                   />
                   {CAPABILITY_LABELS[cap]}
