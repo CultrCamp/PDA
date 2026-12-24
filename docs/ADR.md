@@ -30,6 +30,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-024](adrs/ADR-024.md) | 프로바이더 공용 요청 큐와 스트리밍 수명 | FR-14/23, NFR-03/10 |
 | [ADR-025](adrs/ADR-025.md) | 번들 MCP와 MCP 목록 | FR-01/02/07/08/11/13/16, NFR-05/13 |
 | [ADR-026](adrs/ADR-026.md) | 초기 설정 페이지와 설치용 YAML 생성 | FR-24/25/26 |
+| [ADR-027](adrs/ADR-027.md) | Adopt Semantic Design Tokens for the Theme System | FR-13, NFR-14 |
 
 ## 상태와 번호
 
