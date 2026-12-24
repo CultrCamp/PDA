@@ -233,6 +233,7 @@ class ChatWorker:
                 correlation_id=claim.turn.trace_id,
                 job_id=claim.turn.id,
                 mcp_manager=self._mcp_manager,
+                widget_engine=self._widget_engine,
                 revalidate_principal=revalidate_principal,
             )
         except Exception:  # noqa: BLE001 - catalog failure falls back to no tools.
@@ -316,6 +317,9 @@ class ChatWorker:
                 claim,
                 result.content,
                 prefix_text=result.intermediate_chat,
+                extra_widgets=(
+                    tuple(tools.rendered_widgets) if tools is not None else ()
+                ),
             )
             return result.intermediate_chat + result.content.chat, parts
 

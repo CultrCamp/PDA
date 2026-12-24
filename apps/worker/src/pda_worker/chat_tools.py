@@ -15,6 +15,7 @@ from pydantic import JsonValue
 
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
+from pda_mcp.widgets import RenderedWidget, WidgetEngine, build_widget_render_tool
 from pda_providers.llm import LLMToolCall, LLMToolDefinition
 from pda_security.service import ToolService
 from pda_security.tools import (
@@ -125,6 +126,7 @@ class ChatToolSession:
     entries: dict[str, ChatToolEntry]
     definitions: tuple[LLMToolDefinition, ...]
     denied: dict[str, ChatToolDenial] = field(default_factory=dict)
+    rendered_widgets: list[RenderedWidget] = field(default_factory=list)
     revalidate_principal: _Revalidator | None = None
 
     async def _reader(self, *, revalidate: bool = False) -> Principal:
@@ -419,6 +421,7 @@ async def build_chat_tool_session(
     correlation_id: UUID,
     job_id: UUID,
     mcp_manager: MCPManager | None = None,
+    widget_engine: WidgetEngine | None = None,
     revalidate_principal: _Revalidator | None = None,
 ) -> ChatToolSession | None:
     """Build the owner/turn model tool catalog from the server tool registry."""
@@ -428,6 +431,16 @@ async def build_chat_tool_session(
     if mcp_manager is not None:
         for registered in await build_owner_tools(mcp_manager, owner_id):
             tools_by_id.setdefault(registered.definition.tool_id, registered)
+    rendered_widgets: list[RenderedWidget] = []
+    if widget_engine is not None:
+        base_widget = tools_by_id.get("widget.render")
+        tools_by_id["widget.render"] = build_widget_render_tool(
+            widget_engine,
+            owner_id,
+            definition=base_widget.definition if base_widget is not None else None,
+            on_rendered=rendered_widgets.append,
+            compact=True,
+        )
 
     entries: dict[str, ChatToolEntry] = {}
     denied: dict[str, ChatToolDenial] = {}
@@ -505,5 +518,6 @@ async def build_chat_tool_session(
         entries=entries,
         definitions=tuple(definitions),
         denied=denied,
+        rendered_widgets=rendered_widgets,
         revalidate_principal=revalidate_principal,
     )

@@ -665,6 +665,9 @@ def build_widget_render_tool(
     *,
     resource_id: str = "widget",
     roles: frozenset[str] = frozenset({"owner"}),
+    definition: ToolDefinition | None = None,
+    on_rendered: Callable[[RenderedWidget], None] | None = None,
+    compact: bool = False,
 ) -> RegisteredTool:
     """Register the server-side render tool under the widget audit namespace."""
 
@@ -675,17 +678,33 @@ def build_widget_render_tool(
             resolved_owner = owner_id
         else:
             resolved_owner = await owner_id()
-        rendered = await engine.render(
-            resolved_owner,
-            WidgetRequest(
-                mode=args.mode,
-                widget_id=args.widget_id,
-                template=args.template,
-                source=args.source,
-                data=dict(args.data),
-                placement=args.placement,
-            ),
-        )
+        try:
+            rendered = await engine.render(
+                resolved_owner,
+                WidgetRequest(
+                    mode=args.mode,
+                    widget_id=args.widget_id,
+                    template=args.template,
+                    source=args.source,
+                    data=dict(args.data),
+                    placement=args.placement,
+                ),
+            )
+        except WidgetRenderError as exc:
+            if exc.code == "render_timeout":
+                raise TimeoutError("Widget render timed out") from exc
+            raise
+        if on_rendered is not None:
+            on_rendered(rendered)
+        if compact:
+            return {
+                "widget_id": rendered.widget_id,
+                "mode": rendered.mode,
+                "placement": rendered.placement,
+                "template_hash": rendered.template_hash,
+                "version": rendered.version,
+                "rendered": True,
+            }
         return {
             "widget_id": rendered.widget_id,
             "mode": rendered.mode,
@@ -695,16 +714,17 @@ def build_widget_render_tool(
             "version": rendered.version,
         }
 
-    definition = ToolDefinition(
-        tool_id="widget.render",
-        effect=Effect.SERVER_READ,
-        argument_type=WidgetRenderArguments,
-        roles=roles,
-        resources=frozenset({resource_id}),
-        enabled=True,
-        transport="native",
-        audit_namespace="widget",
-    )
+    if definition is None:
+        definition = ToolDefinition(
+            tool_id="widget.render",
+            effect=Effect.SERVER_READ,
+            argument_type=WidgetRenderArguments,
+            roles=roles,
+            resources=frozenset({resource_id}),
+            enabled=True,
+            transport="native",
+            audit_namespace="widget",
+        )
     return RegisteredTool(
         definition=definition,
         invoke=invoke,
