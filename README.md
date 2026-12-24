@@ -20,6 +20,7 @@
 - `packages/agent-runtime`: Main 에이전트, 중앙 LLM Gateway, durable slot
 - `packages/persistence`: PostgreSQL 저장소, AES-GCM envelope 암호화, Redis wakeup, 순방향 마이그레이션
 - `packages/providers`: LLM Provider 프로토콜 및 Mock 어댑터
+- `packages/mcp`: 단일 MCP 관리자, 데이터소스별 독립 MCP transport(STDIO/Streamable HTTP), MCP별 `widget_enabled` capability와 위젯 템플릿/가이드라인 검증·캐시 (ADR-016)
 - `packages/security`: 서버 도구 정책과 실행 전 재검증 wrapper. 기존 운영 확인 경로는 ADR-017에 따른 코드 이행 필요
 - `migrations/`: 순방향 SQL 마이그레이션 (기반, Provider, 캐릭터·페르소나, 대화, heartbeat, 인증, 도구 정책, 감정, Provider 어댑터 제약 보정)
 - `deploy/`: 격리된 Mock Compose 스택 및 임시 비밀 생성기

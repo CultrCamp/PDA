@@ -1,0 +1,286 @@
+"""MCP integration, tool and widget models (ADR-016, ADR-015, FR-11)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Annotated, Protocol
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+type Identifier = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
+]
+type Label = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+]
+type WidgetId = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+]
+
+_HOST_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
+_MAX_TEMPLATE_BYTES = 65536
+_MAX_GUIDELINE_BYTES = 16384
+_MAX_SCHEMA_BYTES = 32768
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class IntegrationKind(StrEnum):
+    MCP_STDIO = "mcp_stdio"
+    MCP_HTTP = "mcp_http"
+    NATIVE = "native"
+
+
+class TransportKind(StrEnum):
+    STDIO = "stdio"
+    STREAMABLE_HTTP = "streamable_http"
+    NATIVE = "native"
+
+
+class IntegrationSource(StrEnum):
+    USER = "user"
+    BUNDLED = "bundled"
+
+
+class WidgetMode(StrEnum):
+    TEMPLATE = "template"
+    GUIDELINE = "guideline"
+
+
+class WidgetPlacement(StrEnum):
+    INLINE = "inline"
+    SCREEN = "screen"
+
+
+class IntegrationCreate(Model):
+    label: Label
+    kind: IntegrationKind = IntegrationKind.MCP_HTTP
+    endpoint: str | None = Field(default=None, max_length=2048)
+    command: str | None = Field(default=None, max_length=255)
+    args: tuple[str, ...] = ()
+    secret_ref: str | None = Field(default=None, max_length=255)
+    enabled: bool = True
+    widget_enabled: bool = False
+    config_schema: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("label")
+    @classmethod
+    def _strip_label(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _check_transport_fields(self) -> IntegrationCreate:
+        if self.kind is IntegrationKind.MCP_HTTP:
+            if not self.endpoint:
+                raise ValueError("endpoint_required")
+        elif self.kind is IntegrationKind.MCP_STDIO:
+            if not self.command:
+                raise ValueError("command_required")
+            if not self.command.strip():
+                raise ValueError("command_required")
+        elif self.kind is IntegrationKind.NATIVE and (self.endpoint or self.command):
+            raise ValueError("native_transport_not_allowed")
+        if self.kind is IntegrationKind.MCP_STDIO and self.endpoint is not None:
+            raise ValueError("endpoint_not_allowed_for_stdio")
+        if self.kind is IntegrationKind.MCP_HTTP and self.command is not None:
+            raise ValueError("command_not_allowed_for_http")
+        return self
+
+
+class IntegrationUpdate(Model):
+    label: Label | None = None
+    endpoint: str | None = Field(default=None, max_length=2048)
+    command: str | None = Field(default=None, max_length=255)
+    args: tuple[str, ...] | None = None
+    secret_ref: str | None = Field(default=None, max_length=255)
+    enabled: bool | None = None
+    widget_enabled: bool | None = None
+
+
+class Integration(Model):
+    """Registered data-source MCP. One manager owns all of them (ADR-016)."""
+
+    id: UUID
+    owner_id: UUID
+    label: str
+    kind: IntegrationKind
+    source: IntegrationSource = IntegrationSource.USER
+    endpoint: str | None = None
+    command: str | None = None
+    args: tuple[str, ...] = ()
+    secret_ref: str | None = None
+    enabled: bool = True
+    widget_enabled: bool = False
+    config_schema: dict[str, object] = Field(default_factory=dict)
+    server_fingerprint: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def transport(self) -> TransportKind:
+        return _TRANSPORTS[self.kind]
+
+
+_TRANSPORTS = {
+    IntegrationKind.MCP_STDIO: TransportKind.STDIO,
+    IntegrationKind.MCP_HTTP: TransportKind.STREAMABLE_HTTP,
+    IntegrationKind.NATIVE: TransportKind.NATIVE,
+}
+
+
+class ToolSpec(Model):
+    name: Identifier
+    description: str = Field(default="", max_length=2048)
+    schema_hash: str = ""
+
+
+class IntegrationTool(Model):
+    integration_id: UUID
+    name: Identifier
+    description: str = ""
+    schema_hash: str = ""
+    enabled: bool = True
+
+
+class WidgetSpec(Model):
+    """Validated widget definition discovered from an MCP server (ADR-015)."""
+
+    widget_id: WidgetId
+    mode: WidgetMode
+    template: str | None = None
+    guideline: str | None = None
+    params_schema: dict[str, object] = Field(default_factory=dict)
+    placement: WidgetPlacement = WidgetPlacement.INLINE
+    version: int = Field(default=1, ge=1)
+    template_hash: str = ""
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def _check_payload(self) -> WidgetSpec:
+        if self.mode is WidgetMode.TEMPLATE:
+            if not self.template or not self.template.strip():
+                raise ValueError("template_required")
+            if self.guideline is not None:
+                raise ValueError("guideline_not_allowed_in_template_mode")
+        else:
+            if not self.guideline or not self.guideline.strip():
+                raise ValueError("guideline_required")
+            if self.template is not None:
+                raise ValueError("template_not_allowed_in_guideline_mode")
+        return self
+
+
+class MCPServerUnavailable(RuntimeError):
+    """The integration is disabled, unreachable, or its transport failed."""
+
+    def __init__(self, code: str = "integration_disabled") -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class IntegrationLabelConflict(ValueError):
+    def __init__(self) -> None:
+        super().__init__("integration_label_conflict")
+
+
+class IntegrationTransportDenied(ValueError):
+    """The transport endpoint/command is outside the configured allowlist."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class IntegrationMissing(LookupError):
+    """The requested integration does not exist for this owner."""
+
+
+def integration_missing() -> IntegrationMissing:
+    return IntegrationMissing("integration_missing")
+
+
+class IntegrationRepository(Protocol):
+    async def list_integrations(self, owner_id: UUID) -> list[Integration]: ...
+
+    async def get_integration(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> Integration: ...
+
+    async def create_integration(self, integration: Integration) -> Integration: ...
+
+    async def update_integration(self, integration: Integration) -> Integration: ...
+
+    async def delete_integration(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> None: ...
+
+    async def list_tools(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationTool]: ...
+
+    async def replace_tools(
+        self, owner_id: UUID, integration_id: UUID, tools: list[IntegrationTool]
+    ) -> None: ...
+
+    async def list_widgets(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[WidgetSpec]: ...
+
+    async def replace_widgets(
+        self, owner_id: UUID, integration_id: UUID, widgets: list[WidgetSpec]
+    ) -> None: ...
+
+
+def canonical_hash(value: object) -> str:
+    encoded = json.dumps(
+        value,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def template_hash(template: str) -> str:
+    return hashlib.sha256(template.encode()).hexdigest()
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+__all__ = [
+    "Identifier",
+    "Integration",
+    "IntegrationCreate",
+    "IntegrationKind",
+    "IntegrationLabelConflict",
+    "IntegrationRepository",
+    "IntegrationSource",
+    "IntegrationTool",
+    "IntegrationUpdate",
+    "MCPServerUnavailable",
+    "ToolSpec",
+    "TransportKind",
+    "WidgetId",
+    "WidgetMode",
+    "WidgetPlacement",
+    "WidgetSpec",
+    "canonical_hash",
+    "template_hash",
+]

@@ -40,6 +40,7 @@ EXPECTED_ORDER = [
     "0017_knowledge_hybrid_search.sql",
     "0018_notifications.sql",
     "0019_mail_accounts.sql",
+    "0020_mcp_integrations.sql",
 ]
 
 

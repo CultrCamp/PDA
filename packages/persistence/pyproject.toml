@@ -12,6 +12,7 @@ dependencies = [
     "redis>=8.2,<9",
     "pda-emotion",
     "pda-mail",
+    "pda-mcp",
     "pda-memory",
     "pda-security",
     "pgvector>=0.4,<1",
@@ -23,5 +24,7 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 pda-emotion = { workspace = true }
+pda-mail = { workspace = true }
+pda-mcp = { workspace = true }
 pda-memory = { workspace = true }
 pda-security = { workspace = true }

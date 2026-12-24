@@ -2247,3 +2247,93 @@ mail_recipient_allowlist = Table(
         name="mail_recipient_allowlist_address_check",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# 0020_mcp_integrations
+# ---------------------------------------------------------------------------
+
+integration = Table(
+    "integration",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
+    Column("label", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("source", Text, nullable=False, server_default=text("'user'")),
+    Column("endpoint", Text, nullable=True),
+    Column("command", Text, nullable=True),
+    Column("args", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("secret_ref", Text, nullable=True),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    Column("widget_enabled", Boolean, nullable=False, server_default=text("false")),
+    Column("config_schema", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("server_fingerprint", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("owner_id", "label", name="integration_owner_id_label_key"),
+    UniqueConstraint("id", "owner_id", name="integration_id_owner_id_key"),
+    CheckConstraint("length(label) > 0", name="integration_label_check"),
+    CheckConstraint(
+        "kind IN ('mcp_stdio', 'mcp_http', 'native')", name="integration_kind_check"
+    ),
+    CheckConstraint("source IN ('user', 'bundled')", name="integration_source_check"),
+    CheckConstraint(
+        "kind <> 'mcp_http' OR endpoint IS NOT NULL",
+        name="integration_http_endpoint_check",
+    ),
+    CheckConstraint(
+        "kind <> 'mcp_stdio' OR command IS NOT NULL",
+        name="integration_stdio_command_check",
+    ),
+)
+
+Index(
+    "integration_owner",
+    integration.c.owner_id,
+    integration.c.created_at,
+    integration.c.id,
+)
+
+integration_tool = Table(
+    "integration_tool",
+    metadata,
+    Column(
+        "integration_id",
+        _uuid(),
+        ForeignKey("integration.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("name", Text, primary_key=True),
+    Column("description", Text, nullable=False, server_default=text("''")),
+    Column("schema_hash", Text, nullable=False, server_default=text("''")),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    CheckConstraint("length(name) > 0", name="integration_tool_name_check"),
+)
+
+widget_registry = Table(
+    "widget_registry",
+    metadata,
+    Column(
+        "integration_id",
+        _uuid(),
+        ForeignKey("integration.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("widget_id", Text, primary_key=True),
+    Column("version", Integer, nullable=False, server_default=text("1")),
+    Column("mode", Text, nullable=False),
+    Column("template_or_guideline", Text, nullable=False),
+    Column("template_hash", Text, nullable=False),
+    Column("params_schema", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("placement", Text, nullable=False, server_default=text("'inline'")),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    CheckConstraint("length(widget_id) > 0", name="widget_registry_widget_id_check"),
+    CheckConstraint("version > 0", name="widget_registry_version_check"),
+    CheckConstraint(
+        "mode IN ('template', 'guideline')", name="widget_registry_mode_check"
+    ),
+    CheckConstraint(
+        "placement IN ('inline', 'screen')",
+        name="widget_registry_placement_check",
+    ),
+)

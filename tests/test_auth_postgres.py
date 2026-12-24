@@ -8,7 +8,11 @@ from alembic import command
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.auth_process import ProcessSettings, bootstrap
 from pda_api.main import create_app
-from pda_persistence.alembic_runner import apply_migrations, migration_config
+from pda_persistence.alembic_runner import (
+    apply_migrations,
+    head_revision,
+    migration_config,
+)
 from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.db import create_engine, create_sessionmaker
 from test_auth import ORIGIN, Authenticator
@@ -37,7 +41,8 @@ async def exercise(dsn, directory):
             await connection.commit()
     finally:
         await engine.dispose()
-    assert await apply_migrations(url, Path("migrations")) == ["6d80da5e79c0"]
+    # apply_migrations reports the head revision once the remaining chain applies.
+    assert await apply_migrations(url, Path("migrations")) == [head_revision()]
     assert await apply_migrations(url, Path("migrations")) == []
     engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
     sessions = create_sessionmaker(engine)
