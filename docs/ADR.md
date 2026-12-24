@@ -31,6 +31,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-025](adrs/ADR-025.md) | 번들 MCP와 MCP 목록 | FR-01/02/07/08/11/13/16, NFR-05/13 |
 | [ADR-026](adrs/ADR-026.md) | 초기 설정 페이지와 설치용 YAML 생성 | FR-24/25/26 |
 | [ADR-027](adrs/ADR-027.md) | Adopt Semantic Design Tokens for the Theme System | FR-13, NFR-14 |
+| [ADR-028](adrs/ADR-028.md) | 라이선스·출처 고지 페이지 | FR-13/24/25/26 |
 
 ## 상태와 번호
 

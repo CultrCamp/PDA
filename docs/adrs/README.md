@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-ADR-001부터 ADR-027까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다.
+ADR-001부터 ADR-028까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다.
 
 | ID | 제목 | 요구사항 |
 | --- | --- | --- |
@@ -31,6 +31,7 @@ ADR-001부터 ADR-027까지 개별 파일로 관리한다. 각 파일은 한 결
 | [ADR-025](ADR-025.md) | 번들 MCP와 MCP 목록 | FR-01/02/07/08/11/13/16, NFR-05/13 |
 | [ADR-026](ADR-026.md) | 초기 설정 페이지와 설치용 YAML 생성 | FR-24/25/26 |
 | [ADR-027](ADR-027.md) | Adopt Semantic Design Tokens for the Theme System | FR-13, NFR-14 |
+| [ADR-028](ADR-028.md) | 라이선스·출처 고지 페이지 | FR-13/24/25/26 |
 
 ## 작성 규칙
 
