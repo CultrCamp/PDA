@@ -88,6 +88,18 @@ def test_install_config_reports_distinct_errors_without_secret_values(
         load_install_config(unsupported)
     assert version_error.value.code == "unsupported_schema_version"
 
+    missing_version = tmp_path / "missing-version.yaml"
+    missing_version.write_text(
+        yaml.safe_dump({"server": {"postgres_dsn": "postgresql://db.test/pda"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(InstallConfigError) as missing_version_error:
+        load_install_config(missing_version)
+    assert missing_version_error.value.code == "invalid_config"
+    assert missing_version_error.value.fields == [
+        {"field": "schema_version", "message": "Field required"}
+    ]
+
     invalid = tmp_path / "invalid.yaml"
     invalid.write_text(
         yaml.safe_dump(
@@ -167,9 +179,13 @@ def test_server_env_config_validates_connection_fields() -> None:
     for overrides in (
         {"origin": "http://insecure.example.test"},
         {"origin": "https://example.test/path"},
+        {"origin": "https://example.test:not-a-port"},
         {"timezone": "Mars/Phobos"},
         {"postgres_dsn": "mysql://user:pass@db.example.test/app"},
+        {"postgres_dsn": "postgresql://user:pass@db.example.test:not-a-port/app"},
         {"redis_url": "http://redis.example.test:6379/0"},
+        {"redis_url": "redis://redis.example.test:not-a-port/0"},
+        {"redis_url": "redis://redis.example.test:6379/not-a-db"},
     ):
         with pytest.raises(ValueError):
             _server(**overrides)

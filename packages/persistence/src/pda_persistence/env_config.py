@@ -53,6 +53,10 @@ def _split_list(value: str | None) -> tuple[str, ...]:
 
 def validate_canonical_origin(value: str) -> str:
     parsed = urlsplit(value)
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("PDA_ORIGIN must be a canonical HTTPS origin") from None
     if (
         parsed.scheme != "https"
         or not parsed.hostname
@@ -76,6 +80,10 @@ def validate_postgres_dsn(value: str) -> str:
     parsed = urlsplit(dsn)
     if parsed.scheme not in ("postgresql", "postgres") or not parsed.hostname:
         raise ValueError("PDA_POSTGRES_DSN must be a PostgreSQL URL")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("PDA_POSTGRES_DSN must be a PostgreSQL URL") from None
     return dsn
 
 
@@ -94,7 +102,18 @@ def validate_redis_url(value: str | None) -> str | None:
     if not cleaned:
         return None
     parsed = urlsplit(cleaned)
-    if parsed.scheme not in ("redis", "rediss") or not parsed.hostname:
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("PDA_REDIS_URL must be a redis:// URL") from None
+    database = parsed.path.lstrip("/")
+    if (
+        parsed.scheme not in ("redis", "rediss")
+        or not parsed.hostname
+        or parsed.query
+        or parsed.fragment
+        or (database and not database.isdigit())
+    ):
         raise ValueError("PDA_REDIS_URL must be a redis:// URL")
     return cleaned
 

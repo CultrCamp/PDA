@@ -160,23 +160,28 @@ def load_install_config(path: Path) -> InstallConfig:
         raise InstallConfigError(
             "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
         )
-    if "schema_version" in raw:
-        version = raw["schema_version"]
-        if (
-            not isinstance(version, int)
-            or isinstance(version, bool)
-            or version != INSTALL_SCHEMA_VERSION
-        ):
-            raise InstallConfigError(
-                "unsupported_schema_version",
-                "지원하지 않는 설정 스키마 버전입니다.",
-                fields=[
-                    {
-                        "field": "schema_version",
-                        "message": "unsupported schema version",
-                    }
-                ],
-            )
+    if "schema_version" not in raw:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=[{"field": "schema_version", "message": "Field required"}],
+        )
+    version = raw["schema_version"]
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != INSTALL_SCHEMA_VERSION
+    ):
+        raise InstallConfigError(
+            "unsupported_schema_version",
+            "지원하지 않는 설정 스키마 버전입니다.",
+            fields=[
+                {
+                    "field": "schema_version",
+                    "message": "unsupported schema version",
+                }
+            ],
+        )
     try:
         return InstallConfig.model_validate(raw)
     except ValidationError as exc:
