@@ -36,7 +36,7 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 ### SA — Secretary
 - **목적:** 일정/할 일/리마인더/이메일 조회/개인 지식/스마트홈 업무.
 - **입력:** 사용자 요청 또는 설정된 proactive event, timezone, accessible resource scopes.
-- **도구:** 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 문서/WebDAV, 스마트홈, 이메일 R/W). 각 MCP는 widget capability로 화면 템플릿/가이드라인을 제공할 수 있다. 이메일은 계정별 R/W 설정 범위에서 조회·검색·요약·읽음 처리·발송이 가능하고, 화이트리스트를 적용한다. 삭제·이동은 금지.
+- **도구:** 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 문서/WebDAV, 스마트홈, 이메일 R/W). 시계·달력·일정·이메일은 프로젝트와 함께 배포되는 번들 MCP다(ADR-025). 시계 MCP는 현재 시각(UTC) 조회와 시간대 변환, 달력 MCP는 일정과 무관한 날짜 계산(오늘 날짜, N일 ± 날짜, 요일, D-day)을 제공한다. 각 MCP는 widget capability로 화면 템플릿/가이드라인을 제공할 수 있다. 이메일은 계정별 R/W 설정 범위에서 조회·검색·요약·읽음 처리·발송이 가능하고, 화이트리스트를 적용한다. 삭제·이동은 금지.
 - **행동:** 대상/시간/반복 의미가 모호하면 필요한 값을 질문한다. 설정된 범위의 작업은 대상 리소스와 실행 인수를 검증한 뒤 실행한다. 외부 결제/구매는 금지하며 불명확한 외부 효과는 재실행하지 않는다.
 - **출력:** task_result/status, data summaries, proposal + needed policy, action_receipt, follow_up. 외부 effect idempotency and no retry on unknown.
 

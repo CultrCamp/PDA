@@ -76,7 +76,7 @@ PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 �
 | Character Speech | 표현력·따뜻함·장난기·절제·속도·비언어 발성 빈도/종류별 OFF, 감정별 보정, 주/대체 바인딩, 고급 매핑 | 모델 독립 항목과 검증된 선언형 매핑, 원문 보존·DSP 기본 OFF·손실/필수 조건, 즉시 적용·선택적 미리 듣기, 일반 수정은 다음 발화 |
 | Speech Evaluation | 같은 음성/문장의 기본 TTS·캐릭터 기본·캐릭터+감정/의도 블라인드 비교, 한국어/한영 혼용·숫자·약어 | 사용자 캐릭터성 판단·자연스러움/의미 보존, 지연 구간별 p50/p95·실험 버전·비용, 미검증 표시; 파일럿 후 합격 수치 확정 |
 | Providers | OpenAI-compatible 소스 및 독립 CSI TTS 소스(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 env 분리) |
-| Integrations | 데이터소스별 MCP, STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, widget_enabled, tools·위젯 템플릿/가이드라인 | 등록→발견→활성화→즉시 사용; widget ON/OFF와 자동 반영된 템플릿/가이드라인 표시 |
+| Integrations | 데이터소스별 MCP(일반/번들 구분), STDIO/HTTP, endpoint/command allowlist, secret ref, enabled, widget_enabled, tools·위젯 템플릿/가이드라인. 번들 MCP(시계·달력·일정·이메일)는 기본 제공·등록 불필요, 활성/비활성만 | 등록→발견→활성화→즉시 사용; widget ON/OFF와 자동 반영된 템플릿/가이드라인 표시; 번들 MCP는 기본 목록에 표시 |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |
 | Monitoring | target, type, labels, interval, threshold, deps, SSH 제한 template | 연결 검사 결과·마지막 시각, 상태 변경 도구 제공 금지 |
 | Automation | schedule/timezone, events, quiet hours, priorities, caps | 다음 실행 시간, 반복/중지, 재알림 |
