@@ -63,13 +63,33 @@
 }]
 ```
 
+## 최신 develop과 통합
+
+`56c4aca`에서 #59의 위젯 등록 경로와 예약 워커가 같은 연동 저장소를 사용하도록 충돌을 해결했다. 프로젝트 위젯 엔진은 반복 횟수를 제한하려고 사전을 감싸기 때문에 Jinja의 `items` 필터로 결과를 읽을 수 없었다. `255417c`에서 키를 직접 순회하도록 고쳤다. `uv run --locked pytest -q tests/test_source_servers.py -x --tb=short`로 17종 템플릿과 등록된 지식 위젯을 실제 엔진에서 확인했다. 중첩된 검색 결과 표시와 HTML 이스케이프를 포함해 20개가 통과했다.
+
 ## 검증 결과
 
-- `uv run --locked pytest -q -k "source_ or mcp_" --tb=short`에서 171개가 통과했다. 외부 서비스는 모의 응답을 사용했다. 인증 API에서 로컬 지식 검색까지는 실제 STDIO 자식 프로세스를 띄웠고 검색 엔진 응답은 대역으로 확인했다.
-- `uv run --locked pytest -q --tb=short` 마지막 실행에서 835개가 모두 통과했다(158.09초). 앞선 두 실행에서는 기존 채팅 워커의 30ms 임대 갱신 테스트 한 건이 실패했다. 해당 테스트는 단독으로 통과했다. 채팅 코드와 테스트는 변경하지 않았다.
+- `uv run --locked pytest -q -k "source_ or mcp_" --tb=short`에서 175개가 통과했다. 외부 서비스는 모의 응답을 사용했다. 인증 API에서 로컬 지식 검색까지는 실제 STDIO 자식 프로세스를 띄웠고 검색 엔진 응답은 대역으로 확인했다.
+- 통합 전 `uv run --locked pytest -q --tb=short`에서 835개가 모두 통과했다. 통합 후 기본 설정과 `--failed-first`에서는 각각 887개가 통과하고 `tests/test_chat_worker.py::test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks`만 실패했다. 30ms 임대의 갱신 기한을 넘겼다. 이 PR은 채팅 워커와 해당 테스트를 변경하지 않았다.
+- Windows에서 `asyncio.sleep(0.005)`를 100번 측정한 중앙값은 15.6ms였다. 테스트 프로세스에서 타이머 해상도를 1ms로 지정하면 중앙값은 5.7ms였다. 이 조건에서 위 테스트를 단독으로 실행해 통과했다. 표준 입력으로 실행한 첫 시도에서 Windows 자식 프로세스가 `<stdin>`을 파일로 열지 못했다. `python -c`로 바꾼 뒤 `tests/test_llm_gateway_processes.py`와 `tests/test_chat_worker.py`의 28개가 통과했다. 전체 테스트는 아래 명령으로 실행했다. 888개가 모두 통과했다(226.93초). 이 설정은 테스트 프로세스 종료 전에 해제하며 제품에는 적용하지 않았다.
+
+```powershell
+$testRun = @'
+import ctypes, pytest
+winmm = ctypes.WinDLL('winmm')
+if winmm.timeBeginPeriod(1):
+    raise RuntimeError('timer period unavailable')
+try:
+    raise SystemExit(pytest.main(['-q', '--tb=short']))
+finally:
+    winmm.timeEndPeriod(1)
+'@
+uv run --locked python -c $testRun
+```
+
 - `uv run --locked ruff check apps/api apps/worker packages tests deploy`와 `uv run --locked ty check apps/api apps/worker packages tests deploy`가 통과했다.
-- `uv run --locked ruff format --check (git diff --name-only 9ec3a45 HEAD -- '*.py')`로 변경한 32개 파일을 확인했다. `uv run --locked ruff format --check apps/api apps/worker packages tests deploy`는 변경 범위 밖의 기존 43개 파일에서 실패했다.
-- `npm.cmd --prefix apps/web run lint`, `npm.cmd --prefix apps/web test`(58개), `npm.cmd --prefix apps/web run build`가 통과했다. 빌드에서 500 kB 초과 청크와 chat.ts의 정적·동적 가져오기 혼용 경고가 나왔다.
+- `uv run --locked ruff format --check (git diff --name-only origin/develop HEAD -- '*.py')`로 변경한 32개 파일을 확인했다. `uv run --locked ruff format --check apps/api apps/worker packages tests deploy`는 변경 범위 밖의 기존 43개 파일에서 실패했다.
+- `npm.cmd --prefix apps/web run lint`, `npm.cmd --prefix apps/web test`(75개), `npm.cmd --prefix apps/web run build`가 통과했다. 빌드에서 500 kB 초과 청크와 chat.ts의 정적·동적 가져오기 혼용 경고가 나왔다.
 - `npm.cmd --prefix packages/live2d-adapter run lint`, `npm.cmd --prefix packages/live2d-adapter run typecheck`, `npm.cmd --prefix packages/live2d-adapter test`(14개)가 통과했다.
 - `git diff --cached --check`와 아래 명령으로 공백과 상대 링크를 검사했다. 상대 링크 16개가 모두 파일을 가리키며 문서 내부 앵커는 없다.
 
@@ -87,7 +107,7 @@ assert len(links) == 16 and all((p.parent / link).is_file() for link in links)
 
 프로세스마다 환경 변수와 프로필 파일 경로를 제한하고 애플리케이션에서 연결할 IP를 고정했다. 별도 OS 계정이나 네트워크 네임스페이스는 생성하지 않는다. 배포 환경에서 프로필별 파일 접근 권한과 방화벽을 설정해야 한다. 연동별 동시 실행 제한은 MCP 관리자 인스턴스 안에서 적용한다.
 
-실서비스 자격 증명과 외부 호출 허가가 없어 실제 제공자와의 호환성, 원격 SSH, 장비 ping은 확인하지 않았다. 별도 PostgreSQL 다중 워커 경쟁과 ARM64 배포도 미검증이다. 화면 변경이 없어 브라우저 E2E는 실행하지 않았다. 위젯 화면과 기본 연동 묶음은 각각 #59와 #113~115에서 다룬다.
+실서비스 자격 증명과 외부 호출 허가가 없어 실제 제공자와의 호환성, 원격 SSH, 장비 ping은 확인하지 않았다. 별도 PostgreSQL 다중 워커 경쟁과 ARM64 배포도 미검증이다. 화면 변경이 없어 브라우저 E2E는 실행하지 않았다. 기본 연동 묶음은 #113~115에서 다룬다.
 
 ## 마이그레이션과 롤백
 
