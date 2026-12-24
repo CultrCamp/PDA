@@ -160,11 +160,12 @@ provider = Table(
     UniqueConstraint("owner_id", "provider_key", name="provider_owner_key_unique"),
     UniqueConstraint("id", "owner_id", name="provider_id_owner_unique"),
     CheckConstraint(
-        "kind IN ('llm', 'stt', 'tts', 'embedding', 'vision')",
+        "kind IN ('llm', 'stt', 'tts', 'embedding', 'vision', 'decision')",
         name="provider_kind_check",
     ),
     CheckConstraint(
-        "adapter_type IN ('openai_compatible', 'typecast')",
+        "adapter_type IN ('openai_compatible', 'typecast', "
+        "'rest_decisions_v1', 'typesafe_systemone_v1')",
         name="provider_adapter_type_check",
     ),
     CheckConstraint("max_concurrent_requests = 1", name="provider_max_concurrent_requests_check"),
@@ -173,7 +174,8 @@ provider = Table(
         name="provider_capability_check",
     ),
     CheckConstraint(
-        "cardinality(capabilities) >= 1 AND capabilities <@ ARRAY['llm', 'stt', 'tts', 'embedding', 'vision']::text[]",
+        "cardinality(capabilities) >= 1 AND capabilities <@ "
+        "ARRAY['llm', 'stt', 'tts', 'embedding', 'vision', 'decision']::text[]",
         name="provider_capabilities_check",
     ),
     CheckConstraint(

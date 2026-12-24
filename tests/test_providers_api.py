@@ -939,3 +939,233 @@ def test_disabled_provider_test_is_rejected_without_upstream_and_enabled_runs(
             assert len(requests) == 1
 
     asyncio.run(run())
+
+
+def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) -> None:
+    from pda_decision_providers.model import (
+        CanonicalDecisionRequest,
+        DecisionOutcome,
+        DecisionSubject,
+        DecisionTarget,
+    )
+
+    seen: list[httpx2.Request] = []
+
+    async def upstream(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        if (
+            request.method == "POST"
+            and str(request.url)
+            == "https://decisions.example.test/v1/decisions:evaluate"
+        ):
+            return httpx2.Response(
+                200,
+                json={
+                    "decision_id": "dec-1",
+                    "model_version": "1.0.0",
+                    "outcome": "BLOCK",
+                    "score": 0.9,
+                    "reasons": [
+                        {"code": "PROMPT_INJECTION", "description": "detected"}
+                    ],
+                    "latency_ms": 5,
+                },
+            )
+        return httpx2.Response(503, json={"error": {"message": "unavailable"}})
+
+    async def run() -> None:
+        owner = uuid4()
+        app, store, _ = _make_app(
+            tmp_path, owner_id=owner, transport=httpx2.MockTransport(upstream)
+        )
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-rest",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://decisions.example.test",
+                    "capabilities": ["decision"],
+                    "api_key": "decision-secret-token",
+                    "timeout_seconds": 2,
+                    "decision_options": {
+                        "path": "/v1/decisions",
+                        "evaluate_mode": "evaluate",
+                        "auth_type": "bearer_token",
+                        "fallback_strategy": "default_outcome",
+                        "default_outcome": "MANUAL_REVIEW",
+                    },
+                },
+            )
+            assert created.status_code == 201, created.text
+            body = created.json()
+            assert body["adapter_type"] == "rest_decisions_v1"
+            assert body["capabilities"] == ["decision"]
+            assert body["decision_options"] == {
+                "path": "/v1/decisions",
+                "evaluate_mode": "evaluate",
+                "auth_type": "bearer_token",
+                "fallback_strategy": "default_outcome",
+                "default_outcome": "MANUAL_REVIEW",
+                "secondary_provider_key": None,
+            }
+            assert body["has_secret"] is True
+            assert "decision-secret-token" not in created.text
+            provider_id = body["id"]
+
+            runtime = app.state.decision_runtime
+            assert runtime.client.provider_ids == ("decision-rest",)
+            request = CanonicalDecisionRequest(
+                target=DecisionTarget(
+                    provider_id="decision-rest", model_id="mcp-content-filter"
+                ),
+                subject=DecisionSubject(entity_type="mcp_item", entity_id="42"),
+                features={"riskScore": 0.8},
+            )
+            response = await runtime.client.evaluate(request)
+            assert response.outcome is DecisionOutcome.BLOCK
+            assert seen[-1].headers["authorization"] == "Bearer decision-secret-token"
+            assert (
+                str(seen[-1].url)
+                == "https://decisions.example.test/v1/decisions:evaluate"
+            )
+            assert json.loads(seen[-1].content)["context"]["risk_score"] == 0.8
+
+            tested = await client.post(
+                f"/api/v1/providers/{provider_id}/test", headers=headers
+            )
+            assert tested.status_code == 200, tested.text
+            result = tested.json()
+            assert result["status"] == "ok"
+            assert result["models"] == []
+            assert result["implemented_capabilities"] == []
+            assert result["supports_streaming"] is False
+
+            listed = await client.get("/api/v1/providers", headers=headers)
+            item = listed.json()["items"][0]
+            assert item["decision_options"]["path"] == "/v1/decisions"
+            assert item["capability"]["last_test_status"] == "ok"
+
+            updated = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={
+                    "decision_options": {
+                        "path": "/v1/decisions",
+                        "evaluate_mode": "record",
+                        "auth_type": "service_token",
+                        "fallback_strategy": "fail_fast",
+                        "default_outcome": "ALLOW",
+                    },
+                    "queue": {"concurrency": 2, "buffer_size": 5},
+                },
+            )
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["decision_options"]["evaluate_mode"] == "record"
+            assert updated.json()["decision_options"]["auth_type"] == "service_token"
+            assert updated.json()["queue"] == {"concurrency": 2, "buffer_size": 5}
+            assert runtime.client.provider_ids == ("decision-rest",)
+
+            disabled = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={"enabled": False},
+            )
+            assert disabled.status_code == 200
+            assert runtime.client.provider_ids == ()
+
+            deleted = await client.delete(
+                f"/api/v1/providers/{provider_id}", headers=headers
+            )
+            assert deleted.status_code == 204
+            assert await store.list_providers(owner) == []
+
+            # Invalid combinations are rejected before persistence.
+            bad_caps = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "bad-caps",
+                    "endpoint": "https://llm.example.test/v1",
+                    "capabilities": ["decision"],
+                },
+            )
+            assert bad_caps.status_code == 422
+            bad_options = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "bad-options",
+                    "endpoint": "https://llm.example.test/v1",
+                    "capabilities": ["llm"],
+                    "decision_options": {"path": "/v1/decisions"},
+                },
+            )
+            assert bad_options.status_code == 422
+            bad_decision_caps = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "bad-decision-caps",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://decisions.example.test",
+                    "capabilities": ["llm"],
+                },
+            )
+            assert bad_decision_caps.status_code == 422
+            bad_systemone_mode = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "bad-systemone-mode",
+                    "adapter_type": "typesafe_systemone_v1",
+                    "endpoint": "https://decisions.example.test",
+                    "decision_options": {"evaluate_mode": "record"},
+                },
+            )
+            assert bad_systemone_mode.status_code == 422
+
+    asyncio.run(run())
+
+
+def test_decision_provider_defaults_use_adapter_path(tmp_path: Path) -> None:
+    async def run() -> None:
+        owner = uuid4()
+        app, _, _ = _make_app(tmp_path, owner_id=owner)
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            rest = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-default-rest",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://decisions.example.test",
+                },
+            )
+            assert rest.status_code == 201, rest.text
+            assert rest.json()["capabilities"] == ["decision"]
+            assert rest.json()["decision_options"]["path"] == "/v1/decisions"
+
+            systemone = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-default-systemone",
+                    "adapter_type": "typesafe_systemone_v1",
+                    "endpoint": "https://decisions.example.test",
+                },
+            )
+            assert systemone.status_code == 201, systemone.text
+            assert systemone.json()["capabilities"] == ["decision"]
+            assert (
+                systemone.json()["decision_options"]["path"] == "/typesafe/v1/systemone"
+            )
+
+    asyncio.run(run())

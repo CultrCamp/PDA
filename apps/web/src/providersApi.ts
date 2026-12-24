@@ -1,7 +1,10 @@
 import { csrfToken } from "./AuthGate";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
-export type AdapterType = "openai_compatible" | "typecast";
+export type DecisionCapability = "decision";
+export type ProviderFeature = AICapability | DecisionCapability;
+export type DecisionAdapterType = "rest_decisions_v1" | "typesafe_systemone_v1";
+export type AdapterType = "openai_compatible" | "typecast" | DecisionAdapterType;
 
 export const TYPECAST_TTS_MODELS = ["ssfm-v31", "ssfm-v30", "ssfm-v21"] as const;
 export type LimitMode = "unlimited" | "soft" | "hard";
@@ -16,13 +19,74 @@ export const ALL_AI_CAPABILITIES: readonly AICapability[] = [
   "vision",
 ];
 
-export const CAPABILITY_LABELS: Record<AICapability, string> = {
+export const DECISION_ADAPTER_TYPES: readonly DecisionAdapterType[] = [
+  "rest_decisions_v1",
+  "typesafe_systemone_v1",
+];
+
+export const ADAPTER_LABELS: Record<AdapterType, string> = {
+  openai_compatible: "OpenAI(호환)",
+  typecast: "TypeCast TTS",
+  rest_decisions_v1: "Decision Provider (REST)",
+  typesafe_systemone_v1: "Decision Provider (SystemOne)",
+};
+
+export function isDecisionAdapter(
+  adapterType: AdapterType | string,
+): adapterType is DecisionAdapterType {
+  return (DECISION_ADAPTER_TYPES as readonly string[]).includes(adapterType);
+}
+
+export const CAPABILITY_LABELS: Record<ProviderFeature, string> = {
   llm: "LLM (텍스트 대화)",
   stt: "STT (음성 인식)",
   tts: "TTS (음성 합성)",
   embedding: "Embedding (검색 벡터)",
   vision: "Vision (이미지 분석)",
+  decision: "Decision (판정)",
 };
+
+export type DecisionEvaluateMode = "evaluate" | "record";
+export type DecisionAuthType = "none" | "bearer_token" | "service_token";
+export type DecisionFallbackStrategy =
+  | "default_outcome"
+  | "secondary_provider"
+  | "fail_fast";
+export type DecisionOutcome =
+  | "ALLOW"
+  | "BLOCK"
+  | "QUARANTINE"
+  | "MANUAL_REVIEW"
+  | "APPROVE"
+  | "DENY";
+
+export type DecisionProviderOptions = {
+  path: string;
+  evaluate_mode: DecisionEvaluateMode;
+  auth_type: DecisionAuthType;
+  fallback_strategy: DecisionFallbackStrategy;
+  default_outcome: DecisionOutcome;
+  secondary_provider_key: string | null;
+};
+
+export function defaultDecisionPath(adapterType: DecisionAdapterType): string {
+  return adapterType === "typesafe_systemone_v1"
+    ? "/typesafe/v1/systemone"
+    : "/v1/decisions";
+}
+
+export function defaultDecisionOptions(
+  adapterType: DecisionAdapterType,
+): DecisionProviderOptions {
+  return {
+    path: defaultDecisionPath(adapterType),
+    evaluate_mode: "evaluate",
+    auth_type: "bearer_token",
+    fallback_strategy: "default_outcome",
+    default_outcome: "MANUAL_REVIEW",
+    secondary_provider_key: null,
+  };
+}
 
 export type ProviderCapability = {
   settings: ProviderCapabilitySettings;
@@ -65,8 +129,8 @@ export type ProviderItem = {
   provider_key: string;
   adapter_type: AdapterType;
   endpoint: string;
-  capabilities: AICapability[];
-  capability_models: Partial<Record<AICapability, string>>;
+  capabilities: ProviderFeature[];
+  capability_models: Partial<Record<ProviderFeature, string>>;
   secret_ref: string | null;
   has_secret: boolean;
   secret_rotated_at: string | null;
@@ -78,6 +142,7 @@ export type ProviderItem = {
   fallback_order: number;
   capability: ProviderCapability;
   usage_policy: UsagePolicy;
+  decision_options: DecisionProviderOptions | null;
   policy_version: number;
 };
 

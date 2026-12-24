@@ -465,6 +465,12 @@ def create_env_app(
             else:
                 await chat_store.ensure_owner_conversation(owner_exists)
                 logger.info("owner_already_registered")
+                runtime = getattr(app.state, "decision_runtime", None)
+                if runtime is not None:
+                    try:
+                        await runtime.sync(provider_store, owner_exists)
+                    except Exception:
+                        logger.exception("decision_provider_runtime_sync_failed")
 
             redis_ok = await wakeup.reachable()
             logger.info(
