@@ -6,7 +6,6 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sqlalchemy import exc
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -126,24 +125,6 @@ def affected_rows(result: Any) -> int:
     """Return the row count for a DML result without relying on result typing."""
     count = getattr(result, "rowcount", None)
     return int(count) if count is not None else 0
-
-
-def is_database_error(error: BaseException) -> bool:
-    """Map SQLAlchemy/DBAPI and transport failures to the domain error model."""
-    if isinstance(
-        error,
-        (
-            exc.SQLAlchemyError,
-            exc.DBAPIError,
-            OSError,
-            TimeoutError,
-            ConnectionError,
-        ),
-    ):
-        return True
-    return isinstance(error, BaseException) and type(error).__module__.startswith(
-        "asyncpg"
-    )
 
 
 def is_unique_violation(error: BaseException) -> bool:

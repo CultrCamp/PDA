@@ -1,13 +1,14 @@
 """Durable single-slot store backed by an isolated SQLAlchemy async SQLite engine.
 
 The public API stays synchronous (the gateway is synchronous around the slot),
-so each operation runs on a private background event loop thread (ADR-023).
+so each operation runs on a shared background event loop thread (ADR-023).
 The OS lock file still serializes live gateway processes, and the SQLite record
 survives lock release and process death.
 """
 
 import asyncio
 import errno
+import logging
 import os
 import threading
 from collections.abc import Coroutine, Generator
@@ -38,6 +39,7 @@ else:
 
 
 _SCHEMA_VERSION = 2
+logger = logging.getLogger(__name__)
 
 type SlotLifecycle = Literal["idle", "active", "unknown"]
 
@@ -138,7 +140,6 @@ class _SlotEngine:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._engine: AsyncEngine | None = None
-        self._lock = threading.Lock()
 
     async def _engine_for_loop(self) -> AsyncEngine:
         if self._engine is None:
@@ -171,7 +172,7 @@ class _SlotEngine:
         try:
             asyncio.run_coroutine_threadsafe(self.dispose(), loop).result(timeout=5)
         except Exception:
-            pass
+            logger.warning("llm_slot_dispose_failed", exc_info=True)
 
 
 class _LockedSlot:
