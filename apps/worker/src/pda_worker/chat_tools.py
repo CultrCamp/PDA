@@ -111,7 +111,6 @@ class ChatToolEntry:
 
 @dataclass(frozen=True, slots=True)
 class ChatToolDenial:
-    alias: str
     tool_id: str
     code: str
     audit_namespace: Literal["tool", "widget"]
@@ -453,6 +452,7 @@ async def build_chat_tool_session(
             resource_id = next(iter(definition.resources))
             if not valid_identifier(resource_id):
                 denial_code = "resource_scope_denied"
+        parameters: dict[str, object] | None = None
         if denial_code is None:
             parameters = _model_parameters(definition.argument_type)
             if parameters is None:
@@ -460,16 +460,17 @@ async def build_chat_tool_session(
         if denial_code is not None:
             if alias not in entries and alias not in denied:
                 denied[alias] = ChatToolDenial(
-                    alias=alias,
                     tool_id=definition.tool_id,
                     code=denial_code,
                     audit_namespace=definition.audit_namespace,
                 )
             continue
-        if alias in entries or alias in denied or resource_id is None:
-            continue
-        parameters = _model_parameters(definition.argument_type)
-        if parameters is None:  # pragma: no cover - checked above.
+        if (
+            alias in entries
+            or alias in denied
+            or resource_id is None
+            or parameters is None
+        ):
             continue
         entries[alias] = ChatToolEntry(
             alias=alias,
