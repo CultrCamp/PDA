@@ -1,0 +1,13 @@
+GNU AFFERO GENERAL PUBLIC LICENSE
+Version 3, 19 November 2007
+
+This project is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0). The full license text is available at:
+
+https://www.gnu.org/licenses/agpl-3.0.txt
+
+If you run a modified version as a network service, the AGPL requires you to
+offer users the corresponding source code.
+
+Third-party assets and the vendored Live2D studio keep their own licenses.
+See vendor/ASSET_MANIFEST.md and docs/srs/references.md.

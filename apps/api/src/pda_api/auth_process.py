@@ -8,7 +8,6 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import asyncpg
 from fastapi import FastAPI
 from pydantic import ConfigDict, PositiveFloat, PositiveInt
 
@@ -16,6 +15,7 @@ from pda_api.auth import AuthService, AuthSettings, install_auth
 from pda_api.providers import ProviderAPISettings, install_providers
 from pda_emotion import EmotionEngine
 from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.providers import PostgresProviderStore
 from pda_persistence.settings import ChatCipher
@@ -39,23 +39,24 @@ def configured_app(path: Path) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with asyncpg.create_pool(
+        engine = create_engine(
             settings.postgres_ref.read_text().strip(),
-            min_size=1,
-            max_size=4,
-            timeout=3,
-            command_timeout=3,
-        ) as pool:
-            app.state.auth.store = PostgresAuthStore(pool)
-            app.state.emotion = EmotionEngine(PostgresEmotionStore(pool))
-            app.state.tools.repository = PostgresToolStore(pool)
+            pool_size=4,
+            pool_timeout=3.0,
+            command_timeout=3.0,
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            app.state.auth.store = PostgresAuthStore(sessions)
+            app.state.emotion = EmotionEngine(PostgresEmotionStore(sessions))
+            app.state.tools.repository = PostgresToolStore(sessions)
             app.state.tools.ttl = settings.tool_call_ttl
             app.state.tools.timeout = settings.tool_timeout_seconds
             if settings.provider_keys_ref is not None:
                 cipher = ChatCipher.read(
                     settings.provider_keys_ref, settings.provider_active_key_version
                 )
-                app.state.providers_store = PostgresProviderStore(pool, cipher)
+                app.state.providers_store = PostgresProviderStore(sessions, cipher)
             try:
                 yield
             finally:
@@ -63,6 +64,8 @@ def configured_app(path: Path) -> FastAPI:
                 app.state.emotion = None
                 app.state.tools.repository = None
                 app.state.providers_store = None
+        finally:
+            await engine.dispose()
 
     app = create_app(origin=settings.origin, lifespan=lifespan)
     install_auth(app, settings)
@@ -78,14 +81,15 @@ async def bootstrap(config: Path, output: Path) -> None:
     # Refuse overwrite. No token is printed or passed on a command line.
     descriptor = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        async with asyncpg.create_pool(
+        engine = create_engine(
             settings.postgres_ref.read_text().strip(),
-            min_size=1,
-            max_size=1,
-            timeout=3,
-            command_timeout=3,
-        ) as pool:
-            service = AuthService(settings, PostgresAuthStore(pool))
+            pool_size=1,
+            pool_timeout=3.0,
+            command_timeout=3.0,
+        )
+        try:
+            sessions = create_sessionmaker(engine)
+            service = AuthService(settings, PostgresAuthStore(sessions))
             token = secrets.token_urlsafe(32)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 descriptor = -1
@@ -93,6 +97,8 @@ async def bootstrap(config: Path, output: Path) -> None:
                 handle.flush()
                 os.fsync(handle.fileno())
             await service.bootstrap(token, time.time() + 600)
+        finally:
+            await engine.dispose()
     except BaseException:
         output.unlink(missing_ok=True)
         raise

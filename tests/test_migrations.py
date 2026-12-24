@@ -1,146 +1,337 @@
-from pathlib import Path
+"""Alembic migration baseline tests (ADR-023)."""
 
-import asyncpg
+import asyncio
+
 import pytest
+from alembic import command
+from alembic.script import ScriptDirectory
+from sqlalchemy import inspect, select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from pda_persistence.migrations import (
-    Migration,
+from pda_persistence.alembic_runner import (
     MigrationError,
-    _is_ignorable_error,
-    _is_transaction_control,
-    _split_statements,
-    discover_migrations,
-    plan_migrations,
+    apply_migrations,
+    current_revision,
+    head_revision,
+    migration_config,
+    migration_directory,
+    require_head,
 )
+from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.schema import metadata
+
+EXPECTED_ORDER = [
+    "0001_base.sql",
+    "0002_providers.sql",
+    "0003_characters.sql",
+    "0004_chat.sql",
+    "0005_worker_heartbeat.sql",
+    "0006_auth.sql",
+    "0007_tool_policy.sql",
+    "0008_emotion.sql",
+    "0009_provider_adapter_typecast.sql",
+    "0010_character_voice_options.sql",
+    "0011_chat_voice.sql",
+    "0012_character_model_id_format.sql",
+    "0013_memory.sql",
+    "0014_personality_history.sql",
+    "0015_tool_policy_immediate.sql",
+    "0016_retention_ephemeral.sql",
+    "0017_knowledge_hybrid_search.sql",
+    "0018_notifications.sql",
+    "0019_mail_accounts.sql",
+]
 
 
-def test_discover_migrations_orders_repository_sql_files() -> None:
-    migrations = discover_migrations(Path("migrations"))
-
-    assert [migration.version for migration in migrations] == [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-        14,
-        15,
-        16,
-        17,
-        18,
-        19,
-    ]
-    assert [migration.path.name for migration in migrations] == [
-        "0001_base.sql",
-        "0002_providers.sql",
-        "0003_characters.sql",
-        "0004_chat.sql",
-        "0005_worker_heartbeat.sql",
-        "0006_auth.sql",
-        "0007_tool_policy.sql",
-        "0008_emotion.sql",
-        "0009_provider_adapter_typecast.sql",
-        "0010_character_voice_options.sql",
-        "0011_chat_voice.sql",
-        "0012_character_model_id_format.sql",
-        "0013_memory.sql",
-        "0014_personality_history.sql",
-        "0015_tool_policy_immediate.sql",
-        "0016_retention_ephemeral.sql",
-        "0017_knowledge_hybrid_search.sql",
-        "0018_notifications.sql",
-        "0019_mail_accounts.sql",
-    ]
+def _revision_chain() -> list[str]:
+    script = ScriptDirectory.from_config(migration_config())
+    heads = script.get_heads()
+    assert len(heads) == 1
+    chain: list[str] = []
+    current: str | None = heads[0]
+    while current is not None:
+        revision = script.get_revision(current)
+        assert revision is not None
+        chain.append(revision.revision)
+        down = revision.down_revision
+        if isinstance(down, (list, tuple)):
+            down = down[0] if down else None
+        current = down
+    chain.reverse()
+    return chain
 
 
-def test_discover_migrations_rejects_gaps_and_duplicates(tmp_path: Path) -> None:
-    (tmp_path / "0001_init.sql").write_text("SELECT 1;", encoding="utf-8")
-    (tmp_path / "0003_gap.sql").write_text("SELECT 1;", encoding="utf-8")
-    with pytest.raises(MigrationError):
-        discover_migrations(tmp_path)
-
-    (tmp_path / "0003_gap.sql").unlink()
-    (tmp_path / "0001_duplicate.sql").write_text("SELECT 1;", encoding="utf-8")
-    with pytest.raises(MigrationError):
-        discover_migrations(tmp_path)
-
-
-def test_plan_migrations_supports_fresh_forward_upgrade_and_noop() -> None:
-    available = [
-        Migration(1, Path("migrations/0001_base.sql")),
-        Migration(2, Path("migrations/0002_providers.sql")),
-    ]
-
-    assert [m.version for m in plan_migrations([], available)] == [1, 2]
-    assert [m.version for m in plan_migrations([1], available)] == [2]
-    assert plan_migrations([1, 2], available) == []
+def test_migration_chain_has_single_head_and_expected_order() -> None:
+    chain = _revision_chain()
+    assert len(chain) == len(EXPECTED_ORDER)
+    assert head_revision() == chain[-1]
+    script = ScriptDirectory.from_config(migration_config())
+    doc = {rev.revision: rev.doc for rev in script.walk_revisions()}
+    # Each converted revision docstring records the original SQL file name.
+    recorded = [doc[revision] for revision in chain]
+    for name, docstring in zip(EXPECTED_ORDER, recorded, strict=True):
+        assert name in (docstring or ""), (name, docstring)
 
 
-@pytest.mark.parametrize("applied", [[2], [1, 3], [1, 2, 3]])
-def test_plan_migrations_rejects_unknown_or_gapped_schema(applied: list[int]) -> None:
-    available = [
-        Migration(1, Path("migrations/0001_base.sql")),
-        Migration(2, Path("migrations/0002_providers.sql")),
-    ]
-
-    with pytest.raises(MigrationError):
-        plan_migrations(applied, available)
-
-
-def test_split_statements_respects_quotes_comments_and_dollar_quotes() -> None:
-    sql = (
-        "BEGIN;\n"
-        "-- comment; with semicolon\n"
-        "SELECT 'a;b', \"c;d\";\n"
-        "/* block; comment */\n"
-        "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;\n"
-        "COMMIT;"
-    )
-
-    assert _split_statements(sql) == [
-        "BEGIN",
-        "-- comment; with semicolon\nSELECT 'a;b', \"c;d\"",
-        "/* block; comment */\nCREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$",
-        "COMMIT",
-    ]
-    assert _is_transaction_control("BEGIN")
-    assert _is_transaction_control("  commit ")
-    assert not _is_transaction_control("BEGIN WORK SELECT 1")
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        asyncpg.DuplicateTableError('relation "owner" already exists'),
-        asyncpg.UndefinedTableError('relation "owner" does not exist'),
-        asyncpg.PostgresError("column not exists"),
-    ],
-)
-def test_is_ignorable_error_treats_already_and_not_exists_as_warnings(
-    error: asyncpg.PostgresError,
+def test_apply_migrations_from_empty_reaches_head_and_is_idempotent(
+    postgres_dsn: str,
 ) -> None:
-    assert _is_ignorable_error(error)
+    async def exercise() -> None:
+        assert await current_revision(postgres_dsn) is None
+        first = await apply_migrations(postgres_dsn)
+        assert first == [head_revision()]
+        assert await current_revision(postgres_dsn) == head_revision()
+        assert await apply_migrations(postgres_dsn) == []
+        await require_head(postgres_dsn)
+
+    asyncio.run(exercise())
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        asyncpg.DatatypeMismatchError(
-            'column "version" is of type integer but expression is of type text'
-        ),
-        asyncpg.PostgresError("column type mismatch"),
-        asyncpg.PostgresError("cannot cast automatically to type integer"),
-    ],
-)
-def test_is_ignorable_error_keeps_type_mismatch_as_error(
-    error: asyncpg.PostgresError,
+def test_migrations_use_alembic_version_only(postgres_dsn: str) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                tables = await connection.run_sync(
+                    lambda sync: set(inspect(sync).get_table_names())
+                )
+        finally:
+            await engine.dispose()
+        assert "alembic_version" in tables
+        assert "schema_version" not in tables
+
+    asyncio.run(exercise())
+
+
+def test_full_schema_contains_tables_views_extensions_and_partitions(
+    postgres_dsn: str,
 ) -> None:
-    assert not _is_ignorable_error(error)
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine: AsyncEngine = create_engine(postgres_dsn)
+        sessions: async_sessionmaker[AsyncSession] = create_sessionmaker(engine)
+        try:
+            async with sessions() as session:
+                tables = set(
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT tablename FROM pg_tables "
+                                "WHERE schemaname = 'public'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                views = set(
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT table_name FROM information_schema.views "
+                                "WHERE table_schema = 'public'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                extensions = set(
+                    (await session.execute(text("SELECT extname FROM pg_extension")))
+                    .scalars()
+                    .all()
+                )
+                partitions = (
+                    await session.execute(
+                        text(
+                            "SELECT count(*) FROM pg_inherits i "
+                            "JOIN pg_class c ON c.oid = i.inhrelid "
+                            "JOIN pg_class p ON p.oid = i.inhparent "
+                            "WHERE p.relname IN ('knowledge_fts_index', 'search_vector')"
+                        )
+                    )
+                ).scalar_one()
+                hnsw = (
+                    await session.execute(
+                        text(
+                            "SELECT count(*) FROM pg_indexes "
+                            "WHERE indexdef ILIKE '%USING hnsw%'"
+                        )
+                    )
+                ).scalar_one()
+        finally:
+            await engine.dispose()
+        expected_tables = {
+            table.name
+            for table in metadata.tables.values()
+            if not table.info.get("view")
+        }
+        assert expected_tables <= tables
+        assert {"v_active_fts_candidates", "v_active_vector_candidates"} <= views
+        assert "vector" in extensions
+        assert int(partitions) >= 10
+        assert int(hnsw) >= 5
+
+    asyncio.run(exercise())
+
+
+def test_require_head_rejects_partial_revision(postgres_dsn: str) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "82fb073bda77")
+                )
+                await connection.commit()
+        finally:
+            await engine.dispose()
+        assert await current_revision(postgres_dsn) == "82fb073bda77"
+        with pytest.raises(MigrationError, match="Unsupported primary chat schema"):
+            await require_head(postgres_dsn)
+
+    asyncio.run(exercise())
+
+
+def _upgrade_to(sync_connection, revision: str) -> None:
+    cfg = migration_config()
+    cfg.attributes["connection"] = sync_connection
+    command.upgrade(cfg, revision)
+
+
+def test_require_head_rejects_legacy_schema_without_alembic_history(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("CREATE TABLE schema_version (version integer PRIMARY KEY)")
+                )
+                await connection.execute(text("INSERT INTO schema_version VALUES (19)"))
+        finally:
+            await engine.dispose()
+        with pytest.raises(MigrationError):
+            await require_head(postgres_dsn)
+
+    asyncio.run(exercise())
+
+
+def test_migration_directory_resolves_repository_path() -> None:
+    directory = migration_directory()
+    assert (directory / "versions").is_dir()
+    assert (directory / "env.py").is_file()
+
+
+def test_schema_metadata_covers_owner_table() -> None:
+    owner_table = metadata.tables["owner"]
+    assert {column.name for column in owner_table.columns} >= {"id", "created_at"}
+    assert select(owner_table).limit(1) is not None
+
+
+def test_alembic_schema_matches_legacy_sql_baseline(postgres_dsn: str) -> None:
+    import hashlib
+    import json
+    from pathlib import Path
+
+    baseline_path = Path(__file__).parent / "fixtures" / "sql_baseline_schema.json"
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        try:
+            async with engine.connect() as connection:
+                tables = [
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT tablename FROM pg_tables "
+                                "WHERE schemaname='public' AND tablename <> 'alembic_version' "
+                                "ORDER BY tablename"
+                            )
+                        )
+                    ).all()
+                ]
+                views = [
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT table_name FROM information_schema.views "
+                                "WHERE table_schema='public' ORDER BY table_name"
+                            )
+                        )
+                    ).all()
+                ]
+                extensions = [
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text("SELECT extname FROM pg_extension ORDER BY extname")
+                        )
+                    ).all()
+                ]
+                constraints = sorted(
+                    [row[0], row[1], row[2]]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT c.conname, t.relname, pg_get_constraintdef(c.oid) "
+                                "FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid "
+                                "JOIN pg_namespace n ON n.oid=t.relnamespace "
+                                "WHERE n.nspname='public' AND t.relname <> 'alembic_version'"
+                            )
+                        )
+                    ).all()
+                )
+                indexes = sorted(
+                    [row[0], row[1], row[2]]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT indexname, tablename, indexdef FROM pg_indexes "
+                                "WHERE schemaname='public' AND tablename <> 'alembic_version'"
+                            )
+                        )
+                    ).all()
+                )
+                columns = sorted(
+                    [row[0], row[1], row[2], row[3], row[4]]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT table_name, column_name, data_type, is_nullable, "
+                                "column_default FROM information_schema.columns "
+                                "WHERE table_schema='public' AND table_name <> 'alembic_version'"
+                            )
+                        )
+                    ).all()
+                )
+        finally:
+            await engine.dispose()
+        assert tables == baseline["tables"]
+        assert views == baseline["views"]
+        assert extensions == baseline["extensions"]
+        assert [[c[0], c[1]] for c in constraints] == baseline["constraints"]
+        assert [[i[0], i[1]] for i in indexes] == baseline["indexes"]
+        assert [[c[0], c[1], c[2], c[3]] for c in columns] == baseline["columns"]
+        canonical = json.dumps(
+            {
+                "constraints": constraints,
+                "indexes": indexes,
+                "columns": columns,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
+        digest = hashlib.sha256(canonical.encode()).hexdigest()
+        assert digest == baseline["definitions_digest"]
+
+    asyncio.run(exercise())

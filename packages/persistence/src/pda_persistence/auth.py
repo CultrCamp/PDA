@@ -4,15 +4,23 @@ The small single-owner aggregate is validated on every read. Audit events are
 separate append-only records, and contain neither credential material nor tokens.
 """
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
-import asyncpg
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+
+from pda_persistence.db import session_scope
+from pda_persistence.schema import auth_audit, auth_state, owner
 
 
 class Record(BaseModel):
@@ -114,53 +122,47 @@ class MemoryAuthStore:
 
 
 class PostgresAuthStore:
-    def __init__(self, pool: asyncpg.Pool) -> None:
-        self.pool = pool
+    def __init__(self, session_factory) -> None:
+        self._sessions = session_factory
 
     @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[AuthTransaction]:
         try:
-            async with (
-                self.pool.acquire(timeout=3) as connection,
-                connection.transaction(),
-            ):
-                row = await connection.fetchrow(
-                    "SELECT state FROM auth_state WHERE singleton FOR UPDATE"
+            async with session_scope(self._sessions) as session, session.begin():
+                state = await session.scalar(
+                    select(auth_state.c.state)
+                    .where(auth_state.c.singleton.is_(True))
+                    .with_for_update()
                 )
-                if row is None:
+                if state is None:
                     raise AuthUnavailable
-                tx = AuthTransaction(state=AuthState.model_validate_json(row["state"]))
+                tx = AuthTransaction(state=AuthState.model_validate(state))
                 yield tx
                 # Owner singleton and auth state commit in the same transaction.
                 if tx.state.owner_id is not None:
-                    await connection.execute(
-                        "INSERT INTO owner(id) VALUES($1) ON CONFLICT(id) DO NOTHING",
-                        tx.state.owner_id,
+                    await session.execute(
+                        insert(owner)
+                        .values(id=tx.state.owner_id)
+                        .on_conflict_do_nothing(index_elements=["id"])
                     )
-                await connection.execute(
-                    "UPDATE auth_state SET state=$1::jsonb WHERE singleton",
-                    tx.state.model_dump_json(),
+                await session.execute(
+                    update(auth_state)
+                    .where(auth_state.c.singleton.is_(True))
+                    .values(state=tx.state.model_dump(mode="json"))
                 )
                 for event in tx.audit:
-                    await connection.execute(
-                        "INSERT INTO auth_audit(event,outcome,trace_id,occurred_at,"
-                        "actor_id,session_id,target_id,status_code,error_code) "
-                        "VALUES($1,$2,$3,to_timestamp($4),$5,$6,$7,$8,$9)",
-                        event.event,
-                        event.outcome,
-                        event.trace_id,
-                        event.at,
-                        event.actor_id,
-                        event.session_id,
-                        event.target_id,
-                        event.status_code,
-                        event.error_code,
+                    await session.execute(
+                        auth_audit.insert().values(
+                            event=event.event,
+                            outcome=event.outcome,
+                            trace_id=event.trace_id,
+                            occurred_at=datetime.fromtimestamp(event.at, tz=UTC),
+                            actor_id=event.actor_id,
+                            session_id=event.session_id,
+                            target_id=event.target_id,
+                            status_code=event.status_code,
+                            error_code=event.error_code,
+                        )
                     )
-        except (
-            asyncpg.PostgresError,
-            asyncpg.InterfaceError,
-            OSError,
-            TimeoutError,
-            ValidationError,
-        ) as exc:
+        except (SQLAlchemyError, OSError, TimeoutError, ValidationError) as exc:
             raise AuthUnavailable from exc

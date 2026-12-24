@@ -28,6 +28,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-022](adrs/ADR-022.md) | MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층 | FR-11/16, NFR-05/13 |
 | [ADR-023](adrs/ADR-023.md) | SQLAlchemy 전면 도입, 비동기 Alembic 마이그레이션, raw SQL 금지 | FR-09/24~26, NFR-05/10 |
 | [ADR-024](adrs/ADR-024.md) | 프로바이더 공용 요청 큐와 스트리밍 수명 | FR-14/23, NFR-03/10 |
+| [ADR-025](adrs/ADR-025.md) | 번들 MCP와 MCP 목록 | FR-01/02/07/08/11/13/16, NFR-05/13 |
 
 ## 상태와 번호
 

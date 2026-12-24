@@ -1,13 +1,26 @@
-import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-import asyncpg
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
+from sqlalchemy import (
+    Float,
+    Integer,
+    and_,
+    delete,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_persistence.chat import (
     CHAT_EVENT,
@@ -27,7 +40,22 @@ from pda_persistence.chat import (
     WorkerHealth,
     WorkerStatus,
 )
+from pda_persistence.db import affected_rows, session_scope
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
+from pda_persistence.schema import (
+    chat_attempt,
+    chat_job,
+    chat_outbox,
+    conversation,
+    deletion_tombstone,
+    message,
+    outbox,
+    persona,
+    persona_traits,
+    personality_state,
+    retention_policy,
+    worker_heartbeat,
+)
 from pda_persistence.settings import ChatCipher
 
 
@@ -49,7 +77,14 @@ class Claim:
     recall_existing_memories: bool = False
 
 
-def _personality_expression(row: asyncpg.Record) -> str:
+def make_interval(*, days: int | None = None, secs: int | None = None):
+    """PostgreSQL make_interval() built from named arguments (no raw SQL)."""
+    if days is not None:
+        return func.make_interval(literal_column(f"days => {int(days)}"))
+    return func.make_interval(literal_column(f"secs => {int(secs or 0)}"))
+
+
+def _personality_expression(row) -> str:
     parts: list[str] = []
     tags = row["tone_tags"] or ()
     if tags:
@@ -72,21 +107,38 @@ def _personality_expression(row: asyncpg.Record) -> str:
     return "; ".join(parts)
 
 
-_CONVERSATION_SELECT = """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at,
-       c.version, c.active, c.status, c.archived_at,
-       COALESCE(MAX(m.created_at), c.created_at) AS last_activity,
-       COUNT(m.id)::int AS message_count
-FROM conversation c
-JOIN persona p ON p.id = c.persona_id
-LEFT JOIN message m ON m.conversation_id = c.id"""
+def _conversation_select():
+    last_activity = func.coalesce(
+        func.max(message.c.created_at), conversation.c.created_at
+    ).label("last_activity")
+    message_count = func.count(message.c.id).cast(Integer).label("message_count")
+    return (
+        select(
+            conversation.c.id,
+            conversation.c.persona_id,
+            persona.c.name.label("persona_name"),
+            conversation.c.created_at,
+            conversation.c.version,
+            conversation.c.active,
+            conversation.c.status,
+            conversation.c.archived_at,
+            conversation.c.owner_id,
+            conversation.c.character_id,
+            last_activity,
+            message_count,
+        )
+        .join(persona, persona.c.id == conversation.c.persona_id)
+        .outerjoin(message, message.c.conversation_id == conversation.c.id)
+        .group_by(conversation.c.id, persona.c.name)
+    )
 
 
 class PostgresChat:
-    def __init__(self, pool: asyncpg.Pool, cipher: ChatCipher) -> None:
-        self._pool = pool
+    def __init__(self, session_factory, cipher: ChatCipher) -> None:
+        self._sessions = session_factory
         self._cipher = cipher
 
-    def personality_base(self, row: asyncpg.Record, persona_id: UUID) -> str:
+    def personality_base(self, row, persona_id: UUID) -> str:
         content = row["base_system_prompt_cipher"]
         if content is None:
             return ""
@@ -98,7 +150,7 @@ class PostgresChat:
 
     async def write_personality_base(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         persona_id: UUID,
         system_prompt: str,
         *,
@@ -113,21 +165,27 @@ class PostgresChat:
             if system_prompt
             else (None, None)
         )
-        await connection.execute(
-            "UPDATE persona_traits SET base_system_prompt_cipher=$2, base_system_prompt_key_version=$3 WHERE persona_id=$1 AND (NOT $4 OR base_system_prompt_cipher IS NULL)",
-            persona_id,
-            content,
-            key_version,
-            initial_only,
+        statement = (
+            update(persona_traits)
+            .where(persona_traits.c.persona_id == persona_id)
+            .values(
+                base_system_prompt_cipher=content,
+                base_system_prompt_key_version=key_version,
+            )
         )
+        if initial_only:
+            statement = statement.where(
+                persona_traits.c.base_system_prompt_cipher.is_(None)
+            )
+        await session.execute(statement)
 
     @asynccontextmanager
-    async def _connection(self) -> AsyncGenerator[asyncpg.Connection]:
+    async def _connection(self) -> AsyncGenerator[AsyncSession]:
         try:
-            async with self._pool.acquire(timeout=3) as connection:
-                yield connection
+            async with session_scope(self._sessions) as session:
+                yield session
         except (
-            asyncpg.PostgresError,
+            SQLAlchemyError,
             OSError,
             TimeoutError,
             InvalidTag,
@@ -137,96 +195,145 @@ class PostgresChat:
             raise ChatUnavailable from None
 
     async def _conversation_from_row(
-        self, connection: asyncpg.Connection, row: asyncpg.Record
+        self, session: AsyncSession, row
     ) -> Conversation:
         data = dict(row)
         preview: str | None = None
-        preview_row = await connection.fetchrow(
-            """SELECT id, content_cipher, key_version FROM message
-               WHERE conversation_id = $1 AND role = 'user'
-               ORDER BY sequence DESC LIMIT 1""",
-            row["id"],
-        )
+        preview_row = (
+            await session.execute(
+                select(
+                    message.c.id,
+                    message.c.content_cipher,
+                    message.c.key_version,
+                )
+                .where(
+                    message.c.conversation_id == row["id"],
+                    message.c.role == "user",
+                )
+                .order_by(message.c.sequence.desc())
+                .limit(1)
+            )
+        ).mappings().first()
         if preview_row is not None and preview_row["content_cipher"] is not None:
             preview = self._read_text(preview_row, preview_row["id"])[:120]
         data["preview"] = preview
-        character_id = await connection.fetchval(
-            "SELECT character_id FROM conversation WHERE id=$1", row["id"]
+        character_id = await session.scalar(
+            select(conversation.c.character_id).where(
+                conversation.c.id == row["id"]
+            )
         )
         if character_id is not None:
             from pda_persistence.characters import bundle_from_row
+            from pda_persistence.schema import character_bundle
 
-            bundle = await connection.fetchrow(
-                """SELECT b.*, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version FROM character_bundle b
-                JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id WHERE b.id=$1""",
-                character_id,
-            )
-            value = bundle_from_row(
-                dict(bundle),
-                system_prompt=self.personality_base(bundle, bundle["persona_id"]),
-            )
-            data.update(
-                character_id=character_id,
-                bundle_version=value.version,
-                character=value.model_dump(mode="json"),
-                persona_name=value.name,
-            )
+            bundle = (
+                await session.execute(
+                    select(
+                        character_bundle,
+                        persona.c.core_version,
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    )
+                    .join(persona, persona.c.id == character_bundle.c.persona_id)
+                    .join(
+                        persona_traits,
+                        persona_traits.c.persona_id == persona.c.id,
+                    )
+                    .where(character_bundle.c.id == character_id)
+                )
+            ).mappings().first()
+            if bundle is not None:
+                value = bundle_from_row(
+                    dict(bundle),
+                    system_prompt=self.personality_base(
+                        bundle, bundle["persona_id"]
+                    ),
+                )
+                data.update(
+                    character_id=character_id,
+                    bundle_version=value.version,
+                    character=value.model_dump(mode="json"),
+                    persona_name=value.name,
+                )
         return Conversation.model_validate(data)
 
-    async def _active(
-        self, connection: asyncpg.Connection, owner_id: UUID
-    ) -> Conversation:
-        row = await connection.fetchrow(
-            f"""{_CONVERSATION_SELECT}
-               WHERE c.owner_id = $1 AND c.active
-               GROUP BY c.id, p.name""",
-            owner_id,
-        )
+    async def _active(self, session: AsyncSession, owner_id: UUID) -> Conversation:
+        row = (
+            await session.execute(
+                _conversation_select()
+                .where(
+                    conversation.c.owner_id == owner_id,
+                    conversation.c.active.is_(True),
+                )
+            )
+        ).mappings().first()
         if row is None:
             raise ChatMissing
-        return await self._conversation_from_row(connection, row)
+        return await self._conversation_from_row(session, row)
 
     async def active(self, owner_id: UUID) -> Conversation:
-        async with self._connection() as connection:
-            return await self._active(connection, owner_id)
+        async with self._connection() as session:
+            return await self._active(session, owner_id)
 
     async def conversations(
         self, owner_id: UUID, limit: int, *, after: int = 0
     ) -> list[Conversation]:
-        async with self._connection() as connection:
-            rows = await connection.fetch(
-                f"""{_CONVERSATION_SELECT}
-                   WHERE c.owner_id = $1
-                   GROUP BY c.id, p.name
-                   ORDER BY c.active DESC, last_activity DESC, c.created_at DESC
-                   OFFSET $2 LIMIT $3""",
-                owner_id,
-                after,
-                limit,
-            )
-            return [await self._conversation_from_row(connection, row) for row in rows]
+        async with self._connection() as session:
+            rows = (
+                await session.execute(
+                    _conversation_select()
+                    .where(conversation.c.owner_id == owner_id)
+                    .order_by(
+                        conversation.c.active.desc(),
+                        conversation.c.created_at.desc(),
+                        conversation.c.created_at.desc(),
+                    )
+                    .offset(after)
+                    .limit(limit)
+                )
+            ).mappings().all()
+            return [await self._conversation_from_row(session, row) for row in rows]
 
     async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
-        async with self._connection() as connection:
-            return await self._conversation_by_id(connection, owner_id, conversation_id)
+        async with self._connection() as session:
+            return await self._conversation_by_id(session, owner_id, conversation_id)
 
     async def active_snapshot(self, owner_id: UUID) -> ActiveSnapshot:
         """Persona/character snapshot of the active conversation for temporary mode."""
-        async with self._connection() as connection:
-            row = await connection.fetchrow(
-                """SELECT c.persona_id, p.name AS persona_name, p.core_version,
-                          t.tone, t.base_system_prompt_cipher,
-                          t.base_system_prompt_key_version, c.character_id,
-                          ps.tone_tags, ps.tastes, ps.habits,
-                          ps.relationship_warmth, ps.relationship_playfulness,
-                          ps.relationship_formality
-                   FROM conversation c
-                   JOIN persona p ON p.id = c.persona_id
-                   JOIN persona_traits t ON t.persona_id = p.id
-                   LEFT JOIN personality_state ps ON ps.persona_id = p.id
-                   WHERE c.owner_id = $1 AND c.active""",
-                owner_id,
-            )
+        async with self._connection() as session:
+            row = (
+                await session.execute(
+                    select(
+                        conversation.c.persona_id,
+                        persona.c.name.label("persona_name"),
+                        persona.c.core_version,
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                        conversation.c.character_id,
+                        personality_state.c.tone_tags,
+                        personality_state.c.tastes,
+                        personality_state.c.habits,
+                        personality_state.c.relationship_warmth,
+                        personality_state.c.relationship_playfulness,
+                        personality_state.c.relationship_formality,
+                    )
+                    .join(persona, persona.c.id == conversation.c.persona_id)
+                    .join(
+                        persona_traits,
+                        persona_traits.c.persona_id == persona.c.id,
+                    )
+                    .outerjoin(
+                        personality_state,
+                        personality_state.c.persona_id == persona.c.id,
+                    )
+                    .where(
+                        conversation.c.owner_id == owner_id,
+                        conversation.c.active.is_(True),
+                    )
+                )
+            ).mappings().first()
             if row is None:
                 raise ChatMissing
             snapshot = ActiveSnapshot(
@@ -239,18 +346,27 @@ class PostgresChat:
                 character_id=row["character_id"],
             )
             if row["character_id"] is not None:
-                bundle = await connection.fetchrow(
-                    """SELECT b.*, p.core_version, t.tone, t.base_system_prompt_cipher,
-                              t.base_system_prompt_key_version
-                       FROM character_bundle b
-                       JOIN persona p ON p.id = b.persona_id
-                       JOIN persona_traits t ON t.persona_id = p.id
-                       WHERE b.id = $1""",
-                    row["character_id"],
-                )
-                if bundle is not None:
-                    from pda_persistence.characters import bundle_from_row
+                from pda_persistence.characters import bundle_from_row
+                from pda_persistence.schema import character_bundle
 
+                bundle = (
+                    await session.execute(
+                        select(
+                            character_bundle,
+                            persona.c.core_version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                        )
+                        .join(persona, persona.c.id == character_bundle.c.persona_id)
+                        .join(
+                            persona_traits,
+                            persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .where(character_bundle.c.id == row["character_id"])
+                    )
+                ).mappings().first()
+                if bundle is not None:
                     value = bundle_from_row(
                         dict(bundle),
                         system_prompt=self.personality_base(
@@ -267,89 +383,112 @@ class PostgresChat:
             return snapshot
 
     async def active_pending_jobs(self, owner_id: UUID) -> int:
-        async with self._connection() as connection:
-            conversation_id = await connection.fetchval(
-                "SELECT id FROM conversation WHERE owner_id=$1 AND active",
-                owner_id,
+        async with self._connection() as session:
+            conversation_id = await session.scalar(
+                select(conversation.c.id).where(
+                    conversation.c.owner_id == owner_id,
+                    conversation.c.active.is_(True),
+                )
             )
             if conversation_id is None:
                 return 0
-            return await self._pending_jobs(connection, conversation_id)
+            return await self._pending_jobs(session, conversation_id)
 
     async def ensure_owner_conversation(self, owner_id: UUID) -> Conversation:
         """Ensure the single registered owner has the default Main persona and active conversation."""
-        async with self._connection() as connection, connection.transaction():
-            await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
-            existing = await connection.fetchrow(
-                """SELECT c.id, c.persona_id, p.name AS persona_name, c.created_at, c.version
-                       FROM conversation c JOIN persona p ON p.id = c.persona_id
-                       WHERE c.owner_id = $1 AND c.active""",
-                owner_id,
+        async with self._connection() as session, session.begin():
+            await session.execute(select(func.pg_advisory_xact_lock(8162292)))
+            existing = await session.scalar(
+                select(conversation.c.id).where(
+                    conversation.c.owner_id == owner_id,
+                    conversation.c.active.is_(True),
+                )
             )
             if existing is not None:
-                return await self._active(connection, owner_id)
-            persona_id = await connection.fetchval(
-                "SELECT id FROM persona WHERE owner_id = $1", owner_id
+                return await self._active(session, owner_id)
+            persona_id = await session.scalar(
+                select(persona.c.id).where(persona.c.owner_id == owner_id)
             )
             if persona_id is None:
                 persona_id = uuid4()
-                await connection.execute(
-                    "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1, $2, 'Main', 1)",
-                    persona_id,
-                    owner_id,
+                await session.execute(
+                    persona.insert().values(
+                        id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                    )
                 )
-                await connection.execute(
-                    "INSERT INTO persona_traits (persona_id, tone) VALUES ($1, 'concise and kind')",
-                    persona_id,
+                await session.execute(
+                    persona_traits.insert().values(
+                        persona_id=persona_id, tone="concise and kind"
+                    )
                 )
-            await connection.execute(
-                "INSERT INTO conversation (id, owner_id, persona_id) VALUES ($1, $2, $3)",
-                uuid4(),
-                owner_id,
-                persona_id,
+            await session.execute(
+                conversation.insert().values(
+                    id=uuid4(), owner_id=owner_id, persona_id=persona_id
+                )
             )
-            return await self._active(connection, owner_id)
+            return await self._active(session, owner_id)
 
     async def _record_heartbeat(
-        self, connection: asyncpg.Connection, worker_id: UUID, status: WorkerStatus
+        self, session: AsyncSession, worker_id: UUID, status: WorkerStatus
     ) -> None:
-        await connection.execute(
-            """INSERT INTO worker_heartbeat (role, instance_id, observed_at, status)
-               VALUES ('agent', $1, clock_timestamp(), $2)
-               ON CONFLICT (role) DO UPDATE SET instance_id = EXCLUDED.instance_id,
-                   observed_at = EXCLUDED.observed_at, status = EXCLUDED.status""",
-            worker_id,
-            status,
+        statement = insert(worker_heartbeat).values(
+            role="agent",
+            instance_id=worker_id,
+            observed_at=func.clock_timestamp(),
+            status=status,
         )
+        statement = statement.on_conflict_do_update(
+            index_elements=["role"],
+            set_={
+                "instance_id": statement.excluded.instance_id,
+                "observed_at": statement.excluded.observed_at,
+                "status": statement.excluded.status,
+            },
+        )
+        await session.execute(statement)
 
     async def record_worker_heartbeat(
         self, worker_id: UUID, status: WorkerStatus
     ) -> None:
-        async with self._connection() as connection:
-            await self._record_heartbeat(connection, worker_id, status)
+        async with self._connection() as session, session.begin():
+            await self._record_heartbeat(session, worker_id, status)
 
     async def worker_health(self) -> WorkerHealth:
-        async with self._connection() as connection:
-            row = await connection.fetchrow(
-                """SELECT status, EXTRACT(EPOCH FROM clock_timestamp() - observed_at)::float8
-                                  AS heartbeat_age_seconds
-                   FROM worker_heartbeat WHERE role = 'agent'"""
-            )
+        async with self._connection() as session:
+            row = (
+                await session.execute(
+                    select(
+                        worker_heartbeat.c.status,
+                        func.extract(
+                            "epoch",
+                            func.clock_timestamp()
+                            - worker_heartbeat.c.observed_at,
+                        )
+                        .cast(Float)
+                        .label("heartbeat_age_seconds"),
+                    ).where(worker_heartbeat.c.role == "agent")
+                )
+            ).mappings().first()
         if row is None:
             return WorkerHealth(status=None, heartbeat_age_seconds=None)
         return WorkerHealth.model_validate(dict(row))
 
     async def job_counts(self, owner_id: UUID) -> dict[TurnState, int]:
-        async with self._connection() as connection:
-            active = await self._active(connection, owner_id)
-            rows = await connection.fetch(
-                """SELECT state, count(*) AS jobs FROM chat_job
-                   WHERE conversation_id = $1 GROUP BY state""",
-                active.id,
-            )
-            return {row["state"]: row["jobs"] for row in rows}
+        async with self._connection() as session:
+            active = await self._active(session, owner_id)
+            rows = (
+                await session.execute(
+                    select(
+                        chat_job.c.state,
+                        func.count().label("jobs"),
+                    )
+                    .where(chat_job.c.conversation_id == active.id)
+                    .group_by(chat_job.c.state)
+                )
+            ).all()
+            return {row.state: int(row.jobs) for row in rows}
 
-    def _read_text(self, row: asyncpg.Record, record_id: UUID) -> str:
+    def _read_text(self, row, record_id: UUID) -> str:
         return self._cipher.decrypt(
             row["content_cipher"], row["key_version"], record_id.bytes
         )
@@ -366,61 +505,57 @@ class PostgresChat:
         from_at: datetime | None = None,
         to_at: datetime | None = None,
     ) -> list[Message]:
-        async with self._connection() as connection:
-            clauses: list[str] = []
-            params: list[object] = []
-
+        async with self._connection() as session:
+            clauses = []
             if all_conversations:
-                params.append(owner_id)
-                clauses.append(f"c.owner_id = ${len(params)}")
+                clauses.append(conversation.c.owner_id == owner_id)
             else:
                 if conversation_id is not None:
-                    owned = await connection.fetchval(
-                        "SELECT id FROM conversation WHERE id = $1 AND owner_id = $2",
-                        conversation_id,
-                        owner_id,
+                    owned = await session.scalar(
+                        select(conversation.c.id).where(
+                            conversation.c.id == conversation_id,
+                            conversation.c.owner_id == owner_id,
+                        )
                     )
                     if owned is None:
                         raise ChatMissing
                     target_id = conversation_id
                 else:
-                    target_id = (await self._active(connection, owner_id)).id
-                params.append(target_id)
-                clauses.append(f"m.conversation_id = ${len(params)}")
-                params.append(after)
-                clauses.append(f"m.sequence > ${len(params)}")
+                    target_id = (await self._active(session, owner_id)).id
+                clauses.append(message.c.conversation_id == target_id)
+                clauses.append(message.c.sequence > after)
 
             if from_at is not None:
-                params.append(from_at)
-                clauses.append(f"m.created_at >= ${len(params)}")
+                clauses.append(message.c.created_at >= from_at)
             if to_at is not None:
-                params.append(to_at)
-                clauses.append(f"m.created_at <= ${len(params)}")
+                clauses.append(message.c.created_at <= to_at)
 
-            where_sql = " AND ".join(clauses)
-            order_sql = (
-                "m.created_at DESC, m.sequence DESC"
+            order = (
+                (message.c.created_at.desc(), message.c.sequence.desc())
                 if all_conversations
-                else "m.sequence ASC"
+                else (message.c.sequence.asc(),)
+            )
+            statement = (
+                select(
+                    message,
+                    chat_job.c.state,
+                    chat_job.c.error_code,
+                )
+                .join(chat_job, chat_job.c.id == message.c.turn_id)
+                .join(
+                    conversation,
+                    conversation.c.id == message.c.conversation_id,
+                )
+                .where(*clauses)
+                .order_by(*order)
             )
             # When keyword search runs over encrypted message text, scan bounded owner rows in memory.
-            offset_sql = ""
+            offset = 0
             if all_conversations and not query and after > 0:
-                params.append(after)
-                offset_sql = f" OFFSET ${len(params)}"
+                offset = after
             sql_limit = 1000 if query else limit
-            params.append(sql_limit)
-            rows = await connection.fetch(
-                f"""SELECT m.*, j.state, j.error_code
-                    FROM message m
-                    JOIN chat_job j ON j.id = m.turn_id
-                    JOIN conversation c ON c.id = m.conversation_id
-                    WHERE {where_sql}
-                    ORDER BY {order_sql}
-                    {offset_sql}
-                    LIMIT ${len(params)}""",
-                *params,
-            )
+            statement = statement.offset(offset).limit(sql_limit)
+            rows = (await session.execute(statement)).mappings().all()
             needle = query.lower() if query else None
             results: list[Message] = []
             skipped = 0
@@ -442,15 +577,19 @@ class PostgresChat:
             return results
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
-        async with self._connection() as connection:
-            active = await self._active(connection, owner_id)
-            rows = await connection.fetch(
-                """SELECT * FROM chat_outbox WHERE conversation_id = $1 AND seq > $2
-                   ORDER BY seq LIMIT $3""",
-                active.id,
-                after,
-                limit,
-            )
+        async with self._connection() as session:
+            active = await self._active(session, owner_id)
+            rows = (
+                await session.execute(
+                    select(chat_outbox)
+                    .where(
+                        chat_outbox.c.conversation_id == active.id,
+                        chat_outbox.c.seq > after,
+                    )
+                    .order_by(chat_outbox.c.seq)
+                    .limit(limit)
+                )
+            ).mappings().all()
             return [
                 CHAT_EVENT.validate_python(
                     {
@@ -474,7 +613,7 @@ class PostgresChat:
 
     async def _event(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         turn: Turn,
         event_type: EventType,
         *,
@@ -487,39 +626,54 @@ class PostgresChat:
             if delta is not None
             else (None, None)
         )
-        await connection.execute(
-            """WITH next AS (
-                   UPDATE conversation SET event_sequence = event_sequence + 1
-                   WHERE id = $1 RETURNING event_sequence
-               )
-               INSERT INTO chat_outbox
-                   (conversation_id, seq, event_id, stream_id, trace_id, type,
-                    content_cipher, key_version, error_code)
-               SELECT $1, event_sequence, $2, $3, $4, $5, $6, $7, $8 FROM next""",
-            turn.conversation_id,
-            event_id,
-            turn.id,
-            turn.trace_id,
-            event_type,
-            content,
-            key_version,
-            code,
+        next_sequence = (
+            update(conversation)
+            .where(conversation.c.id == turn.conversation_id)
+            .values(event_sequence=conversation.c.event_sequence + 1)
+            .returning(conversation.c.event_sequence)
+            .cte("next")
         )
+        statement = insert(chat_outbox).from_select(
+            [
+                chat_outbox.c.conversation_id,
+                chat_outbox.c.seq,
+                chat_outbox.c.event_id,
+                chat_outbox.c.stream_id,
+                chat_outbox.c.trace_id,
+                chat_outbox.c.type,
+                chat_outbox.c.content_cipher,
+                chat_outbox.c.key_version,
+                chat_outbox.c.error_code,
+            ],
+            select(
+                literal(turn.conversation_id),
+                next_sequence.c.event_sequence,
+                literal(event_id),
+                literal(turn.id),
+                literal(turn.trace_id),
+                literal(event_type),
+                literal(content),
+                literal(key_version),
+                literal(code),
+            ).select_from(next_sequence),
+        )
+        await session.execute(statement)
 
     async def _retention_days(
-        self, connection: asyncpg.Connection, owner_id: UUID | None
+        self, session: AsyncSession, owner_id: UUID | None
     ) -> int:
         if owner_id is None:
             return DEFAULT_RETENTION_DAYS
-        days = await connection.fetchval(
-            "SELECT retention_days FROM retention_policy WHERE owner_id=$1",
-            owner_id,
+        days = await session.scalar(
+            select(retention_policy.c.retention_days).where(
+                retention_policy.c.owner_id == owner_id
+            )
         )
         return int(days) if days is not None else DEFAULT_RETENTION_DAYS
 
     async def _message(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         turn: Turn,
         sequence: int,
         role: ChatRole,
@@ -529,159 +683,250 @@ class PostgresChat:
     ) -> None:
         message_id = uuid4()
         content, key_version = self._cipher.encrypt(text, message_id.bytes)
-        days = await self._retention_days(connection, owner_id)
-        await connection.execute(
-            """INSERT INTO message
-                   (id, conversation_id, turn_id, sequence, role, content_cipher,
-                    key_version, expires_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7,
-                       now() + make_interval(days => $8))""",
-            message_id,
-            turn.conversation_id,
-            turn.id,
-            sequence,
-            role,
-            content,
-            key_version,
-            days,
+        days = await self._retention_days(session, owner_id)
+        await session.execute(
+            message.insert().values(
+                id=message_id,
+                conversation_id=turn.conversation_id,
+                turn_id=turn.id,
+                sequence=sequence,
+                role=role,
+                content_cipher=content,
+                key_version=key_version,
+                expires_at=func.now() + make_interval(days=days),
+            )
         )
 
     async def _next_message(
-        self, connection: asyncpg.Connection, conversation_id: UUID
+        self, session: AsyncSession, conversation_id: UUID
     ) -> int:
-        return await connection.fetchval(
-            """UPDATE conversation
-               SET message_sequence = message_sequence + 1, version = version + 1
-               WHERE id = $1 RETURNING message_sequence""",
-            conversation_id,
+        value = await session.scalar(
+            update(conversation)
+            .where(conversation.c.id == conversation_id)
+            .values(
+                message_sequence=conversation.c.message_sequence + 1,
+                version=conversation.c.version + 1,
+            )
+            .returning(conversation.c.message_sequence)
         )
+        assert value is not None
+        return int(value)
 
     async def submit(
         self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
     ) -> Turn:
-        async with self._connection() as connection, connection.transaction():
-            active = await self._active(connection, owner_id)
-            await connection.fetchval(
-                "SELECT id FROM conversation WHERE id = $1 FOR UPDATE", active.id
+        async with self._connection() as session, session.begin():
+            active = await self._active(session, owner_id)
+            await session.execute(
+                select(conversation.c.id)
+                .where(conversation.c.id == active.id)
+                .with_for_update()
             )
-            prior = await connection.fetchrow(
-                """SELECT j.*, m.id AS message_id, m.content_cipher, m.key_version
-                   FROM chat_job j JOIN message m ON m.turn_id = j.id AND m.role = 'user'
-                   WHERE j.conversation_id = $1 AND j.idempotency_key = $2""",
-                active.id,
-                key,
-            )
+            prior = (
+                await session.execute(
+                    select(
+                        chat_job,
+                        message.c.id.label("message_id"),
+                        message.c.content_cipher,
+                        message.c.key_version,
+                    )
+                    .join(
+                        message,
+                        and_(
+                            message.c.turn_id == chat_job.c.id,
+                            message.c.role == "user",
+                        ),
+                    )
+                    .where(
+                        chat_job.c.conversation_id == active.id,
+                        chat_job.c.idempotency_key == key,
+                    )
+                )
+            ).mappings().first()
             if prior is not None:
                 if self._read_text(prior, prior["message_id"]) != text:
                     raise ChatConflict
                 return Turn.model_validate(dict(prior))
 
-            pending = await connection.fetchval(
-                """SELECT count(*) FROM chat_job WHERE conversation_id = $1
-                   AND state IN ('queued', 'running')""",
-                active.id,
+            pending = await session.scalar(
+                select(func.count())
+                .select_from(chat_job)
+                .where(
+                    chat_job.c.conversation_id == active.id,
+                    chat_job.c.state.in_(("queued", "running")),
+                )
             )
+            assert pending is not None
             if pending >= 16:
                 raise ChatCapacity
 
-            sequence = await self._next_message(connection, active.id)
-            row = await connection.fetchrow(
-                """INSERT INTO chat_job
-                       (id, conversation_id, input_sequence, idempotency_key, trace_id, state)
-                   VALUES ($1, $2, $3, $4, $5, 'queued') RETURNING *""",
-                uuid4(),
-                active.id,
-                sequence,
-                key,
-                trace_id,
-            )
+            sequence = await self._next_message(session, active.id)
+            row = (
+                await session.execute(
+                    chat_job.insert()
+                    .values(
+                        id=uuid4(),
+                        conversation_id=active.id,
+                        input_sequence=sequence,
+                        idempotency_key=key,
+                        trace_id=trace_id,
+                        state="queued",
+                    )
+                    .returning(chat_job)
+                )
+            ).mappings().first()
+            assert row is not None
             turn = Turn.model_validate(dict(row))
             await self._message(
-                connection, turn, sequence, "user", text, owner_id=owner_id
+                session, turn, sequence, "user", text, owner_id=owner_id
             )
-            await self._event(connection, turn, "chat.queued")
+            await self._event(session, turn, "chat.queued")
             return turn
 
     async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn:
-        async with self._connection() as connection, connection.transaction():
-            active = await self._active(connection, owner_id)
-            row = await connection.fetchrow(
-                "SELECT * FROM chat_job WHERE id = $1 AND conversation_id = $2 FOR UPDATE",
-                turn_id,
-                active.id,
-            )
+        async with self._connection() as session, session.begin():
+            active = await self._active(session, owner_id)
+            row = (
+                await session.execute(
+                    select(chat_job)
+                    .where(
+                        chat_job.c.id == turn_id,
+                        chat_job.c.conversation_id == active.id,
+                    )
+                    .with_for_update()
+                )
+            ).mappings().first()
             if row is None:
                 raise ChatMissing
             turn = Turn.model_validate(dict(row))
             if turn.state == "queued":
-                return await self._finish(connection, turn, "chat.cancelled")
+                return await self._finish(session, turn, "chat.cancelled")
             if turn.state == "running" and not row["cancel_requested"]:
-                row = await connection.fetchrow(
-                    """UPDATE chat_job SET cancel_requested = true, version = version + 1
-                       WHERE id = $1 RETURNING *""",
-                    turn_id,
-                )
+                row = (
+                    await session.execute(
+                        update(chat_job)
+                        .where(chat_job.c.id == turn_id)
+                        .values(
+                            cancel_requested=True,
+                            version=chat_job.c.version + 1,
+                        )
+                        .returning(chat_job)
+                    )
+                ).mappings().first()
+                assert row is not None
                 return Turn.model_validate(dict(row))
             return turn
 
     @asynccontextmanager
     async def worker_lock(self) -> AsyncGenerator[bool]:
-        async with self._connection() as connection:
+        async with self._connection() as session:
             # The pool resets session locks on release and PostgreSQL releases them on death.
-            yield await connection.fetchval("SELECT pg_try_advisory_lock(8162291)")
+            acquired = await session.scalar(select(func.pg_try_advisory_lock(8162291)))
+            # Session-level advisory locks survive COMMIT. Closing the implicit
+            # transaction keeps the connection idle while the lock is held so
+            # other pool connections are not blocked behind an open snapshot.
+            await session.commit()
+            try:
+                yield bool(acquired)
+            finally:
+                if acquired:
+                    await session.scalar(select(func.pg_advisory_unlock(8162291)))
+                    await session.commit()
 
     async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
-        async with self._connection() as connection, connection.transaction():
-            active = await self._active(connection, owner_id)
-            running = await connection.fetchrow(
-                """SELECT *, lease_until < clock_timestamp() AS expired FROM chat_job
-                   WHERE conversation_id = $1 AND state = 'running' FOR UPDATE""",
-                active.id,
-            )
+        async with self._connection() as session, session.begin():
+            active = await self._active(session, owner_id)
+            running = (
+                await session.execute(
+                    select(
+                        chat_job,
+                        (chat_job.c.lease_until < func.clock_timestamp()).label(
+                            "expired"
+                        ),
+                    )
+                    .where(
+                        chat_job.c.conversation_id == active.id,
+                        chat_job.c.state == "running",
+                    )
+                    .with_for_update()
+                )
+            ).mappings().first()
             if running is not None:
                 if not running["expired"]:
                     return None
                 await self._finish(
-                    connection,
+                    session,
                     Turn.model_validate(dict(running)),
                     "chat.failed",
                     code="worker_interrupted",
                 )
                 # Release the conversation row before claiming any other job.
                 return None
-            row = await connection.fetchrow(
-                """SELECT j.*, p.core_version, t.tone, t.base_system_prompt_cipher,
-                          t.base_system_prompt_key_version, c.persona_id, c.character_id,
-                          ps.tone_tags, ps.tastes, ps.habits,
-                          ps.relationship_warmth, ps.relationship_playfulness,
-                          ps.relationship_formality
-                   FROM chat_job j
-                   JOIN conversation c ON c.id = j.conversation_id
-                   JOIN persona p ON p.id = c.persona_id
-                   JOIN persona_traits t ON t.persona_id = p.id
-                   LEFT JOIN personality_state ps ON ps.persona_id = p.id
-                   WHERE j.conversation_id = $1 AND j.state = 'queued'
-                   ORDER BY j.input_sequence LIMIT 1 FOR UPDATE OF j""",
-                active.id,
-            )
+            row = (
+                await session.execute(
+                    select(
+                        chat_job,
+                        persona.c.core_version,
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                        conversation.c.persona_id,
+                        conversation.c.character_id,
+                        personality_state.c.tone_tags,
+                        personality_state.c.tastes,
+                        personality_state.c.habits,
+                        personality_state.c.relationship_warmth,
+                        personality_state.c.relationship_playfulness,
+                        personality_state.c.relationship_formality,
+                    )
+                    .join(
+                        conversation,
+                        conversation.c.id == chat_job.c.conversation_id,
+                    )
+                    .join(persona, persona.c.id == conversation.c.persona_id)
+                    .join(
+                        persona_traits,
+                        persona_traits.c.persona_id == persona.c.id,
+                    )
+                    .outerjoin(
+                        personality_state,
+                        personality_state.c.persona_id == persona.c.id,
+                    )
+                    .where(
+                        chat_job.c.conversation_id == active.id,
+                        chat_job.c.state == "queued",
+                    )
+                    .order_by(chat_job.c.input_sequence)
+                    .limit(1)
+                    .with_for_update(of=chat_job)
+                )
+            ).mappings().first()
             if row is None:
                 return None
-            updated = await connection.fetchrow(
-                """UPDATE chat_job SET state = 'running', checkpoint = 'provider_started',
-                       lease_owner = $2, lease_until = clock_timestamp() + interval '8 seconds',
-                       version = version + 1 WHERE id = $1 RETURNING *""",
-                row["id"],
-                worker_id,
-            )
+            updated = (
+                await session.execute(
+                    update(chat_job)
+                    .where(chat_job.c.id == row["id"])
+                    .values(
+                        state="running",
+                        checkpoint="provider_started",
+                        lease_owner=worker_id,
+                        lease_until=func.clock_timestamp()
+                        + make_interval(secs=8),
+                        version=chat_job.c.version + 1,
+                    )
+                    .returning(chat_job)
+                )
+            ).mappings().first()
             request_id = uuid4()
-            await connection.execute(
-                "INSERT INTO chat_attempt (id, job_id, worker_id) VALUES ($1,$2,$3)",
-                request_id,
-                row["id"],
-                worker_id,
+            await session.execute(
+                chat_attempt.insert().values(
+                    id=request_id, job_id=row["id"], worker_id=worker_id
+                )
             )
+            assert updated is not None
             turn = Turn.model_validate(dict(updated))
-            await self._event(connection, turn, "chat.started")
+            await self._event(session, turn, "chat.started")
             return Claim(
                 turn,
                 request_id,
@@ -697,56 +942,83 @@ class PostgresChat:
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
-        async with self._connection() as connection:
-            rows = await connection.fetch(
-                """SELECT m.* FROM message m JOIN chat_job j ON m.turn_id = j.id
-                   WHERE m.conversation_id = $1 AND m.content_cipher IS NOT NULL AND
-                         (m.turn_id = $2 OR (j.input_sequence < $3 AND j.state = 'succeeded'))
-                   ORDER BY j.input_sequence DESC, m.sequence DESC LIMIT 20""",
-                claim.turn.conversation_id,
-                claim.turn.id,
-                claim.input_sequence,
-            )
+        async with self._connection() as session:
+            rows = (
+                await session.execute(
+                    select(message)
+                    .join(chat_job, chat_job.c.id == message.c.turn_id)
+                    .where(
+                        message.c.conversation_id == claim.turn.conversation_id,
+                        message.c.content_cipher.is_not(None),
+                        or_(
+                            message.c.turn_id == claim.turn.id,
+                            and_(
+                                chat_job.c.input_sequence < claim.input_sequence,
+                                chat_job.c.state == "succeeded",
+                            ),
+                        ),
+                    )
+                    .order_by(
+                        chat_job.c.input_sequence.desc(),
+                        message.c.sequence.desc(),
+                    )
+                    .limit(20)
+                )
+            ).mappings().all()
             return [
-                (row["role"], self._read_text(row, row["id"])) for row in reversed(rows)
+                (row["role"], self._read_text(row, row["id"]))
+                for row in reversed(rows)
             ]
 
-    async def _lease(self, connection: asyncpg.Connection, claim: Claim) -> bool:
-        row = await connection.fetchrow(
-            """SELECT cancel_requested FROM chat_job WHERE id = $1 AND lease_owner = $2
-               AND state = 'running' AND lease_until > clock_timestamp() FOR UPDATE""",
-            claim.turn.id,
-            claim.worker_id,
-        )
+    async def _lease(self, session: AsyncSession, claim: Claim) -> bool:
+        row = (
+            await session.execute(
+                select(chat_job.c.cancel_requested)
+                .where(
+                    chat_job.c.id == claim.turn.id,
+                    chat_job.c.lease_owner == claim.worker_id,
+                    chat_job.c.state == "running",
+                    chat_job.c.lease_until > func.clock_timestamp(),
+                )
+                .with_for_update()
+            )
+        ).first()
         if row is None:
             raise ChatUnavailable
-        return row["cancel_requested"]
+        return bool(row[0])
 
     async def renew_lease(self, claim: Claim) -> bool:
         """Extend only the current, unexpired owner; stale writers stay fenced."""
-        async with self._connection() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                """UPDATE chat_job
-                   SET lease_until = clock_timestamp() + interval '8 seconds'
-                   WHERE id = $1 AND lease_owner = $2 AND state = 'running'
-                     AND lease_until > clock_timestamp()
-                   RETURNING cancel_requested""",
-                claim.turn.id,
-                claim.worker_id,
-            )
+        async with self._connection() as session, session.begin():
+            row = (
+                await session.execute(
+                    update(chat_job)
+                    .where(
+                        chat_job.c.id == claim.turn.id,
+                        chat_job.c.lease_owner == claim.worker_id,
+                        chat_job.c.state == "running",
+                        chat_job.c.lease_until > func.clock_timestamp(),
+                    )
+                    .values(
+                        lease_until=func.clock_timestamp()
+                        + make_interval(secs=8)
+                    )
+                    .returning(chat_job.c.cancel_requested)
+                )
+            ).first()
             if row is None:
                 raise ChatUnavailable
-            await self._record_heartbeat(connection, claim.worker_id, "ready")
-            return row["cancel_requested"]
+            await self._record_heartbeat(session, claim.worker_id, "ready")
+            return bool(row[0])
 
     async def _delta_event(
         self, claim: Claim, event_type: EventType, text: str
     ) -> bool:
-        async with self._connection() as connection, connection.transaction():
-            if await self._lease(connection, claim):
+        async with self._connection() as session, session.begin():
+            if await self._lease(session, claim):
                 return False
-            await self._record_heartbeat(connection, claim.worker_id, "ready")
-            await self._event(connection, claim.turn, event_type, delta=text)
+            await self._record_heartbeat(session, claim.worker_id, "ready")
+            await self._event(session, claim.turn, event_type, delta=text)
             return True
 
     async def delta(self, claim: Claim, text: str) -> bool:
@@ -763,27 +1035,27 @@ class PostgresChat:
         reply: str | None = None,
         code: str | None = None,
     ) -> None:
-        async with self._connection() as connection, connection.transaction():
-            cancelled = await self._lease(connection, claim)
+        async with self._connection() as session, session.begin():
+            cancelled = await self._lease(session, claim)
             if cancelled and event_type == "chat.completed":
                 event_type, reply = "chat.cancelled", None
             if reply is not None:
                 sequence = await self._next_message(
-                    connection, claim.turn.conversation_id
+                    session, claim.turn.conversation_id
                 )
                 await self._message(
-                    connection,
+                    session,
                     claim.turn,
                     sequence,
                     "assistant",
                     reply,
                     owner_id=claim.owner_id,
                 )
-            await self._finish(connection, claim.turn, event_type, code=code)
+            await self._finish(session, claim.turn, event_type, code=code)
 
     async def _finish(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         turn: Turn,
         event_type: EventType,
         *,
@@ -794,169 +1066,204 @@ class PostgresChat:
             "chat.failed": "failed",
             "chat.cancelled": "cancelled",
         }[event_type]
-        row = await connection.fetchrow(
-            """UPDATE chat_job SET state = $2, checkpoint = 'terminal', lease_owner = NULL,
-                       lease_until = NULL, version = version + 1, error_code = $3
-               WHERE id = $1 RETURNING *""",
-            turn.id,
-            state,
-            code,
+        row = (
+            await session.execute(
+                update(chat_job)
+                .where(chat_job.c.id == turn.id)
+                .values(
+                    state=state,
+                    checkpoint="terminal",
+                    lease_owner=None,
+                    lease_until=None,
+                    version=chat_job.c.version + 1,
+                    error_code=code,
+                )
+                .returning(chat_job)
+            )
+        ).mappings().first()
+        await session.execute(
+            update(chat_attempt)
+            .where(chat_attempt.c.job_id == turn.id)
+            .values(ended_at=func.now(), error_code=code)
         )
-        await connection.execute(
-            "UPDATE chat_attempt SET ended_at = now(), error_code = $2 WHERE job_id = $1",
-            turn.id,
-            code,
-        )
-        await self._event(connection, turn, event_type, code=code)
+        await self._event(session, turn, event_type, code=code)
+        assert row is not None
         return Turn.model_validate(dict(row))
 
     async def _insert_active(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         owner_id: UUID,
         persona_id: UUID,
         character_id: UUID | None,
     ) -> None:
-        await connection.execute(
-            """INSERT INTO conversation (id, owner_id, persona_id, character_id)
-               VALUES ($1, $2, $3, $4)""",
-            uuid4(),
-            owner_id,
-            persona_id,
-            character_id,
+        await session.execute(
+            conversation.insert().values(
+                id=uuid4(),
+                owner_id=owner_id,
+                persona_id=persona_id,
+                character_id=character_id,
+            )
         )
 
     async def _conversation_by_id(
-        self, connection: asyncpg.Connection, owner_id: UUID, conversation_id: UUID
+        self, session: AsyncSession, owner_id: UUID, conversation_id: UUID
     ) -> Conversation:
-        row = await connection.fetchrow(
-            f"""{_CONVERSATION_SELECT}
-               WHERE c.owner_id = $1 AND c.id = $2
-               GROUP BY c.id, p.name""",
-            owner_id,
-            conversation_id,
-        )
+        row = (
+            await session.execute(
+                _conversation_select().where(
+                    conversation.c.owner_id == owner_id,
+                    conversation.c.id == conversation_id,
+                )
+            )
+        ).mappings().first()
         if row is None:
             raise ChatMissing
-        return await self._conversation_from_row(connection, row)
+        return await self._conversation_from_row(session, row)
 
     async def _pending_jobs(
-        self, connection: asyncpg.Connection, conversation_id: UUID
+        self, session: AsyncSession, conversation_id: UUID
     ) -> int:
         return int(
-            await connection.fetchval(
-                """SELECT count(*) FROM chat_job WHERE conversation_id = $1
-                   AND state IN ('queued', 'running')""",
-                conversation_id,
+            await session.scalar(
+                select(func.count())
+                .select_from(chat_job)
+                .where(
+                    chat_job.c.conversation_id == conversation_id,
+                    chat_job.c.state.in_(("queued", "running")),
+                )
             )
+            or 0
         )
 
     async def archive_conversation(
         self, owner_id: UUID, conversation_id: UUID, now: datetime
     ) -> Conversation:
         """Archive a conversation. Archiving the active one starts a fresh active one."""
-        async with self._connection() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                """SELECT * FROM conversation WHERE id=$1 AND owner_id=$2 FOR UPDATE""",
-                conversation_id,
-                owner_id,
-            )
+        async with self._connection() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(conversation)
+                    .where(
+                        conversation.c.id == conversation_id,
+                        conversation.c.owner_id == owner_id,
+                    )
+                    .with_for_update()
+                )
+            ).mappings().first()
             if row is None:
                 raise ChatMissing
             if row["active"]:
-                if await self._pending_jobs(connection, conversation_id) > 0:
+                if await self._pending_jobs(session, conversation_id) > 0:
                     raise ChatConflict
-                await connection.execute(
-                    """UPDATE conversation
-                       SET active=false, status='archived', archived_at=$2,
-                           version=version+1
-                       WHERE id=$1""",
-                    conversation_id,
-                    now,
+                await session.execute(
+                    update(conversation)
+                    .where(conversation.c.id == conversation_id)
+                    .values(
+                        active=False,
+                        status="archived",
+                        archived_at=now,
+                        version=conversation.c.version + 1,
+                    )
                 )
                 await self._insert_active(
-                    connection, owner_id, row["persona_id"], row["character_id"]
+                    session, owner_id, row["persona_id"], row["character_id"]
                 )
             elif row["status"] != "archived":
-                await connection.execute(
-                    """UPDATE conversation
-                       SET status='archived', archived_at=$2, version=version+1
-                       WHERE id=$1""",
-                    conversation_id,
-                    now,
+                await session.execute(
+                    update(conversation)
+                    .where(conversation.c.id == conversation_id)
+                    .values(
+                        status="archived",
+                        archived_at=now,
+                        version=conversation.c.version + 1,
+                    )
                 )
-            return await self._conversation_by_id(connection, owner_id, conversation_id)
+            return await self._conversation_by_id(session, owner_id, conversation_id)
 
     async def delete_conversation(
         self, owner_id: UUID, conversation_id: UUID, now: datetime
     ) -> None:
         """Manually delete a conversation original and propagate its tombstone."""
-        async with self._connection() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                """SELECT * FROM conversation WHERE id=$1 AND owner_id=$2 FOR UPDATE""",
-                conversation_id,
-                owner_id,
-            )
+        async with self._connection() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(conversation)
+                    .where(
+                        conversation.c.id == conversation_id,
+                        conversation.c.owner_id == owner_id,
+                    )
+                    .with_for_update()
+                )
+            ).mappings().first()
             if row is None:
                 raise ChatMissing
-            if await self._pending_jobs(connection, conversation_id) > 0:
+            if await self._pending_jobs(session, conversation_id) > 0:
                 raise ChatConflict
-            await connection.execute(
-                "UPDATE memory_source SET source_deleted=true WHERE conversation_id=$1",
-                conversation_id,
+            from pda_persistence.schema import memory_source
+
+            await session.execute(
+                update(memory_source)
+                .where(memory_source.c.conversation_id == conversation_id)
+                .values(source_deleted=True)
             )
-            await connection.execute(
-                """DELETE FROM chat_attempt
-                   WHERE job_id IN (SELECT id FROM chat_job WHERE conversation_id=$1)""",
-                conversation_id,
+            job_ids = select(chat_job.c.id).where(
+                chat_job.c.conversation_id == conversation_id
             )
-            await connection.execute(
-                "DELETE FROM chat_outbox WHERE conversation_id=$1", conversation_id
+            await session.execute(
+                delete(chat_attempt).where(chat_attempt.c.job_id.in_(job_ids))
             )
-            message_count = int(
-                await connection.fetchval(
-                    "SELECT count(*) FROM message WHERE conversation_id=$1",
-                    conversation_id,
+            await session.execute(
+                delete(chat_outbox).where(
+                    chat_outbox.c.conversation_id == conversation_id
                 )
             )
+            message_count = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(message)
+                    .where(message.c.conversation_id == conversation_id)
+                )
+                or 0
+            )
             # message references chat_job(turn_id), so remove messages first.
-            await connection.execute(
-                "DELETE FROM message WHERE conversation_id=$1", conversation_id
+            await session.execute(
+                delete(message).where(message.c.conversation_id == conversation_id)
             )
-            await connection.execute(
-                "DELETE FROM chat_job WHERE conversation_id=$1", conversation_id
+            await session.execute(
+                delete(chat_job).where(chat_job.c.conversation_id == conversation_id)
             )
-            await connection.execute(
-                "DELETE FROM conversation WHERE id=$1", conversation_id
+            await session.execute(
+                delete(conversation).where(conversation.c.id == conversation_id)
             )
             scope_kind = (
                 "character" if row["character_id"] is not None else "owner_shared"
             )
-            await connection.execute(
-                """INSERT INTO deletion_tombstone
-                       (entity_type, entity_id, deleted_at, scope_kind, version,
-                        propagation_state)
-                   VALUES ('conversation', $1, $2, $3, $4, 'propagated')
-                   ON CONFLICT (entity_type, entity_id) DO UPDATE
-                   SET deleted_at=EXCLUDED.deleted_at,
-                       version=EXCLUDED.version,
-                       propagation_state='propagated'""",
-                conversation_id,
-                now,
-                scope_kind,
-                int(row["version"]) + 1,
+            statement = insert(deletion_tombstone).values(
+                entity_type="conversation",
+                entity_id=conversation_id,
+                deleted_at=now,
+                scope_kind=scope_kind,
+                version=int(row["version"]) + 1,
+                propagation_state="propagated",
             )
-            await connection.execute(
-                """INSERT INTO outbox
-                       (event_id, owner_id, topic, entity_type, entity_id, payload,
-                        schema_version, created_at)
-                   VALUES ($1, $2, 'conversation.deleted', 'conversation', $3,
-                           $4::jsonb, 1, $5)""",
-                uuid4(),
-                owner_id,
-                conversation_id,
-                json.dumps(
-                    {
+            statement = statement.on_conflict_do_update(
+                index_elements=["entity_type", "entity_id"],
+                set_={
+                    "deleted_at": statement.excluded.deleted_at,
+                    "version": statement.excluded.version,
+                    "propagation_state": "propagated",
+                },
+            )
+            await session.execute(statement)
+            await session.execute(
+                outbox.insert().values(
+                    event_id=uuid4(),
+                    owner_id=owner_id,
+                    topic="conversation.deleted",
+                    entity_type="conversation",
+                    entity_id=conversation_id,
+                    payload={
                         "message_count": message_count,
                         "scope_kind": scope_kind,
                         "character_id": (
@@ -964,13 +1271,14 @@ class PostgresChat:
                             if row["character_id"] is not None
                             else None
                         ),
-                    }
-                ),
-                now,
+                    },
+                    schema_version=1,
+                    created_at=now,
+                )
             )
             if row["active"]:
                 await self._insert_active(
-                    connection, owner_id, row["persona_id"], row["character_id"]
+                    session, owner_id, row["persona_id"], row["character_id"]
                 )
 
     async def recalculate_expiry(
@@ -978,111 +1286,172 @@ class PostgresChat:
     ) -> int:
         """Apply a newly selected retention period to unexpired originals."""
         del now
-        async with self._connection() as connection, connection.transaction():
-            result = await connection.execute(
-                """UPDATE message m
-                   SET expires_at = m.created_at + make_interval(days => $2)
-                   FROM conversation c
-                   WHERE m.conversation_id = c.id AND c.owner_id = $1
-                     AND m.expired_at IS NULL""",
-                owner_id,
-                retention_days,
+        async with self._connection() as session, session.begin():
+            result = await session.execute(
+                update(message)
+                .where(
+                    message.c.conversation_id == conversation.c.id,
+                    conversation.c.owner_id == owner_id,
+                    message.c.expired_at.is_(None),
+                )
+                .values(
+                    expires_at=message.c.created_at
+                    + make_interval(days=retention_days)
+                )
+                .execution_options(synchronize_session=False)
             )
-        return int(result.split()[-1]) if result else 0
+            return affected_rows(result)
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
         """Expire originals past TTL, mark provenance, prune outbox text, archive stale conversations."""
-        async with self._connection() as connection, connection.transaction():
-            policy = await connection.fetchrow(
-                """SELECT retention_days, archive_days FROM retention_policy
-                   WHERE owner_id=$1""",
-                owner_id,
-            )
+        async with self._connection() as session, session.begin():
+            policy = (
+                await session.execute(
+                    select(
+                        retention_policy.c.retention_days,
+                        retention_policy.c.archive_days,
+                    ).where(retention_policy.c.owner_id == owner_id)
+                )
+            ).mappings().first()
             retention_days = (
                 int(policy["retention_days"])
                 if policy is not None
                 else DEFAULT_RETENTION_DAYS
             )
             archive_days = policy["archive_days"] if policy is not None else None
-            expired = await connection.fetch(
-                """WITH due AS (
-                       SELECT m.id FROM message m
-                       JOIN conversation c ON c.id = m.conversation_id
-                       WHERE c.owner_id = $1 AND m.expired_at IS NULL
-                         AND m.expires_at IS NOT NULL AND m.expires_at <= $2
-                       FOR UPDATE OF m
-                   )
-                   UPDATE message m
-                   SET content_cipher = NULL, key_version = NULL, expired_at = $2
-                   FROM due WHERE m.id = due.id
-                   RETURNING m.id, m.turn_id""",
-                owner_id,
-                now,
+            due = (
+                select(message.c.id)
+                .join(
+                    conversation,
+                    conversation.c.id == message.c.conversation_id,
+                )
+                .where(
+                    conversation.c.owner_id == owner_id,
+                    message.c.expired_at.is_(None),
+                    message.c.expires_at.is_not(None),
+                    message.c.expires_at <= now,
+                )
+                .with_for_update(of=message)
+                .cte("due")
             )
+            expired = (
+                await session.execute(
+                    update(message)
+                    .where(message.c.id == due.c.id)
+                    .values(
+                        content_cipher=None,
+                        key_version=None,
+                        expired_at=now,
+                    )
+                    .returning(message.c.id, message.c.turn_id)
+                )
+            ).all()
             if expired:
-                await connection.execute(
-                    """UPDATE memory_source SET source_deleted = true
-                       WHERE message_id = ANY($1::uuid[])
-                          OR turn_id = ANY($2::uuid[])""",
-                    [row["id"] for row in expired],
-                    [row["turn_id"] for row in expired],
+                from pda_persistence.schema import memory_source
+
+                await session.execute(
+                    update(memory_source)
+                    .where(
+                        or_(
+                            memory_source.c.message_id.in_(
+                                [row.id for row in expired]
+                            ),
+                            memory_source.c.turn_id.in_(
+                                [row.turn_id for row in expired]
+                            ),
+                        )
+                    )
+                    .values(source_deleted=True)
                 )
             cutoff = now - timedelta(days=retention_days)
-            pruned = await connection.execute(
-                """DELETE FROM chat_outbox o USING conversation c
-                   WHERE o.conversation_id = c.id AND c.owner_id = $1
-                     AND o.content_cipher IS NOT NULL AND o.occurred_at <= $2""",
-                owner_id,
-                cutoff,
+            pruned = await session.execute(
+                delete(chat_outbox)
+                .where(
+                    chat_outbox.c.conversation_id == conversation.c.id,
+                    conversation.c.owner_id == owner_id,
+                    chat_outbox.c.content_cipher.is_not(None),
+                    chat_outbox.c.occurred_at <= cutoff,
+                )
+                .execution_options(synchronize_session=False)
             )
-            pruned_count = int(pruned.split()[-1]) if pruned else 0
+            pruned_count = affected_rows(pruned)
             archived_count = 0
             if archive_days is not None:
                 cutoff_archive = now - timedelta(days=int(archive_days))
-                archived = await connection.fetch(
-                    """WITH stale AS (
-                           SELECT c.id FROM conversation c
-                           LEFT JOIN message m ON m.conversation_id = c.id
-                           WHERE c.owner_id = $1 AND NOT c.active AND c.status = 'open'
-                           GROUP BY c.id
-                           HAVING COALESCE(MAX(m.created_at), c.created_at) <= $2
-                       )
-                       UPDATE conversation
-                       SET status = 'archived', archived_at = $3, version = version + 1
-                       FROM stale WHERE conversation.id = stale.id
-                       RETURNING conversation.id""",
-                    owner_id,
-                    cutoff_archive,
-                    now,
+                stale = (
+                    select(conversation.c.id)
+                    .outerjoin(
+                        message,
+                        message.c.conversation_id == conversation.c.id,
+                    )
+                    .where(
+                        conversation.c.owner_id == owner_id,
+                        conversation.c.active.is_(False),
+                        conversation.c.status == "open",
+                    )
+                    .group_by(conversation.c.id)
+                    .having(
+                        func.coalesce(
+                            func.max(message.c.created_at),
+                            conversation.c.created_at,
+                        )
+                        <= cutoff_archive
+                    )
+                    .cte("stale")
                 )
+                archived = (
+                    await session.execute(
+                        update(conversation)
+                        .where(conversation.c.id == stale.c.id)
+                        .values(
+                            status="archived",
+                            archived_at=now,
+                            version=conversation.c.version + 1,
+                        )
+                        .returning(conversation.c.id)
+                    )
+                ).all()
                 archived_count = len(archived)
                 # Auto-archive a stale active conversation and start a fresh one.
-                stale_active = await connection.fetchrow(
-                    """SELECT c.id, c.persona_id, c.character_id
-                       FROM conversation c
-                       WHERE c.owner_id = $1 AND c.active
-                         AND COALESCE(
-                             (SELECT MAX(m.created_at) FROM message m
-                              WHERE m.conversation_id = c.id), c.created_at
-                         ) <= $2
-                       FOR UPDATE OF c""",
-                    owner_id,
-                    cutoff_archive,
-                )
+                stale_active = (
+                    await session.execute(
+                        select(
+                            conversation.c.id,
+                            conversation.c.persona_id,
+                            conversation.c.character_id,
+                        )
+                        .where(
+                            conversation.c.owner_id == owner_id,
+                            conversation.c.active.is_(True),
+                            func.coalesce(
+                                select(func.max(message.c.created_at))
+                                .where(
+                                    message.c.conversation_id == conversation.c.id
+                                )
+                                .scalar_subquery(),
+                                conversation.c.created_at,
+                            )
+                            <= cutoff_archive,
+                        )
+                        .with_for_update(of=conversation)
+                    )
+                ).mappings().first()
                 if (
                     stale_active is not None
-                    and await self._pending_jobs(connection, stale_active["id"]) == 0
+                    and await self._pending_jobs(session, stale_active["id"]) == 0
                 ):
-                    await connection.execute(
-                        """UPDATE conversation
-                           SET active=false, status='archived', archived_at=$2,
-                               version=version+1
-                           WHERE id=$1""",
-                        stale_active["id"],
-                        now,
+                    await session.execute(
+                        update(conversation)
+                        .where(conversation.c.id == stale_active["id"])
+                        .values(
+                            active=False,
+                            status="archived",
+                            archived_at=now,
+                            version=conversation.c.version + 1,
+                        )
                     )
                     await self._insert_active(
-                        connection,
+                        session,
                         owner_id,
                         stale_active["persona_id"],
                         stale_active["character_id"],

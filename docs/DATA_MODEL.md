@@ -120,7 +120,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 ### 2.5 도구·작업
 | 테이블 | 필드 |
 |---|---|
-| integration | kind(mcp_stdio/mcp_http/native), enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 데이터소스별 독립 MCP, 단일 MCP 관리자 |
+| integration | kind(mcp_stdio/mcp_http/native), source(bundled/user), enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 데이터소스별 독립 MCP, 단일 MCP 관리자. 번들 MCP(시계·달력·일정·이메일)는 source=bundled로 기본 등록 |
 | mail_account | owner_id, label, mode(smtp_imap/smtp/imap), enabled, access_read, access_write, smtp/imap host·port·tls, username_cipher, password_cipher, created_at/updated_at |
 | mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |

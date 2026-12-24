@@ -492,16 +492,23 @@ def test_event_streams_are_strictly_scoped_per_owner() -> None:
     assert chat.other_owner_id != chat.owner_id
 
 
-def test_postgres_chat_decrypts_for_search_and_enforces_owner_scope() -> None:
+def test_postgres_chat_decrypts_for_search_and_enforces_owner_scope(
+    postgres_dsn: str,
+) -> None:
     import asyncio
     import secrets
-    from contextlib import asynccontextmanager
 
+    from sqlalchemy import insert
+
+    from pda_persistence.alembic_runner import apply_migrations
+    from pda_persistence.db import create_engine, create_sessionmaker
     from pda_persistence.postgres import PostgresChat
+    from pda_persistence.schema import chat_job, conversation, message, owner, persona
     from pda_persistence.settings import ChatCipher
 
     cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     owner_id = uuid4()
+    persona_id = uuid4()
     conv_a = uuid4()
     conv_b = uuid4()
     turn_a = uuid4()
@@ -512,78 +519,85 @@ def test_postgres_chat_decrypts_for_search_and_enforces_owner_scope() -> None:
     cipher_a, kv_a = cipher.encrypt("홈랩 Prometheus 알림 점검", msg_a_id.bytes)
     cipher_b, kv_b = cipher.encrypt("오늘 점심 메뉴 추천", msg_b_id.bytes)
 
-    class _FakeConn:
-        def __init__(self) -> None:
-            self.queries: list[tuple[str, tuple[object, ...]]] = []
-
-        async def fetch(self, sql: str, *params: object) -> list[dict[str, object]]:
-            self.queries.append((sql, params))
-            return [
-                {
-                    "id": msg_a_id,
-                    "conversation_id": conv_a,
-                    "turn_id": turn_a,
-                    "sequence": 1,
-                    "role": "user",
-                    "content_cipher": cipher_a,
-                    "key_version": kv_a,
-                    "state": "succeeded",
-                    "error_code": None,
-                    "created_at": now,
-                    "version": 1,
-                },
-                {
-                    "id": msg_b_id,
-                    "conversation_id": conv_b,
-                    "turn_id": turn_b,
-                    "sequence": 1,
-                    "role": "user",
-                    "content_cipher": cipher_b,
-                    "key_version": kv_b,
-                    "state": "succeeded",
-                    "error_code": None,
-                    "created_at": now - timedelta(days=1),
-                    "version": 1,
-                },
-            ]
-
-        async def fetchval(self, sql: str, *params: object) -> object:
-            self.queries.append((sql, params))
-            return None
-
-    conn = _FakeConn()
-
-    class _FakePool:
-        @asynccontextmanager
-        async def acquire(self, *, timeout: float = 3):
-            del timeout
-            yield conn
-
-    from typing import cast
-
-    import asyncpg
-
-    store = PostgresChat(cast(asyncpg.Pool, _FakePool()), cipher)
-
     async def exercise() -> None:
-        matched = await store.messages(
-            owner_id,
-            0,
-            10,
-            all_conversations=True,
-            query="prometheus",
-            from_at=now - timedelta(hours=1),
-            to_at=now + timedelta(hours=1),
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
         )
-        assert len(matched) == 1
-        assert matched[0].id == msg_a_id
-        assert matched[0].conversation_id == conv_a
-        assert "c.owner_id = $1" in conn.queries[0][0]
-        assert conn.queries[0][1][0] == owner_id
-        assert "m.created_at >=" in conn.queries[0][0]
-        assert "m.created_at <=" in conn.queries[0][0]
-
-        with pytest.raises(ChatMissing):
-            await store.messages(owner_id, 0, 10, conversation_id=uuid4())
+        sessions = create_sessionmaker(engine)
+        try:
+            async with sessions() as session, session.begin():
+                await session.execute(insert(owner).values(id=owner_id))
+                await session.execute(
+                    insert(persona).values(
+                        id=persona_id,
+                        owner_id=owner_id,
+                        name="Main",
+                        core_version=1,
+                    )
+                )
+                for index, (conv_id, turn_id) in enumerate(
+                    ((conv_a, turn_a), (conv_b, turn_b))
+                ):
+                    await session.execute(
+                        insert(conversation).values(
+                            id=conv_id,
+                            owner_id=owner_id,
+                            persona_id=persona_id,
+                            active=index == 0,
+                        )
+                    )
+                    await session.execute(
+                        insert(chat_job).values(
+                            id=turn_id,
+                            conversation_id=conv_id,
+                            input_sequence=1,
+                            idempotency_key=uuid4(),
+                            trace_id=uuid4(),
+                            state="succeeded",
+                        )
+                    )
+                await session.execute(
+                    insert(message).values(
+                        id=msg_a_id,
+                        conversation_id=conv_a,
+                        turn_id=turn_a,
+                        sequence=1,
+                        role="user",
+                        content_cipher=cipher_a,
+                        key_version=kv_a,
+                        created_at=now,
+                    )
+                )
+                await session.execute(
+                    insert(message).values(
+                        id=msg_b_id,
+                        conversation_id=conv_b,
+                        turn_id=turn_b,
+                        sequence=1,
+                        role="user",
+                        content_cipher=cipher_b,
+                        key_version=kv_b,
+                        created_at=now - timedelta(days=1),
+                    )
+                )
+            store = PostgresChat(sessions, cipher)
+            matched = await store.messages(
+                owner_id,
+                0,
+                10,
+                all_conversations=True,
+                query="prometheus",
+                from_at=now - timedelta(hours=1),
+                to_at=now + timedelta(hours=1),
+            )
+            assert len(matched) == 1
+            assert matched[0].id == msg_a_id
+            assert matched[0].conversation_id == conv_a
+            assert matched[0].text == "홈랩 Prometheus 알림 점검"
+            with pytest.raises(ChatMissing):
+                await store.messages(owner_id, 0, 10, conversation_id=uuid4())
+        finally:
+            await engine.dispose()
 
     asyncio.run(exercise())

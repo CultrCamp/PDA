@@ -40,7 +40,6 @@ READY_URL = "http://127.0.0.1:8080/health/ready"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_DIR = Path(__file__).resolve().parent
 SECRETS_DIR = DEPLOY_DIR / ".smoke-secrets"
-MIGRATIONS_DIR = REPO_ROOT / "migrations"
 DOCKERFILE = DEPLOY_DIR / "chat-smoke.Dockerfile"
 
 
@@ -201,8 +200,6 @@ def cmd_up(args: argparse.Namespace) -> None:
         "POSTGRES_PASSWORD_FILE=/run/smoke/postgres-password",
         "-v",
         f"{POSTGRES_VOLUME}:/var/lib/postgresql/data",
-        "-v",
-        _bind(MIGRATIONS_DIR, "/docker-entrypoint-initdb.d", readonly=True),
         "-v",
         _bind(SECRETS_DIR, "/run/smoke", readonly=True),
         "--health-cmd",

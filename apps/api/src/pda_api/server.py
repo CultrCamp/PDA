@@ -14,7 +14,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-import asyncpg
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -25,6 +24,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.character_card import CharacterCardService
@@ -40,9 +42,11 @@ from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
+from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
     ServerEnvConfig,
@@ -54,7 +58,6 @@ from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
 from pda_persistence.mail import PostgresMailStore
 from pda_persistence.memory import PostgresMemoryStore
-from pda_persistence.migrations import apply_migrations
 from pda_persistence.notifications import (
     PostgresNotificationPolicyStore,
     PostgresNotificationStore,
@@ -68,6 +71,7 @@ from pda_persistence.providers import (
 from pda_persistence.resources import Wakeup
 from pda_persistence.retention import PostgresRetentionStore
 from pda_persistence.routing import RoutingChat
+from pda_persistence.schema import owner
 from pda_persistence.tools import PostgresToolStore
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
@@ -110,10 +114,14 @@ class _DynamicWakeup:
     """Redis wakeup coordinator supporting key prefix and lazy single-owner lookup."""
 
     def __init__(
-        self, redis: Redis | None, pool: asyncpg.Pool, *, key_prefix: str
+        self,
+        redis: Redis | None,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        key_prefix: str,
     ) -> None:
         self._redis = redis
-        self._pool = pool
+        self._sessions = session_factory
         self._key_prefix = key_prefix
         self._owner_id: UUID | None = None
 
@@ -121,8 +129,11 @@ class _DynamicWakeup:
         if self._owner_id is not None:
             return self._owner_id
         try:
-            owner_id = await self._pool.fetchval("SELECT id FROM owner LIMIT 1")
-        except asyncpg.PostgresError, OSError:
+            async with self._sessions() as session:
+                owner_id = (
+                    await session.execute(select(owner.c.id).limit(1))
+                ).scalar_one_or_none()
+        except SQLAlchemyError, OSError:
             return None
         if owner_id is not None:
             self._owner_id = owner_id
@@ -264,243 +275,237 @@ def create_env_app(
         config.provider_slot_root.mkdir(parents=True, exist_ok=True)
 
         redis_client = build_redis_client(config)
-        async with asyncpg.create_pool(
-            dsn=config.postgres_dsn,
-            min_size=1,
-            max_size=8,
-            timeout=5,
-            command_timeout=5,
-            server_settings={"timezone": "UTC"},
-        ) as pool:
-            try:
-                auth_store = PostgresAuthStore(pool)
-                ephemeral_store = EphemeralConversationStore(
-                    ttl_seconds=config.ephemeral_ttl_seconds
-                )
-                chat_store = _AutoProvisionRoutingChat(
-                    pool, chat_cipher, ephemeral_store
-                )
-                provider_store = PostgresProviderStore(pool, provider_cipher)
-                repaired = await provider_store.migrate_capability_settings()
-                logger.info("provider_capability_config_ready repaired=%s", repaired)
-                knowledge_store = PostgresKnowledgeStore(pool, chat_cipher)
+        engine = create_engine(
+            config.postgres_dsn,
+            pool_size=8,
+            pool_timeout=5.0,
+            command_timeout=5.0,
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            auth_store = PostgresAuthStore(sessions)
+            ephemeral_store = EphemeralConversationStore(
+                ttl_seconds=config.ephemeral_ttl_seconds
+            )
+            chat_store = _AutoProvisionRoutingChat(
+                sessions, chat_cipher, ephemeral_store
+            )
+            provider_store = PostgresProviderStore(sessions, provider_cipher)
+            repaired = await provider_store.migrate_capability_settings()
+            logger.info("provider_capability_config_ready repaired=%s", repaired)
+            knowledge_store = PostgresKnowledgeStore(sessions, chat_cipher)
 
-                async def resolve_embedding(
-                    owner_id: UUID, dimensions: int, space: EmbeddingSpace | None
-                ) -> EmbeddingProvider | None:
-                    try:
-                        providers = await provider_store.list_providers(owner_id)
-                        for item in sorted(
-                            providers,
-                            key=lambda item: (
-                                not item.is_default,
-                                item.fallback_order,
-                                item.id,
-                            ),
-                        ):
-                            model = item.capability_models.get("embedding")
-                            if not (
-                                item.enabled
-                                and "embedding" in item.capabilities
-                                and model
-                            ):
-                                continue
-                            if space is not None and (
-                                space.provider_id,
-                                space.model,
-                            ) != (str(item.id), model):
-                                continue
-                            secret = await provider_store.read_secret(owner_id, item.id)
-                            connection = ProviderConnectionConfig(
-                                base_url=item.endpoint,
-                                timeout_seconds=item.timeout_seconds,
-                                connect_timeout_seconds=config.llm_connect_timeout_seconds,
-                            )
-                            adapter = get_adapter(item.adapter_type).create_embedding(
-                                AdapterContext(
-                                    connection,
-                                    lambda key=secret: key,
-                                    request_queue=(
-                                        request_queue_for_source(
-                                            item.id,
-                                            item.queue.to_config(),
-                                            revision=item.policy_version,
-                                        )
-                                        if item.adapter_type == "openai_compatible"
-                                        else None
-                                    ),
-                                ),
-                                model,
-                                dimensions,
-                            )
-                            return _RegisteredEmbeddingProvider(item.id, adapter)
-                    except (
-                        EmbeddingProviderError,
-                        ProviderNotFound,
-                        ProviderUnavailable,
-                        ValueError,
-                    ):
-                        return None
-                    return None
-
-                async def resolve_active_embedding(
-                    space: EmbeddingSpace,
-                ) -> EmbeddingProvider | None:
-                    return await resolve_embedding(
-                        space.owner_id, space.dimensions, space
-                    )
-
-                app.state.embedding_provider_resolver = resolve_embedding
-                app.state.knowledge_service = KnowledgeIndexingService(
-                    knowledge_store,
-                    chat_cipher,
-                    resolve_provider=resolve_active_embedding,
-                )
-                app.state.hybrid_search = HybridSearchEngine(
-                    knowledge_store,
-                    chat_cipher,
-                    resolve_provider=resolve_active_embedding,
-                )
-                tool_store = PostgresToolStore(pool)
-                mail_store = PostgresMailStore(pool, chat_cipher)
-                app.state.mail = mail_store
-                app.state.tools.mail_send = MailPolicyBridge(
-                    MailAccountService(mail_store)
-                )
-                vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
-                notification_store = PostgresNotificationStore(pool, chat_cipher)
-                notification_service = NotificationService(notification_store)
-                app.state.notification_store = notification_store
-                app.state.notifications = notification_service
-                app.state.notification_policy_store = PostgresNotificationPolicyStore(
-                    pool
-                )
-                app.state.vapid_keys = vapid_keys
-                app.state.vapid_subject = config.vapid_subject
-                app.state.push_dispatcher = PushDispatcher(
-                    notification_service,
-                    vapid=vapid_keys,
-                    subject=config.vapid_subject,
-                )
-                emotion_engine = EmotionEngine(PostgresEmotionStore(pool))
-                memory_engine = MemoryEngine(PostgresMemoryStore(pool))
-                personality_engine = PersonalityEngine(
-                    PostgresPersonalityStore(pool, chat_store)
-                )
-                wakeup = _DynamicWakeup(
-                    redis_client, pool, key_prefix=config.redis_key_prefix
-                )
-
-                app.state.auth.store = auth_store
-                app.state.chat = chat_store
-                app.state.retention = PostgresRetentionStore(pool)
-                app.state.characters = PostgresCharacters(chat_store)
-                app.state.diagnostics = chat_store
-                app.state.emotion = emotion_engine
-                app.state.memory = memory_engine
-                app.state.personality = personality_engine
-                app.state.wakeup = wakeup
-                app.state.providers_store = provider_store
-                app.state.character_card_service = CharacterCardService(
-                    provider_store,
-                    slot_root=config.provider_slot_root,
-                    connect_timeout_seconds=config.llm_connect_timeout_seconds,
-                    include_stream_usage=config.llm_include_stream_usage,
-                )
-                app.state.tools.repository = tool_store
-                app.state.tools.ttl = config.tool_call_ttl
-                app.state.tools.timeout = config.tool_timeout_seconds
-
-                # Issue a one-time setup token only if no owner has been registered yet.
-                owner_exists = await pool.fetchval("SELECT id FROM owner LIMIT 1")
-                if owner_exists is None:
-                    token = secrets.token_urlsafe(32)
-                    await app.state.auth.bootstrap(token, time.time() + 1800)
-                    _write_setup_token(token_path, token)
-                    logger.warning(
-                        "owner_setup_pending token_written_to=%s", token_path
-                    )
-                else:
-                    await chat_store.ensure_owner_conversation(owner_exists)
-                    logger.info("owner_already_registered")
-
-                redis_ok = await wakeup.reachable()
-                logger.info(
-                    "dependencies_connected postgres=ok redis=%s",
-                    "ok" if redis_ok else "unavailable",
-                )
-
-                worker = DynamicProviderChatWorker(
-                    chat_store,
-                    provider_store,
-                    slot_root=config.provider_slot_root,
-                    connect_timeout_seconds=config.llm_connect_timeout_seconds,
-                    include_stream_usage=config.llm_include_stream_usage,
-                    emotion=emotion_engine,
-                    memory=memory_engine,
-                    personality=personality_engine,
-                )
-
-                last_cleanup = 0.0
-
-                async def worker_loop() -> None:
-                    nonlocal last_cleanup
-                    while True:
-                        try:
-                            owner_id = await pool.fetchval(
-                                "SELECT id FROM owner LIMIT 1"
-                            )
-                            if owner_id is not None and await worker.tick_owner(
-                                owner_id
-                            ):
-                                continue
-                            if (
-                                owner_id is not None
-                                and time.monotonic() - last_cleanup >= 60.0
-                            ):
-                                last_cleanup = time.monotonic()
-                                try:
-                                    await chat_store.cleanup_expired(
-                                        owner_id,
-                                        datetime.datetime.now(datetime.UTC),
-                                    )
-                                except Exception:
-                                    logger.exception("chat_cleanup_error")
-                        except ChatUnavailable:
-                            logger.warning("chat_worker_storage_unavailable")
-                        except Exception:
-                            logger.exception("chat_worker_tick_error")
-                        await wakeup.wait()
-
-                worker_task = asyncio.create_task(worker_loop())
+            async def resolve_embedding(
+                owner_id: UUID, dimensions: int, space: EmbeddingSpace | None
+            ) -> EmbeddingProvider | None:
                 try:
-                    yield
-                finally:
-                    worker_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await worker_task
-                    app.state.auth.store = None
-                    app.state.chat = None
-                    app.state.retention = None
-                    app.state.characters = None
-                    app.state.diagnostics = None
-                    app.state.emotion = None
-                    app.state.memory = None
-                    app.state.personality = None
-                    app.state.wakeup = None
-                    app.state.providers_store = None
-                    app.state.character_card_service = None
-                    app.state.tools.repository = None
-                    app.state.tools.mail_send = None
-                    app.state.mail = None
-                    app.state.notification_store = None
-                    app.state.notifications = None
-                    app.state.notification_policy_store = None
-                    app.state.vapid_keys = None
-                    app.state.push_dispatcher = None
+                    providers = await provider_store.list_providers(owner_id)
+                    for item in sorted(
+                        providers,
+                        key=lambda item: (
+                            not item.is_default,
+                            item.fallback_order,
+                            item.id,
+                        ),
+                    ):
+                        model = item.capability_models.get("embedding")
+                        if not (
+                            item.enabled and "embedding" in item.capabilities and model
+                        ):
+                            continue
+                        if space is not None and (
+                            space.provider_id,
+                            space.model,
+                        ) != (str(item.id), model):
+                            continue
+                        secret = await provider_store.read_secret(owner_id, item.id)
+                        connection = ProviderConnectionConfig(
+                            base_url=item.endpoint,
+                            timeout_seconds=item.timeout_seconds,
+                            connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                        )
+                        adapter = get_adapter(item.adapter_type).create_embedding(
+                            AdapterContext(
+                                connection,
+                                lambda key=secret: key,
+                                request_queue=(
+                                    request_queue_for_source(
+                                        item.id,
+                                        item.queue.to_config(),
+                                        revision=item.policy_version,
+                                    )
+                                    if item.adapter_type == "openai_compatible"
+                                    else None
+                                ),
+                            ),
+                            model,
+                            dimensions,
+                        )
+                        return _RegisteredEmbeddingProvider(item.id, adapter)
+                except (
+                    EmbeddingProviderError,
+                    ProviderNotFound,
+                    ProviderUnavailable,
+                    ValueError,
+                ):
+                    return None
+                return None
+
+            async def resolve_active_embedding(
+                space: EmbeddingSpace,
+            ) -> EmbeddingProvider | None:
+                return await resolve_embedding(space.owner_id, space.dimensions, space)
+
+            app.state.embedding_provider_resolver = resolve_embedding
+            app.state.knowledge_service = KnowledgeIndexingService(
+                knowledge_store,
+                chat_cipher,
+                resolve_provider=resolve_active_embedding,
+            )
+            app.state.hybrid_search = HybridSearchEngine(
+                knowledge_store,
+                chat_cipher,
+                resolve_provider=resolve_active_embedding,
+            )
+            tool_store = PostgresToolStore(sessions)
+            mail_store = PostgresMailStore(sessions, chat_cipher)
+            app.state.mail = mail_store
+            app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
+            vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
+            notification_store = PostgresNotificationStore(sessions, chat_cipher)
+            notification_service = NotificationService(notification_store)
+            app.state.notification_store = notification_store
+            app.state.notifications = notification_service
+            app.state.notification_policy_store = PostgresNotificationPolicyStore(
+                sessions
+            )
+            app.state.vapid_keys = vapid_keys
+            app.state.vapid_subject = config.vapid_subject
+            app.state.push_dispatcher = PushDispatcher(
+                notification_service,
+                vapid=vapid_keys,
+                subject=config.vapid_subject,
+            )
+            emotion_engine = EmotionEngine(PostgresEmotionStore(sessions))
+            memory_engine = MemoryEngine(PostgresMemoryStore(sessions))
+            personality_engine = PersonalityEngine(
+                PostgresPersonalityStore(sessions, chat_store)
+            )
+            wakeup = _DynamicWakeup(
+                redis_client, sessions, key_prefix=config.redis_key_prefix
+            )
+
+            app.state.auth.store = auth_store
+            app.state.chat = chat_store
+            app.state.retention = PostgresRetentionStore(sessions)
+            app.state.characters = PostgresCharacters(chat_store)
+            app.state.diagnostics = chat_store
+            app.state.emotion = emotion_engine
+            app.state.memory = memory_engine
+            app.state.personality = personality_engine
+            app.state.wakeup = wakeup
+            app.state.providers_store = provider_store
+            app.state.character_card_service = CharacterCardService(
+                provider_store,
+                slot_root=config.provider_slot_root,
+                connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                include_stream_usage=config.llm_include_stream_usage,
+            )
+            app.state.tools.repository = tool_store
+            app.state.tools.ttl = config.tool_call_ttl
+            app.state.tools.timeout = config.tool_timeout_seconds
+
+            # Issue a one-time setup token only if no owner has been registered yet.
+            async with sessions() as session:
+                owner_exists = (
+                    await session.execute(select(owner.c.id).limit(1))
+                ).scalar_one_or_none()
+            if owner_exists is None:
+                token = secrets.token_urlsafe(32)
+                await app.state.auth.bootstrap(token, time.time() + 1800)
+                _write_setup_token(token_path, token)
+                logger.warning("owner_setup_pending token_written_to=%s", token_path)
+            else:
+                await chat_store.ensure_owner_conversation(owner_exists)
+                logger.info("owner_already_registered")
+
+            redis_ok = await wakeup.reachable()
+            logger.info(
+                "dependencies_connected postgres=ok redis=%s",
+                "ok" if redis_ok else "unavailable",
+            )
+
+            worker = DynamicProviderChatWorker(
+                chat_store,
+                provider_store,
+                slot_root=config.provider_slot_root,
+                connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                include_stream_usage=config.llm_include_stream_usage,
+                emotion=emotion_engine,
+                memory=memory_engine,
+                personality=personality_engine,
+            )
+
+            last_cleanup = 0.0
+
+            async def worker_loop() -> None:
+                nonlocal last_cleanup
+                while True:
+                    try:
+                        async with sessions() as session:
+                            owner_id = (
+                                await session.execute(select(owner.c.id).limit(1))
+                            ).scalar_one_or_none()
+                        if owner_id is not None and await worker.tick_owner(owner_id):
+                            continue
+                        if (
+                            owner_id is not None
+                            and time.monotonic() - last_cleanup >= 60.0
+                        ):
+                            last_cleanup = time.monotonic()
+                            try:
+                                await chat_store.cleanup_expired(
+                                    owner_id,
+                                    datetime.datetime.now(datetime.UTC),
+                                )
+                            except Exception:
+                                logger.exception("chat_cleanup_error")
+                    except ChatUnavailable:
+                        logger.warning("chat_worker_storage_unavailable")
+                    except Exception:
+                        logger.exception("chat_worker_tick_error")
+                    await wakeup.wait()
+
+            worker_task = asyncio.create_task(worker_loop())
+            try:
+                yield
             finally:
-                if redis_client is not None:
-                    await redis_client.aclose()
+                worker_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker_task
+                app.state.auth.store = None
+                app.state.chat = None
+                app.state.retention = None
+                app.state.characters = None
+                app.state.diagnostics = None
+                app.state.emotion = None
+                app.state.memory = None
+                app.state.personality = None
+                app.state.wakeup = None
+                app.state.providers_store = None
+                app.state.character_card_service = None
+                app.state.tools.repository = None
+                app.state.tools.mail_send = None
+                app.state.mail = None
+                app.state.notification_store = None
+                app.state.notifications = None
+                app.state.notification_policy_store = None
+                app.state.vapid_keys = None
+                app.state.push_dispatcher = None
+        finally:
+            await engine.dispose()
+            if redis_client is not None:
+                await redis_client.aclose()
 
     app = create_app(origin=config.origin, lifespan=lifespan)
     auth_service = install_auth(app, auth_settings, store=None)

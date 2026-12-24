@@ -1,5 +1,4 @@
 import asyncio
-import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from multiprocessing import get_context
@@ -9,6 +8,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable
@@ -182,7 +182,10 @@ def test_live_owner_and_restart_block_submission_until_remote_termination(
 
 @pytest.mark.parametrize(
     ("filename", "error"),
-    [("slot.sqlite3", sqlite3.OperationalError), ("slot.lock", FileNotFoundError)],
+    [
+        ("slot.sqlite3", SQLAlchemyError),
+        ("slot.lock", FileNotFoundError),
+    ],
 )
 def test_missing_slot_state_blocks_provider_and_is_not_recreated(
     tmp_path: Path, filename: str, error: type[Exception]

@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-import asyncpg
-
 from pda_persistence.chat import (
     ChatConflict,
     ChatEvent,
@@ -32,11 +30,11 @@ class RoutingChat(PostgresChat):
 
     def __init__(
         self,
-        pool: asyncpg.Pool,
+        session_factory,
         cipher: ChatCipher,
         ephemeral: EphemeralConversationStore,
     ) -> None:
-        super().__init__(pool, cipher)
+        super().__init__(session_factory, cipher)
         self.ephemeral = ephemeral
 
     async def ephemeral_status(self, owner_id: UUID) -> EphemeralStatus:

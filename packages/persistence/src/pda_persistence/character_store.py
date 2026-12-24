@@ -4,7 +4,9 @@ import builtins
 from hashlib import sha256
 from uuid import UUID, uuid4
 
-import asyncpg
+from sqlalchemy import exists, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_persistence.characters import (
     CharacterBundle,
@@ -17,6 +19,31 @@ from pda_persistence.characters import (
 )
 from pda_persistence.chat import ChatMissing
 from pda_persistence.postgres import PostgresChat
+from pda_persistence.schema import (
+    auth_audit,
+    character_bundle,
+    character_registration,
+    chat_job,
+    conversation,
+    owner,
+    persona,
+    persona_traits,
+    personality_base_version,
+    provider,
+)
+
+
+def _busy_jobs(character_id: UUID, owner_id: UUID):
+    return exists(
+        select(1)
+        .select_from(chat_job)
+        .join(conversation, conversation.c.id == chat_job.c.conversation_id)
+        .where(
+            conversation.c.character_id == character_id,
+            conversation.c.owner_id == owner_id,
+            chat_job.c.state.in_(("queued", "running")),
+        )
+    )
 
 
 class PostgresCharacters:
@@ -26,55 +53,77 @@ class PostgresCharacters:
         self.chat = chat
 
     async def list(self, owner_id: UUID) -> builtins.list[CharacterBundle]:
-        async with self.chat._connection() as connection:
-            rows = await connection.fetch(
-                "SELECT id FROM character_bundle WHERE owner_id=$1 ORDER BY name, id",
-                owner_id,
-            )
-        return [await self.get(owner_id, row["id"]) for row in rows]
+        async with self.chat._connection() as session:
+            rows = (
+                await session.execute(
+                    select(character_bundle.c.id)
+                    .where(character_bundle.c.owner_id == owner_id)
+                    .order_by(character_bundle.c.name, character_bundle.c.id)
+                )
+            ).scalars().all()
+        return [await self.get(owner_id, character_id) for character_id in rows]
 
     async def _get(
-        self, connection: asyncpg.Connection, owner_id: UUID, character_id: UUID
+        self, session: AsyncSession, owner_id: UUID, character_id: UUID
     ) -> CharacterBundle:
-        row = await connection.fetchrow(
-            """SELECT b.*, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version FROM character_bundle b
-            JOIN persona p ON p.id=b.persona_id JOIN persona_traits t ON t.persona_id=p.id
-            WHERE b.owner_id=$1 AND b.id=$2""",
-            owner_id,
-            character_id,
-        )
+        row = (
+            await session.execute(
+                select(
+                    character_bundle,
+                    persona.c.core_version,
+                    persona_traits.c.tone,
+                    persona_traits.c.base_system_prompt_cipher,
+                    persona_traits.c.base_system_prompt_key_version,
+                )
+                .join(persona, persona.c.id == character_bundle.c.persona_id)
+                .join(
+                    persona_traits,
+                    persona_traits.c.persona_id == persona.c.id,
+                )
+                .where(
+                    character_bundle.c.owner_id == owner_id,
+                    character_bundle.c.id == character_id,
+                )
+            )
+        ).mappings().first()
         if row is None:
             raise ChatMissing
         return bundle_from_row(
-            dict(row), system_prompt=self.chat.personality_base(row, row["persona_id"])
+            dict(row),
+            system_prompt=self.chat.personality_base(row, row["persona_id"]),
         )
 
     async def get(self, owner_id: UUID, character_id: UUID) -> CharacterBundle:
-        async with self.chat._connection() as connection:
-            return await self._get(connection, owner_id, character_id)
+        async with self.chat._connection() as session:
+            return await self._get(session, owner_id, character_id)
 
     async def _audit(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         owner_id: UUID,
         character_id: UUID,
         event: str,
         trace_id: UUID,
     ) -> None:
-        await connection.execute(
-            """INSERT INTO auth_audit(event,outcome,trace_id,occurred_at,actor_id,target_id,status_code)
-            VALUES($1,'ok',$2,clock_timestamp(),$3,$4,200)""",
-            event,
-            trace_id,
-            owner_id,
-            str(character_id),
+        await session.execute(
+            auth_audit.insert().values(
+                event=event,
+                outcome="ok",
+                trace_id=trace_id,
+                occurred_at=func.clock_timestamp(),
+                actor_id=owner_id,
+                target_id=str(character_id),
+                status_code=200,
+            )
         )
 
     async def active(self, owner_id: UUID) -> CharacterBundle:
-        async with self.chat._connection() as connection:
-            character_id = await connection.fetchval(
-                "SELECT character_id FROM conversation WHERE owner_id=$1 AND active",
-                owner_id,
+        async with self.chat._connection() as session:
+            character_id = await session.scalar(
+                select(conversation.c.character_id).where(
+                    conversation.c.owner_id == owner_id,
+                    conversation.c.active.is_(True),
+                )
             )
         if character_id is None:
             raise CharacterConflict("character_mapping_required")
@@ -95,52 +144,85 @@ class PostgresCharacters:
                 exclude={"system_prompt"} if not body.system_prompt else set()
             ).encode()
         ).digest()
-        async with self.chat._connection() as connection, connection.transaction():
+        async with self.chat._connection() as session, session.begin():
             # Same bootstrap lock as legacy conversation provisioning, across processes.
-            await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
-            prior = await connection.fetchrow(
-                "SELECT character_id, request_hash FROM character_registration WHERE owner_id=$1 AND idempotency_key=$2",
-                owner_id,
-                request_key,
-            )
+            await session.execute(select(func.pg_advisory_xact_lock(8162292)))
+            prior = (
+                await session.execute(
+                    select(
+                        character_registration.c.character_id,
+                        character_registration.c.request_hash,
+                    ).where(
+                        character_registration.c.owner_id == owner_id,
+                        character_registration.c.idempotency_key == request_key,
+                    )
+                )
+            ).mappings().first()
             if prior is not None:
                 if prior["request_hash"] != request_hash:
                     raise CharacterConflict("character_request_conflict")
-                return await self._get(connection, owner_id, prior["character_id"])
+                return await self._get(
+                    session, owner_id, prior["character_id"]
+                )
 
-            if not await connection.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM owner WHERE id=$1)", owner_id
+            if not await session.scalar(
+                select(exists(select(1).where(owner.c.id == owner_id)))
             ):
                 raise ChatMissing
             if body.provider_id is not None:
-                provider = await connection.fetchrow(
-                    "SELECT enabled, capabilities FROM provider WHERE id=$1 AND owner_id=$2 FOR SHARE",
-                    body.provider_id,
-                    owner_id,
-                )
+                provider_row = (
+                    await session.execute(
+                        select(provider.c.enabled, provider.c.capabilities)
+                        .where(
+                            provider.c.id == body.provider_id,
+                            provider.c.owner_id == owner_id,
+                        )
+                        .with_for_update(read=True)
+                    )
+                ).mappings().first()
                 if (
-                    provider is None
-                    or not provider["enabled"]
-                    or "tts" not in provider["capabilities"]
+                    provider_row is None
+                    or not provider_row["enabled"]
+                    or "tts" not in provider_row["capabilities"]
                 ):
                     raise CharacterConflict("voice_source_unavailable")
             elif body.voice is not None or body.style is not None:
                 raise CharacterConflict("voice_source_required")
             persona_id = body.legacy_persona_id
             if persona_id is not None:
-                legacy = await connection.fetchrow(
-                    """SELECT p.id, p.name, p.core_version, t.tone, t.base_system_prompt_cipher, t.base_system_prompt_key_version FROM persona p
-                    JOIN persona_traits t ON t.persona_id=p.id WHERE p.id=$1 AND p.owner_id=$2 FOR UPDATE OF p""",
-                    persona_id,
-                    owner_id,
-                )
+                legacy = (
+                    await session.execute(
+                        select(
+                            persona.c.id,
+                            persona.c.name,
+                            persona.c.core_version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                        )
+                        .join(
+                            persona_traits,
+                            persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .where(
+                            persona.c.id == persona_id,
+                            persona.c.owner_id == owner_id,
+                        )
+                        .with_for_update(of=persona)
+                    )
+                ).mappings().first()
                 if legacy is None:
                     raise ChatMissing
                 if legacy["core_version"] != 1 or legacy["tone"] != body.tone:
                     raise CharacterConflict("legacy_personality_mismatch")
-                if await connection.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM character_bundle WHERE persona_id=$1)",
-                    persona_id,
+                if await session.scalar(
+                    select(
+                        exists(
+                            select(1).where(
+                                character_bundle.c.persona_id == persona_id
+                            )
+                        )
+                    )
                 ):
                     raise CharacterConflict("persona_already_bound")
                 if (
@@ -150,92 +232,123 @@ class PostgresCharacters:
                 ):
                     raise CharacterConflict("legacy_personality_mismatch")
                 # Never reassign work which may already have an external effect.
-                await connection.fetch(
-                    "SELECT id FROM conversation WHERE persona_id=$1 FOR UPDATE",
-                    persona_id,
+                await session.execute(
+                    select(conversation.c.id)
+                    .where(conversation.c.persona_id == persona_id)
+                    .with_for_update()
                 )
-                if await connection.fetchval(
-                    """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c
-                    ON c.id=j.conversation_id WHERE c.persona_id=$1 AND j.state IN ('queued','running'))""",
-                    persona_id,
+                if await session.scalar(
+                    select(
+                        exists(
+                            select(1)
+                            .select_from(chat_job)
+                            .join(
+                                conversation,
+                                conversation.c.id
+                                == chat_job.c.conversation_id,
+                            )
+                            .where(
+                                conversation.c.persona_id == persona_id,
+                                chat_job.c.state.in_(("queued", "running")),
+                            )
+                        )
+                    )
                 ):
                     raise CharacterConflict("conversation_busy")
             else:
                 persona_id = uuid4()
-                await connection.execute(
-                    "INSERT INTO persona(id,owner_id,name,core_version) VALUES($1,$2,$3,1)",
-                    persona_id,
-                    owner_id,
-                    body.name,
+                await session.execute(
+                    persona.insert().values(
+                        id=persona_id,
+                        owner_id=owner_id,
+                        name=body.name,
+                        core_version=1,
+                    )
                 )
-                await connection.execute(
-                    "INSERT INTO persona_traits(persona_id,tone) VALUES($1,$2)",
-                    persona_id,
-                    body.tone,
+                await session.execute(
+                    persona_traits.insert().values(
+                        persona_id=persona_id, tone=body.tone
+                    )
                 )
             await self.chat.write_personality_base(
-                connection, persona_id, body.system_prompt, initial_only=True
+                session, persona_id, body.system_prompt, initial_only=True
             )
-            traits = await connection.fetchrow(
-                """SELECT version, tone, base_system_prompt_cipher,
-                          base_system_prompt_key_version
-                   FROM persona_traits WHERE persona_id=$1""",
-                persona_id,
-            )
+            traits = (
+                await session.execute(
+                    select(
+                        persona_traits.c.version,
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    ).where(persona_traits.c.persona_id == persona_id)
+                )
+            ).mappings().first()
             assert traits is not None
-            await connection.execute(
-                """INSERT INTO personality_base_version
-                       (persona_id, version, parent_version, tone,
-                        system_prompt_cipher, system_prompt_key_version,
-                        editor, reason)
-                   VALUES ($1,$2,NULL,$3,$4,$5,$6,$7)
-                   ON CONFLICT (persona_id, version) DO NOTHING""",
-                persona_id,
-                int(traits["version"]),
-                traits["tone"],
-                traits["base_system_prompt_cipher"],
-                traits["base_system_prompt_key_version"],
-                "initial" if int(traits["version"]) == 1 else "user",
-                "initial" if int(traits["version"]) == 1 else "migrated current base",
+            base_statement = (
+                insert(personality_base_version)
+                .values(
+                    persona_id=persona_id,
+                    version=int(traits["version"]),
+                    parent_version=None,
+                    tone=traits["tone"],
+                    system_prompt_cipher=traits["base_system_prompt_cipher"],
+                    system_prompt_key_version=traits[
+                        "base_system_prompt_key_version"
+                    ],
+                    editor="initial" if int(traits["version"]) == 1 else "user",
+                    reason=(
+                        "initial"
+                        if int(traits["version"]) == 1
+                        else "migrated current base"
+                    ),
+                )
+                .on_conflict_do_nothing(index_elements=["persona_id", "version"])
             )
-            await connection.execute(
-                """INSERT INTO character_bundle(id,owner_id,persona_id,name,model_id,rig_path,provider_id,voice,voice_style)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
-                character_id,
-                owner_id,
-                persona_id,
-                body.name,
-                body.model_id,
-                body.rig_path or f"/models/{body.model_id}/rig.json",
-                body.provider_id,
-                body.voice,
-                body.style,
+            await session.execute(base_statement)
+            await session.execute(
+                character_bundle.insert().values(
+                    id=character_id,
+                    owner_id=owner_id,
+                    persona_id=persona_id,
+                    name=body.name,
+                    model_id=body.model_id,
+                    rig_path=body.rig_path or f"/models/{body.model_id}/rig.json",
+                    provider_id=body.provider_id,
+                    voice=body.voice,
+                    voice_style=body.style,
+                )
             )
             if body.legacy_persona_id is not None:
-                await connection.execute(
-                    "UPDATE conversation SET character_id=$1 WHERE persona_id=$2",
-                    character_id,
-                    persona_id,
+                await session.execute(
+                    update(conversation)
+                    .where(conversation.c.persona_id == persona_id)
+                    .values(character_id=character_id)
                 )
-            elif not await connection.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM conversation WHERE owner_id=$1)", owner_id
+            elif not await session.scalar(
+                select(
+                    exists(
+                        select(1).where(conversation.c.owner_id == owner_id)
+                    )
+                )
             ):
-                await connection.execute(
-                    "INSERT INTO conversation(id,owner_id,persona_id,character_id) VALUES($1,$2,$3,$4)",
-                    uuid4(),
-                    owner_id,
-                    persona_id,
-                    character_id,
+                await session.execute(
+                    conversation.insert().values(
+                        id=uuid4(),
+                        owner_id=owner_id,
+                        persona_id=persona_id,
+                        character_id=character_id,
+                    )
                 )
-            await connection.execute(
-                "INSERT INTO character_registration(owner_id,idempotency_key,character_id,request_hash) VALUES($1,$2,$3,$4)",
-                owner_id,
-                request_key,
-                character_id,
-                request_hash,
+            await session.execute(
+                character_registration.insert().values(
+                    owner_id=owner_id,
+                    idempotency_key=request_key,
+                    character_id=character_id,
+                    request_hash=request_hash,
+                )
             )
             await self._audit(
-                connection,
+                session,
                 owner_id,
                 character_id,
                 "character.mapped"
@@ -243,7 +356,7 @@ class PostgresCharacters:
                 else "character.created",
                 trace_id or uuid4(),
             )
-            return await self._get(connection, owner_id, character_id)
+            return await self._get(session, owner_id, character_id)
 
     async def update_model(
         self,
@@ -253,30 +366,33 @@ class PostgresCharacters:
         *,
         trace_id: UUID | None = None,
     ) -> CharacterBundle:
-        async with self.chat._connection() as connection, connection.transaction():
-            await connection.fetch(
-                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
+        async with self.chat._connection() as session, session.begin():
+            await session.execute(
+                select(conversation.c.id)
+                .where(
+                    conversation.c.character_id == character_id,
+                    conversation.c.owner_id == owner_id,
+                )
+                .with_for_update()
             )
-            if await connection.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c ON c.id=j.conversation_id
-                WHERE c.character_id=$1 AND c.owner_id=$2 AND j.state IN ('queued','running'))""",
-                character_id,
-                owner_id,
-            ):
+            if await session.scalar(select(_busy_jobs(character_id, owner_id))):
                 raise CharacterConflict("conversation_busy")
-            updated = await connection.fetchval(
-                """UPDATE character_bundle SET model_id=$3, rig_path=$4, version=version+1
-                WHERE id=$1 AND owner_id=$2 AND version=$5 RETURNING id""",
-                character_id,
-                owner_id,
-                body.model_id,
-                body.rig_path,
-                body.expected_version,
+            updated = await session.scalar(
+                update(character_bundle)
+                .where(
+                    character_bundle.c.id == character_id,
+                    character_bundle.c.owner_id == owner_id,
+                    character_bundle.c.version == body.expected_version,
+                )
+                .values(
+                    model_id=body.model_id,
+                    rig_path=body.rig_path,
+                    version=character_bundle.c.version + 1,
+                )
+                .returning(character_bundle.c.id)
             )
             if updated is None:
-                existing = await self._get(connection, owner_id, character_id)
+                existing = await self._get(session, owner_id, character_id)
                 if (
                     existing.version == body.expected_version + 1
                     and existing.live2d.model_id == body.model_id
@@ -285,13 +401,13 @@ class PostgresCharacters:
                     return existing
                 raise CharacterConflict("character_version_conflict")
             await self._audit(
-                connection,
+                session,
                 owner_id,
                 character_id,
                 "character.model_updated",
                 trace_id or uuid4(),
             )
-            return await self._get(connection, owner_id, character_id)
+            return await self._get(session, owner_id, character_id)
 
     async def update_personality(
         self,
@@ -301,25 +417,26 @@ class PostgresCharacters:
         *,
         trace_id: UUID | None = None,
     ) -> CharacterBundle:
-        async with self.chat._connection() as connection, connection.transaction():
-            await connection.fetch(
-                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
+        async with self.chat._connection() as session, session.begin():
+            await session.execute(
+                select(conversation.c.id)
+                .where(
+                    conversation.c.character_id == character_id,
+                    conversation.c.owner_id == owner_id,
+                )
+                .with_for_update()
             )
-            if await connection.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c ON c.id=j.conversation_id
-                WHERE c.character_id=$1 AND c.owner_id=$2 AND j.state IN ('queued','running'))""",
-                character_id,
-                owner_id,
-            ):
+            if await session.scalar(select(_busy_jobs(character_id, owner_id))):
                 raise CharacterConflict("conversation_busy")
-            await connection.fetchval(
-                "SELECT id FROM character_bundle WHERE id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
+            await session.execute(
+                select(character_bundle.c.id)
+                .where(
+                    character_bundle.c.id == character_id,
+                    character_bundle.c.owner_id == owner_id,
+                )
+                .with_for_update()
             )
-            current = await self._get(connection, owner_id, character_id)
+            current = await self._get(session, owner_id, character_id)
             if current.version != body.expected_version:
                 if (
                     current.version == body.expected_version + 1
@@ -328,53 +445,63 @@ class PostgresCharacters:
                 ):
                     return current
                 raise CharacterConflict("character_version_conflict")
-            parent = await connection.fetchval(
-                "SELECT version FROM persona_traits WHERE persona_id=$1 FOR UPDATE",
-                current.persona_id,
+            parent = await session.scalar(
+                select(persona_traits.c.version)
+                .where(persona_traits.c.persona_id == current.persona_id)
+                .with_for_update()
             )
             assert parent is not None
-            await connection.execute(
-                "UPDATE persona_traits SET tone=$2, version=version+1 WHERE persona_id=$1",
-                current.persona_id,
-                body.tone,
+            await session.execute(
+                update(persona_traits)
+                .where(persona_traits.c.persona_id == current.persona_id)
+                .values(
+                    tone=body.tone,
+                    version=persona_traits.c.version + 1,
+                )
             )
             await self.chat.write_personality_base(
-                connection, current.persona_id, body.system_prompt
+                session, current.persona_id, body.system_prompt
             )
-            saved = await connection.fetchrow(
-                """SELECT version, base_system_prompt_cipher,
-                          base_system_prompt_key_version
-                   FROM persona_traits WHERE persona_id=$1""",
-                current.persona_id,
-            )
+            saved = (
+                await session.execute(
+                    select(
+                        persona_traits.c.version,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    ).where(persona_traits.c.persona_id == current.persona_id)
+                )
+            ).mappings().first()
             assert saved is not None
-            await connection.execute(
-                """INSERT INTO personality_base_version
-                       (persona_id, version, parent_version, tone,
-                        system_prompt_cipher, system_prompt_key_version,
-                        editor, reason)
-                   VALUES ($1,$2,$3,$4,$5,$6,'user',$7)""",
-                current.persona_id,
-                int(saved["version"]),
-                int(parent),
-                body.tone,
-                saved["base_system_prompt_cipher"],
-                saved["base_system_prompt_key_version"],
-                "user edit",
+            await session.execute(
+                personality_base_version.insert().values(
+                    persona_id=current.persona_id,
+                    version=int(saved["version"]),
+                    parent_version=int(parent),
+                    tone=body.tone,
+                    system_prompt_cipher=saved["base_system_prompt_cipher"],
+                    system_prompt_key_version=saved[
+                        "base_system_prompt_key_version"
+                    ],
+                    editor="user",
+                    reason="user edit",
+                )
             )
-            await connection.execute(
-                "UPDATE character_bundle SET version=version+1 WHERE id=$1 AND owner_id=$2",
-                character_id,
-                owner_id,
+            await session.execute(
+                update(character_bundle)
+                .where(
+                    character_bundle.c.id == character_id,
+                    character_bundle.c.owner_id == owner_id,
+                )
+                .values(version=character_bundle.c.version + 1)
             )
             await self._audit(
-                connection,
+                session,
                 owner_id,
                 character_id,
                 "character.personality_updated",
                 trace_id or uuid4(),
             )
-            return await self._get(connection, owner_id, character_id)
+            return await self._get(session, owner_id, character_id)
 
     async def update_voice(
         self,
@@ -384,25 +511,26 @@ class PostgresCharacters:
         *,
         trace_id: UUID | None = None,
     ) -> CharacterBundle:
-        async with self.chat._connection() as connection, connection.transaction():
-            await connection.fetch(
-                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
+        async with self.chat._connection() as session, session.begin():
+            await session.execute(
+                select(conversation.c.id)
+                .where(
+                    conversation.c.character_id == character_id,
+                    conversation.c.owner_id == owner_id,
+                )
+                .with_for_update()
             )
-            if await connection.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c ON c.id=j.conversation_id
-                WHERE c.character_id=$1 AND c.owner_id=$2 AND j.state IN ('queued','running'))""",
-                character_id,
-                owner_id,
-            ):
+            if await session.scalar(select(_busy_jobs(character_id, owner_id))):
                 raise CharacterConflict("conversation_busy")
-            await connection.fetchval(
-                "SELECT id FROM character_bundle WHERE id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
+            await session.execute(
+                select(character_bundle.c.id)
+                .where(
+                    character_bundle.c.id == character_id,
+                    character_bundle.c.owner_id == owner_id,
+                )
+                .with_for_update()
             )
-            current = await self._get(connection, owner_id, character_id)
+            current = await self._get(session, owner_id, character_id)
             if current.version != body.expected_version:
                 if (
                     current.version == body.expected_version + 1
@@ -413,37 +541,45 @@ class PostgresCharacters:
                     return current
                 raise CharacterConflict("character_version_conflict")
             if body.provider_id is not None:
-                provider = await connection.fetchrow(
-                    "SELECT enabled, capabilities FROM provider WHERE id=$1 AND owner_id=$2 FOR SHARE",
-                    body.provider_id,
-                    owner_id,
-                )
+                provider_row = (
+                    await session.execute(
+                        select(provider.c.enabled, provider.c.capabilities)
+                        .where(
+                            provider.c.id == body.provider_id,
+                            provider.c.owner_id == owner_id,
+                        )
+                        .with_for_update(read=True)
+                    )
+                ).mappings().first()
                 if (
-                    provider is None
-                    or not provider["enabled"]
-                    or "tts" not in provider["capabilities"]
+                    provider_row is None
+                    or not provider_row["enabled"]
+                    or "tts" not in provider_row["capabilities"]
                 ):
                     raise CharacterConflict("voice_source_unavailable")
             elif body.voice is not None or body.style is not None:
                 raise CharacterConflict("voice_source_required")
-            await connection.execute(
-                """UPDATE character_bundle
-                SET provider_id=$3, voice=$4, voice_style=$5, version=version+1
-                WHERE id=$1 AND owner_id=$2""",
-                character_id,
-                owner_id,
-                body.provider_id,
-                body.voice,
-                body.style,
+            await session.execute(
+                update(character_bundle)
+                .where(
+                    character_bundle.c.id == character_id,
+                    character_bundle.c.owner_id == owner_id,
+                )
+                .values(
+                    provider_id=body.provider_id,
+                    voice=body.voice,
+                    voice_style=body.style,
+                    version=character_bundle.c.version + 1,
+                )
             )
             await self._audit(
-                connection,
+                session,
                 owner_id,
                 character_id,
                 "character.voice_updated",
                 trace_id or uuid4(),
             )
-            return await self._get(connection, owner_id, character_id)
+            return await self._get(session, owner_id, character_id)
 
     async def activate(
         self,
@@ -459,52 +595,83 @@ class PostgresCharacters:
         does not exist yet. Switching is rejected while either the current or
         the target conversation has queued/running jobs.
         """
-        async with self.chat._connection() as connection, connection.transaction():
-            await connection.execute("SELECT pg_advisory_xact_lock(8162292)")
-            bundle = await self._get(connection, owner_id, character_id)
-            target = await connection.fetchrow(
-                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
-            )
+        async with self.chat._connection() as session, session.begin():
+            await session.execute(select(func.pg_advisory_xact_lock(8162292)))
+            bundle = await self._get(session, owner_id, character_id)
+            target = (
+                await session.execute(
+                    select(conversation.c.id)
+                    .where(
+                        conversation.c.character_id == character_id,
+                        conversation.c.owner_id == owner_id,
+                    )
+                    .with_for_update()
+                )
+            ).first()
             if target is None:
                 # Every character owns its conversation; create it inactive first.
                 target_id = uuid4()
-                await connection.execute(
-                    """INSERT INTO conversation(id,owner_id,persona_id,character_id,active)
-                    VALUES($1,$2,$3,$4,false)""",
-                    target_id,
-                    owner_id,
-                    bundle.persona_id,
-                    character_id,
+                await session.execute(
+                    conversation.insert().values(
+                        id=target_id,
+                        owner_id=owner_id,
+                        persona_id=bundle.persona_id,
+                        character_id=character_id,
+                        active=False,
+                    )
                 )
             else:
-                target_id = target["id"]
-            current_active = await connection.fetchrow(
-                "SELECT id FROM conversation WHERE owner_id=$1 AND active FOR UPDATE",
-                owner_id,
+                target_id = target[0]
+            current_active = (
+                await session.execute(
+                    select(conversation.c.id)
+                    .where(
+                        conversation.c.owner_id == owner_id,
+                        conversation.c.active.is_(True),
+                    )
+                    .with_for_update()
+                )
+            ).first()
+            target_ids = [target_id] + (
+                [current_active[0]] if current_active else []
             )
-            busy = await connection.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c ON c.id=j.conversation_id
-                WHERE c.owner_id=$1 AND c.id = ANY($2::uuid[]) AND j.state IN ('queued','running'))""",
-                owner_id,
-                [target_id] + ([current_active["id"]] if current_active else []),
+            busy = await session.scalar(
+                select(
+                    exists(
+                        select(1)
+                        .select_from(chat_job)
+                        .join(
+                            conversation,
+                            conversation.c.id == chat_job.c.conversation_id,
+                        )
+                        .where(
+                            conversation.c.owner_id == owner_id,
+                            conversation.c.id.in_(target_ids),
+                            chat_job.c.state.in_(("queued", "running")),
+                        )
+                    )
+                )
             )
             if busy:
                 raise CharacterConflict("conversation_busy")
-            if current_active is not None and current_active["id"] == target_id:
+            if current_active is not None and current_active[0] == target_id:
                 return bundle
             if current_active is not None:
-                await connection.execute(
-                    "UPDATE conversation SET active=false, version=version+1 WHERE id=$1",
-                    current_active["id"],
+                await session.execute(
+                    update(conversation)
+                    .where(conversation.c.id == current_active[0])
+                    .values(
+                        active=False,
+                        version=conversation.c.version + 1,
+                    )
                 )
-            await connection.execute(
-                "UPDATE conversation SET active=true, version=version+1 WHERE id=$1",
-                target_id,
+            await session.execute(
+                update(conversation)
+                .where(conversation.c.id == target_id)
+                .values(active=True, version=conversation.c.version + 1)
             )
             await self._audit(
-                connection,
+                session,
                 owner_id,
                 character_id,
                 "character.activated",
