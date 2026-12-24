@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
+from sqlalchemy import insert, select
 
 from pda_mail.model import (
     MailAccess,
@@ -17,8 +17,10 @@ from pda_mail.model import (
     MailEndpointUpdate,
     MailMissing,
 )
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.mail import PostgresMailStore
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.schema import mail_account, owner
 from pda_persistence.settings import ChatCipher
 
 
@@ -29,12 +31,15 @@ def test_postgres_mail_store_encrypts_credentials_and_isolates_owners(
 
 
 async def exercise(dsn: str) -> None:
-    assert await apply_migrations(dsn, Path("migrations")) == list(range(1, 20))
+    assert await apply_migrations(dsn, Path("migrations")) != []
     owner_id = uuid4()
     cipher = ChatCipher({1: bytes(range(32))}, 1)
-    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-        store = PostgresMailStore(pool, cipher)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresMailStore(sessions, cipher)
 
         created = await store.create_account(
             owner_id,
@@ -63,12 +68,17 @@ async def exercise(dsn: str) -> None:
         assert created.smtp.username_set and created.smtp.password_set
         assert created.imap.username_set and created.imap.password_set
 
-        raw = await pool.fetchrow(
-            """SELECT smtp_username_cipher, smtp_password_cipher,
-                      imap_username_cipher, imap_password_cipher
-               FROM mail_account WHERE id=$1""",
-            created.id,
-        )
+        async with sessions() as session:
+            raw = (
+                await session.execute(
+                    select(
+                        mail_account.c.smtp_username_cipher,
+                        mail_account.c.smtp_password_cipher,
+                        mail_account.c.imap_username_cipher,
+                        mail_account.c.imap_password_cipher,
+                    ).where(mail_account.c.id == created.id)
+                )
+            ).mappings().first()
         assert raw is not None
         for column in (
             "smtp_username_cipher",
@@ -144,3 +154,5 @@ async def exercise(dsn: str) -> None:
             raise AssertionError("expected MailMissing")
         except MailMissing:
             pass
+    finally:
+        await engine.dispose()

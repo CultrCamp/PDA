@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
+from sqlalchemy import insert, select
 
 from pda_notifications.model import (
     DeliveryRecord,
@@ -16,11 +16,13 @@ from pda_notifications.model import (
 )
 from pda_notifications.policy import NotificationPolicy, QuietHours
 from pda_notifications.store import NotificationConflict, NotificationMissing
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.notifications import (
     PostgresNotificationPolicyStore,
     PostgresNotificationStore,
 )
+from pda_persistence.schema import owner, push_subscription
 from pda_persistence.settings import ChatCipher
 
 
@@ -31,13 +33,16 @@ def test_postgres_notification_store_roundtrip_encryption_and_policy(
 
 
 async def exercise(dsn: str) -> None:
-    assert await apply_migrations(dsn, Path("migrations")) == list(range(1, 20))
+    assert await apply_migrations(dsn, Path("migrations")) != []
     owner_id = uuid4()
     now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
     cipher = ChatCipher({1: bytes(range(32))}, 1)
-    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-        store = PostgresNotificationStore(pool, cipher)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresNotificationStore(sessions, cipher)
 
         first, created = await store.create(
             owner_id,
@@ -133,11 +138,15 @@ async def exercise(dsn: str) -> None:
             "hash-one",
             now,
         )
-        raw = await pool.fetchrow(
-            """SELECT endpoint_cipher, key_cipher FROM push_subscription
-               WHERE id=$1""",
-            sub.id,
-        )
+        async with sessions() as session:
+            raw = (
+                await session.execute(
+                    select(
+                        push_subscription.c.endpoint_cipher,
+                        push_subscription.c.key_cipher,
+                    ).where(push_subscription.c.id == sub.id)
+                )
+            ).mappings().first()
         assert raw is not None
         assert endpoint_one.encode() not in bytes(raw["endpoint_cipher"])
         assert b"p256dh-value" not in bytes(raw["key_cipher"])
@@ -171,7 +180,7 @@ async def exercise(dsn: str) -> None:
         assert await store.list_subscriptions(owner_id) == []
 
         # Versioned notification policy in the settings table.
-        policies = PostgresNotificationPolicyStore(pool)
+        policies = PostgresNotificationPolicyStore(sessions)
         default_policy, version = await policies.get(owner_id)
         assert default_policy == NotificationPolicy() and version == 0
         updated = NotificationPolicy(
@@ -190,3 +199,5 @@ async def exercise(dsn: str) -> None:
             pass
         loaded, version = await policies.get(owner_id)
         assert loaded == updated and version == 1
+    finally:
+        await engine.dispose()

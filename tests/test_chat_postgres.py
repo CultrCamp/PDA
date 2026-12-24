@@ -6,13 +6,20 @@ from pathlib import Path
 from secrets import token_bytes
 from uuid import uuid4
 
-import asyncpg
 import httpx2
 import pytest
+from alembic import command
+from sqlalchemy import select, text, update
 
 from chat_fixture import fixture_app, seed, worker
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.alembic_runner import (
+    apply_migrations,
+    head_revision,
+    migration_config,
+)
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.resources import open_chat
+from pda_persistence.schema import worker_heartbeat
 from pda_persistence.settings import ChatSettings
 
 ORIGIN = "http://testserver"
@@ -47,25 +54,32 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
     settings_path.write_text(settings.model_dump_json())
 
     # Verify a partial schema fails the guard and forward migration completes it.
-    connection = await asyncpg.connect(database_dsn)
+    engine = create_engine(database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
     try:
-        await connection.execute(
-            (MIGRATIONS_DIR / "0001_base.sql").read_text(encoding="utf-8")
-        )
-        assert (
-            await connection.fetchval(
-                "SELECT extname FROM pg_extension WHERE extname = 'vector'"
-            )
-            == "vector"
-        )
+        async with engine.connect() as connection:
+
+            def upgrade(sync_connection) -> None:
+                cfg = migration_config(MIGRATIONS_DIR)
+                cfg.attributes["connection"] = sync_connection
+                command.upgrade(cfg, "8c3ee6655ddc")
+
+            await connection.run_sync(upgrade)
+            await connection.commit()
+        async with engine.connect() as connection:
+            extension = (
+                await connection.execute(
+                    text("SELECT extname FROM pg_extension WHERE extname = 'vector'")
+                )
+            ).scalar_one_or_none()
+        assert extension == "vector"
     finally:
-        await connection.close()
+        await engine.dispose()
 
     with pytest.raises(RuntimeError, match="Unsupported primary chat schema"):
         async with open_chat(settings):
             pass
 
-    assert await apply_migrations(database_dsn, MIGRATIONS_DIR) == list(range(2, 20))
+    assert await apply_migrations(database_dsn, MIGRATIONS_DIR) == [head_revision()]
     assert await apply_migrations(database_dsn, MIGRATIONS_DIR) == []
     await seed(settings, migrations_dir=MIGRATIONS_DIR)
 
@@ -177,18 +191,28 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             await process.wait()
 
         # Expire the killed worker's heartbeat so recovery proves readiness restoration.
-        check_conn = await asyncpg.connect(database_dsn)
+        engine = create_engine(database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        sessions = create_sessionmaker(engine)
         try:
-            killed_worker_id = await check_conn.fetchval(
-                "SELECT instance_id FROM worker_heartbeat WHERE role = 'agent'"
-            )
-            await check_conn.execute(
-                """UPDATE worker_heartbeat
-                   SET observed_at = clock_timestamp() - interval '20 seconds'
-                   WHERE role = 'agent'"""
-            )
+            async with sessions() as session, session.begin():
+                killed_worker_id = (
+                    await session.execute(
+                        select(worker_heartbeat.c.instance_id).where(
+                            worker_heartbeat.c.role == "agent"
+                        )
+                    )
+                ).scalar_one_or_none()
+                await session.execute(
+                    update(worker_heartbeat)
+                    .where(worker_heartbeat.c.role == "agent")
+                    .values(
+                        observed_at=text(
+                            "clock_timestamp() - interval '20 seconds'"
+                        )
+                    )
+                )
         finally:
-            await check_conn.close()
+            await engine.dispose()
 
         stale_ready = await anonymous.get("/health/ready")
         assert stale_ready.status_code == 503
@@ -200,13 +224,19 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             while not await replacement.tick():
                 await asyncio.sleep(0.1)
 
-        check_conn = await asyncpg.connect(database_dsn)
+        engine = create_engine(database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        sessions = create_sessionmaker(engine)
         try:
-            recovered_worker_id = await check_conn.fetchval(
-                "SELECT instance_id FROM worker_heartbeat WHERE role = 'agent'"
-            )
+            async with sessions() as session:
+                recovered_worker_id = (
+                    await session.execute(
+                        select(worker_heartbeat.c.instance_id).where(
+                            worker_heartbeat.c.role == "agent"
+                        )
+                    )
+                ).scalar_one_or_none()
         finally:
-            await check_conn.close()
+            await engine.dispose()
         assert recovered_worker_id != killed_worker_id
 
         recovered_ready = await anonymous.get("/health/ready")

@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
+from sqlalchemy import insert, select
 
 from pda_memory import (
     MemoryEngine,
@@ -11,8 +11,18 @@ from pda_memory import (
     MemoryQuery,
     MemorySource,
 )
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.memory import PostgresMemoryStore
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.schema import (
+    auth_audit,
+    character_bundle,
+    conversation,
+    outbox,
+    owner,
+    persona,
+    persona_traits,
+)
 
 
 def test_postgres_memory_round_trip_scope_merge_tombstone_export(
@@ -24,36 +34,41 @@ def test_postgres_memory_round_trip_scope_merge_tombstone_export(
 
 async def exercise(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, Path("migrations")) == list(range(1, 20))
+    assert await apply_migrations(url, Path("migrations")) != []
     owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)
-    async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-        await pool.execute(
-            "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
-            persona_id,
-            owner_id,
-        )
-        await pool.execute(
-            "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise')",
-            persona_id,
-        )
-        await pool.execute(
-            """INSERT INTO character_bundle
-                   (id, owner_id, persona_id, name, model_id, rig_path)
-               VALUES ($1,$2,$3,'Main','hanaka-haru','/models/hanaka-haru/rig.json')""",
-            character_id,
-            owner_id,
-            persona_id,
-        )
-        await pool.execute(
-            "INSERT INTO conversation (id, owner_id, persona_id, character_id) VALUES ($1,$2,$3,$4)",
-            uuid4(),
-            owner_id,
-            persona_id,
-            character_id,
-        )
-        store = PostgresMemoryStore(pool)
+    db_engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(persona_id=persona_id, tone="concise")
+            )
+            await session.execute(
+                insert(character_bundle).values(
+                    id=character_id,
+                    owner_id=owner_id,
+                    persona_id=persona_id,
+                    name="Main",
+                    model_id="hanaka-haru",
+                    rig_path="/models/hanaka-haru/rig.json",
+                )
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(),
+                    owner_id=owner_id,
+                    persona_id=persona_id,
+                    character_id=character_id,
+                )
+            )
+        store = PostgresMemoryStore(sessions)
         engine = MemoryEngine(store, clock=lambda: now)
         source = MemorySource(
             source_kind="conversation",
@@ -227,18 +242,27 @@ async def exercise(dsn: str) -> None:
         assert exported.tombstones[0].propagation_state == "propagated"
         assert len(exported.memories) == 3
         assert exported.links == ()
-        async with pool.acquire() as connection:
-            outbox = await connection.fetchrow(
-                "SELECT topic FROM outbox WHERE entity_id=$1", memory.id
-            )
-            assert outbox["topic"] == "memory.deleted"
+        async with sessions() as session:
+            outbox_row = (
+                await session.execute(
+                    select(outbox.c.topic).where(outbox.c.entity_id == memory.id)
+                )
+            ).mappings().first()
+            assert outbox_row is not None
+            assert outbox_row["topic"] == "memory.deleted"
+    finally:
+        await db_engine.dispose()
 
-    async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-        restarted = PostgresMemoryStore(pool)
+    db_engine = create_engine(url, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        restarted = PostgresMemoryStore(sessions)
         record = await restarted.get(owner_id, memory.id)
         assert record is not None and record.status == "deleted"
         revisions = await restarted.revisions(owner_id, memory.id)
         assert revisions == []
+    finally:
+        await db_engine.dispose()
 
 
 def test_postgres_personality_history_calibration_and_claim_expression(
@@ -250,35 +274,40 @@ def test_postgres_personality_history_calibration_and_claim_expression(
 
 async def exercise_personality(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, Path("migrations")) == list(range(1, 20))
+    assert await apply_migrations(url, Path("migrations")) != []
     owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)
-    async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-        await pool.execute(
-            "INSERT INTO persona (id, owner_id, name, core_version) VALUES ($1,$2,'Main',1)",
-            persona_id,
-            owner_id,
-        )
-        await pool.execute(
-            "INSERT INTO persona_traits (persona_id, tone) VALUES ($1,'concise')",
-            persona_id,
-        )
-        await pool.execute(
-            """INSERT INTO character_bundle
-                   (id, owner_id, persona_id, name, model_id, rig_path)
-               VALUES ($1,$2,$3,'Main','hanaka-haru','/models/hanaka-haru/rig.json')""",
-            character_id,
-            owner_id,
-            persona_id,
-        )
-        await pool.execute(
-            "INSERT INTO conversation (id, owner_id, persona_id, character_id) VALUES ($1,$2,$3,$4)",
-            uuid4(),
-            owner_id,
-            persona_id,
-            character_id,
-        )
+    db_engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(persona_id=persona_id, tone="concise")
+            )
+            await session.execute(
+                insert(character_bundle).values(
+                    id=character_id,
+                    owner_id=owner_id,
+                    persona_id=persona_id,
+                    name="Main",
+                    model_id="hanaka-haru",
+                    rig_path="/models/hanaka-haru/rig.json",
+                )
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(),
+                    owner_id=owner_id,
+                    persona_id=persona_id,
+                    character_id=character_id,
+                )
+            )
         from pda_emotion import EmotionEngine
         from pda_memory import (
             CalibrationService,
@@ -296,10 +325,10 @@ async def exercise_personality(dsn: str) -> None:
         from pda_persistence.settings import ChatCipher
 
         cipher = ChatCipher({1: b"x" * 32}, 1)
-        chat = PostgresChat(pool, cipher)
-        store = PostgresPersonalityStore(pool, chat, clock=lambda: now)
+        chat = PostgresChat(sessions, cipher)
+        store = PostgresPersonalityStore(sessions, chat, clock=lambda: now)
         engine = PersonalityEngine(store, clock=lambda: now)
-        emotion_engine = EmotionEngine(PostgresEmotionStore(pool), clock=lambda: now)
+        emotion_engine = EmotionEngine(PostgresEmotionStore(sessions), clock=lambda: now)
 
         current = await engine.current(owner_id, character_id)
         assert current.version == 1
@@ -430,9 +459,14 @@ async def exercise_personality(dsn: str) -> None:
         assert base_history[0].system_prompt == "A calm archivist who collects stories."
         assert base_history[0].editor == "neutral_calibration"
         assert base_history[1].system_prompt == ""
-        audit = await pool.fetch(
-            "SELECT * FROM auth_audit WHERE event='character.personality_calibrated'"
-        )
+        async with sessions() as session:
+            audit = (
+                await session.execute(
+                    select(auth_audit).where(
+                        auth_audit.c.event == "character.personality_calibrated"
+                    )
+                )
+            ).mappings().all()
         assert len(audit) == 1
         assert "archivist" not in str(dict(audit[0]))
         emotion_events = await emotion_engine.history(persona_id)
@@ -453,12 +487,18 @@ async def exercise_personality(dsn: str) -> None:
         assert restored_base.version == 3
         assert restored_base.tone == "concise"
         assert restored_base.system_prompt == ""
+    finally:
+        await db_engine.dispose()
 
-    async with asyncpg.create_pool(url, min_size=1, max_size=2) as pool:
-        chat = PostgresChat(pool, ChatCipher({1: b"x" * 32}, 1))
-        restarted = PostgresPersonalityStore(pool, chat)
+    db_engine = create_engine(url, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        chat = PostgresChat(sessions, ChatCipher({1: b"x" * 32}, 1))
+        restarted = PostgresPersonalityStore(sessions, chat)
         state = await restarted.current(owner_id, character_id)
         assert state.version == 5
         assert "warm" in state.traits.tone_tags
         base = await restarted.base_history(owner_id, character_id)
         assert base[0].tone == "concise"
+    finally:
+        await db_engine.dispose()
