@@ -449,6 +449,7 @@ def create_app(
         )
 
     from pda_api.characters import install_characters
+    from pda_api.integrations import install_integrations
     from pda_api.mail import install_mail
     from pda_api.memories import install_memories
     from pda_api.notifications import install_notifications
@@ -460,6 +461,7 @@ def create_app(
     install_personality(app, owner)
     install_notifications(app, owner)
     install_mail(app, owner)
+    install_integrations(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)

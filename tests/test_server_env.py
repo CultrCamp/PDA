@@ -69,3 +69,26 @@ PDA_TOOL_APPROVAL_KEY_REF=/tmp/old.key
     assert cfg.postgres_dsn == "postgresql://u:p@db.example.test:5432/app"
     assert not hasattr(cfg, "tool_approval_key_ref")
     assert "PDA_TOOL_APPROVAL_KEY_REF" not in ServerEnvConfig.model_fields
+
+
+def test_mcp_allowlists_default_to_empty_and_parse_comma_lists() -> None:
+    base = ServerEnvConfig.from_mapping(
+        {"PDA_POSTGRES_DSN": "postgresql://u:p@db.example.test:5432/app"}
+    )
+    assert base.mcp_http_allowlist == ()
+    assert base.mcp_command_allowlist == ()
+    assert base.mcp_timeout_seconds == 10.0
+    assert base.mcp_max_concurrency == 4
+    parsed = ServerEnvConfig.from_mapping(
+        {
+            "PDA_POSTGRES_DSN": "postgresql://u:p@db.example.test:5432/app",
+            "PDA_MCP_HTTP_ALLOWLIST": "mcp.example.test, other.example.test",
+            "PDA_MCP_COMMAND_ALLOWLIST": "python,/usr/bin/node",
+            "PDA_MCP_TIMEOUT_SECONDS": "5",
+            "PDA_MCP_MAX_CONCURRENCY": "2",
+        }
+    )
+    assert parsed.mcp_http_allowlist == ("mcp.example.test", "other.example.test")
+    assert parsed.mcp_command_allowlist == ("python", "/usr/bin/node")
+    assert parsed.mcp_timeout_seconds == 5.0
+    assert parsed.mcp_max_concurrency == 2

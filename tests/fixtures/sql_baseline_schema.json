@@ -15,6 +15,8 @@
   "emotion_event",
   "emotion_state",
   "gateway_request",
+  "integration",
+  "integration_tool",
   "knowledge_chunk",
   "knowledge_conflict_link",
   "knowledge_document",
@@ -61,6 +63,7 @@
   "tool_call",
   "usage_ledger",
   "usage_policy",
+  "widget_registry",
   "worker_heartbeat"
  ],
  "views": [
@@ -795,6 +798,118 @@
   [
    "gateway_request_started_at_not_null",
    "gateway_request"
+  ],
+  [
+   "integration_args_not_null",
+   "integration"
+  ],
+  [
+   "integration_config_schema_not_null",
+   "integration"
+  ],
+  [
+   "integration_created_at_not_null",
+   "integration"
+  ],
+  [
+   "integration_enabled_not_null",
+   "integration"
+  ],
+  [
+   "integration_http_endpoint_check",
+   "integration"
+  ],
+  [
+   "integration_id_not_null",
+   "integration"
+  ],
+  [
+   "integration_id_owner_id_key",
+   "integration"
+  ],
+  [
+   "integration_kind_check",
+   "integration"
+  ],
+  [
+   "integration_kind_not_null",
+   "integration"
+  ],
+  [
+   "integration_label_check",
+   "integration"
+  ],
+  [
+   "integration_label_not_null",
+   "integration"
+  ],
+  [
+   "integration_owner_id_fkey",
+   "integration"
+  ],
+  [
+   "integration_owner_id_label_key",
+   "integration"
+  ],
+  [
+   "integration_owner_id_not_null",
+   "integration"
+  ],
+  [
+   "integration_pkey",
+   "integration"
+  ],
+  [
+   "integration_source_check",
+   "integration"
+  ],
+  [
+   "integration_source_not_null",
+   "integration"
+  ],
+  [
+   "integration_stdio_command_check",
+   "integration"
+  ],
+  [
+   "integration_tool_description_not_null",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_enabled_not_null",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_integration_id_fkey",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_integration_id_not_null",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_name_check",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_name_not_null",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_pkey",
+   "integration_tool"
+  ],
+  [
+   "integration_tool_schema_hash_not_null",
+   "integration_tool"
+  ],
+  [
+   "integration_updated_at_not_null",
+   "integration"
+  ],
+  [
+   "integration_widget_enabled_not_null",
+   "integration"
   ],
   [
    "knowledge_chunk_area_id_owner_id_document_id_key",
@@ -3525,6 +3640,66 @@
    "usage_policy"
   ],
   [
+   "widget_registry_enabled_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_integration_id_fkey",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_integration_id_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_mode_check",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_mode_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_params_schema_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_pkey",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_placement_check",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_placement_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_template_hash_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_template_or_guideline_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_version_check",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_version_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_widget_id_check",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_widget_id_not_null",
+   "widget_registry"
+  ],
+  [
    "worker_heartbeat_instance_id_not_null",
    "worker_heartbeat"
   ],
@@ -3681,6 +3856,26 @@
   [
    "gateway_request_provider_state",
    "gateway_request"
+  ],
+  [
+   "integration_id_owner_id_key",
+   "integration"
+  ],
+  [
+   "integration_owner",
+   "integration"
+  ],
+  [
+   "integration_owner_id_label_key",
+   "integration"
+  ],
+  [
+   "integration_pkey",
+   "integration"
+  ],
+  [
+   "integration_tool_pkey",
+   "integration_tool"
   ],
   [
    "knowledge_chunk_area_id_owner_id_document_id_key",
@@ -4289,6 +4484,10 @@
   [
    "usage_policy_pkey",
    "usage_policy"
+  ],
+  [
+   "widget_registry_pkey",
+   "widget_registry"
   ],
   [
    "worker_heartbeat_pkey",
@@ -5021,6 +5220,126 @@
    "unknown_status",
    "text",
    "YES"
+  ],
+  [
+   "integration",
+   "args",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "integration",
+   "command",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "config_schema",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "integration",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "integration",
+   "enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "integration",
+   "endpoint",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "integration",
+   "kind",
+   "text",
+   "NO"
+  ],
+  [
+   "integration",
+   "label",
+   "text",
+   "NO"
+  ],
+  [
+   "integration",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "integration",
+   "secret_ref",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "server_fingerprint",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
+   "source",
+   "text",
+   "NO"
+  ],
+  [
+   "integration",
+   "updated_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "integration",
+   "widget_enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "integration_tool",
+   "description",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_tool",
+   "enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "integration_tool",
+   "integration_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "integration_tool",
+   "name",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_tool",
+   "schema_hash",
+   "text",
+   "NO"
   ],
   [
    "knowledge_chunk",
@@ -7897,6 +8216,60 @@
    "YES"
   ],
   [
+   "widget_registry",
+   "enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "integration_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "mode",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "params_schema",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "placement",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "template_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "template_or_guideline",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "version",
+   "integer",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "widget_id",
+   "text",
+   "NO"
+  ],
+  [
    "worker_heartbeat",
    "instance_id",
    "uuid",
@@ -7927,5 +8300,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "e12b869780813bdffb601465a8a08e5ebe42b1a991a53cd84cbf9da92d2f92e8"
+ "definitions_digest": "ffb8334affb98fef775c6058fb5f0247b4ac342e5b08e7e89a1d0bd54a900fce"
 }

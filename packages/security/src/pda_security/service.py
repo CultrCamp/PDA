@@ -82,6 +82,10 @@ class ToolService:
         decision = self.policy.evaluate(tool.definition, validated, principal)
         return tool, validated, decision
 
+    def _namespace_of(self, tool_id: str) -> Literal["tool", "widget"]:
+        tool = self.registry.tools.get(tool_id)
+        return tool.definition.audit_namespace if tool is not None else "tool"
+
     def audit(
         self,
         principal: Principal,
@@ -91,6 +95,7 @@ class ToolService:
         code: str,
         *,
         call: ToolCall | None = None,
+        namespace: Literal["tool", "widget"] = "tool",
     ) -> ToolAudit:
         return ToolAudit(
             schema_version=2,
@@ -108,6 +113,7 @@ class ToolService:
             event=event,
             code=code,
             at=time.time(),
+            namespace=namespace,
         )
 
     async def prepare(
@@ -152,11 +158,22 @@ class ToolService:
             )
             return await self.store.create(
                 call,
-                self.audit(principal, trace, tool_id, "proposed", decision, call=call),
+                self.audit(
+                    principal,
+                    trace,
+                    tool_id,
+                    "proposed",
+                    decision,
+                    call=call,
+                    namespace=tool.definition.audit_namespace,
+                ),
             )
         except ToolError as exc:
+            namespace = self._namespace_of(tool_id)
             await self.store.record(
-                self.audit(principal, trace, tool_id, "denied", exc.code)
+                self.audit(
+                    principal, trace, tool_id, "denied", exc.code, namespace=namespace
+                )
             )
             raise
 
@@ -246,6 +263,7 @@ class ToolService:
                         "claimed",
                         "execution_claimed",
                         call=tx.call,
+                        namespace=tool.definition.audit_namespace,
                     )
                 )
             except ToolError as exc:
@@ -258,6 +276,7 @@ class ToolService:
                         "denied",
                         exc.code,
                         call=tx.call,
+                        namespace=self._namespace_of(tx.call.tool_id),
                     )
                 )
         if failure:
@@ -305,6 +324,7 @@ class ToolService:
                     "denied" if status == "blocked" else status,
                     "execution_" + status,
                     call=call,
+                    namespace=self._namespace_of(call.tool_id),
                 )
             )
 

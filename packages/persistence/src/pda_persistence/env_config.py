@@ -37,6 +37,12 @@ def parse_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _split_list(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return ()
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
 class ServerEnvConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
@@ -72,6 +78,12 @@ class ServerEnvConfig(BaseModel):
     tool_call_ttl: PositiveInt = 300
     tool_timeout_seconds: PositiveFloat = 10.0
     ephemeral_ttl_seconds: PositiveInt = 1800
+
+    # ADR-016: fail-closed allowlists for data-source MCP transports.
+    mcp_http_allowlist: tuple[str, ...] = ()
+    mcp_command_allowlist: tuple[str, ...] = ()
+    mcp_timeout_seconds: PositiveFloat = 10.0
+    mcp_max_concurrency: PositiveInt = 4
 
     vapid_keys_ref: Path = Path("./deploy/.smoke-secrets/vapid-keys.json")
     vapid_subject: str = "mailto:owner@example.invalid"
@@ -163,6 +175,10 @@ class ServerEnvConfig(BaseModel):
             ephemeral_ttl_seconds=int(
                 get("PDA_EPHEMERAL_TTL_SECONDS", "1800") or "1800"
             ),
+            mcp_http_allowlist=_split_list(get("PDA_MCP_HTTP_ALLOWLIST", "")),
+            mcp_command_allowlist=_split_list(get("PDA_MCP_COMMAND_ALLOWLIST", "")),
+            mcp_timeout_seconds=float(get("PDA_MCP_TIMEOUT_SECONDS", "10") or "10"),
+            mcp_max_concurrency=int(get("PDA_MCP_MAX_CONCURRENCY", "4") or "4"),
             vapid_keys_ref=Path(
                 get("PDA_VAPID_KEYS_REF", "./deploy/.smoke-secrets/vapid-keys.json")
                 or "./deploy/.smoke-secrets/vapid-keys.json"

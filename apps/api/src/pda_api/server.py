@@ -37,6 +37,8 @@ from pda_api.providers import install_providers
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_mail.service import MailAccountService
+from pda_mcp.manager import MCPManager
+from pda_mcp.transports import build_transport
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
@@ -55,6 +57,7 @@ from pda_persistence.env_config import (
     ensure_vapid_keys,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore
+from pda_persistence.integrations import PostgresIntegrationStore
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
 from pda_persistence.mail import PostgresMailStore
 from pda_persistence.memory import PostgresMemoryStore
@@ -371,6 +374,18 @@ def create_env_app(
             mail_store = PostgresMailStore(sessions, chat_cipher)
             app.state.mail = mail_store
             app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
+            command_allowlist = frozenset(config.mcp_command_allowlist)
+            app.state.mcp_manager = MCPManager(
+                PostgresIntegrationStore(sessions),
+                command_allowlist=command_allowlist,
+                http_allowlist=frozenset(config.mcp_http_allowlist),
+                transport_factory=lambda integration: build_transport(
+                    integration,
+                    command_allowlist=command_allowlist,
+                    timeout=config.mcp_timeout_seconds,
+                    max_concurrency=config.mcp_max_concurrency,
+                ),
+            )
             vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
             notification_store = PostgresNotificationStore(sessions, chat_cipher)
             notification_service = NotificationService(notification_store)
@@ -497,6 +512,7 @@ def create_env_app(
                 app.state.tools.repository = None
                 app.state.tools.mail_send = None
                 app.state.mail = None
+                app.state.mcp_manager = None
                 app.state.notification_store = None
                 app.state.notifications = None
                 app.state.notification_policy_store = None

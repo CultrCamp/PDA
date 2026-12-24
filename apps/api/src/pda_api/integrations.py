@@ -1,0 +1,185 @@
+"""Integration (MCP) management API: single manager + widget capability (ADR-016)."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, Request
+from pydantic import BaseModel, ConfigDict
+
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import (
+    Integration,
+    IntegrationCreate,
+    IntegrationLabelConflict,
+    IntegrationMissing,
+    IntegrationTool,
+    IntegrationTransportDenied,
+    IntegrationUpdate,
+    MCPServerUnavailable,
+    WidgetSpec,
+)
+from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.templates import TemplateValidationError
+from pda_persistence.integrations import IntegrationUnavailable
+
+_STATUS = {
+    "integration_missing": (404, "요청한 MCP 통합을 찾을 수 없습니다."),
+    "integration_label_conflict": (409, "같은 이름의 MCP 통합이 이미 있습니다."),
+    "command_not_allowed": (422, "허용되지 않은 STDIO 실행 명령입니다."),
+    "endpoint_not_allowed": (422, "허용되지 않은 MCP endpoint입니다."),
+    "integration_disabled": (409, "비활성화된 MCP 통합입니다."),
+    "discovery_failed": (503, "MCP 서버에서 도구 목록을 가져오지 못했습니다."),
+    "widget_discovery_failed": (503, "MCP 서버에서 위젯을 가져오지 못했습니다."),
+    "template_invalid": (422, "위젯 템플릿 형식이 올바르지 않습니다."),
+    "template_too_large": (422, "위젯 템플릿이 허용 크기를 초과했습니다."),
+    "template_required": (422, "위젯 템플릿이 필요합니다."),
+    "guideline_required": (422, "위젯 가이드라인이 필요합니다."),
+    "guideline_too_large": (422, "위젯 가이드라인이 허용 크기를 초과했습니다."),
+    "params_schema_invalid": (422, "위젯 파라미터 스키마가 올바르지 않습니다."),
+    "params_schema_too_large": (
+        422,
+        "위젯 파라미터 스키마가 허용 크기를 초과했습니다.",
+    ),
+}
+
+
+class IntegrationList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[Integration]
+
+
+class IntegrationToolList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[IntegrationTool]
+
+
+class WidgetList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[WidgetSpec]
+
+
+def _manager(request: Request) -> MCPManager:
+    manager = getattr(request.app.state, "mcp_manager", None)
+    if manager is None:
+        manager = MCPManager(InMemoryIntegrationStore())
+        request.app.state.mcp_manager = manager
+    return manager
+
+
+def _error(request: Request, status: int, code: str, message: str):
+    from fastapi.responses import JSONResponse
+
+    from pda_api.main import Error
+
+    trace_id = getattr(request.state, "trace_id", None) or UUID(int=0)
+    body = Error(code=code, message=message, trace_id=trace_id)
+    return JSONResponse(body.model_dump(mode="json"), status_code=status)
+
+
+def install_integrations(
+    app: FastAPI,
+    authorize: Callable[[Request], Awaitable[UUID]],
+    *,
+    manager: MCPManager | None = None,
+) -> MCPManager:
+    existing = getattr(app.state, "mcp_manager", None)
+    if manager is not None:
+        app.state.mcp_manager = manager
+    elif existing is None:
+        app.state.mcp_manager = MCPManager(InMemoryIntegrationStore())
+    if getattr(app.state, "integrations_installed", False):
+        return app.state.mcp_manager
+    app.state.integrations_installed = True
+
+    def handle(request: Request, code: str):
+        status, message = _STATUS.get(
+            code, (400, "MCP 통합 요청을 처리할 수 없습니다.")
+        )
+        return _error(request, status, code, message)
+
+    @app.exception_handler(IntegrationTransportDenied)
+    async def transport_denied(request: Request, exc: IntegrationTransportDenied):
+        return handle(request, exc.code)
+
+    @app.exception_handler(IntegrationLabelConflict)
+    async def label_conflict(request: Request, exc: IntegrationLabelConflict):
+        return handle(request, "integration_label_conflict")
+
+    @app.exception_handler(MCPServerUnavailable)
+    async def server_unavailable(request: Request, exc: MCPServerUnavailable):
+        return handle(request, exc.code)
+
+    @app.exception_handler(TemplateValidationError)
+    async def template_invalid(request: Request, exc: TemplateValidationError):
+        return handle(request, str(exc))
+
+    @app.exception_handler(IntegrationMissing)
+    async def missing(request: Request, exc: IntegrationMissing):
+        return handle(request, "integration_missing")
+
+    @app.exception_handler(IntegrationUnavailable)
+    async def unavailable(request: Request, exc: IntegrationUnavailable):
+        return _error(
+            request,
+            503,
+            "integration_storage_unavailable",
+            "MCP 통합 저장소에 연결할 수 없습니다.",
+        )
+
+    Owner = Depends(authorize)
+
+    @app.get("/api/v1/integrations")
+    async def list_integrations(
+        request: Request, owner_id: UUID = Owner
+    ) -> IntegrationList:
+        items = await _manager(request).list_integrations(owner_id)
+        return IntegrationList(items=items)
+
+    @app.post("/api/v1/integrations", status_code=201)
+    async def create_integration(
+        request: Request, body: IntegrationCreate, owner_id: UUID = Owner
+    ) -> Integration:
+        return await _manager(request).register(owner_id, body)
+
+    @app.get("/api/v1/integrations/{integration_id}")
+    async def get_integration(
+        request: Request, integration_id: UUID, owner_id: UUID = Owner
+    ) -> Integration:
+        return await _manager(request).get(owner_id, integration_id)
+
+    @app.patch("/api/v1/integrations/{integration_id}")
+    async def update_integration(
+        request: Request,
+        integration_id: UUID,
+        body: IntegrationUpdate,
+        owner_id: UUID = Owner,
+    ) -> Integration:
+        return await _manager(request).update(owner_id, integration_id, body)
+
+    @app.delete("/api/v1/integrations/{integration_id}")
+    async def delete_integration(
+        request: Request, integration_id: UUID, owner_id: UUID = Owner
+    ) -> dict[str, bool]:
+        await _manager(request).remove(owner_id, integration_id)
+        return {"deleted": True}
+
+    @app.get("/api/v1/integrations/{integration_id}/tools")
+    async def list_integration_tools(
+        request: Request, integration_id: UUID, owner_id: UUID = Owner
+    ) -> IntegrationToolList:
+        items = await _manager(request).list_tools(owner_id, integration_id)
+        return IntegrationToolList(items=items)
+
+    @app.get("/api/v1/integrations/{integration_id}/widgets")
+    async def list_integration_widgets(
+        request: Request, integration_id: UUID, owner_id: UUID = Owner
+    ) -> WidgetList:
+        items = await _manager(request).list_widgets(owner_id, integration_id)
+        return WidgetList(items=items)
+
+    return app.state.mcp_manager
+
+
+__all__ = ["install_integrations"]

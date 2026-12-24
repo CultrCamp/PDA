@@ -1,0 +1,141 @@
+"""Seam: /api/v1/integrations CRUD and widget capability API (ADR-016, FR-11)."""
+
+from __future__ import annotations
+
+from uuid import UUID, uuid4
+
+from fastapi import Request
+from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException
+
+from pda_api.integrations import install_integrations
+from pda_api.main import create_app
+from pda_mcp.manager import MCPManager
+from pda_mcp.store import InMemoryIntegrationStore
+
+ORIGIN = "http://testserver"
+HTTP_HOST = "mcp.example.test"
+
+
+def _app() -> tuple[TestClient, UUID]:
+    owner_id = uuid4()
+
+    async def authorize(request: Request):
+        if request.method != "GET" and request.headers.get("origin") != ORIGIN:
+            raise HTTPException(403)
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    manager = MCPManager(
+        InMemoryIntegrationStore(),
+        http_allowlist=frozenset({HTTP_HOST}),
+        command_allowlist=frozenset({"python"}),
+    )
+
+    async def discover(integration, config):
+        return [{"name": "status", "description": "read"}]
+
+    async def widgets(integration, config):
+        return [
+            {
+                "widget_id": "server-card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+                "placement": "inline",
+            }
+        ]
+
+    manager.discover = discover
+    manager.discover_widgets = widgets
+    install_integrations(app, authorize, manager=manager)
+    return TestClient(app, base_url=ORIGIN), owner_id
+
+
+def _http_body(**overrides: object) -> dict[str, object]:
+    body: dict[str, object] = {
+        "label": "monitoring",
+        "kind": "mcp_http",
+        "endpoint": f"https://{HTTP_HOST}/mcp",
+    }
+    body.update(overrides)
+    return body
+
+
+def _headers(client: TestClient) -> dict[str, str]:
+    return {"Origin": ORIGIN}
+
+
+def test_integrations_require_authentication() -> None:
+    with TestClient(create_app()) as anonymous:
+        assert anonymous.get("/api/v1/integrations").status_code == 401
+        assert anonymous.post("/api/v1/integrations", json={}).status_code == 401
+
+
+def test_integration_crud_and_widget_toggle() -> None:
+    client, _owner = _app()
+    with client:
+        created = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert body["label"] == "monitoring"
+        assert body["enabled"] is True
+        assert body["widget_enabled"] is False
+        integration_id = body["id"]
+        # OFF: tools visible, no widgets.
+        tools = client.get(f"/api/v1/integrations/{integration_id}/tools")
+        assert [t["name"] for t in tools.json()["items"]] == ["status"]
+        assert (
+            client.get(f"/api/v1/integrations/{integration_id}/widgets").json()["items"]
+            == []
+        )
+        # ON: widgets appear and tools remain.
+        patched = client.patch(
+            f"/api/v1/integrations/{integration_id}",
+            json={"widget_enabled": True},
+            headers=_headers(client),
+        )
+        assert patched.status_code == 200
+        assert patched.json()["widget_enabled"] is True
+        widgets = client.get(f"/api/v1/integrations/{integration_id}/widgets").json()
+        assert [w["widget_id"] for w in widgets["items"]] == ["server-card"]
+        assert (
+            client.get(f"/api/v1/integrations/{integration_id}/tools").json()["items"][
+                0
+            ]["name"]
+            == "status"
+        )
+        # Remove.
+        removed = client.delete(
+            f"/api/v1/integrations/{integration_id}", headers=_headers(client)
+        )
+        assert removed.status_code == 200
+        assert client.get("/api/v1/integrations").json()["items"] == []
+
+
+def test_integration_rejects_disallowed_transport_and_duplicate_label() -> None:
+    client, _owner = _app()
+    with client:
+        bad = client.post(
+            "/api/v1/integrations",
+            json=_http_body(endpoint="https://evil.example.test/mcp"),
+            headers=_headers(client),
+        )
+        assert bad.status_code == 422
+        assert bad.json()["code"] == "endpoint_not_allowed"
+        first = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert first.status_code == 201
+        duplicate = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert duplicate.status_code == 409
+        assert duplicate.json()["code"] == "integration_label_conflict"
+
+
+def test_integration_writes_require_origin() -> None:
+    client, _owner = _app()
+    with client:
+        assert client.post("/api/v1/integrations", json=_http_body()).status_code == 403
