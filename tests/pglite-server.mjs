@@ -31,6 +31,13 @@ const server = net.createServer((client) => {
         client.end()
         return
       }
+      if (startup && frame.length >= 8 && frame.readUInt32BE(4) === 80877102) {
+        // PostgreSQL CancelRequest: PGlite has no cancel endpoint. Closing the
+        // auxiliary socket completes asyncpg's cancellation instead of hanging.
+        upstream.destroy()
+        client.destroy()
+        return
+      }
       let forwarded = frame
       if (!startup) {
         // PGlite shares prepared statements and portals across connections.
