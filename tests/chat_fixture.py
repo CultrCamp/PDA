@@ -55,6 +55,9 @@ class SmokeProvider:
             )
         elif scenario == "/slow":
             deltas = ("응답 중… ",) * 18
+        elif scenario == "/delayed":
+            await asyncio.sleep(1.5)
+            deltas = ("지연 응답입니다.",)
         elif scenario == "/widget":
             deltas = (
                 '{"version":1,"chat":"위젯 응답","voice":"위젯 응답","parts":[',
