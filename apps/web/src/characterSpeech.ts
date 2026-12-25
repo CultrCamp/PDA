@@ -80,6 +80,168 @@ export const SITUATION_KEYS = Object.keys(SITUATION_LABELS) as SituationLabel[];
 
 export const PREVIEW_CHUNK_BYTES = 8192;
 
+export const EVIDENCE_STATUSES = [
+  "documented",
+  "measured",
+  "unverified",
+] as const;
+
+export type EvidenceStatus = (typeof EVIDENCE_STATUSES)[number];
+
+export const REQUIRED_FEATURES = [
+  "language",
+  "rate",
+  "pitch",
+  "volume",
+  "breathiness",
+  "pause",
+  "vocalization",
+  "emotion",
+  "emotion_intensity",
+  "style",
+  "segment_emotion",
+] as const;
+
+export type RequiredFeature = (typeof REQUIRED_FEATURES)[number];
+
+export const REQUIRED_FEATURE_LABELS: Record<RequiredFeature, string> = {
+  language: "언어",
+  rate: "말하기 속도",
+  pitch: "피치",
+  volume: "볼륨",
+  breathiness: "숨결",
+  pause: "멈춤",
+  vocalization: "비언어 발성",
+  emotion: "감정",
+  emotion_intensity: "감정 강도",
+  style: "말하기 스타일",
+  segment_emotion: "구간 감정",
+};
+
+export type BindingRole = "primary" | "fallback";
+
+export type CapabilityLevel =
+  | "native"
+  | "approximate"
+  | "emulated"
+  | "unsupported"
+  | "unknown";
+
+export type BindingStatus = "eligible" | "ineligible" | "failed";
+
+export type CombinationStatus =
+  | "matched"
+  | "unknown"
+  | "mismatch"
+  | "unsupported"
+  | "unavailable";
+
+export type CombinationComponentName =
+  | "provider"
+  | "model"
+  | "voice"
+  | "language"
+  | "region";
+
+export type SpeechBinding = {
+  role: BindingRole;
+  provider_id: string | null;
+  model_id: string;
+  voice: string | null;
+  language: string | null;
+  region: string | null;
+  configuration_version: number;
+};
+
+export type SpeechBindingUpdate = {
+  provider_id: string;
+  model_id: string;
+  voice: string | null;
+  language: string | null;
+  region: string | null;
+};
+
+export type ResolutionFeature = {
+  feature: string;
+  status: FeatureStatus;
+  required: boolean;
+};
+
+export type CombinationComponent = {
+  component: CombinationComponentName;
+  status: CombinationStatus;
+  code: string | null;
+};
+
+export type CombinationEvaluation = {
+  compatible: boolean;
+  evidence: EvidenceStatus;
+  components: CombinationComponent[];
+  failure: string | null;
+};
+
+export type BindingFailure = {
+  code: string;
+  binding_index: number | null;
+  provider_id: string | null;
+  model_id: string | null;
+  voice: string | null;
+};
+
+export type CompilationResult = {
+  speech: CompiledSpeech;
+  losses: LossReport;
+};
+
+export type BindingEvaluation = {
+  index: number;
+  binding: SpeechBinding;
+  status: BindingStatus;
+  failure: string | null;
+  warnings: string[];
+  combination: CombinationEvaluation | null;
+  features: ResolutionFeature[];
+  compilation: CompilationResult | null;
+};
+
+export type ResolutionResult = {
+  mapping_version: number;
+  profile_version: number;
+  character_id: string;
+  version_mismatch: boolean;
+  selected_index: number | null;
+  selected: SpeechBinding | null;
+  compilation: CompilationResult | null;
+  text_fallback: boolean;
+  text_fallback_reason: string | null;
+  bindings: BindingEvaluation[];
+  warnings: string[];
+};
+
+export type SpeechUsageReport = {
+  attempts: number;
+  recorded: number;
+  unrecorded: number;
+  provider_id: string | null;
+  provider_key: string | null;
+  model: string | null;
+  outcome: "succeeded" | "failed" | "text_fallback";
+  error_code: string | null;
+  latency_ms: number;
+  measured: boolean;
+};
+
+export type SpeechErrorReport = {
+  binding_index: number;
+  role: BindingRole;
+  provider_id: string | null;
+  provider_key: string | null;
+  model_id: string;
+  voice: string | null;
+  stage: "resolve" | "capabilities" | "synthesize";
+  code: string;
+};
+
 export type ExpressionProfile = {
   expressiveness: number;
   warmth: number;
@@ -132,6 +294,9 @@ export type CharacterSpeechProfile = {
   expression_policy: ExpressionPolicy;
   emotion_overrides: EmotionOverrides;
   disabled_vocalizations: VocalizationEvent[];
+  dsp_allowed: boolean;
+  required_features: RequiredFeature[];
+  fallback_bindings: SpeechBinding[];
   updated_at: string;
 };
 
@@ -143,6 +308,9 @@ export type SpeechProfileUpdate = {
   expression_policy: ExpressionPolicy;
   emotion_overrides: EmotionOverrides;
   disabled_vocalizations: VocalizationEvent[];
+  dsp_allowed: boolean;
+  required_features: RequiredFeature[];
+  fallback_bindings: SpeechBindingUpdate[];
 };
 
 export type CanonicalEmotion = {
@@ -261,6 +429,7 @@ export type SpeechPreviewRequest = {
   situation?: SituationLabel;
   work_context?: boolean;
   proposal?: Record<string, unknown> | null;
+  expected_profile_version?: number | null;
 };
 
 export type SpeechPreviewResponse = {
@@ -277,6 +446,9 @@ export type SpeechPreviewResponse = {
   loss_report: LossReport;
   audio: SpeechPreviewAudio | null;
   text_fallback: boolean;
+  resolution: ResolutionResult;
+  usage: SpeechUsageReport;
+  errors: SpeechErrorReport[];
 };
 
 /**
@@ -293,7 +465,22 @@ export function speechProfileUpdate(
     habits: profile.habits,
     expression_policy: profile.expression_policy,
     emotion_overrides: profile.emotion_overrides,
-    disabled_vocalizations: profile.disabled_vocalizations,
+    disabled_vocalizations: [...profile.disabled_vocalizations],
+    dsp_allowed: profile.dsp_allowed,
+    required_features: [...profile.required_features],
+    fallback_bindings: profile.fallback_bindings.flatMap((binding) =>
+      binding.provider_id === null
+        ? []
+        : [
+            {
+              provider_id: binding.provider_id,
+              model_id: binding.model_id,
+              voice: binding.voice,
+              language: binding.language,
+              region: binding.region,
+            },
+          ],
+    ),
   };
 }
 
@@ -334,6 +521,53 @@ export function lossOutcomeLabel(outcome: FeatureStatus): string {
   if (outcome === "applied") return "적용";
   if (outcome === "approximate") return "근사";
   return "생략";
+}
+
+export function resolutionOutcomeLabel(
+  result: Pick<ResolutionResult, "version_mismatch" | "text_fallback">,
+): string {
+  if (result.version_mismatch) return "프로필 버전 불일치 · 텍스트 대체";
+  if (result.text_fallback) return "텍스트 대체";
+  return "선택된 바인딩 사용";
+}
+
+export function evidenceLabel(evidence: EvidenceStatus): string {
+  if (evidence === "documented") return "문서 근거";
+  if (evidence === "measured") return "실측";
+  return "미확인";
+}
+
+export function bindingRoleLabel(role: BindingRole): string {
+  return role === "primary" ? "주 바인딩" : "대체 바인딩";
+}
+
+export function attemptStatusLabel(status: BindingStatus): string {
+  if (status === "eligible") return "사용 가능";
+  if (status === "failed") return "시도 실패";
+  return "제외";
+}
+
+export function combinationStatusLabel(
+  status: CapabilityLevel | CombinationStatus,
+): string {
+  switch (status) {
+    case "native":
+      return "지원";
+    case "approximate":
+      return "근사";
+    case "emulated":
+      return "에뮬레이션";
+    case "unsupported":
+      return "미지원";
+    case "matched":
+      return "일치";
+    case "mismatch":
+      return "불일치";
+    case "unavailable":
+      return "사용 불가";
+    default:
+      return "미확인";
+  }
 }
 
 async function requestSpeech<T>(

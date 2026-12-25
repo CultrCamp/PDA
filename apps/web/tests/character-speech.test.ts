@@ -3,15 +3,39 @@ import test from "node:test";
 import {
   CANONICAL_EMOTION_LABELS,
   DISABLED_VOCALIZATIONS,
+  EVIDENCE_STATUSES,
   INTENT_LABELS,
   PREVIEW_CHUNK_BYTES,
+  REQUIRED_FEATURES,
+  REQUIRED_FEATURE_LABELS,
   SITUATION_LABELS,
   VOCALIZATION_LABELS,
+  attemptStatusLabel,
+  bindingRoleLabel,
+  combinationStatusLabel,
+  evidenceLabel,
   lossOutcomeLabel,
+  resolutionOutcomeLabel,
   speechProfileUpdate,
   splitPcmChunks,
 } from "../src/characterSpeech.ts";
-import type { CharacterSpeechProfile } from "../src/characterSpeech.ts";
+import type {
+  CharacterSpeechProfile,
+  ResolutionResult,
+  SpeechBinding,
+} from "../src/characterSpeech.ts";
+
+function sampleBinding(): SpeechBinding {
+  return {
+    role: "fallback",
+    provider_id: "provider-1",
+    model_id: "tts-model",
+    voice: "voice-a",
+    language: "ko-KR",
+    region: "ap-northeast-2",
+    configuration_version: 3,
+  };
+}
 
 function sampleProfile(): CharacterSpeechProfile {
   return {
@@ -51,7 +75,29 @@ function sampleProfile(): CharacterSpeechProfile {
       joy: { intensity_multiplier: 0.85, speaking_rate_multiplier: 1.08 },
     },
     disabled_vocalizations: ["sigh"],
+    dsp_allowed: true,
+    required_features: ["language", "emotion"],
+    fallback_bindings: [sampleBinding()],
     updated_at: "2026-12-25T00:00:00Z",
+  };
+}
+
+function resolution(
+  overrides: Partial<ResolutionResult>,
+): ResolutionResult {
+  return {
+    mapping_version: 1,
+    profile_version: 3,
+    character_id: "character-a",
+    version_mismatch: false,
+    selected_index: null,
+    selected: null,
+    compilation: null,
+    text_fallback: false,
+    text_fallback_reason: null,
+    bindings: [],
+    warnings: [],
+    ...overrides,
   };
 }
 
@@ -106,19 +152,133 @@ test("speechProfileUpdate maps version to expected_version and drops server-only
   assert.deepEqual(update.expression_policy, profile.expression_policy);
   assert.deepEqual(update.emotion_overrides, profile.emotion_overrides);
   assert.deepEqual(update.disabled_vocalizations, profile.disabled_vocalizations);
+  assert.equal(update.dsp_allowed, true);
+  assert.deepEqual(update.required_features, ["language", "emotion"]);
+  assert.deepEqual(update.fallback_bindings, [
+    {
+      provider_id: "provider-1",
+      model_id: "tts-model",
+      voice: "voice-a",
+      language: "ko-KR",
+      region: "ap-northeast-2",
+    },
+  ]);
   assert.deepEqual(Object.keys(update).sort(), [
     "baseline",
     "disabled_vocalizations",
+    "dsp_allowed",
     "emotion_overrides",
     "expected_version",
     "expression",
     "expression_policy",
+    "fallback_bindings",
     "habits",
+    "required_features",
   ]);
   assert.equal("version" in update, false);
   assert.equal("character_id" in update, false);
   assert.equal("schema_version" in update, false);
   assert.equal("updated_at" in update, false);
+});
+
+test("speechProfileUpdate copies arrays and strips binding role/configuration_version", () => {
+  const profile = sampleProfile();
+  const update = speechProfileUpdate(profile);
+  assert.notEqual(update.fallback_bindings, profile.fallback_bindings);
+  assert.notEqual(update.required_features, profile.required_features);
+  assert.notEqual(
+    update.fallback_bindings[0],
+    profile.fallback_bindings[0],
+  );
+  assert.equal("role" in (update.fallback_bindings[0] ?? {}), false);
+  assert.equal(
+    "configuration_version" in (update.fallback_bindings[0] ?? {}),
+    false,
+  );
+  update.required_features.push("pitch");
+  update.fallback_bindings[0] = {
+    ...update.fallback_bindings[0],
+    voice: "changed",
+  };
+  assert.deepEqual(profile.required_features, ["language", "emotion"]);
+  assert.equal(profile.fallback_bindings[0]?.voice, "voice-a");
+});
+
+test("evidence and required feature constants mirror the backend contract", () => {
+  assert.deepEqual(EVIDENCE_STATUSES, [
+    "documented",
+    "measured",
+    "unverified",
+  ]);
+  assert.deepEqual(REQUIRED_FEATURES, [
+    "language",
+    "rate",
+    "pitch",
+    "volume",
+    "breathiness",
+    "pause",
+    "vocalization",
+    "emotion",
+    "emotion_intensity",
+    "style",
+    "segment_emotion",
+  ]);
+  assert.deepEqual(
+    Object.keys(REQUIRED_FEATURE_LABELS),
+    [...REQUIRED_FEATURES],
+  );
+  for (const feature of REQUIRED_FEATURES) {
+    assert.ok(REQUIRED_FEATURE_LABELS[feature].length > 0);
+  }
+});
+
+test("resolutionOutcomeLabel distinguishes version mismatch, text fallback, and selection", () => {
+  assert.equal(
+    resolutionOutcomeLabel(
+      resolution({
+        version_mismatch: true,
+        text_fallback: true,
+        text_fallback_reason: "profile_version_mismatch",
+      }),
+    ),
+    "프로필 버전 불일치 · 텍스트 대체",
+  );
+  assert.equal(
+    resolutionOutcomeLabel(
+      resolution({ text_fallback: true, text_fallback_reason: "no_bindings" }),
+    ),
+    "텍스트 대체",
+  );
+  assert.equal(
+    resolutionOutcomeLabel(
+      resolution({ selected_index: 0, selected: sampleBinding() }),
+    ),
+    "선택된 바인딩 사용",
+  );
+});
+
+test("evidence, role, attempt, and combination labels use the Korean contract", () => {
+  assert.equal(evidenceLabel("documented"), "문서 근거");
+  assert.equal(evidenceLabel("measured"), "실측");
+  assert.equal(evidenceLabel("unverified"), "미확인");
+
+  assert.equal(bindingRoleLabel("primary"), "주 바인딩");
+  assert.equal(bindingRoleLabel("fallback"), "대체 바인딩");
+
+  assert.equal(attemptStatusLabel("eligible"), "사용 가능");
+  assert.equal(attemptStatusLabel("failed"), "시도 실패");
+  assert.equal(attemptStatusLabel("ineligible"), "제외");
+
+  assert.equal(combinationStatusLabel("native"), "지원");
+  assert.equal(combinationStatusLabel("approximate"), "근사");
+  assert.equal(combinationStatusLabel("emulated"), "에뮬레이션");
+  assert.equal(combinationStatusLabel("unsupported"), "미지원");
+  assert.equal(combinationStatusLabel("unknown"), "미확인");
+  assert.notEqual(combinationStatusLabel("unknown"), "지원");
+
+  assert.equal(combinationStatusLabel("matched"), "일치");
+  assert.equal(combinationStatusLabel("mismatch"), "불일치");
+  assert.equal(combinationStatusLabel("unavailable"), "사용 불가");
 });
 
 test("lossOutcomeLabel maps feature outcomes to Korean labels", () => {
