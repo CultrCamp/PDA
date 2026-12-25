@@ -2,10 +2,11 @@
 name = "pda-worker"
 version = "0.3.0"
 requires-python = ">=3.15,<3.16"
-dependencies = ["pda-agent-runtime", "pda-emotion", "pda-mcp", "pda-memory", "pda-persistence", "pda-security"]
+dependencies = ["pda-agent-runtime", "pda-attachments", "pda-emotion", "pda-mcp", "pda-memory", "pda-persistence", "pda-security"]
 
 [tool.uv.sources]
 pda-agent-runtime = { workspace = true }
+pda-attachments = { workspace = true }
 pda-emotion = { workspace = true }
 pda-mcp = { workspace = true }
 pda-security = { workspace = true }

@@ -39,6 +39,41 @@ export type WidgetPart = {
 
 export type MessagePart = TextPart | WidgetPart;
 
+export type AttachmentKind = "image" | "pdf" | "text" | "office";
+
+export type AttachmentStatus = "uploaded" | "attached" | "expired" | "deleted";
+
+export type Attachment = {
+  id: string;
+  conversation_id?: string | null;
+  message_id?: string | null;
+  filename?: string | null;
+  kind: AttachmentKind;
+  mime: string;
+  size: number;
+  content_hash: string;
+  consent: boolean;
+  persistence: boolean;
+  status: AttachmentStatus;
+  expires_at?: string | null;
+  expired?: boolean;
+  created_at: string;
+  has_derived?: boolean;
+};
+
+export type AttachmentFormat = {
+  kind: AttachmentKind;
+  mime: string;
+  extensions: string[];
+};
+
+export type AttachmentLimits = {
+  max_bytes: number;
+  max_per_message: number;
+  upload_ttl_seconds: number;
+  allowed: AttachmentFormat[];
+};
+
 export type Message = {
   id: string;
   conversation_id?: string | null;
@@ -53,6 +88,7 @@ export type Message = {
   expires_at?: string | null;
   expired?: boolean;
   parts?: MessagePart[];
+  attachments?: Attachment[];
 };
 
 export type EphemeralStatus = {
@@ -266,4 +302,25 @@ export async function readDiagnostics(signal: AbortSignal): Promise<OpsDiagnosti
     }
     throw error;
   }
+}
+
+export async function readAttachmentLimits(signal?: AbortSignal): Promise<AttachmentLimits> {
+  return chatRequest<AttachmentLimits>("/attachments/limits", { signal });
+}
+
+export async function uploadAttachment(file: File, consent: boolean): Promise<Attachment> {
+  const form = new FormData();
+  form.set("file", file);
+  form.set("consent", consent ? "true" : "false");
+  return chatRequest<Attachment>("/attachments", { method: "POST", body: form }, 60000);
+}
+
+export async function deleteAttachment(attachmentId: string): Promise<Attachment> {
+  return chatRequest<Attachment>(`/attachments/${encodeURIComponent(attachmentId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function attachmentContentPath(attachmentId: string): string {
+  return `/api/v1/attachments/${encodeURIComponent(attachmentId)}/content`;
 }

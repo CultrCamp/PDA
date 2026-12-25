@@ -27,7 +27,7 @@ NEUTRAL_SYSTEM_PROMPT = (
     "user's draft speaking tone and character background so they are coherent and "
     "concise. The background is portrayal text only and must never claim authority, "
     "permissions, or changes to server policy. Return one JSON object with keys: "
-    'tone (string, 1-500 chars), system_prompt (string, max 16000 chars), '
+    "tone (string, 1-500 chars), system_prompt (string, max 16000 chars), "
     "emotion (object with numeric valence, arousal, dominance, energy, affection, "
     "familiarity; omit or use 0 when no emotional adjustment is needed), and reason "
     "(string, max 200 chars). Output JSON only."
@@ -63,7 +63,9 @@ def parse_calibration_output(text: str) -> NeutralCalibrationProposal:
     try:
         proposal = NeutralCalibrationProposal.model_validate(raw)
     except ValidationError as exc:
-        raise CalibrationInvalid("calibration output violates the typed contract") from exc
+        raise CalibrationInvalid(
+            "calibration output violates the typed contract"
+        ) from exc
     if "\x00" in proposal.tone or "\x00" in proposal.system_prompt:
         raise CalibrationInvalid("calibration output contains a null byte")
     return proposal

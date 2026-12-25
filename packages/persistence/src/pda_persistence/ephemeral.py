@@ -15,9 +15,13 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
+from pda_attachments import DEFAULT_LIMITS, AttachmentKind, ParsedAttachment
 from pda_persistence.chat import (
     CHAT_EVENT,
     ActiveSnapshot,
+    AttachmentGone,
+    AttachmentStatus,
+    AttachmentView,
     ChatCapacity,
     ChatConflict,
     ChatEvent,
@@ -28,6 +32,7 @@ from pda_persistence.chat import (
     EventType,
     Message,
     Turn,
+    TurnAttachment,
     TurnState,
 )
 from pda_persistence.parts import StoredPart, TextPart, WidgetRecord
@@ -35,6 +40,27 @@ from pda_persistence.postgres import Claim
 
 DEFAULT_EPHEMERAL_TTL_SECONDS = 1800
 MAX_EPHEMERAL_PENDING_TURNS = 16
+
+
+@dataclass
+class EphemeralAttachment:
+    """Attachment kept only in process memory for one temporary session."""
+
+    id: UUID
+    conversation_id: UUID
+    filename: str
+    kind: AttachmentKind
+    mime: str
+    size: int
+    content_hash: str
+    consent: bool
+    status: AttachmentStatus
+    created_at: datetime
+    expires_at: datetime | None
+    derived_text: str | None
+    data: bytes
+    message_id: UUID | None = None
+    deleted_at: datetime | None = None
 
 
 class EphemeralStatus(BaseModel):
@@ -78,6 +104,8 @@ class EphemeralSession:
     lease_owner: UUID | None = None
     lease_until: datetime | None = None
     cancel_requested: bool = False
+    attachments: dict[UUID, EphemeralAttachment] = field(default_factory=dict)
+    turn_attachments: dict[UUID, list[UUID]] = field(default_factory=dict)
 
 
 class EphemeralConversationStore:
@@ -245,6 +273,161 @@ class EphemeralConversationStore:
                 del self._sessions[owner_id]
             return len(expired)
 
+    def _attachment_view(self, attachment: EphemeralAttachment) -> AttachmentView:
+        now = self._now()
+        expired = attachment.status in ("expired", "deleted") or (
+            attachment.expires_at is not None
+            and attachment.expires_at <= now
+            and attachment.status != "attached"
+        )
+        return AttachmentView(
+            id=attachment.id,
+            conversation_id=attachment.conversation_id,
+            message_id=attachment.message_id,
+            filename=attachment.filename,
+            kind=attachment.kind,
+            mime=attachment.mime,
+            size=attachment.size,
+            content_hash=attachment.content_hash,
+            consent=attachment.consent,
+            persistence=False,
+            status=attachment.status,
+            expires_at=attachment.expires_at,
+            expired=expired,
+            created_at=attachment.created_at,
+            has_derived=attachment.derived_text is not None,
+        )
+
+    def _ephemeral_attachment(
+        self, session: EphemeralSession, attachment_id: UUID
+    ) -> EphemeralAttachment:
+        attachment = session.attachments.get(attachment_id)
+        if attachment is None:
+            raise ChatMissing
+        return attachment
+
+    async def create_attachment(
+        self,
+        owner_id: UUID,
+        conversation_id: UUID,
+        parsed: ParsedAttachment,
+        data: bytes,
+        *,
+        consent: bool,
+        persistence: bool,
+        now: datetime | None = None,
+    ) -> AttachmentView:
+        del persistence  # Temporary attachments are never persisted.
+        if not consent:
+            raise ValueError("consent_required")
+        async with self._lock:
+            session = self._require(owner_id)
+            if session.id != conversation_id:
+                raise ChatMissing
+            current = now or self._now()
+            attachment = EphemeralAttachment(
+                id=uuid4(),
+                conversation_id=session.id,
+                filename=parsed.filename,
+                kind=parsed.kind,
+                mime=parsed.mime,
+                size=parsed.size,
+                content_hash=parsed.content_hash,
+                consent=True,
+                status="uploaded",
+                created_at=current,
+                expires_at=session.expires_at,
+                derived_text=parsed.extracted_text,
+                data=data,
+            )
+            session.attachments[attachment.id] = attachment
+            return self._attachment_view(attachment)
+
+    async def list_attachments(
+        self, owner_id: UUID, conversation_id: UUID
+    ) -> list[AttachmentView]:
+        async with self._lock:
+            session = self._require(owner_id)
+            if session.id != conversation_id:
+                raise ChatMissing
+            return [
+                self._attachment_view(item)
+                for item in sorted(
+                    session.attachments.values(),
+                    key=lambda att: (att.created_at, str(att.id)),
+                )
+            ]
+
+    async def get_attachment(
+        self, owner_id: UUID, attachment_id: UUID
+    ) -> AttachmentView:
+        async with self._lock:
+            session = self._require(owner_id)
+            return self._attachment_view(
+                self._ephemeral_attachment(session, attachment_id)
+            )
+
+    async def attachment_content(
+        self, owner_id: UUID, attachment_id: UUID
+    ) -> tuple[bytes, AttachmentView]:
+        async with self._lock:
+            session = self._require(owner_id)
+            attachment = self._ephemeral_attachment(session, attachment_id)
+            view = self._attachment_view(attachment)
+            if attachment.status in ("expired", "deleted") or view.expired:
+                raise AttachmentGone
+            return attachment.data, view
+
+    async def delete_attachment(
+        self, owner_id: UUID, attachment_id: UUID, now: datetime | None = None
+    ) -> AttachmentView:
+        async with self._lock:
+            session = self._require(owner_id)
+            attachment = self._ephemeral_attachment(session, attachment_id)
+            if attachment.status not in ("expired", "deleted"):
+                attachment.status = "deleted"
+                attachment.deleted_at = now or self._now()
+                attachment.data = b""
+                attachment.derived_text = None
+            return self._attachment_view(attachment)
+
+    async def attachments_for_turn(
+        self, claim: Claim, now: datetime | None = None
+    ) -> list[TurnAttachment]:
+        async with self._lock:
+            assert claim.owner_id is not None
+            session = self._require(claim.owner_id)
+            current = now or self._now()
+            items: list[TurnAttachment] = []
+            for attachment_id in session.turn_attachments.get(claim.turn.id, []):
+                attachment = session.attachments.get(attachment_id)
+                if (
+                    attachment is None
+                    or attachment.status != "attached"
+                    or not attachment.consent
+                    or attachment.deleted_at is not None
+                    or (
+                        attachment.expires_at is not None
+                        and attachment.expires_at <= current
+                    )
+                ):
+                    continue
+                items.append(
+                    TurnAttachment(
+                        id=attachment.id,
+                        filename=attachment.filename,
+                        kind=attachment.kind,
+                        mime=attachment.mime,
+                        size=attachment.size,
+                        consent=attachment.consent,
+                        derived_text=attachment.derived_text,
+                        image_bytes=(
+                            attachment.data if attachment.kind == "image" else None
+                        ),
+                    )
+                )
+            return items
+
     def _require(self, owner_id: UUID) -> EphemeralSession:
         self._drop_expired(owner_id)
         session = self._sessions.get(owner_id)
@@ -263,6 +446,20 @@ class EphemeralConversationStore:
                 raise ChatMissing
             return self._conversation(session)
 
+    def _message_view(self, session: EphemeralSession, message: Message) -> Message:
+        update: dict[str, object] = {
+            "conversation_id": session.id,
+            "state": session.turns[message.turn_id].state,
+        }
+        attachment_ids = session.turn_attachments.get(message.turn_id)
+        if attachment_ids:
+            update["attachments"] = tuple(
+                self._attachment_view(session.attachments[attachment_id])
+                for attachment_id in attachment_ids
+                if attachment_id in session.attachments
+            )
+        return message.model_copy(update=update)
+
     async def messages(
         self,
         owner_id: UUID,
@@ -279,12 +476,7 @@ class EphemeralConversationStore:
             if conversation_id is not None and conversation_id != session.id:
                 raise ChatMissing
             items = [
-                message.model_copy(
-                    update={
-                        "conversation_id": session.id,
-                        "state": session.turns[message.turn_id].state,
-                    }
-                )
+                self._message_view(session, message)
                 for message in session.messages
                 if message.sequence > after
             ]
@@ -350,6 +542,7 @@ class EphemeralConversationStore:
         text: str,
         *,
         parts: tuple[StoredPart, ...] = (),
+        attachments: tuple[AttachmentView, ...] = (),
     ) -> Message:
         session.next_message_seq += 1
         message_parts = tuple(
@@ -368,6 +561,7 @@ class EphemeralConversationStore:
             created_at=self._now(),
             version=1,
             parts=message_parts,
+            attachments=attachments,
         )
         session.messages.append(message)
         return message
@@ -391,13 +585,21 @@ class EphemeralConversationStore:
         return updated
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
         async with self._lock:
             session = self._require(owner_id)
             prior = session.admitted.get(key)
             if prior is not None:
                 if session.inputs[prior] != text:
+                    raise ChatConflict
+                if set(session.turn_attachments.get(prior, [])) != set(attachment_ids):
                     raise ChatConflict
                 return session.turns[prior]
             pending = sum(
@@ -407,6 +609,26 @@ class EphemeralConversationStore:
             )
             if pending >= MAX_EPHEMERAL_PENDING_TURNS:
                 raise ChatCapacity
+            unique_ids = list(dict.fromkeys(attachment_ids))
+            if len(unique_ids) > DEFAULT_LIMITS.max_per_message:
+                raise ChatConflict("attachment_limit")
+            now = self._now()
+            bound: list[EphemeralAttachment] = []
+            for attachment_id in unique_ids:
+                attachment = session.attachments.get(attachment_id)
+                if (
+                    attachment is None
+                    or attachment.status != "uploaded"
+                    or attachment.message_id is not None
+                    or not attachment.consent
+                    or attachment.deleted_at is not None
+                    or (
+                        attachment.expires_at is not None
+                        and attachment.expires_at <= now
+                    )
+                ):
+                    raise ChatConflict("attachment_unavailable")
+                bound.append(attachment)
             turn = Turn(
                 id=uuid4(),
                 conversation_id=session.id,
@@ -418,6 +640,14 @@ class EphemeralConversationStore:
             session.inputs[turn.id] = text
             session.admitted[key] = turn.id
             message = self._add_message(session, turn, "user", text)
+            for attachment in bound:
+                attachment.message_id = message.id
+                attachment.status = "attached"
+                attachment.expires_at = session.expires_at
+            if bound:
+                views = tuple(self._attachment_view(item) for item in bound)
+                session.messages[-1] = message.model_copy(update={"attachments": views})
+                session.turn_attachments[turn.id] = [item.id for item in bound]
             session.input_sequences[turn.id] = message.sequence
             session.queue.append(turn.id)
             self._add_event(session, turn, "chat.queued")

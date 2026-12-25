@@ -111,10 +111,14 @@ async def exercise(dsn):
             )
         async with sessions() as session:
             mapping_audit = (
-                await session.execute(
-                    select(auth_audit).where(auth_audit.c.trace_id == mapping_trace)
+                (
+                    await session.execute(
+                        select(auth_audit).where(auth_audit.c.trace_id == mapping_trace)
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         assert len(mapping_audit) == 1
         assert "librarian" not in str(dict(mapping_audit[0]))
         assert mapping_audit[0]["event"] == "character.mapped"
@@ -342,12 +346,16 @@ async def exercise(dsn):
             assert (await chat.active(owner_id)).bundle_version == 4
             async with sessions() as session:
                 personality_audits = (
-                    await session.execute(
-                        select(auth_audit).where(
-                            auth_audit.c.event == "character.personality_updated"
+                    (
+                        await session.execute(
+                            select(auth_audit).where(
+                                auth_audit.c.event == "character.personality_updated"
+                            )
                         )
                     )
-                ).mappings().all()
+                    .mappings()
+                    .all()
+                )
             assert len(personality_audits) == 2
             assert all(
                 "archivist" not in str(dict(event)) for event in personality_audits
@@ -387,12 +395,16 @@ async def exercise(dsn):
             await chat.finish(voice_claim, "chat.failed", code="test_completed")
             async with sessions() as session:
                 voice_audits = (
-                    await session.execute(
-                        select(auth_audit).where(
-                            auth_audit.c.event == "character.voice_updated"
+                    (
+                        await session.execute(
+                            select(auth_audit).where(
+                                auth_audit.c.event == "character.voice_updated"
+                            )
                         )
                     )
-                ).mappings().all()
+                    .mappings()
+                    .all()
+                )
             assert len(voice_audits) == 1
             assert all(
                 "synthetic-next" not in str(dict(event)) for event in voice_audits

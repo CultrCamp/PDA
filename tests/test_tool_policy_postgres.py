@@ -88,12 +88,19 @@ async def exercise(dsn, mode):
         )
         return app
 
-    first_engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
-    second_engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    first_engine = create_engine(
+        url, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+    )
+    second_engine = create_engine(
+        url, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+    )
     first_sessions = create_sessionmaker(first_engine)
     second_sessions = create_sessionmaker(second_engine)
     try:
-        first_app, second_app = application(first_sessions), application(second_sessions)
+        first_app, second_app = (
+            application(first_sessions),
+            application(second_sessions),
+        )
         token = "synthetic-policy-postgres-token-for-tests-123456"
         await first_app.state.auth.bootstrap(token, time.time() + 600)
         async with (
@@ -341,16 +348,24 @@ async def exercise_legacy_rows(dsn):
         assert created.status == "ready"
         async with sessions() as session:
             versions = (
-                await session.execute(
-                    select(tool_call.c.state["schema_version"].astext)
+                (
+                    await session.execute(
+                        select(tool_call.c.state["schema_version"].astext)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             assert sorted(versions) == ["1", "1", "2"]
             audit_versions = (
-                await session.execute(
-                    select(tool_audit.c.record["schema_version"].astext)
+                (
+                    await session.execute(
+                        select(tool_audit.c.record["schema_version"].astext)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             assert sorted(audit_versions) == ["1", "2"]
             assert (
                 await session.execute(select(func.count()).select_from(tool_call))

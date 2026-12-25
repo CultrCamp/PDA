@@ -150,8 +150,7 @@ def test_neutral_calibration_apply_idempotency_failure_and_base_restore() -> Non
         assert record["input_system_prompt"] == "A librarian from the moon."
         assert record["proposed_tone"] == "warm and concise"
         assert (
-            record["proposed_system_prompt"]
-            == "A calm archivist who collects stories."
+            record["proposed_system_prompt"] == "A calm archivist who collects stories."
         )
         assert record["applied_character_version"] == 2
         assert record["applied_base_version"] == 2

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   archiveConversation,
+  attachmentContentPath,
   ChatRequestError,
   deleteConversation,
   readConversation,
@@ -10,6 +11,12 @@ import {
   searchHistoryMessages,
 } from "./chat";
 import type { Conversation, Message, TurnState } from "./chat";
+import {
+  ATTACHMENT_KIND_LABELS,
+  attachmentStatusLabel,
+  formatAttachmentExpiry,
+  formatAttachmentSize,
+} from "./attachments.ts";
 import { localDateToUtcBoundary } from "./dateRange";
 import { MessageContent, WidgetScreen } from "./MessageContent";
 import { navigateTo, notifyAuthDenied } from "./navigation";
@@ -424,6 +431,33 @@ export function HistoryView({
                     />
                     <WidgetScreen parts={message.parts} />
                   </>
+                )}
+                {message.attachments && message.attachments.length > 0 && (
+                  <ul className="history-attachments" aria-label="첨부 파일">
+                    {message.attachments.map((item) => {
+                      const expiry = formatAttachmentExpiry(item.expires_at);
+                      return (
+                        <li key={item.id} className="attachment-chip">
+                          <span>{item.filename ?? "첨부"}</span>
+                          <span className="attachment-meta">
+                            {ATTACHMENT_KIND_LABELS[item.kind]} ·{" "}
+                            {formatAttachmentSize(item.size)} ·{" "}
+                            {attachmentStatusLabel(item)}
+                            {expiry ? ` · 만료 ${expiry}` : ""}
+                          </span>
+                          {item.status === "attached" && !item.expired && (
+                            <a
+                              className="attachment-download"
+                              href={attachmentContentPath(item.id)}
+                              download
+                            >
+                              내려받기
+                            </a>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
               </li>
             ))}

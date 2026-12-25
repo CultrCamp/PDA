@@ -4,8 +4,11 @@ import type { FormEvent, MouseEvent } from "react";
 import type { AvatarMotionState } from "@pda/live2d-adapter";
 import { AvatarStage } from "./AvatarStage";
 import {
+  attachmentContentPath,
   chatRequest,
   ChatRequestError,
+  deleteAttachment,
+  readAttachmentLimits,
   readDiagnostics,
   readEphemeralStatus,
   readEventsSince,
@@ -13,8 +16,25 @@ import {
   setEphemeralRecall,
   startEphemeral,
   stopEphemeral,
+  uploadAttachment,
 } from "./chat";
-import type { Conversation, EphemeralStatus, Message, WidgetPart } from "./chat";
+import type {
+  Attachment,
+  AttachmentLimits,
+  Conversation,
+  EphemeralStatus,
+  Message,
+  WidgetPart,
+} from "./chat";
+import {
+  ATTACHMENT_KIND_LABELS,
+  attachmentAcceptValue,
+  attachmentStatusLabel,
+  canAttachMore,
+  formatAttachmentExpiry,
+  formatAttachmentSize,
+  validateAttachmentFile,
+} from "./attachments.ts";
 import { MessageContent, WidgetScreen } from "./MessageContent";
 import { detectBlockedSlot } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
@@ -67,6 +87,10 @@ export function App() {
   const [voiceStatus, setVoiceStatus] = useState("중지됨");
   const [speechOutput, setSpeechOutput] = useState(true);
   const [sending, setSending] = useState(false);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachmentLimits, setAttachmentLimits] = useState<AttachmentLimits | null>(null);
+  const [attachConsent, setAttachConsent] = useState(false);
+  const [attaching, setAttaching] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [authDenied, setAuthDenied] = useState(false);
@@ -95,7 +119,7 @@ export function App() {
   messagesRef.current = messages;
   const speechOutputRef = useRef(true);
   const textPlayerRef = useRef<VoicePlayer | null>(null);
-  const pending = useRef<{ text: string; key: string } | null>(null);
+  const pending = useRef<{ text: string; key: string; attachmentIds: string[] } | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
   const retryDelay = useRef(1000);
@@ -171,6 +195,20 @@ export function App() {
       },
       () => {
         // Temporary mode is optional in isolated fixtures.
+      },
+    );
+    return () => controller.abort();
+  }, [attempt]);
+
+  // Attachment limits drive the file picker accept list and size checks.
+  useEffect(() => {
+    const controller = new AbortController();
+    void readAttachmentLimits(controller.signal).then(
+      (limits) => {
+        if (!controller.signal.aborted) setAttachmentLimits(limits);
+      },
+      () => {
+        // Limits are optional in isolated fixtures; the server still enforces them.
       },
     );
     return () => controller.abort();
@@ -457,6 +495,7 @@ export function App() {
     setMessages([]);
     setPartials({});
     setPartialWidgets({});
+    setAttachments([]);
     setConversation(undefined);
     setAttempt((previous) => previous + 1);
   }
@@ -511,16 +550,67 @@ export function App() {
     }
   }
 
+  async function attachFiles(fileList: FileList | null) {
+    const files = Array.from(fileList ?? []);
+    if (files.length === 0 || attaching || !conversation) return;
+    if (!attachConsent) {
+      setNotice("첨부 파일 분석과 전송에 동의해야 첨부할 수 있습니다.");
+      return;
+    }
+    setAttaching(true);
+    setNotice("");
+    let count = attachments.length;
+    try {
+      for (const file of files) {
+        const invalid = validateAttachmentFile(file, attachmentLimits);
+        if (invalid) {
+          setNotice(invalid);
+          continue;
+        }
+        if (!canAttachMore(attachmentLimits, count)) {
+          setNotice("한 메시지에 첨부할 수 있는 파일 수를 초과했습니다.");
+          break;
+        }
+        const uploaded = await uploadAttachment(file, attachConsent);
+        count += 1;
+        setAttachments((previous) => [...previous, uploaded]);
+      }
+    } catch (error) {
+      setNotice(
+        error instanceof ChatRequestError ? error.message : "첨부 파일을 올리지 못했습니다.",
+      );
+    } finally {
+      setAttaching(false);
+    }
+  }
+
+  async function removeAttachment(attachmentId: string) {
+    setNotice("");
+    try {
+      await deleteAttachment(attachmentId);
+      setAttachments((previous) => previous.filter((item) => item.id !== attachmentId));
+    } catch (error) {
+      setNotice(
+        error instanceof ChatRequestError ? error.message : "첨부 파일을 삭제하지 못했습니다.",
+      );
+    }
+  }
+
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || sending || !conversation) return;
+    if (!text || sending || attaching || !conversation) return;
     setVoiceCancel(value => value + 1);
     const player = textPlayer();
     player.begin();
     if (speechOutputRef.current) player.prepare();
-    const submission =
-      pending.current?.text === text ? pending.current : { text, key: crypto.randomUUID() };
+    const attachmentIds = attachments.map((item) => item.id);
+    const samePending =
+      pending.current?.text === text &&
+      pending.current.attachmentIds.join(",") === attachmentIds.join(",");
+    const submission = samePending
+      ? pending.current!
+      : { text, key: crypto.randomUUID(), attachmentIds };
     pending.current = submission;
     setSending(true);
     setNotice("");
@@ -528,10 +618,16 @@ export function App() {
       await chatRequest("/turns", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": submission.key },
-        body: JSON.stringify({ text, speech: speechOutputRef.current }),
+        body: JSON.stringify({
+          text,
+          speech: speechOutputRef.current,
+          attachment_ids: submission.attachmentIds,
+        }),
       });
       pending.current = null;
       setDraft("");
+      setAttachments([]);
+      setAttachConsent(false);
       scrollNearEnd.current = true;
     } catch (error) {
       setNotice(
@@ -901,9 +997,38 @@ export function App() {
                 captionBelow={
                   <div className="dialogue-bottom">
                     {latestTurn && (
-                      <section className="user-caption" aria-label="내 발화" tabIndex={0}>
-                        <MathText text={latestTurn.text} className="user-caption-text" />
-                      </section>
+                      <>
+                        <section className="user-caption" aria-label="내 발화" tabIndex={0}>
+                          <MathText text={latestTurn.text} className="user-caption-text" />
+                        </section>
+                        {latestTurn.attachments && latestTurn.attachments.length > 0 && (
+                          <ul className="user-attachments" aria-label="내 첨부">
+                            {latestTurn.attachments.map((item) => {
+                              const expiry = formatAttachmentExpiry(item.expires_at);
+                              return (
+                                <li key={item.id} className="attachment-chip">
+                                  <span>{item.filename ?? "첨부"}</span>
+                                  <span className="attachment-meta">
+                                    {ATTACHMENT_KIND_LABELS[item.kind]} ·{" "}
+                                    {formatAttachmentSize(item.size)} ·{" "}
+                                    {attachmentStatusLabel(item)}
+                                    {expiry ? ` · 만료 ${expiry}` : ""}
+                                  </span>
+                                  {item.status === "attached" && !item.expired && (
+                                    <a
+                                      className="attachment-download"
+                                      href={attachmentContentPath(item.id)}
+                                      download
+                                    >
+                                      내려받기
+                                    </a>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </>
                     )}
                     <footer className="composer">
                       {notice && (
@@ -936,11 +1061,67 @@ export function App() {
                           />
                           <button
                             type="submit"
-                            disabled={!conversation || sending || !draft.trim()}
+                            disabled={!conversation || sending || attaching || !draft.trim()}
                           >
                             {sending ? "보내는 중" : "보내기"}
                           </button>
                         </div>
+                        <div className="attachment-bar">
+                          <label className="attachment-consent">
+                            <input
+                              type="checkbox"
+                              checked={attachConsent}
+                              disabled={attaching || !conversation}
+                              onChange={(event) => setAttachConsent(event.target.checked)}
+                            />
+                            첨부 분석·전송 동의
+                          </label>
+                          <label className="attachment-pick">
+                            첨부
+                            <input
+                              type="file"
+                              multiple
+                              accept={attachmentAcceptValue(attachmentLimits)}
+                              disabled={
+                                !conversation ||
+                                sending ||
+                                attaching ||
+                                !attachConsent ||
+                                !canAttachMore(attachmentLimits, attachments.length)
+                              }
+                              onChange={(event) => {
+                                void attachFiles(event.target.files);
+                                event.target.value = "";
+                              }}
+                            />
+                          </label>
+                          {attaching && (
+                            <span className="attachment-meta" role="status">
+                              첨부 확인 중
+                            </span>
+                          )}
+                        </div>
+                        {attachments.length > 0 && (
+                          <ul className="attachment-list" aria-label="첨부 파일">
+                            {attachments.map((item) => (
+                              <li key={item.id} className="attachment-chip">
+                                <span>{item.filename ?? "첨부"}</span>
+                                <span className="attachment-meta">
+                                  {ATTACHMENT_KIND_LABELS[item.kind]} ·{" "}
+                                  {formatAttachmentSize(item.size)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void removeAttachment(item.id)}
+                                  disabled={sending || attaching}
+                                  aria-label={`${item.filename ?? "첨부"} 제거`}
+                                >
+                                  제거
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </form>
                     </footer>
                   </div>

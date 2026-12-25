@@ -319,9 +319,7 @@ def test_voice_turn_strips_emoji_from_tts_and_keeps_chat_event_text(tmp_path):
     assert "".join(deltas) == reply
 
 
-def test_text_turn_filters_math_and_code_fences_from_tts_only(
-    tmp_path, caplog
-):
+def test_text_turn_filters_math_and_code_fences_from_tts_only(tmp_path, caplog):
     tts = RecordingTTS()
     deltas = (
         "리만 제타 함수는 정수론의 핵심이에요.\n\n$$",
@@ -332,9 +330,7 @@ def test_text_turn_filters_math_and_code_fences_from_tts_only(
         "정리하면 🌙 수식과 코드는 목소리로 읽지 않아요.",
     )
     reply = "".join(deltas)
-    app, _auth, _chat = fixture(
-        tmp_path, tts=tts, provider=_FixedReplyProvider(deltas)
-    )
+    app, _auth, _chat = fixture(tmp_path, tts=tts, provider=_FixedReplyProvider(deltas))
     with (
         caplog.at_level(logging.DEBUG, logger="pda_api.speech_output"),
         TestClient(app, base_url=ORIGIN) as client,
@@ -376,9 +372,7 @@ def test_text_turn_unclosed_code_fence_is_suppressed_and_turn_completes(tmp_path
     tts = RecordingTTS()
     deltas = ("먼저 읽어요.\n```py", "thon\nprint(1)\n")
     reply = "".join(deltas)
-    app, _auth, _chat = fixture(
-        tmp_path, tts=tts, provider=_FixedReplyProvider(deltas)
-    )
+    app, _auth, _chat = fixture(tmp_path, tts=tts, provider=_FixedReplyProvider(deltas))
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
@@ -795,6 +789,7 @@ def test_text_speech_events_stream_over_sse_without_cursor_ids(tmp_path):
                     first = line
                     break
             assert first == ": keepalive"
+
 
 def test_text_turn_applies_emotion_voice_style_only_when_supported(tmp_path):
     from datetime import UTC, datetime

@@ -246,9 +246,7 @@ class VoiceSession:
             await self.app.state.chat.cancel(self.owner_id, turn.id)
             return
         self.turn_id = turn.id
-        self.emotion_style = await resolve_emotion_voice_style(
-            self.app, self.owner_id
-        )
+        self.emotion_style = await resolve_emotion_voice_style(self.app, self.owner_id)
         await self.emit(generation, "voice.transcript", text=text)
         await self.emit(generation, "voice.turn", turn_id=str(turn.id))
         wakeup = getattr(self.app.state, "wakeup", None)

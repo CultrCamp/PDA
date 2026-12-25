@@ -49,9 +49,7 @@ async def exercise(dsn: str) -> None:
                 )
             )
             await session.execute(
-                insert(persona_traits).values(
-                    persona_id=persona_id, tone="concise"
-                )
+                insert(persona_traits).values(persona_id=persona_id, tone="concise")
             )
             await session.execute(
                 insert(conversation).values(
@@ -124,12 +122,16 @@ async def exercise(dsn: str) -> None:
         assert result.conversations_archived == 1
         async with sessions() as session:
             stale = (
-                await session.execute(
-                    select(conversation.c.status, conversation.c.active).where(
-                        conversation.c.id == turn.conversation_id
+                (
+                    await session.execute(
+                        select(conversation.c.status, conversation.c.active).where(
+                            conversation.c.id == turn.conversation_id
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert stale is not None
             assert stale["status"] == "archived"
             assert stale["active"] is False
@@ -157,20 +159,28 @@ async def exercise(dsn: str) -> None:
         assert await memory_engine.history(owner_id, memory_id) == []
         async with sessions() as session:
             tombstone = (
-                await session.execute(
-                    select(deletion_tombstone.c.propagation_state).where(
-                        deletion_tombstone.c.entity_type == "memory",
-                        deletion_tombstone.c.entity_id == memory_id,
+                (
+                    await session.execute(
+                        select(deletion_tombstone.c.propagation_state).where(
+                            deletion_tombstone.c.entity_type == "memory",
+                            deletion_tombstone.c.entity_id == memory_id,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert tombstone is not None
             assert tombstone["propagation_state"] == "propagated"
             event = (
-                await session.execute(
-                    select(outbox.c.topic).where(outbox.c.entity_id == memory_id)
+                (
+                    await session.execute(
+                        select(outbox.c.topic).where(outbox.c.entity_id == memory_id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert event is not None
             assert event["topic"] == "memory.deleted"
 
@@ -190,20 +200,30 @@ async def exercise(dsn: str) -> None:
         assert replacement.id != new_active.id
         async with sessions() as session:
             tombstone = (
-                await session.execute(
-                    select(deletion_tombstone.c.propagation_state).where(
-                        deletion_tombstone.c.entity_type == "conversation",
-                        deletion_tombstone.c.entity_id == new_active.id,
+                (
+                    await session.execute(
+                        select(deletion_tombstone.c.propagation_state).where(
+                            deletion_tombstone.c.entity_type == "conversation",
+                            deletion_tombstone.c.entity_id == new_active.id,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert tombstone is not None
             assert tombstone["propagation_state"] == "propagated"
             event = (
-                await session.execute(
-                    select(outbox.c.topic).where(outbox.c.entity_id == new_active.id)
+                (
+                    await session.execute(
+                        select(outbox.c.topic).where(
+                            outbox.c.entity_id == new_active.id
+                        )
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert event is not None
             assert event["topic"] == "conversation.deleted"
 

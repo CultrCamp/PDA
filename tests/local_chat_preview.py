@@ -173,9 +173,7 @@ class PreviewChat:
         )
         return items[after : after + limit]
 
-    async def conversation(
-        self, owner_id: UUID, conversation_id: UUID
-    ) -> Conversation:
+    async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         if owner_id != self.owner_id:
             raise ChatMissing
         if conversation_id == self._conversation.id:
@@ -236,8 +234,15 @@ class PreviewChat:
         return self._outbox[after : after + limit]
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
+        del attachment_ids
         conversation = await self.active(owner_id)
         previous = self._admitted.get(key)
         if previous is not None:

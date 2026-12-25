@@ -122,22 +122,26 @@ class PostgresRetentionStore:
         try:
             async with session_scope(self._sessions) as session:
                 yield session
-        except (SQLAlchemyError, OSError, TimeoutError, ValueError):
+        except SQLAlchemyError, OSError, TimeoutError, ValueError:
             raise RetentionUnavailable from None
 
     async def get(self, owner_id: UUID) -> RetentionPolicy:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(
-                        retention_policy.c.owner_id,
-                        retention_policy.c.retention_days,
-                        retention_policy.c.archive_days,
-                        retention_policy.c.version,
-                        retention_policy.c.updated_at,
-                    ).where(retention_policy.c.owner_id == owner_id)
+                (
+                    await session.execute(
+                        select(
+                            retention_policy.c.owner_id,
+                            retention_policy.c.retention_days,
+                            retention_policy.c.archive_days,
+                            retention_policy.c.version,
+                            retention_policy.c.updated_at,
+                        ).where(retention_policy.c.owner_id == owner_id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             return default_policy(owner_id)
         return RetentionPolicy(

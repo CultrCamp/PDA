@@ -35,6 +35,11 @@ from pda_persistence.providers import (
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.request_queues import request_queue_for_source
+from pda_providers.vision import (
+    UnsupportedVisionModel,
+    VisionProvider,
+    VisionProviderError,
+)
 from pda_security.service import ToolService
 from pda_worker.chat import ChatWorker
 
@@ -158,6 +163,8 @@ def build_chat_worker(
     widget_engine: WidgetEngine | None = None,
     tool_service: ToolService | None = None,
     mcp_manager: MCPManager | None = None,
+    vision: VisionProvider | None = None,
+    vision_model: str = "",
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
 ) -> ChatWorker:
@@ -177,9 +184,66 @@ def build_chat_worker(
         widget_engine=widget_engine,
         tool_service=tool_service,
         mcp_manager=mcp_manager,
+        vision=vision,
+        vision_model=vision_model,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
     )
+
+
+async def build_vision_from_provider_store(
+    provider_store: ProviderRepository,
+    owner_id: UUID,
+    *,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    connect_timeout_seconds: float = 10.0,
+) -> tuple[VisionProvider, str] | None:
+    """Resolve the first enabled provider with an independent vision capability."""
+    try:
+        items = await provider_store.list_providers(owner_id)
+    except Exception:  # noqa: BLE001 - vision is optional; chat continues without it.
+        return None
+    candidates = [
+        item
+        for item in items
+        if item.enabled
+        and "vision" in item.capabilities
+        and item.capability_models.get("vision")
+    ]
+    candidates.sort(
+        key=lambda item: (not item.is_default, item.fallback_order, item.id)
+    )
+    for item in candidates:
+        model = item.capability_models["vision"]
+        try:
+            secret = await provider_store.read_secret(owner_id, item.id)
+            provider = get_adapter(item.adapter_type).create_vision(
+                AdapterContext(
+                    ProviderConnectionConfig(
+                        base_url=item.endpoint,
+                        timeout_seconds=item.timeout_seconds,
+                        connect_timeout_seconds=connect_timeout_seconds,
+                    ),
+                    api_key_supplier=lambda value=secret: value,
+                    transport=transport,
+                    request_queue=request_queue_for_source(
+                        item.id,
+                        item.queue.to_config(),
+                        revision=item.policy_version,
+                    ),
+                ),
+                model,
+            )
+        except (
+            UnsupportedVisionModel,
+            VisionProviderError,
+            ValueError,
+            LookupError,
+            RuntimeError,
+        ):
+            continue
+        return provider, model
+    return None
 
 
 async def build_router_from_provider_store(
@@ -280,6 +344,8 @@ async def build_worker_from_provider_store(
     widget_engine: WidgetEngine | None = None,
     tool_service: ToolService | None = None,
     mcp_manager: MCPManager | None = None,
+    vision: VisionProvider | None = None,
+    vision_model: str = "",
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
 ) -> ChatWorker:
@@ -300,6 +366,8 @@ async def build_worker_from_provider_store(
         widget_engine=widget_engine,
         tool_service=tool_service,
         mcp_manager=mcp_manager,
+        vision=vision,
+        vision_model=vision_model,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
     )
@@ -374,6 +442,12 @@ class DynamicProviderChatWorker:
                     claim.turn.id,
                 )
                 return True
+        vision = await build_vision_from_provider_store(
+            self._provider_store,
+            owner_id,
+            transport=self._transport,
+            connect_timeout_seconds=self._connect_timeout_seconds,
+        )
         worker = ChatWorker(
             self._chat_store,
             MainAgent(router, router.primary.model),
@@ -384,6 +458,8 @@ class DynamicProviderChatWorker:
             widget_engine=self._widget_engine,
             tool_service=self._tool_service,
             mcp_manager=self._mcp_manager,
+            vision=vision[0] if vision is not None else None,
+            vision_model=vision[1] if vision is not None else "",
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
         )

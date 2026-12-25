@@ -767,6 +767,7 @@ def main(argv: list[str] | None = None) -> None:
                     str(ROOT / "apps/api/src"),
                     str(ROOT / "apps/worker/src"),
                     str(ROOT / "packages/agent-runtime/src"),
+                    str(ROOT / "packages/attachments/src"),
                     str(ROOT / "packages/emotion/src"),
                     str(ROOT / "packages/memory/src"),
                     str(ROOT / "packages/notifications/src"),

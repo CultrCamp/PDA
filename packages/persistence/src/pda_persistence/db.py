@@ -55,9 +55,7 @@ def asyncpg_connect_args(dsn: str) -> dict[str, Any]:
     if "?" not in dsn:
         return {}
     _, _, query = dsn.partition("?")
-    params = dict(
-        part.split("=", 1) for part in query.split("&") if "=" in part
-    )
+    params = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
     sslmode = params.pop("sslmode", None)
     args: dict[str, Any] = {}
     if sslmode is not None:

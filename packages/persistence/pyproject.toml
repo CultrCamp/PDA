@@ -10,6 +10,7 @@ dependencies = [
     "cryptography>=49,<50",
     "pydantic>=2.13,<3",
     "redis>=8.2,<9",
+    "pda-attachments",
     "pda-emotion",
     "pda-mail",
     "pda-mcp",
@@ -27,6 +28,7 @@ requires = ["uv_build>=0.14,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv.sources]
+pda-attachments = { workspace = true }
 pda-emotion = { workspace = true }
 pda-mail = { workspace = true }
 pda-mcp = { workspace = true }

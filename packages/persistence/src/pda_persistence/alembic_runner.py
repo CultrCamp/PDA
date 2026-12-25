@@ -70,11 +70,7 @@ def _is_ignorable_migration_error(error: BaseException) -> bool:
     message = str(error).lower()
     if _sqlstate(error) in _TYPE_MISMATCH_SQLSTATES:
         return False
-    if (
-        "mismatch" in message
-        or "is of type" in message
-        or "cannot be cast" in message
-    ):
+    if "mismatch" in message or "is of type" in message or "cannot be cast" in message:
         return False
     return any(marker in message for marker in _IGNORABLE_ERROR_MARKERS)
 
@@ -128,9 +124,7 @@ def _legacy_table(sync_connection) -> Table | None:
 
 
 def _legacy_versions(sync_connection, table: Table) -> list[int]:
-    result = sync_connection.execute(
-        select(table.c.version).order_by(table.c.version)
-    )
+    result = sync_connection.execute(select(table.c.version).order_by(table.c.version))
     try:
         return [int(value) for value in result.scalars()]
     finally:
@@ -139,9 +133,7 @@ def _legacy_versions(sync_connection, table: Table) -> list[int]:
 
 def _legacy_revision(directory: Path, versions: list[int]) -> str:
     if versions != list(range(1, versions[-1] + 1)):
-        raise MigrationError(
-            f"Legacy schema versions are not contiguous: {versions}"
-        )
+        raise MigrationError(f"Legacy schema versions are not contiguous: {versions}")
     script = ScriptDirectory.from_config(migration_config(directory))
     mapping: dict[int, str] = {}
     for revision in script.walk_revisions():
@@ -167,9 +159,7 @@ async def current_revision(dsn: str) -> str | None:
         await engine.dispose()
 
 
-async def apply_migrations(
-    dsn: str, directory: Path | None = None
-) -> list[str]:
+async def apply_migrations(dsn: str, directory: Path | None = None) -> list[str]:
     """Upgrade the database to the Alembic head and return applied revisions.
 
     Concurrent startups are serialized by a PostgreSQL advisory lock, matching

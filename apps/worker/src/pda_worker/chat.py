@@ -9,6 +9,12 @@ from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta
 from pda_agent_runtime.tool_loop import ToolLoopError
+from pda_attachments import (
+    DEFAULT_LIMITS,
+    AttachmentContextItem,
+    build_attachment_context,
+)
+from pda_attachments.text import clean_text
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import (
@@ -26,7 +32,7 @@ from pda_memory import (
     PersonalityExperienceContext,
     PersonalityExperienceRole,
 )
-from pda_persistence.chat import ChatRole, ChatUnavailable
+from pda_persistence.chat import ChatRole, ChatUnavailable, TurnAttachment
 from pda_persistence.parts import (
     StoredPart,
     TextPart,
@@ -38,11 +44,37 @@ from pda_persistence.parts import (
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
 from pda_providers.llm import LLMProviderError
+from pda_providers.vision import VisionProvider, VisionRequest
 from pda_security.service import ToolService
 from pda_security.tools import Principal, ToolError
 from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
 
 logger = logging.getLogger(__name__)
+
+
+VISION_UNAVAILABLE_NOTE = (
+    "[This image could not be analyzed: no vision capability is configured or "
+    "the analysis failed. Tell the owner the image could not be read.]"
+)
+VISION_FAILED_NOTE = (
+    "[This image could not be analyzed because the vision provider failed. "
+    "Tell the owner the image could not be read.]"
+)
+NO_TEXT_NOTE = "[No extractable text was found in this document.]"
+
+
+def with_attachment_context(
+    history: list[tuple[ChatRole, str]], block: str
+) -> list[tuple[ChatRole, str]]:
+    """Append the untrusted attachment block to the latest user message only."""
+    updated = list(history)
+    for index in range(len(updated) - 1, -1, -1):
+        role, text = updated[index]
+        if role == "user":
+            updated[index] = (role, f"{text}\n\n{block}")
+            return updated
+    updated.append(("user", block))
+    return updated
 
 
 def _widget_record(rendered: RenderedWidget) -> WidgetRecord:
@@ -80,6 +112,8 @@ class ChatWorker:
         widget_engine: WidgetEngine | None = None,
         tool_service: ToolService | None = None,
         mcp_manager: MCPManager | None = None,
+        vision: VisionProvider | None = None,
+        vision_model: str = "",
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
     ) -> None:
@@ -96,6 +130,8 @@ class ChatWorker:
         self._widget_engine = widget_engine or WidgetEngine()
         self._tool_service = tool_service
         self._mcp_manager = mcp_manager
+        self._vision = vision
+        self._vision_model = vision_model
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
         if (
@@ -272,6 +308,12 @@ class ChatWorker:
         async def reply() -> tuple[str, tuple[StoredPart, ...]] | None:
             history = await self._store.context(claim)
             captured.append(history)
+            attachment_block = await self._attachment_context(claim)
+            model_history = (
+                with_attachment_context(history, attachment_block)
+                if attachment_block
+                else history
+            )
             memory_context = await self._memory_context(claim)
             log_chat = self._chat_logging
             if log_chat:
@@ -290,7 +332,7 @@ class ChatWorker:
                 claim.request_id,
                 claim.core_version,
                 claim.tone,
-                history,
+                model_history,
                 publish_delta,
                 system_prompt=claim.system_prompt,
                 personality_expression=claim.personality_expression,
@@ -417,6 +459,88 @@ class ChatWorker:
             else:
                 stored.insert(0, TextPart(text=prefix_text))
         return tuple(stored)
+
+    async def _attachment_context(self, claim: Claim) -> str:
+        """Build the untrusted attachment data block for the current user turn."""
+        loader = getattr(self._store, "attachments_for_turn", None)
+        if not callable(loader):
+            return ""
+        try:
+            attachments: list[TurnAttachment] = await loader(claim)
+        except ChatUnavailable:
+            return ""
+        items: list[AttachmentContextItem] = []
+        for attachment in attachments:
+            if not attachment.consent:
+                continue
+            if attachment.kind == "image":
+                content, note = await self._analyze_image(claim, attachment)
+                if content is not None:
+                    items.append(
+                        AttachmentContextItem(
+                            filename=attachment.filename,
+                            kind=attachment.kind,
+                            mime=attachment.mime,
+                            source="vision",
+                            content=content,
+                        )
+                    )
+                else:
+                    items.append(
+                        AttachmentContextItem(
+                            filename=attachment.filename,
+                            kind=attachment.kind,
+                            mime=attachment.mime,
+                            source="vision",
+                            content=note,
+                        )
+                    )
+                continue
+            text = attachment.derived_text
+            items.append(
+                AttachmentContextItem(
+                    filename=attachment.filename,
+                    kind=attachment.kind,
+                    mime=attachment.mime,
+                    source="document",
+                    content=text if text and text.strip() else NO_TEXT_NOTE,
+                )
+            )
+        return build_attachment_context(items)
+
+    async def _analyze_image(
+        self, claim: Claim, attachment: TurnAttachment
+    ) -> tuple[str | None, str]:
+        """Send only this image to the independent Vision provider."""
+        if (
+            self._vision is None
+            or not self._vision_model
+            or attachment.image_bytes is None
+        ):
+            return None, VISION_UNAVAILABLE_NOTE
+        request_id = uuid5(NAMESPACE_URL, f"pda:vision:{claim.turn.id}:{attachment.id}")
+        try:
+            result = await self._vision.analyze(
+                VisionRequest(
+                    model=self._vision_model,
+                    image=attachment.image_bytes,
+                    mime=attachment.mime,
+                    request_id=request_id,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - vision failure must not break chat.
+            logger.warning(
+                "attachment_vision_failed trace_id=%s job_id=%s attachment_id=%s code=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+                attachment.id,
+                getattr(exc, "code", "vision_failed"),
+            )
+            return None, VISION_FAILED_NOTE
+        text = clean_text(result.text, DEFAULT_LIMITS.max_extracted_chars)
+        if not text.strip():
+            return None, VISION_FAILED_NOTE
+        return text, ""
 
     async def _memory_context(self, claim: Claim) -> str:
         """Recall existing memories only when temporary mode allows it."""

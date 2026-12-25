@@ -20,7 +20,9 @@ _PREFERENCE_PATTERNS = (
     re.compile(
         r"(?:저는|나는|내가)\s+(?P<item>.+?)(?:을|를)\s*(?:좋아해|좋아해요|좋아한다|선호해|선호해요|즐겨|자주\s*해)"
     ),
-    re.compile(r"\bI\s+(?:really\s+)?(?:like|love|prefer|enjoy)\s+(?P<item>.+)", re.IGNORECASE),
+    re.compile(
+        r"\bI\s+(?:really\s+)?(?:like|love|prefer|enjoy)\s+(?P<item>.+)", re.IGNORECASE
+    ),
 )
 _IDENTITY_PATTERNS = (
     re.compile(r"제\s*이름은\s*(?P<item>.+?)(?:이에요|예요|입니다|라고\s*해요)"),
@@ -28,7 +30,15 @@ _IDENTITY_PATTERNS = (
 )
 _ROUTINE_MARKERS = ("매일", "항상", "자주", "보통", "every day", "always", "usually")
 _EPISODIC_MARKERS = ("어제", "오늘", "지난주", "yesterday", "today", "last week")
-_SELF_MARKERS = ("너를", "당신을", "너가", "네가 좋아", "you are", "I like you", "I love you")
+_SELF_MARKERS = (
+    "너를",
+    "당신을",
+    "너가",
+    "네가 좋아",
+    "you are",
+    "I like you",
+    "I love you",
+)
 _INFERRED_MARKERS = ("아마", "아마도", "probably", "maybe", "seems like", "것 같아")
 
 _WARMTH_SIGNALS = (
@@ -65,7 +75,9 @@ _TASTE_PATTERNS = (
     re.compile(
         r"(?:저는|나는|내가)\s+(?P<item>.+?)(?:을|를)\s*(?:좋아해|좋아해요|좋아한다|선호해|즐겨)"
     ),
-    re.compile(r"\bI\s+(?:really\s+)?(?:like|love|enjoy|prefer)\s+(?P<item>.+)", re.IGNORECASE),
+    re.compile(
+        r"\bI\s+(?:really\s+)?(?:like|love|enjoy|prefer)\s+(?P<item>.+)", re.IGNORECASE
+    ),
 )
 _HABIT_PATTERNS = (
     re.compile(
@@ -119,14 +131,20 @@ class MemoryRole:
             layer = "long_term"
             importance = 0.55
 
-            if any(marker in lowered for marker in _SELF_MARKERS) and context.character_id:
+            if (
+                any(marker in lowered for marker in _SELF_MARKERS)
+                and context.character_id
+            ):
                 kind = "relational"
                 area = "self"
                 scope_kind = "character"
                 character_id = context.character_id
                 confidence = max(confidence, 0.8)
                 importance = 0.65
-            elif any(marker in lowered for marker in _EPISODIC_MARKERS) and context.character_id:
+            elif (
+                any(marker in lowered for marker in _EPISODIC_MARKERS)
+                and context.character_id
+            ):
                 kind = "episodic"
                 scope_kind = "character"
                 character_id = context.character_id

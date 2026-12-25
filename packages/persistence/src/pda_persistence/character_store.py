@@ -55,37 +55,45 @@ class PostgresCharacters:
     async def list(self, owner_id: UUID) -> builtins.list[CharacterBundle]:
         async with self.chat._connection() as session:
             rows = (
-                await session.execute(
-                    select(character_bundle.c.id)
-                    .where(character_bundle.c.owner_id == owner_id)
-                    .order_by(character_bundle.c.name, character_bundle.c.id)
+                (
+                    await session.execute(
+                        select(character_bundle.c.id)
+                        .where(character_bundle.c.owner_id == owner_id)
+                        .order_by(character_bundle.c.name, character_bundle.c.id)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         return [await self.get(owner_id, character_id) for character_id in rows]
 
     async def _get(
         self, session: AsyncSession, owner_id: UUID, character_id: UUID
     ) -> CharacterBundle:
         row = (
-            await session.execute(
-                select(
-                    character_bundle,
-                    persona.c.core_version,
-                    persona_traits.c.tone,
-                    persona_traits.c.base_system_prompt_cipher,
-                    persona_traits.c.base_system_prompt_key_version,
-                )
-                .join(persona, persona.c.id == character_bundle.c.persona_id)
-                .join(
-                    persona_traits,
-                    persona_traits.c.persona_id == persona.c.id,
-                )
-                .where(
-                    character_bundle.c.owner_id == owner_id,
-                    character_bundle.c.id == character_id,
+            (
+                await session.execute(
+                    select(
+                        character_bundle,
+                        persona.c.core_version,
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    )
+                    .join(persona, persona.c.id == character_bundle.c.persona_id)
+                    .join(
+                        persona_traits,
+                        persona_traits.c.persona_id == persona.c.id,
+                    )
+                    .where(
+                        character_bundle.c.owner_id == owner_id,
+                        character_bundle.c.id == character_id,
+                    )
                 )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if row is None:
             raise ChatMissing
         return bundle_from_row(
@@ -148,22 +156,24 @@ class PostgresCharacters:
             # Same bootstrap lock as legacy conversation provisioning, across processes.
             await session.execute(select(func.pg_advisory_xact_lock(8162292)))
             prior = (
-                await session.execute(
-                    select(
-                        character_registration.c.character_id,
-                        character_registration.c.request_hash,
-                    ).where(
-                        character_registration.c.owner_id == owner_id,
-                        character_registration.c.idempotency_key == request_key,
+                (
+                    await session.execute(
+                        select(
+                            character_registration.c.character_id,
+                            character_registration.c.request_hash,
+                        ).where(
+                            character_registration.c.owner_id == owner_id,
+                            character_registration.c.idempotency_key == request_key,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if prior is not None:
                 if prior["request_hash"] != request_hash:
                     raise CharacterConflict("character_request_conflict")
-                return await self._get(
-                    session, owner_id, prior["character_id"]
-                )
+                return await self._get(session, owner_id, prior["character_id"])
 
             if not await session.scalar(
                 select(exists(select(1).where(owner.c.id == owner_id)))
@@ -171,15 +181,19 @@ class PostgresCharacters:
                 raise ChatMissing
             if body.provider_id is not None:
                 provider_row = (
-                    await session.execute(
-                        select(provider.c.enabled, provider.c.capabilities)
-                        .where(
-                            provider.c.id == body.provider_id,
-                            provider.c.owner_id == owner_id,
+                    (
+                        await session.execute(
+                            select(provider.c.enabled, provider.c.capabilities)
+                            .where(
+                                provider.c.id == body.provider_id,
+                                provider.c.owner_id == owner_id,
+                            )
+                            .with_for_update(read=True)
                         )
-                        .with_for_update(read=True)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if (
                     provider_row is None
                     or not provider_row["enabled"]
@@ -191,26 +205,30 @@ class PostgresCharacters:
             persona_id = body.legacy_persona_id
             if persona_id is not None:
                 legacy = (
-                    await session.execute(
-                        select(
-                            persona.c.id,
-                            persona.c.name,
-                            persona.c.core_version,
-                            persona_traits.c.tone,
-                            persona_traits.c.base_system_prompt_cipher,
-                            persona_traits.c.base_system_prompt_key_version,
+                    (
+                        await session.execute(
+                            select(
+                                persona.c.id,
+                                persona.c.name,
+                                persona.c.core_version,
+                                persona_traits.c.tone,
+                                persona_traits.c.base_system_prompt_cipher,
+                                persona_traits.c.base_system_prompt_key_version,
+                            )
+                            .join(
+                                persona_traits,
+                                persona_traits.c.persona_id == persona.c.id,
+                            )
+                            .where(
+                                persona.c.id == persona_id,
+                                persona.c.owner_id == owner_id,
+                            )
+                            .with_for_update(of=persona)
                         )
-                        .join(
-                            persona_traits,
-                            persona_traits.c.persona_id == persona.c.id,
-                        )
-                        .where(
-                            persona.c.id == persona_id,
-                            persona.c.owner_id == owner_id,
-                        )
-                        .with_for_update(of=persona)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if legacy is None:
                     raise ChatMissing
                 if legacy["core_version"] != 1 or legacy["tone"] != body.tone:
@@ -218,9 +236,7 @@ class PostgresCharacters:
                 if await session.scalar(
                     select(
                         exists(
-                            select(1).where(
-                                character_bundle.c.persona_id == persona_id
-                            )
+                            select(1).where(character_bundle.c.persona_id == persona_id)
                         )
                     )
                 ):
@@ -244,8 +260,7 @@ class PostgresCharacters:
                             .select_from(chat_job)
                             .join(
                                 conversation,
-                                conversation.c.id
-                                == chat_job.c.conversation_id,
+                                conversation.c.id == chat_job.c.conversation_id,
                             )
                             .where(
                                 conversation.c.persona_id == persona_id,
@@ -274,15 +289,19 @@ class PostgresCharacters:
                 session, persona_id, body.system_prompt, initial_only=True
             )
             traits = (
-                await session.execute(
-                    select(
-                        persona_traits.c.version,
-                        persona_traits.c.tone,
-                        persona_traits.c.base_system_prompt_cipher,
-                        persona_traits.c.base_system_prompt_key_version,
-                    ).where(persona_traits.c.persona_id == persona_id)
+                (
+                    await session.execute(
+                        select(
+                            persona_traits.c.version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                        ).where(persona_traits.c.persona_id == persona_id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert traits is not None
             base_statement = (
                 insert(personality_base_version)
@@ -292,9 +311,7 @@ class PostgresCharacters:
                     parent_version=None,
                     tone=traits["tone"],
                     system_prompt_cipher=traits["base_system_prompt_cipher"],
-                    system_prompt_key_version=traits[
-                        "base_system_prompt_key_version"
-                    ],
+                    system_prompt_key_version=traits["base_system_prompt_key_version"],
                     editor="initial" if int(traits["version"]) == 1 else "user",
                     reason=(
                         "initial"
@@ -325,11 +342,7 @@ class PostgresCharacters:
                     .values(character_id=character_id)
                 )
             elif not await session.scalar(
-                select(
-                    exists(
-                        select(1).where(conversation.c.owner_id == owner_id)
-                    )
-                )
+                select(exists(select(1).where(conversation.c.owner_id == owner_id)))
             ):
                 await session.execute(
                     conversation.insert().values(
@@ -463,14 +476,18 @@ class PostgresCharacters:
                 session, current.persona_id, body.system_prompt
             )
             saved = (
-                await session.execute(
-                    select(
-                        persona_traits.c.version,
-                        persona_traits.c.base_system_prompt_cipher,
-                        persona_traits.c.base_system_prompt_key_version,
-                    ).where(persona_traits.c.persona_id == current.persona_id)
+                (
+                    await session.execute(
+                        select(
+                            persona_traits.c.version,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                        ).where(persona_traits.c.persona_id == current.persona_id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert saved is not None
             await session.execute(
                 personality_base_version.insert().values(
@@ -479,9 +496,7 @@ class PostgresCharacters:
                     parent_version=int(parent),
                     tone=body.tone,
                     system_prompt_cipher=saved["base_system_prompt_cipher"],
-                    system_prompt_key_version=saved[
-                        "base_system_prompt_key_version"
-                    ],
+                    system_prompt_key_version=saved["base_system_prompt_key_version"],
                     editor="user",
                     reason="user edit",
                 )
@@ -542,15 +557,19 @@ class PostgresCharacters:
                 raise CharacterConflict("character_version_conflict")
             if body.provider_id is not None:
                 provider_row = (
-                    await session.execute(
-                        select(provider.c.enabled, provider.c.capabilities)
-                        .where(
-                            provider.c.id == body.provider_id,
-                            provider.c.owner_id == owner_id,
+                    (
+                        await session.execute(
+                            select(provider.c.enabled, provider.c.capabilities)
+                            .where(
+                                provider.c.id == body.provider_id,
+                                provider.c.owner_id == owner_id,
+                            )
+                            .with_for_update(read=True)
                         )
-                        .with_for_update(read=True)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if (
                     provider_row is None
                     or not provider_row["enabled"]
@@ -632,9 +651,7 @@ class PostgresCharacters:
                     .with_for_update()
                 )
             ).first()
-            target_ids = [target_id] + (
-                [current_active[0]] if current_active else []
-            )
+            target_ids = [target_id] + ([current_active[0]] if current_active else [])
             busy = await session.scalar(
                 select(
                     exists(

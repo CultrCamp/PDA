@@ -131,35 +131,43 @@ class PostgresNotificationStore:
         notification_id = uuid4()
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    insert(notification)
-                    .values(
-                        id=notification_id,
-                        owner_id=owner_id,
-                        severity=data.severity,
-                        type=data.type,
-                        source_ref=data.source_ref,
-                        redacted_summary=data.summary,
-                        dedup_key=data.dedup_key,
-                        deep_link=data.deep_link,
-                        status="unread",
-                        created_at=now,
+                (
+                    await session.execute(
+                        insert(notification)
+                        .values(
+                            id=notification_id,
+                            owner_id=owner_id,
+                            severity=data.severity,
+                            type=data.type,
+                            source_ref=data.source_ref,
+                            redacted_summary=data.summary,
+                            dedup_key=data.dedup_key,
+                            deep_link=data.deep_link,
+                            status="unread",
+                            created_at=now,
+                        )
+                        .on_conflict_do_nothing(
+                            index_elements=["owner_id", "dedup_key"]
+                        )
+                        .returning(notification)
                     )
-                    .on_conflict_do_nothing(
-                        index_elements=["owner_id", "dedup_key"]
-                    )
-                    .returning(notification)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 existing = (
-                    await session.execute(
-                        select(notification).where(
-                            notification.c.owner_id == owner_id,
-                            notification.c.dedup_key == data.dedup_key,
+                    (
+                        await session.execute(
+                            select(notification).where(
+                                notification.c.owner_id == owner_id,
+                                notification.c.dedup_key == data.dedup_key,
+                            )
                         )
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if (
                     existing is None
                 ):  # pragma: no cover - conflict target guarantees a row
@@ -170,13 +178,17 @@ class PostgresNotificationStore:
     async def get(self, owner_id: UUID, notification_id: UUID) -> Notification:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(notification).where(
-                        notification.c.id == notification_id,
-                        notification.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(notification).where(
+                            notification.c.id == notification_id,
+                            notification.c.owner_id == owner_id,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise NotificationMissing
         return self._notification_from_row(row)
@@ -197,17 +209,21 @@ class PostgresNotificationStore:
             conditions.append(notification.c.severity == severity)
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(notification)
-                    .where(*conditions)
-                    .order_by(
-                        notification.c.created_at.desc(),
-                        notification.c.id.desc(),
+                (
+                    await session.execute(
+                        select(notification)
+                        .where(*conditions)
+                        .order_by(
+                            notification.c.created_at.desc(),
+                            notification.c.id.desc(),
+                        )
+                        .limit(limit)
+                        .offset(after)
                     )
-                    .limit(limit)
-                    .offset(after)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._notification_from_row(row) for row in rows]
 
     async def mark_read(
@@ -215,19 +231,23 @@ class PostgresNotificationStore:
     ) -> Notification:
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    update(notification)
-                    .where(
-                        notification.c.id == notification_id,
-                        notification.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        update(notification)
+                        .where(
+                            notification.c.id == notification_id,
+                            notification.c.owner_id == owner_id,
+                        )
+                        .values(
+                            read_at=func_coalesce(notification.c.read_at, now),
+                            status=case_unread(),
+                        )
+                        .returning(notification)
                     )
-                    .values(
-                        read_at=func_coalesce(notification.c.read_at, now),
-                        status=case_unread(),
-                    )
-                    .returning(notification)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise NotificationMissing
         return self._notification_from_row(row)
@@ -237,20 +257,24 @@ class PostgresNotificationStore:
     ) -> Notification:
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    update(notification)
-                    .where(
-                        notification.c.id == notification_id,
-                        notification.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        update(notification)
+                        .where(
+                            notification.c.id == notification_id,
+                            notification.c.owner_id == owner_id,
+                        )
+                        .values(
+                            ack_at=func_coalesce(notification.c.ack_at, now),
+                            read_at=func_coalesce(notification.c.read_at, now),
+                            status="acked",
+                        )
+                        .returning(notification)
                     )
-                    .values(
-                        ack_at=func_coalesce(notification.c.ack_at, now),
-                        read_at=func_coalesce(notification.c.read_at, now),
-                        status="acked",
-                    )
-                    .returning(notification)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise NotificationMissing
         return self._notification_from_row(row)
@@ -260,16 +284,20 @@ class PostgresNotificationStore:
     ) -> Notification:
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    update(notification)
-                    .where(
-                        notification.c.id == notification_id,
-                        notification.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        update(notification)
+                        .where(
+                            notification.c.id == notification_id,
+                            notification.c.owner_id == owner_id,
+                        )
+                        .values(delivered_at=now)
+                        .returning(notification)
                     )
-                    .values(delivered_at=now)
-                    .returning(notification)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise NotificationMissing
         return self._notification_from_row(row)
@@ -279,19 +307,23 @@ class PostgresNotificationStore:
     ) -> Notification:
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    update(notification)
-                    .where(
-                        notification.c.id == notification_id,
-                        notification.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        update(notification)
+                        .where(
+                            notification.c.id == notification_id,
+                            notification.c.owner_id == owner_id,
+                        )
+                        .values(
+                            renotify_count=notification.c.renotify_count + 1,
+                            delivered_at=now,
+                        )
+                        .returning(notification)
                     )
-                    .values(
-                        renotify_count=notification.c.renotify_count + 1,
-                        delivered_at=now,
-                    )
-                    .returning(notification)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise NotificationMissing
         return self._notification_from_row(row)
@@ -313,24 +345,28 @@ class PostgresNotificationStore:
             if not found:
                 raise NotificationMissing
             row = (
-                await session.execute(
-                    notification_delivery.insert()
-                    .values(
-                        id=record.id,
-                        notification_id=record.notification_id,
-                        owner_id=owner_id,
-                        channel=record.channel,
-                        destination_ref=record.destination_ref,
-                        attempt=record.attempt,
-                        status=record.status,
-                        provider_id=record.provider_id,
-                        sent_at=record.sent_at,
-                        retry_at=record.retry_at,
-                        error_redacted=record.error_redacted,
+                (
+                    await session.execute(
+                        notification_delivery.insert()
+                        .values(
+                            id=record.id,
+                            notification_id=record.notification_id,
+                            owner_id=owner_id,
+                            channel=record.channel,
+                            destination_ref=record.destination_ref,
+                            attempt=record.attempt,
+                            status=record.status,
+                            provider_id=record.provider_id,
+                            sent_at=record.sent_at,
+                            retry_at=record.retry_at,
+                            error_redacted=record.error_redacted,
+                        )
+                        .returning(notification_delivery)
                     )
-                    .returning(notification_delivery)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         assert row is not None
         return self._delivery_from_row(row)
 
@@ -340,18 +376,22 @@ class PostgresNotificationStore:
         await self.get(owner_id, notification_id)
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(notification_delivery)
-                    .where(
-                        notification_delivery.c.notification_id == notification_id,
-                        notification_delivery.c.owner_id == owner_id,
-                    )
-                    .order_by(
-                        notification_delivery.c.attempt,
-                        notification_delivery.c.id,
+                (
+                    await session.execute(
+                        select(notification_delivery)
+                        .where(
+                            notification_delivery.c.notification_id == notification_id,
+                            notification_delivery.c.owner_id == owner_id,
+                        )
+                        .order_by(
+                            notification_delivery.c.attempt,
+                            notification_delivery.c.id,
+                        )
                     )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._delivery_from_row(row) for row in rows]
 
     async def upsert_subscription(
@@ -364,26 +404,34 @@ class PostgresNotificationStore:
         async with self._connection() as session, session.begin():
             # Rotation: one active subscription per device replaces the previous one.
             existing = (
-                await session.execute(
-                    select(push_subscription)
-                    .where(
-                        push_subscription.c.owner_id == owner_id,
-                        push_subscription.c.device_id == data.device_id,
-                    )
-                    .with_for_update()
-                )
-            ).mappings().first()
-            if existing is None:
-                existing = (
+                (
                     await session.execute(
                         select(push_subscription)
                         .where(
                             push_subscription.c.owner_id == owner_id,
-                            push_subscription.c.endpoint_hash == endpoint_hash,
+                            push_subscription.c.device_id == data.device_id,
                         )
                         .with_for_update()
                     )
-                ).mappings().first()
+                )
+                .mappings()
+                .first()
+            )
+            if existing is None:
+                existing = (
+                    (
+                        await session.execute(
+                            select(push_subscription)
+                            .where(
+                                push_subscription.c.owner_id == owner_id,
+                                push_subscription.c.endpoint_hash == endpoint_hash,
+                            )
+                            .with_for_update()
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
             if existing is None:
                 subscription_id = uuid4()
                 binding = subscription_id.bytes
@@ -394,26 +442,30 @@ class PostgresNotificationStore:
                     _pack_keys(data.p256dh, data.auth), binding
                 )
                 row = (
-                    await session.execute(
-                        push_subscription.insert()
-                        .values(
-                            id=subscription_id,
-                            owner_id=owner_id,
-                            device_id=data.device_id,
-                            endpoint_cipher=endpoint_cipher,
-                            endpoint_key_version=endpoint_version,
-                            key_cipher=key_cipher,
-                            key_key_version=key_version,
-                            endpoint_hash=endpoint_hash,
-                            active=True,
-                            last_error=None,
-                            failure_count=0,
-                            created_at=now,
-                            updated_at=now,
+                    (
+                        await session.execute(
+                            push_subscription.insert()
+                            .values(
+                                id=subscription_id,
+                                owner_id=owner_id,
+                                device_id=data.device_id,
+                                endpoint_cipher=endpoint_cipher,
+                                endpoint_key_version=endpoint_version,
+                                key_cipher=key_cipher,
+                                key_key_version=key_version,
+                                endpoint_hash=endpoint_hash,
+                                active=True,
+                                last_error=None,
+                                failure_count=0,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                            .returning(push_subscription)
                         )
-                        .returning(push_subscription)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 assert row is not None
                 return self._subscription_from_row(row)
 
@@ -426,27 +478,31 @@ class PostgresNotificationStore:
                 _pack_keys(data.p256dh, data.auth), binding
             )
             row = (
-                await session.execute(
-                    update(push_subscription)
-                    .where(
-                        push_subscription.c.id == subscription_id,
-                        push_subscription.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        update(push_subscription)
+                        .where(
+                            push_subscription.c.id == subscription_id,
+                            push_subscription.c.owner_id == owner_id,
+                        )
+                        .values(
+                            device_id=data.device_id,
+                            endpoint_cipher=endpoint_cipher,
+                            endpoint_key_version=endpoint_version,
+                            key_cipher=key_cipher,
+                            key_key_version=key_version,
+                            endpoint_hash=endpoint_hash,
+                            active=True,
+                            last_error=None,
+                            failure_count=0,
+                            updated_at=now,
+                        )
+                        .returning(push_subscription)
                     )
-                    .values(
-                        device_id=data.device_id,
-                        endpoint_cipher=endpoint_cipher,
-                        endpoint_key_version=endpoint_version,
-                        key_cipher=key_cipher,
-                        key_key_version=key_version,
-                        endpoint_hash=endpoint_hash,
-                        active=True,
-                        last_error=None,
-                        failure_count=0,
-                        updated_at=now,
-                    )
-                    .returning(push_subscription)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert row is not None
             return self._subscription_from_row(row)
 
@@ -455,13 +511,17 @@ class PostgresNotificationStore:
     ) -> PushSubscription:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(push_subscription).where(
-                        push_subscription.c.id == subscription_id,
-                        push_subscription.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(push_subscription).where(
+                            push_subscription.c.id == subscription_id,
+                            push_subscription.c.owner_id == owner_id,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise NotificationMissing
         return self._subscription_from_row(row)
@@ -469,15 +529,19 @@ class PostgresNotificationStore:
     async def list_subscriptions(self, owner_id: UUID) -> list[PushSubscription]:
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(push_subscription)
-                    .where(push_subscription.c.owner_id == owner_id)
-                    .order_by(
-                        push_subscription.c.created_at,
-                        push_subscription.c.id,
+                (
+                    await session.execute(
+                        select(push_subscription)
+                        .where(push_subscription.c.owner_id == owner_id)
+                        .order_by(
+                            push_subscription.c.created_at,
+                            push_subscription.c.id,
+                        )
                     )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._subscription_from_row(row) for row in rows]
 
     async def delete_subscription(self, owner_id: UUID, subscription_id: UUID) -> None:
@@ -504,21 +568,27 @@ class PostgresNotificationStore:
         del status_code  # already mapped by the service into ``error``/``deactivate``
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    update(push_subscription)
-                    .where(
-                        push_subscription.c.id == subscription_id,
-                        push_subscription.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        update(push_subscription)
+                        .where(
+                            push_subscription.c.id == subscription_id,
+                            push_subscription.c.owner_id == owner_id,
+                        )
+                        .values(
+                            active=case_false_when(
+                                push_subscription.c.active, deactivate
+                            ),
+                            last_error=error,
+                            failure_count=push_subscription.c.failure_count + 1,
+                            updated_at=now,
+                        )
+                        .returning(push_subscription)
                     )
-                    .values(
-                        active=case_false_when(push_subscription.c.active, deactivate),
-                        last_error=error,
-                        failure_count=push_subscription.c.failure_count + 1,
-                        updated_at=now,
-                    )
-                    .returning(push_subscription)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise NotificationMissing
         return self._subscription_from_row(row)
@@ -548,13 +618,17 @@ class PostgresNotificationPolicyStore:
     async def get(self, owner_id: UUID) -> tuple[NotificationPolicy, int]:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(settings.c.value, settings.c.version).where(
-                        settings.c.scope == self.SCOPE,
-                        settings.c.key == self.KEY,
+                (
+                    await session.execute(
+                        select(settings.c.value, settings.c.version).where(
+                            settings.c.scope == self.SCOPE,
+                            settings.c.key == self.KEY,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             return NotificationPolicy(), 0
         raw = row["value"]

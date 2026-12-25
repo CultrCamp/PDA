@@ -762,6 +762,113 @@ chat_outbox = Table(
 )
 
 # ---------------------------------------------------------------------------
+# 0027_chat_attachments
+# ---------------------------------------------------------------------------
+
+attachment_blob = Table(
+    "attachment_blob",
+    metadata,
+    Column("ref", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
+    Column("content_cipher", _BYTEA, nullable=False),
+    Column("key_version", Integer, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+)
+
+message_attachment = Table(
+    "message_attachment",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
+    Column(
+        "conversation_id",
+        _uuid(),
+        ForeignKey("conversation.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "message_id",
+        _uuid(),
+        ForeignKey("message.id", ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column(
+        "ref",
+        _uuid(),
+        ForeignKey("attachment_blob.ref", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("filename_cipher", _BYTEA, nullable=True),
+    Column("filename_key_version", Integer, nullable=True),
+    Column("kind", Text, nullable=False),
+    Column("mime", Text, nullable=False),
+    Column("size", BigInteger, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("consent", Boolean, nullable=False),
+    Column("persistence", Boolean, nullable=False, server_default=text("true")),
+    Column("status", Text, nullable=False, server_default=text("'uploaded'")),
+    Column("derived_cipher", _BYTEA, nullable=True),
+    Column("derived_key_version", Integer, nullable=True),
+    Column("expires_at", DateTime(timezone=True), nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("deleted_at", DateTime(timezone=True), nullable=True),
+    UniqueConstraint("ref", name="message_attachment_ref_key"),
+    CheckConstraint(
+        "kind IN ('image', 'pdf', 'text', 'office')",
+        name="message_attachment_kind_check",
+    ),
+    CheckConstraint(
+        "status IN ('uploaded', 'attached', 'expired', 'deleted')",
+        name="message_attachment_status_check",
+    ),
+    CheckConstraint("size >= 0", name="message_attachment_size_check"),
+    CheckConstraint("consent", name="message_attachment_consent_check"),
+    CheckConstraint(
+        "(filename_cipher IS NULL) = (filename_key_version IS NULL)",
+        name="message_attachment_filename_pair",
+    ),
+    CheckConstraint(
+        "(derived_cipher IS NULL) = (derived_key_version IS NULL)",
+        name="message_attachment_derived_pair",
+    ),
+    CheckConstraint(
+        "(status IN ('expired', 'deleted')) = (deleted_at IS NOT NULL)",
+        name="message_attachment_deleted_state",
+    ),
+    CheckConstraint(
+        "(status IN ('expired', 'deleted')) = (ref IS NULL)",
+        name="message_attachment_ref_state",
+    ),
+    CheckConstraint(
+        "status <> 'attached' OR message_id IS NOT NULL",
+        name="message_attachment_attached_message_check",
+    ),
+    CheckConstraint(
+        "status <> 'uploaded' OR message_id IS NULL",
+        name="message_attachment_uploaded_message_check",
+    ),
+)
+
+Index("message_attachment_message", message_attachment.c.message_id)
+Index("message_attachment_conversation", message_attachment.c.conversation_id)
+Index(
+    "message_attachment_pending",
+    message_attachment.c.owner_id,
+    message_attachment.c.expires_at,
+    postgresql_where=text("message_id IS NULL AND status = 'uploaded'"),
+)
+
+# ---------------------------------------------------------------------------
 # 0005_worker_heartbeat
 # ---------------------------------------------------------------------------
 
