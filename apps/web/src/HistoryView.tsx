@@ -328,6 +328,17 @@ export function HistoryView({
     () => groupByDate(visibleMessages, (message) => message.created_at),
     [visibleMessages],
   );
+  const sourcesByConversation = useMemo(() => {
+    const map = new Map<string, { widgets: number; attachments: number }>();
+    for (const message of messages) {
+      if (!message.conversation_id) continue;
+      const entry = map.get(message.conversation_id) ?? { widgets: 0, attachments: 0 };
+      entry.widgets += (message.parts ?? []).filter((part) => part.type === "widget").length;
+      entry.attachments += message.attachments?.length ?? 0;
+      map.set(message.conversation_id, entry);
+    }
+    return map;
+  }, [messages]);
 
   const highlighted =
     conversations.find((item) => item.id === selectedId) ?? selectedConversation ?? null;
@@ -547,6 +558,7 @@ export function HistoryView({
                     {group.map((conv) => {
                       const cardTtl = conversationTtl(conv, retentionDays);
                       const menuOpen = menuFor === conv.id;
+                      const sources = sourcesByConversation.get(conv.id);
                       return (
                         <li
                           key={conv.id}
@@ -585,6 +597,12 @@ export function HistoryView({
                                     ? "원문 만료"
                                     : `원문 D-${cardTtl.remainingDays}`}
                                 </Badge>
+                              )}
+                              {sources && sources.widgets > 0 && (
+                                <Badge tone="neutral">위젯 {sources.widgets}</Badge>
+                              )}
+                              {sources && sources.attachments > 0 && (
+                                <Badge tone="neutral">첨부 {sources.attachments}</Badge>
                               )}
                               <span className="conversation-time">
                                 {formatLocalTime(conv.last_activity ?? conv.created_at)}

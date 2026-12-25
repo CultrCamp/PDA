@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { command, passkey } from "./authApi";
+import { useCommandAction } from "./useCommandAction";
 import { Button } from "./ui/primitives";
 
 type Item = { id: string; label?: string; current?: boolean };
@@ -11,8 +12,6 @@ export interface SecuritySettingsProps {
 
 /** Passkey, session and recovery-code management (`/settings/security`). */
 export function SecuritySettings({ onChanged }: SecuritySettingsProps) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [passkeyName, setPasskeyName] = useState("");
   const [codes, setCodes] = useState<string[]>([]);
   const [sessions, setSessions] = useState<Item[]>([]);
@@ -31,19 +30,10 @@ export function SecuritySettings({ onChanged }: SecuritySettingsProps) {
     void inspect().catch(() => {});
   }, [inspect]);
 
-  async function run(work: () => Promise<unknown>) {
-    setBusy(true);
-    setError("");
-    try {
-      await work();
-      await inspect().catch(() => {});
-      await onChanged();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "요청을 처리할 수 없습니다.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { busy, error, run } = useCommandAction(async () => {
+    await inspect().catch(() => {});
+    await onChanged();
+  });
 
   async function runAuthorized(work: () => Promise<unknown>) {
     await run(async () => {
