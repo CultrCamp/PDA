@@ -35,7 +35,9 @@
 - 실행 결과:
   - `uv run --locked pytest -q tests/test_mail_mcp.py tests/test_mail_mcp_transport.py --tb=short` → 18 passed.
   - `uv run --locked pytest -q tests/test_mail_mcp.py --tb=short` → 15 passed.
+  - `uv run --locked pytest -v --tb=short` → 1247 passed (376.06s).
   - `uv run --locked ruff check apps/api apps/worker packages tests deploy` → All checks passed.
+  - `uv run --locked ruff format --check apps/api apps/worker packages tests deploy` → 305 files already formatted.
   - `uv run --locked ty check apps/api apps/worker packages tests deploy` → All checks passed.
   - `npm.cmd ci --prefix tests` → PGlite 테스트 의존성 설치(저장소 추적 파일 변경 없음).
 - 검증 범위:
