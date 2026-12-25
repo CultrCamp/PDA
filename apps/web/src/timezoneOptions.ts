@@ -44,7 +44,71 @@ const FALLBACK_TIMEZONES = [
   "Pacific/Honolulu",
 ];
 
+export const DEFAULT_SETUP_TIMEZONE = "Asia/Seoul";
+
+const MAX_TIMEZONE_LENGTH = 64;
+
 let cached: string[] | null = null;
+
+function hasInvalidTimezoneChar(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (
+      char.trim() === "" ||
+      code < 0x20 ||
+      (code >= 0x7f && code <= 0x9f)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function detectBrowserTimezone(): string | null {
+  if (typeof Intl === "undefined" || typeof Intl.DateTimeFormat !== "function") {
+    return null;
+  }
+  try {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof timeZone === "string" ? timeZone : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeTimezoneCandidate(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_TIMEZONE_LENGTH ||
+    trimmed.startsWith("+") ||
+    trimmed.startsWith("-") ||
+    trimmed.includes("..") ||
+    trimmed.includes("\\") ||
+    trimmed.startsWith("/") ||
+    trimmed.endsWith("/") ||
+    hasInvalidTimezoneChar(trimmed)
+  ) {
+    return null;
+  }
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: trimmed });
+  } catch {
+    return null;
+  }
+  return trimmed;
+}
+
+export function resolveInitialTimezone(
+  serverDefault: string | null | undefined,
+  browserTimezone: string | null = detectBrowserTimezone(),
+): string {
+  const browser = normalizeTimezoneCandidate(browserTimezone);
+  if (browser) return browser;
+  const server = typeof serverDefault === "string" ? serverDefault.trim() : "";
+  return server || DEFAULT_SETUP_TIMEZONE;
+}
 
 export function listTimezones(): string[] {
   if (cached) return cached;
