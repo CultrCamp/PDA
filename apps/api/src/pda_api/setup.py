@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
+from cryptography.exceptions import InvalidTag
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -24,7 +25,11 @@ from pda_persistence.install_config import (
     load_install_config,
     write_install_config,
 )
-from pda_persistence.providers import ProviderRepository, ProviderUnavailable
+from pda_persistence.providers import (
+    ProviderNotFound,
+    ProviderRepository,
+    ProviderUnavailable,
+)
 from pda_persistence.setup_state import (
     InMemorySetupStateStore,
     SetupStateStore,
@@ -368,6 +373,44 @@ def _file_valid(path: Path) -> bool:
         load_install_config(path)
     except InstallConfigError:
         return False
+    return True
+
+
+async def backfill_setup_completion(
+    *,
+    config_path: Path,
+    server: ServerEnvConfig,
+    state: SetupStateStore,
+    repository: ProviderRepository,
+    owner_id: UUID | None,
+) -> bool:
+    """Complete setup for an existing installation created before the state marker."""
+    if owner_id is None or not _file_valid(config_path):
+        return False
+    try:
+        if await state.is_completed():
+            return False
+        if not await _provider_ready(repository, owner_id):
+            return False
+        install_config = await _build_install_config(repository, owner_id, server)
+        write_install_config(config_path, install_config)
+        await state.mark_completed()
+    except (
+        InstallConfigError,
+        InvalidTag,
+        KeyError,
+        OSError,
+        ProviderNotFound,
+        ProviderUnavailable,
+        SetupStateUnavailable,
+        ValidationError,
+    ) as exc:
+        logger.warning(
+            "setup_completion_backfill_failed code=%s",
+            getattr(exc, "code", type(exc).__name__),
+        )
+        return False
+    logger.info("setup_completion_backfilled")
     return True
 
 
