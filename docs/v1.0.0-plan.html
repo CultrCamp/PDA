@@ -216,7 +216,7 @@
   <div class="wrap">
     <p class="eyebrow">CultrCamp/PDA · docs/v1.0.0-plan.html · 정적 스냅샷</p>
     <h1>v1.0.0 마일스톤 지도</h1>
-    <p class="sub">열린 이슈와 선행 관계를 한 화면에서 봅니다. 노드를 클릭하면 선행·후속 사슬과 메모가 표시됩니다. 스냅샷: 2026-12-25 07:10 KST · develop <code>f3b813d</code></p>
+    <p class="sub">열린 이슈와 선행 관계를 한 화면에서 봅니다. 노드를 클릭하면 선행·후속 사슬과 메모가 표시됩니다. 스냅샷: 2026-12-25 19:00 KST · develop <code>997dec2</code></p>
     <ul class="stats" id="stats"></ul>
   </div>
 </header>
@@ -233,46 +233,28 @@
     <h2>다음 작업 추천</h2>
     <div class="rec-grid">
       <article class="rec">
-        <div class="rec-top"><span class="rec-rank">1</span><span class="pill chain-pill" style="--c:#2563eb">설치 YAML</span></div>
-        <h3>#120 설치 YAML 체인 착수</h3>
-        <p>선행 없이 시작할 수 있는 3단 직렬 체인입니다. v1.0.0의 설치 축이고, #121이 v1.1.0 #35도 엽니다. 계약은 ADR-026과 FR-24/25/26입니다.</p>
-        <div class="chain-line">
-          <button class="chip" data-select="120">#120</button><span class="sep">→</span>
-          <button class="chip" data-select="121">#121</button><span class="sep">→</span>
-          <button class="chip" data-select="122">#122</button><span class="sep">→</span>
-          <button class="chip" data-select="42">#42</button>
-        </div>
-        <button class="btn" data-select="120">그래프에서 보기</button>
-      </article>
-
-      <article class="rec">
-        <div class="rec-top"><span class="rec-rank">2</span><span class="pill chain-pill" style="--c:#db2777">캐릭터·CSI</span></div>
-        <h3>#46·#45 캐릭터 사슬 착수</h3>
-        <p>가장 긴 사슬(5단)의 시작점입니다. v1.0.0을 앞당기려면 일찍 시작해야 합니다. 음성·감정·CSI 영역이라 규모가 크므로 #120·#93과의 병행 여부를 판단해야 합니다.</p>
+        <div class="rec-top"><span class="rec-rank">1</span><span class="pill chain-pill" style="--c:#db2777">캐릭터·CSI</span></div>
+        <h3>#46 캐릭터 사슬 착수</h3>
+        <p>남은 사슬 중 가장 깁니다(4단). v1.0.0을 앞당기려면 일찍 시작해야 합니다. 음성·감정·CSI 영역이라 규모가 크므로 #93·#113과의 병행 여부를 판단해야 합니다.</p>
         <div class="chain-line">
           <button class="chip" data-select="46">#46</button><span class="sep">→</span>
           <button class="chip" data-select="48">#48</button><span class="sep">→</span>
           <button class="chip" data-select="49">#49</button><span class="sep">→</span>
           <button class="chip" data-select="50">#50</button><span class="sep">→</span>
           <span class="chip ext">#55 (v1.1.0)</span><span class="sep">→</span>
-          <button class="chip" data-select="42">#42</button>
-        </div>
-        <div class="chain-line">
-          <button class="chip" data-select="45">#45</button><span class="sep">→</span>
-          <button class="chip" data-select="50">#50</button>
+          <span class="chip ext">#42 (v1.1.0)</span>
         </div>
         <button class="btn" data-select="46">그래프에서 보기</button>
       </article>
 
       <article class="rec">
-        <div class="rec-top"><span class="rec-rank">3</span><span class="pill chain-pill" style="--c:#d97706">메일</span></div>
+        <div class="rec-top"><span class="rec-rank">2</span><span class="pill chain-pill" style="--c:#d97706">메일</span></div>
         <h3>#93 메일 송수신 라이브러리</h3>
-        <p>fan-out이 가장 큽니다(#94·#95·#96·#21). #92로 저장·정책 계층이 준비돼 있습니다.</p>
+        <p>fan-out이 가장 큽니다(#94·#95·#96·#21). #92로 저장·정책 계층이 준비돼 있습니다. #95는 v1.1.0 #42를 막습니다.</p>
         <div class="chain-line">
           <button class="chip" data-select="93">#93</button><span class="sep">→</span>
           <button class="chip" data-select="94">#94</button><span class="sep">→</span>
-          <button class="chip" data-select="95">#95</button><span class="sep">→</span>
-          <button class="chip" data-select="42">#42</button>
+          <button class="chip" data-select="95">#95</button>
         </div>
         <div class="chain-line">
           <button class="chip" data-select="93">#93</button><span class="sep">→</span>
@@ -283,23 +265,23 @@
       </article>
 
       <article class="rec">
-        <div class="rec-top"><span class="rec-rank">4</span><span class="pill chain-pill" style="--c:#7c3aed">번들 MCP</span></div>
+        <div class="rec-top"><span class="rec-rank">3</span><span class="pill chain-pill" style="--c:#7c3aed">번들 MCP</span></div>
         <h3>#113·#114·#115 번들 MCP</h3>
-        <p>#112 종료로 셋이 동시에 열렸습니다. 작고 병렬화하기 쉬우며 #60 MCP 어댑터와 위젯 엔진을 그대로 씁니다.</p>
+        <p>셋 다 선행이 없어 병렬로 진행할 수 있습니다. 작고, #60 MCP 어댑터와 위젯 엔진을 그대로 씁니다. 셋 다 v1.1.0 #42를 막습니다.</p>
         <div class="chain-line">
           <button class="chip" data-select="113">#113 달력</button>
           <button class="chip" data-select="114">#114 시계</button>
           <button class="chip" data-select="115">#115 일정</button>
           <span class="sep">→</span>
-          <button class="chip" data-select="42">#42</button>
+          <span class="chip ext">#42 (v1.1.0)</span>
         </div>
         <button class="btn" data-select="113">그래프에서 보기</button>
       </article>
 
       <article class="rec">
-        <div class="rec-top"><span class="rec-rank">5</span><span class="pill chain-pill" style="--c:#0891b2">첨부·멀티모달</span><span class="pill chain-pill" style="--c:#16a34a">전문 역할·능동</span></div>
+        <div class="rec-top"><span class="rec-rank">4</span><span class="pill chain-pill" style="--c:#0891b2">첨부·멀티모달</span><span class="pill chain-pill" style="--c:#16a34a">전문 역할·능동</span></div>
         <h3>#33→#34, #30→#31</h3>
-        <p>남은 두 사슬입니다. 각각 2단 뒤 #42로 이어집니다. #34는 v1.1.0 #35도, #30은 v1.1.0 #36도 엽니다.</p>
+        <p>남은 두 사슬입니다. #34는 v1.1.0 #35를, #30은 v1.1.0 #36을 엽니다. #31은 v1.1.0 #42를 막습니다.</p>
         <div class="chain-line">
           <button class="chip" data-select="33">#33</button><span class="sep">→</span>
           <button class="chip" data-select="34">#34</button><span class="sep">→</span>
@@ -308,22 +290,24 @@
         <div class="chain-line">
           <button class="chip" data-select="30">#30</button><span class="sep">→</span>
           <button class="chip" data-select="31">#31</button><span class="sep">→</span>
-          <button class="chip" data-select="42">#42</button>
+          <span class="chip ext">#42 (v1.1.0)</span>
         </div>
         <button class="btn" data-select="33">그래프에서 보기</button>
       </article>
     </div>
 
-    <p class="note-line">이 분석 직후 <b>#59</b>(9/9)와 <b>#112</b>(7/7)가 닫혔습니다. #59는 PR #178 머지(<code>f3b813d</code>)로 마지막 수용 기준을 충족했습니다. 이 페이지의 목록은 종료 이후 스냅샷입니다.</p>
+    <p class="note-line">직전 스냅샷 이후 <b>#45</b>·<b>#120</b>·<b>#121</b>·<b>#122</b>가 닫혔고, <b>#42</b>(릴리스 검증)가 v1.1.0으로 이동했습니다. 그 전에 <b>#59</b>(9/9)와 <b>#112</b>(7/7)가 닫혔습니다. 이 페이지의 목록은 종료 이후 스냅샷입니다.</p>
 
     <div class="callout warn">
       <strong>마일스톤 의존성 이상 신호</strong>
       <ul>
-        <li><button class="chip" data-select="41">#41</button>(v1.0.0)이 <a href="https://github.com/CultrCamp/PDA/issues/36" target="_blank" rel="noopener">#36</a>(v1.1.0)에 막혀 있습니다.</li>
-        <li><button class="chip" data-select="42">#42</button>(v1.0.0 릴리스 검증)의 열린 blocker 19개 중 12개가 다른 마일스톤입니다(v1.1.0 11개, v1.2.0 #151).</li>
+        <li><button class="chip" data-select="41">#41</button>(v1.0.0)이 <a href="https://github.com/CultrCamp/PDA/issues/36" target="_blank" rel="noopener">#36</a>(v1.1.0)에 막혀 있어 v1.0.0만으로는 시작할 수 없습니다.</li>
+        <li>v1.0.0 열린 이슈 6개(#31·#41·#95·#113·#114·#115)가 v1.1.0 <a href="https://github.com/CultrCamp/PDA/issues/42" target="_blank" rel="noopener">#42</a>를 막고 있습니다.</li>
       </ul>
-      <p>현재 의존성대로는 v1.0.0만으로 마일스톤을 닫을 수 없습니다. 릴리스 범위를 조정하거나 blocker 관계를 재검토할지 결정이 필요합니다.</p>
+      <p>#42(릴리스 검증)는 이전 스냅샷에서 v1.1.0으로 이동했습니다. #41의 선행(#36)과 v1.1.0 릴리스 검증 범위를 어떻게 다룰지 결정이 필요합니다.</p>
     </div>
+
+    <p class="note-line"><b>완료 판정 기준</b> (AGENTS.md v1.3 §1.1, <code>docs/agents/general/requirements-traceability.md</code>): 이슈 인수 기준 체크만으로 완료를 선언하지 않고, 승인 요구사항별 검증 증거와 미검증 항목을 함께 확인합니다. 설정·기동·인증·저장소 의존성 변경은 신규 설치부터 재기동까지 전체 흐름으로 검증합니다.</p>
   </section>
 
   <section id="graph-section">
@@ -331,7 +315,7 @@
     <div class="toolbar">
       <div class="chips" id="filters" role="group" aria-label="필터"></div>
       <div class="search">
-        <input id="search" type="search" placeholder="이슈 번호·제목 검색 (예: 메일, 120)" aria-label="이슈 검색">
+        <input id="search" type="search" placeholder="이슈 번호·제목 검색 (예: 메일, MCP)" aria-label="이슈 검색">
       </div>
       <div class="zoom" role="group" aria-label="확대·축소">
         <button id="zoomOut" type="button" aria-label="축소">−</button>
@@ -386,11 +370,11 @@
   </section>
 
   <footer>
-    <p>스냅샷: 2026-12-25 07:10 KST · <code>develop</code> <code>f3b813d</code>. 이 페이지는 정적 스냅샷이며 자동 갱신되지 않습니다. 갱신하려면 아래 <code>DATA</code> 객체를 다시 채우면 됩니다.</p>
+    <p>스냅샷: 2026-12-25 19:00 KST · <code>develop</code> <code>997dec2</code>. 이 페이지는 정적 스냅샷이며 자동 갱신되지 않습니다. 갱신하려면 아래 <code>DATA</code> 객체를 다시 채우면 됩니다.</p>
     <ul>
       <li>데이터: GitHub <code>CultrCamp/PDA</code> 마일스톤 v1.0.0 이슈·의존성 조회 (열림 <span id="foot-open"></span> / 완료 <span id="foot-closed"></span>)</li>
-      <li>문서: <code>docs/ROADMAP.md</code>, <code>docs/adrs/ADR-025.md</code>, <code>docs/adrs/ADR-026.md</code></li>
-      <li>코드·머지: PR #178 (<code>f3b813d</code>), 커밋 <code>ef28810</code></li>
+      <li>문서: <code>docs/ROADMAP.md</code>, <code>docs/adrs/ADR-025.md</code>, <code>docs/adrs/ADR-026.md</code>, <code>AGENTS.md</code> v1.3 §1.1, <code>docs/agents/general/requirements-traceability.md</code></li>
+      <li>코드·머지: PR #178 (<code>f3b813d</code>), PR #179·#180·#183, 커밋 <code>ef28810</code>·<code>8f5c173</code></li>
     </ul>
   </footer>
 </main>
@@ -400,11 +384,10 @@
   "use strict";
 
   const DATA = {
-    snapshot: "2026-12-25 07:10 KST",
-    commit: "f3b813d",
-    counts: { open: 22, closed: 18 },
+    snapshot: "2026-12-25 19:00 KST",
+    commit: "997dec2",
+    counts: { open: 17, closed: 22 },
     chains: {
-      install:    { label: "설치 YAML", color: "#2563eb" },
       mail:       { label: "메일", color: "#d97706" },
       bundle:     { label: "번들 MCP", color: "#7c3aed" },
       character:  { label: "캐릭터·CSI", color: "#db2777" },
@@ -414,49 +397,32 @@
     },
     nodes: [
       { n: 21, short: "푸시 실패 → 메일 알림", title: "푸시 실패를 독립 알림 채널로 전달한다", chain: "mail", done: 0, total: 2, blockedBy: [96], blocking: [39], note: "푸시 실패 시 메일로 대체 알림. #96 다음이며 v1.1.0 #39를 연다." },
-      { n: 30, short: "전문 역할 양보·재개", title: "전문 역할이 안전하게 작업을 양보하고 재개한다", chain: "specialist", done: 0, total: 5, blockedBy: [], blocking: [36, 31], note: "전문 역할 체인의 시작. #30 → #31 → #42. v1.1.0 #36도 연다." },
-      { n: 31, short: "브리핑·능동 메시지", title: "사용자 설정에 맞춰 브리핑과 능동 메시지를 보낸다", chain: "specialist", done: 0, total: 2, blockedBy: [30], blocking: [42], note: "#30 다음 단계이며 #42를 막는다." },
-      { n: 33, short: "첨부 문서·이미지 분석", title: "첨부 문서와 이미지를 대화에서 분석한다", chain: "attach", done: 0, total: 2, blockedBy: [], blocking: [34], note: "첨부 분석 체인의 시작. #33 → #34 → v1.1.0 #35 → #42." },
-      { n: 34, short: "카메라·화면 프레임 분석", title: "명시적으로 켠 카메라·화면 공유에서 필요한 프레임만 분석한다", chain: "attach", done: 0, total: 2, blockedBy: [33], blocking: [35], note: "#33 다음. v1.1.0 #35도 연다." },
-      { n: 41, short: "사용량·시스템 상태 화면", title: "사용량 한도와 작업·시스템 상태를 운영 화면에서 확인한다", chain: "release", done: 0, total: 3, blockedBy: [36], blocking: [42], note: "v1.0.0 이슈인데 v1.1.0 #36에 막혀 있다. 마일스톤 의존성 이상 신호." },
-      { n: 42, short: "설치·비공개 릴리스 검증", title: "두 아키텍처에서 설치와 비공개 릴리스를 검증한다", chain: "release", done: 1, total: 8, blockedBy: [52, 51, 61, 54, 122, 151, 114, 144, 55, 125, 113, 95, 115, 9, 39, 41, 32, 40, 31], blocking: [], note: "v1.0.0 릴리스 관문. 열린 blocker 19개 = v1.0.0 7 + v1.1.0 11 + v1.2.0 1(#151). 현재 의존성대로는 v1.0.0만으로 닫을 수 없다." },
-      { n: 45, short: "공유 정보·캐릭터 경험 분리", title: "공유 정보와 캐릭터별 경험을 나누어 조회하고 관리한다", chain: "character", done: 0, total: 5, blockedBy: [], blocking: [51, 50], note: "#50에서 #46 사슬과 합류. v1.1.0 #51도 연다." },
-      { n: 46, short: "감정→캐릭터 발화 계획", title: "감정 상태로 캐릭터 발화 계획을 만들고 미리 듣는다", chain: "character", done: 0, total: 5, blockedBy: [], blocking: [48, 47], note: "CSI 사슬의 시작. #46 → #48 → #49 → #50 → v1.1.0 #55 → #42의 최장 사슬." },
-      { n: 48, short: "표현 손실 표시·대체", title: "표현 손실을 표시하고 설정된 음성이나 텍스트로 대체한다", chain: "character", done: 0, total: 5, blockedBy: [46], blocking: [53, 49], note: "#46 다음." },
+      { n: 30, short: "전문 역할 양보·재개", title: "전문 역할이 안전하게 작업을 양보하고 재개한다", chain: "specialist", done: 0, total: 5, blockedBy: [], blocking: [36, 31], note: "전문 역할 체인의 시작. #30 → #31. v1.1.0 #36도 연다." },
+      { n: 31, short: "브리핑·능동 메시지", title: "사용자 설정에 맞춰 브리핑과 능동 메시지를 보낸다", chain: "specialist", done: 0, total: 2, blockedBy: [30], blocking: [42], note: "#30 다음 단계. v1.1.0 #42를 막는다." },
+      { n: 33, short: "첨부 문서·이미지 분석", title: "첨부 문서와 이미지를 대화에서 분석한다", chain: "attach", done: 0, total: 2, blockedBy: [], blocking: [34], note: "첨부 분석 체인의 시작. #33 → #34 → v1.1.0 #35." },
+      { n: 34, short: "카메라·화면 프레임 분석", title: "명시적으로 켠 카메라·화면 공유에서 필요한 프레임만 분석한다", chain: "attach", done: 0, total: 2, blockedBy: [33], blocking: [35], note: "#33 다음. v1.1.0 #35를 연다." },
+      { n: 41, short: "사용량·시스템 상태 화면", title: "사용량 한도와 작업·시스템 상태를 운영 화면에서 확인한다", chain: "release", done: 0, total: 3, blockedBy: [36], blocking: [42], note: "v1.0.0 이슈인데 v1.1.0 #36에 막혀 있다. 마일스톤 의존성 이상 신호. v1.1.0 #42를 막는다." },
+      { n: 46, short: "감정→캐릭터 발화 계획", title: "감정 상태로 캐릭터 발화 계획을 만들고 미리 듣는다", chain: "character", done: 0, total: 5, blockedBy: [], blocking: [48, 47], note: "CSI 사슬의 시작. #46 → #48 → #49 → #50 → v1.1.0 #55 → v1.1.0 #42의 최장 사슬." },
+      { n: 48, short: "표현 손실 표시·대체", title: "표현 손실을 표시하고 설정된 음성이나 텍스트로 대체한다", chain: "character", done: 0, total: 5, blockedBy: [46], blocking: [53, 49], note: "#46 다음. v1.1.0 #53도 연다." },
       { n: 49, short: "음성·Live2D 구절 동기화", title: "대화 음성과 Live2D를 같은 구절 계획으로 재생하고 중단한다", chain: "character", done: 0, total: 6, blockedBy: [48], blocking: [54, 52, 50], note: "#48 다음. v1.1.0 #52·#54도 연다." },
-      { n: 50, short: "캐릭터 묶음 원자적 전환", title: "모든 기기에서 캐릭터 묶음을 원자적으로 전환한다", chain: "character", done: 0, total: 5, blockedBy: [45, 49], blocking: [55], note: "#45와 #49가 합류하는 지점. v1.1.0 #55를 연다." },
+      { n: 50, short: "캐릭터 묶음 원자적 전환", title: "모든 기기에서 캐릭터 묶음을 원자적으로 전환한다", chain: "character", done: 0, total: 5, blockedBy: [49], blocking: [55], note: "#49 다음. v1.1.0 #55를 연다." },
       { n: 93, short: "메일 송수신 라이브러리", title: "비동기 메일 송수신 라이브러리 (SMTP/IMAP, 계정 모드 3종)", chain: "mail", done: 0, total: 6, blockedBy: [], blocking: [163, 96, 94], note: "메일 체인의 시작. fan-out 4(#94·#95·#96·#21). #92로 저장·정책 계층이 준비돼 있다." },
       { n: 94, short: "메일 MCP 읽기 도구", title: "메일 MCP 읽기 도구와 STDIO·Streamable HTTP 전송", chain: "mail", done: 0, total: 6, blockedBy: [93], blocking: [95], note: "#93 다음." },
-      { n: 95, short: "메일 MCP 발송·정책", title: "메일 MCP 발송 도구와 계정별 R/W·보안 정책 강제", chain: "mail", done: 0, total: 5, blockedBy: [94], blocking: [42], note: "#94 다음이며 #42를 막는다." },
+      { n: 95, short: "메일 MCP 발송·정책", title: "메일 MCP 발송 도구와 계정별 R/W·보안 정책 강제", chain: "mail", done: 0, total: 5, blockedBy: [94], blocking: [42], note: "#94 다음. v1.1.0 #42를 막는다." },
       { n: 96, short: "사이드채널 메일 송신", title: "사이드채널 알림용 메일 송신 전용 경로", chain: "mail", done: 0, total: 5, blockedBy: [93], blocking: [21], note: "#93 다음이며 #21을 연다." },
-      { n: 113, short: "달력 MCP", title: "달력 MCP를 번들 MCP로 구현한다", chain: "bundle", done: 0, total: 6, blockedBy: [], blocking: [42], note: "#112 종료로 열린 번들 MCP. 일정 데이터와 무관한 날짜 계산 전용." },
-      { n: 114, short: "시계 MCP", title: "시계 MCP를 번들 MCP로 구현한다", chain: "bundle", done: 0, total: 5, blockedBy: [], blocking: [42], note: "#112 종료로 열린 번들 MCP. 현재 시각(UTC)·시간대 변환." },
-      { n: 115, short: "일정 MCP", title: "일정 MCP를 번들 MCP로 구현한다", chain: "bundle", done: 0, total: 6, blockedBy: [], blocking: [42], note: "#112 종료로 열린 번들 MCP. 일정·할 일·리마인더." },
-      { n: 120, short: "초기 설정·설치 YAML", title: "초기 설정에서 소유자·서버·Provider를 구성하고 설치용 YAML을 생성한다", chain: "install", done: 0, total: 6, blockedBy: [], blocking: [121], note: "설치 YAML 체인의 시작. 선행 없음. #120 → #121 → #122 → #42." },
-      { n: 121, short: "YAML로 서버 기동", title: "설치용 YAML로 서버를 기동한다", chain: "install", done: 0, total: 5, blockedBy: [120], blocking: [35, 122], note: "#120 다음. v1.1.0 #35도 연다." },
-      { n: 122, short: ".env·환경변수 제거", title: ".env와 설정 파일 위치 외 환경변수 사용을 서비스에서 전부 제거한다", chain: "install", done: 0, total: 7, blockedBy: [121], blocking: [42], note: "#121 다음이며 #42를 막는다." }
+      { n: 113, short: "달력 MCP", title: "달력 MCP를 번들 MCP로 구현한다", chain: "bundle", done: 0, total: 6, blockedBy: [], blocking: [42], note: "#112 종료로 열린 번들 MCP. 일정 데이터와 무관한 날짜 계산 전용. v1.1.0 #42를 막는다." },
+      { n: 114, short: "시계 MCP", title: "시계 MCP를 번들 MCP로 구현한다", chain: "bundle", done: 0, total: 5, blockedBy: [], blocking: [42], note: "#112 종료로 열린 번들 MCP. 현재 시각(UTC)·시간대 변환. v1.1.0 #42를 막는다." },
+      { n: 115, short: "일정 MCP", title: "일정 MCP를 번들 MCP로 구현한다", chain: "bundle", done: 0, total: 6, blockedBy: [], blocking: [42], note: "#112 종료로 열린 번들 MCP. 일정·할 일·리마인더. v1.1.0 #42를 막는다." }
     ],
     externalBlockers: {
-      "9": { title: "연속 대화와 로컬 호출어로 음성 모드를 전환한다", milestone: "v1.1.0" },
-      "32": { title: "다섯 화면 모드와 다중 기기 상태를 동기화한다", milestone: "v1.1.0" },
-      "36": { title: "Redis·외부 연결 장애 중 로컬 운영을 유지한다", milestone: "v1.1.0" },
-      "39": { title: "외부 Watchdog이 독립 경로로 장애와 복구를 알린다", milestone: "v1.1.0" },
-      "40": { title: "암호화 백업을 복원하고 삭제 기록을 다시 적용한다", milestone: "v1.1.0" },
-      "51": { title: "경험 없이 캐릭터 설정을 복제하고 패키지로 옮긴다", milestone: "v1.1.0" },
-      "52": { title: "표현 습관과 고급 매핑을 조정해 다음 발화에 적용한다", milestone: "v1.1.0" },
-      "54": { title: "블라인드 청취와 구간별 지연으로 CSI 효과를 검증한다", milestone: "v1.1.0" },
-      "55": { title: "비상 운영과 복원에서도 캐릭터와 기억 경계를 유지한다", milestone: "v1.1.0" },
-      "61": { title: "필요한 MCP 목록과 우선순위를 확정한다", milestone: "v1.1.0" },
-      "125": { title: "Migrate the theme system from Catppuccin palettes to semantic design tokens", milestone: "v1.1.0" },
-      "144": { title: "라이선스 페이지에 내장 컬러 스킴·번들 캐릭터·업스트림 고지를 추가한다", milestone: "v1.1.0" },
-      "151": { title: "사용자 작업(Agentic Task) 자율 실행", milestone: "v1.2.0" }
+      "36": { title: "Redis·외부 연결 장애 중 로컬 운영을 유지한다", milestone: "v1.1.0" }
     },
     externalBlocking: {
       "35": { title: "세 배포 프로파일에서 설치하고 비밀 없이 설정을 옮긴다", milestone: "v1.1.0" },
       "36": { title: "Redis·외부 연결 장애 중 로컬 운영을 유지한다", milestone: "v1.1.0" },
       "39": { title: "외부 Watchdog이 독립 경로로 장애와 복구를 알린다", milestone: "v1.1.0" },
+      "42": { title: "두 아키텍처에서 설치와 비공개 릴리스를 검증한다", milestone: "v1.1.0" },
       "47": { title: "Qwen 참조 음성의 기능을 확인하고 캐릭터 표현을 합성한다", milestone: null },
-      "51": { title: "경험 없이 캐릭터 설정을 복제하고 패키지로 옮긴다", milestone: "v1.1.0" },
       "52": { title: "표현 습관과 고급 매핑을 조정해 다음 발화에 적용한다", milestone: "v1.1.0" },
       "53": { title: "다른 실엔진에도 같은 캐릭터 발화 계약을 적용한다", milestone: "v1.1.0" },
       "54": { title: "블라인드 청취와 구간별 지연으로 CSI 효과를 검증한다", milestone: "v1.1.0" },
@@ -464,6 +430,7 @@
       "163": { title: "이벤트 트리거", milestone: "v1.2.0" }
     },
     closed: [
+      [45, "공유 정보와 캐릭터별 경험을 나누어 조회하고 관리한다", "12-25 16:48"],
       [58, "단일 MCP 관리자와 widget capability를 구현한다", "12-24 20:52"],
       [59, "structured 응답과 위젯 엔진을 구현한다", "12-25 07:06"],
       [60, "데이터소스별 독립 MCP 어댑터를 구현한다", "12-25 03:04"],
@@ -478,6 +445,9 @@
       [107, "OpenAI-compatible LLM·Embedding 프로바이더에 공용 요청 큐를 적용한다", "12-24 20:55"],
       [108, "프로바이더별 큐 설정을 외부화해 무중단 조정하고 큐 메트릭을 노출한다", "12-24 20:55"],
       [112, "번들 MCP 개념과 목록을 ADR로 확정한다", "12-25 07:09"],
+      [120, "초기 설정에서 소유자·서버·Provider를 구성하고 설치용 YAML을 생성한다", "12-25 16:45"],
+      [121, "설치용 YAML로 서버를 기동한다", "12-25 16:45"],
+      [122, ".env와 설정 파일 위치 외 환경변수 사용을 서비스에서 전부 제거한다", "12-25 16:45"],
       [168, "채팅 tool 실행 루프를 도구 정책·위젯 렌더 경로에 연결한다", "12-25 06:55"],
       [169, "Main 채팅이 읽기 전용 MCP 도구 하나를 실행하고 최종 답변한다 (tracer bullet)", "12-25 06:55"],
       [176, "tool 실행 실패·한도·취소·임시 대화 경계를 처리한다", "12-25 06:55"],
