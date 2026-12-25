@@ -12,9 +12,11 @@ from connection_fields import postgres_input, redis_input
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.server import ROOT, create_server_app
 from pda_persistence.install_config import load_install_config
-from test_auth import Authenticator, post
+from test_auth import Authenticator
+from test_auth import post as post_webauthn
 from test_auth import setup as register_owner
 from test_server_boot import _headers, _read_setup_token, _SyntheticProvider
+from timezone_cases import INVALID_TIMEZONE_ERROR, INVALID_TIMEZONES
 
 ORIGIN = "https://testserver"
 SECRET = "sk-bootstrap-provider-secret-never-exposed"
@@ -156,19 +158,7 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
         assert fake_redis_url not in caplog.text
 
 
-@pytest.mark.parametrize(
-    "bad_timezone",
-    [
-        "",
-        "   ",
-        "+09:00",
-        "KST",
-        "Mars/Phobos",
-        "../Asia/Seoul",
-        "Asia/Seoul\x00",
-        "A" * 65,
-    ],
-)
+@pytest.mark.parametrize("bad_timezone", INVALID_TIMEZONES)
 def test_bootstrap_rejects_invalid_timezone_with_invalid_timezone_field(
     bad_timezone: str,
     tmp_path: Path,
@@ -187,13 +177,7 @@ def test_bootstrap_rejects_invalid_timezone_with_invalid_timezone_field(
         )
         assert validated.status_code == 200
         assert validated.json()["valid"] is False
-        assert validated.json()["errors"] == [
-            {
-                "field": "timezone",
-                "code": "invalid_timezone",
-                "message": "유효한 IANA 시간대를 입력해 주세요.",
-            }
-        ]
+        assert validated.json()["errors"] == [INVALID_TIMEZONE_ERROR]
 
         completed = client.post(
             "/api/v1/setup/bootstrap/complete",
@@ -202,13 +186,7 @@ def test_bootstrap_rejects_invalid_timezone_with_invalid_timezone_field(
         )
         assert completed.status_code == 422
         assert completed.json()["code"] == "invalid_server_config"
-        assert completed.json()["fields"] == [
-            {
-                "field": "timezone",
-                "code": "invalid_timezone",
-                "message": "유효한 IANA 시간대를 입력해 주세요.",
-            }
-        ]
+        assert completed.json()["fields"] == [INVALID_TIMEZONE_ERROR]
         assert not config_path.exists()
 
 
@@ -505,9 +483,9 @@ def test_bootstrap_timezone_is_shown_in_setup_and_persists_after_restart(
         boot_providers=final.providers,
     )
     with TestClient(restarted_app, base_url=ORIGIN) as client:
-        options = post(client, "login-options")
+        options = post_webauthn(client, "login-options")
         assert options.status_code == 200
-        logged_in = post(
+        logged_in = post_webauthn(
             client,
             "complete",
             {"credential": device.respond(options.json(), register=False)},

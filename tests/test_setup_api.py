@@ -28,6 +28,7 @@ from pda_persistence.providers import InMemoryProviderStore
 from pda_persistence.settings import ChatCipher
 from test_auth import Authenticator
 from test_auth import setup as register_owner
+from timezone_cases import INVALID_TIMEZONE_ERROR, INVALID_TIMEZONES
 
 ORIGIN = "https://testserver"
 SECRET = "sk-setup-provider-secret-never-exposed"
@@ -283,19 +284,7 @@ def test_setup_validation_reports_field_errors_and_reachability(
         assert fake_redis_url not in valid.text
 
 
-@pytest.mark.parametrize(
-    "bad_timezone",
-    [
-        "",
-        "   ",
-        "+09:00",
-        "KST",
-        "Mars/Phobos",
-        "../Asia/Seoul",
-        "Asia/Seoul\x00",
-        "A" * 65,
-    ],
-)
+@pytest.mark.parametrize("bad_timezone", INVALID_TIMEZONES)
 def test_setup_rejects_invalid_timezone_with_invalid_timezone_field(
     bad_timezone: str,
     tmp_path: Path,
@@ -312,24 +301,12 @@ def test_setup_rejects_invalid_timezone_with_invalid_timezone_field(
         validated = _post_setup(client, "/server/validate", body)
         assert validated.status_code == 200
         assert validated.json()["valid"] is False
-        assert validated.json()["errors"] == [
-            {
-                "field": "timezone",
-                "code": "invalid_timezone",
-                "message": "유효한 IANA 시간대를 입력해 주세요.",
-            }
-        ]
+        assert validated.json()["errors"] == [INVALID_TIMEZONE_ERROR]
 
         completed = _post_setup(client, "/complete", body)
         assert completed.status_code == 422
         assert completed.json()["code"] == "invalid_server_config"
-        assert completed.json()["fields"] == [
-            {
-                "field": "timezone",
-                "code": "invalid_timezone",
-                "message": "유효한 IANA 시간대를 입력해 주세요.",
-            }
-        ]
+        assert completed.json()["fields"] == [INVALID_TIMEZONE_ERROR]
         assert not config_path.exists()
 
 

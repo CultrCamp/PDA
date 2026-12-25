@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  DEFAULT_SETUP_TIMEZONE,
   detectBrowserTimezone,
   filterTimezones,
   listTimezones,
@@ -109,8 +108,7 @@ test("detectBrowserTimezone reads the browser timezone and fails safe", () => {
   }
 });
 
-test("resolveInitialTimezone prefers valid browser timezone, then server default", () => {
-  assert.equal(DEFAULT_SETUP_TIMEZONE, "Asia/Seoul");
+test("resolveInitialTimezone prefers valid browser timezone, then server default, then UTC", () => {
   assert.equal(
     resolveInitialTimezone("Asia/Seoul", "  America/New_York  "),
     "America/New_York",
@@ -120,7 +118,7 @@ test("resolveInitialTimezone prefers valid browser timezone, then server default
     resolveInitialTimezone("  Europe/Berlin  ", null),
     "Europe/Berlin",
   );
-  assert.equal(resolveInitialTimezone("", "Mars/Phobos"), DEFAULT_SETUP_TIMEZONE);
-  assert.equal(resolveInitialTimezone(null, null), DEFAULT_SETUP_TIMEZONE);
-  assert.equal(resolveInitialTimezone("   ", undefined), DEFAULT_SETUP_TIMEZONE);
+  assert.equal(resolveInitialTimezone("", "Mars/Phobos"), "UTC");
+  assert.equal(resolveInitialTimezone(null, null), "UTC");
+  assert.equal(resolveInitialTimezone("   ", null), "UTC");
 });
