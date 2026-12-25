@@ -418,7 +418,7 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+                "서버 설정 상태 저장소에 연결할 수 없습니다.",
             )
         return value
 
@@ -472,7 +472,7 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+                "서버 설정 상태 저장소에 연결할 수 없습니다.",
             ) from None
         try:
             ready = await _provider_ready(repository(request), owner_id)
@@ -510,13 +510,13 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+                "서버 설정 상태 저장소에 연결할 수 없습니다.",
             ) from None
         if already_completed:
             raise SetupError(
                 409,
                 "setup_already_completed",
-                "초기 설정이 이미 완료되었습니다.",
+                "서버 설정이 이미 완료되었습니다.",
             )
         if body is None:
             server = cfg.server
@@ -574,7 +574,7 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태를 저장할 수 없습니다.",
+                "서버 설정 상태를 저장할 수 없습니다.",
             ) from None
         logger.info("setup_completed schema_version=%s", INSTALL_SCHEMA_VERSION)
         return SetupCompleteResponse(schema_version=INSTALL_SCHEMA_VERSION)

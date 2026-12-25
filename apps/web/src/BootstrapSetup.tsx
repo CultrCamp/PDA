@@ -142,7 +142,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
       <p role="note">
         아직 설치용 설정 파일이 없습니다. 서버 표준 출력에 표시된 Setup Token과 서버 연결
         정보(PostgreSQL·Redis 개별 필드)를 입력하면 서버가 설치용 YAML을 저장하고 다시
-        시작합니다. 이어서 같은 초기 설정 화면에서 소유자 Passkey와 Provider를 설정할 수
+        시작합니다. 이어서 소유자 Passkey를 등록하고 서버 설정과 Provider 설정을 진행할 수
         있습니다.
       </p>
 

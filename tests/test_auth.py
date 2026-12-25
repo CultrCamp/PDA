@@ -201,6 +201,40 @@ def test_logout_only_revokes_the_calling_session_even_with_another_session_id():
         assert second.get("/api/v1/auth/status").json()["authenticated"]
 
 
+def test_passkey_label_uses_submitted_name_and_defaults_when_blank():
+    app, _, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        options = post(client, "setup-options", {"token": token}).json()
+        response = post(
+            client,
+            "complete",
+            {
+                "credential": device.respond(options, register=True),
+                "label": "  Laptop Passkey  ",
+            },
+        )
+        assert response.status_code == 200
+        assert [
+            item["label"] for item in post(client, "credentials").json()["items"]
+        ] == ["Laptop Passkey"]
+
+        options = post(client, "register-options").json()
+        response = post(
+            client,
+            "complete",
+            {
+                "credential": Authenticator().respond(options, register=True),
+                "label": "   ",
+            },
+        )
+        assert response.status_code == 200
+        labels = sorted(
+            item["label"] for item in post(client, "credentials").json()["items"]
+        )
+        assert labels == ["Laptop Passkey", "Passkey"]
+
+
 def test_recovery_can_register_a_replacement_at_the_normal_device_limit():
     app, _, token = fixture(attempt_limit=100)
     with TestClient(app, base_url=ORIGIN) as client:

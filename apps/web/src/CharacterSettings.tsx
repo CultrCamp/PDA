@@ -448,7 +448,6 @@ export function CharacterSettings() {
         <h2>캐릭터</h2>
         <button type="button" className="provider-add-button" disabled={locked} onClick={openCreate} aria-label="새 캐릭터 등록" title="새 캐릭터 등록">+</button>
       </div>
-      <p>캐릭터마다 외형·성격·음성을 함께 보관합니다. 활성 캐릭터는 하나이며, 새 등록은 활성 구성을 전환하지 않습니다.</p>
       {error && <p role="alert">{error}</p>}
       <button type="button" disabled={locked} onClick={() => { setBusy(true); void refresh().catch(failure).finally(() => setBusy(false)); }}>새로고침</button>
       <ul className="character-grid">{items.map((item) => <li key={item.id} className="character-card">

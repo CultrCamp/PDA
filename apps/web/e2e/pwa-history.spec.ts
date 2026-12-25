@@ -27,8 +27,8 @@ async function registerOwnerIfNeeded(page: Page, context: BrowserContext) {
   if (await setupHeading.isVisible({ timeout: 3000 }).catch(() => false)) {
     await page.getByLabel("Setup Token", { exact: true }).fill(SETUP_TOKEN);
     await page.getByRole("button", { name: "소유자 Passkey 등록" }).click();
-    await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible();
-    await page.getByRole("button", { name: "대화로 이동" }).click();
+    await expect(page.getByRole("heading", { name: "서버 설정" })).toBeVisible();
+    await page.getByRole("button", { name: "대화로 돌아가기" }).click();
   } else {
     const loginBtn = page.getByRole("button", { name: "Passkey로 로그인", exact: true });
     if (await loginBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
@@ -250,7 +250,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
   await expect(page.getByRole("button", { name: "새 캐릭터 등록" })).toBeVisible();
   await page.getByRole("button", { name: "보안 설정", exact: true }).click();
-  await page.getByRole("button", { name: "모든 세션 폐기" }).click();
+  await page.getByRole("button", { name: "모든 기기에서 로그아웃" }).click();
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   const deniedApi = await page.request.get("/api/v1/conversations");
   expect(deniedApi.status()).toBe(401);

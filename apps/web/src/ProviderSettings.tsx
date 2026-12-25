@@ -380,12 +380,6 @@ export function ProviderSettings({
 
   return (
     <div className="provider-settings">
-      <p className="provider-policy-banner" role="note">
-        Provider Type을 선택하고 LLM·STT·TTS·Embedding·Vision 기능 또는 Decision Provider를
-        연결할 수 있습니다. LLM 요청은 서버 Gateway의 단일 슬롯으로 직렬화되며, Provider별 요청
-        큐 설정으로 동시 실행 상한과 대기 버퍼 크기를 조정할 수 있습니다. API 키는 write-only로
-        서버에만 암호화 저장됩니다.
-      </p>
       {error && !createOpen && <p className="notice" role="alert">{error}</p>}
       {notice && <p className="provider-notice" role="status">{notice}</p>}
 
