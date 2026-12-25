@@ -9,8 +9,29 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await page.goto("/setup");
   await expect(page.getByRole("heading", { name: "최초 소유자 등록" })).toBeVisible();
   await page.getByLabel("Setup Token", { exact: true }).fill("synthetic-browser-setup-token-not-a-real-secret-123456");
+  await page.getByLabel("Passkey 이름 (선택)", { exact: true }).fill("노트북 Passkey");
   await page.getByRole("button", { name: "소유자 Passkey 등록" }).click();
   await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Provider 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "설치용 YAML 생성" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "초기 설정", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "서버 설정", exact: true })).toHaveCount(0);
+  await page.screenshot({ path: "test-results/auth-setup.png", fullPage: true });
+  await page.route("**/api/v1/setup/status", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    await route.fulfill({ response, json: { ...json, completed: true } });
+  });
+  await page.getByRole("button", { name: "보안 설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "초기 설정", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "서버 설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "서버 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "DB/Redis 연결 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Provider 설정" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "설치용 YAML 생성" })).toHaveCount(0);
+  await page.screenshot({ path: "test-results/auth-server-settings.png", fullPage: true });
+  await page.unroute("**/api/v1/setup/status");
   await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();
   await page.getByRole("button", { name: "복구 코드 새로 발행" }).click();
@@ -58,9 +79,12 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal",
     hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   await page.getByLabel("복구 코드", { exact: true }).fill(code);
+  await page.getByLabel("Passkey 이름 (선택)", { exact: true }).fill("복구 Passkey");
   await page.getByRole("button", { name: "접근 복구 후 Passkey 등록" }).click();
-  await expect(page.getByRole("button", { name: "기기 철회" })).toHaveCount(2);
-  await page.getByRole("button", { name: "모든 세션 폐기" }).click();
+  await expect(page.getByText("노트북 Passkey", { exact: true })).toBeVisible();
+  await expect(page.getByText("복구 Passkey", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Passkey 삭제" })).toHaveCount(2);
+  await page.getByRole("button", { name: "모든 기기에서 로그아웃" }).click();
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   await page.screenshot({ path: "test-results/auth-login.png", fullPage: true });
 });

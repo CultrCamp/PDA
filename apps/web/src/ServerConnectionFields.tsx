@@ -95,9 +95,15 @@ type Props = {
   draft: ServerConnectionDraft;
   errors: Record<string, SetupFieldError>;
   onChange: (next: ServerConnectionDraft) => void;
+  showServerBasics?: boolean;
 };
 
-export function ServerConnectionFields({ draft, errors, onChange }: Props) {
+export function ServerConnectionFields({
+  draft,
+  errors,
+  onChange,
+  showServerBasics = true,
+}: Props) {
   function update<K extends keyof ServerConnectionDraft>(
     key: K,
     value: ServerConnectionDraft[K],
@@ -116,25 +122,29 @@ export function ServerConnectionFields({ draft, errors, onChange }: Props) {
 
   return (
     <>
-      <div className="provider-form-row">
-        <label htmlFor="connection-origin">서버 주소 (HTTPS Origin)</label>
-        <input
-          id="connection-origin"
-          value={draft.origin}
-          onChange={(event) => update("origin", event.target.value)}
-          required
-        />
-        {fieldError("origin")}
-      </div>
-      <div className="provider-form-row">
-        <label htmlFor="connection-timezone">시간대</label>
-        <TimezoneSelect
-          id="connection-timezone"
-          value={draft.timezone}
-          onChange={(value) => update("timezone", value)}
-        />
-        {fieldError("timezone")}
-      </div>
+      {showServerBasics && (
+        <>
+          <div className="provider-form-row">
+            <label htmlFor="connection-origin">서버 주소 (HTTPS Origin)</label>
+            <input
+              id="connection-origin"
+              value={draft.origin}
+              onChange={(event) => update("origin", event.target.value)}
+              required
+            />
+            {fieldError("origin")}
+          </div>
+          <div className="provider-form-row">
+            <label htmlFor="connection-timezone">시간대</label>
+            <TimezoneSelect
+              id="connection-timezone"
+              value={draft.timezone}
+              onChange={(value) => update("timezone", value)}
+            />
+            {fieldError("timezone")}
+          </div>
+        </>
+      )}
 
       <fieldset>
         <legend>PostgreSQL</legend>

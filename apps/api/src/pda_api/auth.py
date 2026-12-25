@@ -608,7 +608,7 @@ def dispatch(
                 data=websafe_encode(bytes(data)),
                 counter=auth_data.counter,
                 flags=int(auth_data.flags),
-                label=str(body.get("label", "Passkey"))[:80],
+                label=(str(body.get("label") or "").strip() or "Passkey")[:80],
             )
             if purpose == "setup":
                 state.owner_id = state.pending_owner_id

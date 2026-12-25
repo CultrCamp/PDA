@@ -193,14 +193,6 @@ export function IntegrationsSettings() {
       className="provider-settings integration-settings"
       data-async-state={asyncState}
     >
-      <p className="provider-policy-banner" role="note">
-        데이터소스별 MCP를 하나의 관리자에서 등록·발견·활성화합니다. Streamable HTTP는 HTTPS
-        endpoint와 서버 endpoint allowlist, STDIO는 서버 command·작업 디렉터리 allowlist에 등록된
-        실행 파일과 경로만 허용됩니다. HTTP 인증은 Bearer, 사용자 Header, 쿼리 파라미터, OAuth2
-        Client Credentials를 지원하며 비밀값은 서버에 암호화 저장되고 다시 표시하지 않습니다. 위젯
-        capability를 켜면 같은 MCP의 일반 도구와 위젯 템플릿·가이드라인을 함께 노출합니다. 번들
-        MCP는 기본 목록에 표시되며 활성 상태만 전환합니다.
-      </p>
       {loadFailure && (
         <div className="notice" role="alert">
           <span>
