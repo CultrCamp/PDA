@@ -540,16 +540,24 @@ version = "0.3.0"
 source = { editable = "packages/agent-runtime" }
 dependencies = [
     { name = "aiosqlite" },
+    { name = "pda-agents" },
+    { name = "pda-emotion" },
     { name = "pda-memory" },
     { name = "pda-providers" },
+    { name = "pda-scheduler" },
+    { name = "pda-security" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22,<1" },
+    { name = "pda-agents", editable = "packages/agents" },
+    { name = "pda-emotion", editable = "packages/emotion" },
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-providers", editable = "packages/providers" },
+    { name = "pda-scheduler", editable = "packages/scheduler" },
+    { name = "pda-security", editable = "packages/security" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.44,<3" },
 ]
 
