@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { navigateTo } from "./navigation";
-import { AppSidebar, MobileTabBar, SettingsSubNav } from "./ui/shell";
+import { PdaShell, SettingsSubNav } from "./ui/shell";
 import type { ConnectionInfo } from "./ui/shell";
 import { ChevronRightIcon } from "./ui/icons";
 
@@ -27,14 +27,18 @@ export function SettingsFrame({
   children,
 }: SettingsFrameProps) {
   return (
-    <div className="pda-settings-layout" data-route="settings">
-      <AppSidebar
-        active="settings"
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={onToggleSidebar}
-        onNavigate={navigateTo}
-        connection={connection}
-      />
+    <PdaShell
+      className="pda-settings-layout"
+      dataRoute="settings"
+      sidebar={{
+        active: "settings",
+        collapsed: sidebarCollapsed,
+        onToggleCollapse: onToggleSidebar,
+        onNavigate: navigateTo,
+        connection,
+      }}
+      tabBar={{ active: "more", onNavigate: navigateTo, connection }}
+    >
       <main className="settings-main">
         {mobileTopBar}
         <header className="settings-top-bar">
@@ -49,7 +53,6 @@ export function SettingsFrame({
           <div className="settings-detail-canvas">{children}</div>
         </div>
       </main>
-      <MobileTabBar active="more" onNavigate={navigateTo} connection={connection} />
-    </div>
+    </PdaShell>
   );
 }

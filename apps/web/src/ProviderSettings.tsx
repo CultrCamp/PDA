@@ -3,6 +3,9 @@ import type { FormEvent } from "react";
 import { DecisionOptionsFields } from "./DecisionOptionsFields";
 import { ProviderCard } from "./ProviderCard";
 import { useModalFocusTrap } from "./useModalFocusTrap";
+import { integrationApiFetch } from "./integrationsApi";
+import type { IntegrationItem } from "./integrations";
+import { Badge } from "./ui/primitives";
 import {
   ALL_AI_CAPABILITIES,
   CAPABILITY_LABELS,
@@ -43,6 +46,7 @@ export function ProviderSettings({
   onListChangeRef.current = onListChange;
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [slots, setSlots] = useState<Record<string, SlotStatus>>({});
+  const [bundles, setBundles] = useState<IntegrationItem[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -108,6 +112,22 @@ export function ProviderSettings({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const showBundles = !onListChange;
+  useEffect(() => {
+    if (!showBundles) return;
+    const controller = new AbortController();
+    void integrationApiFetch<{ items: IntegrationItem[] }>("", { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setBundles(data.items.filter((item) => item.source === "bundled"));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setBundles([]);
+      });
+    return () => controller.abort();
+  }, [showBundles]);
 
   const closeCreate = useCallback(() => {
     setCreateOpen(false);
@@ -731,6 +751,27 @@ export function ProviderSettings({
           </ul>
         )}
       </section>
+
+      {showBundles && (
+        <section aria-label="번들 MCP 상태" className="provider-section">
+          <h2>번들 MCP</h2>
+          {bundles === null ? (
+            <p role="status">번들 MCP 상태를 불러오는 중입니다.</p>
+          ) : bundles.length === 0 ? (
+            <p className="provider-meta">표시할 번들 MCP가 없습니다.</p>
+          ) : (
+            <ul className="bundle-mcp-list">
+              {bundles.map((item) => (
+                <li key={item.id}>
+                  <Badge tone={item.enabled ? "success" : "neutral"}>
+                    {item.label} · {item.enabled ? "활성" : "비활성"}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       <section aria-label="사용량 및 오류 요약" className="provider-section">
         <h2>사용량 · 오류 추적</h2>

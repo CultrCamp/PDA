@@ -171,6 +171,36 @@ export function MobileTabBar({ active, onNavigate, connection }: MobileTabBarPro
   );
 }
 
+export interface PdaShellProps {
+  readonly className: string;
+  readonly dataRoute?: string;
+  readonly dataChatMode?: string;
+  readonly leading?: ReactNode;
+  readonly sidebar: AppSidebarProps;
+  readonly tabBar: MobileTabBarProps;
+  readonly children: ReactNode;
+}
+
+/** Shared app chrome: sidebar + main content + mobile tab bar. */
+export function PdaShell({
+  className,
+  dataRoute,
+  dataChatMode,
+  leading,
+  sidebar,
+  tabBar,
+  children,
+}: PdaShellProps) {
+  return (
+    <div className={className} data-route={dataRoute} data-chat-mode={dataChatMode}>
+      {leading}
+      <AppSidebar {...sidebar} />
+      {children}
+      <MobileTabBar {...tabBar} />
+    </div>
+  );
+}
+
 export interface MobileTopBarProps {
   readonly title: string;
   readonly badge?: ReactNode;
@@ -267,10 +297,13 @@ export function ChatTopBar({
           className="audio-mute-button"
           aria-label={speechOutputLabel(speechEnabled)}
           aria-pressed={speechEnabled}
+          disabled={mode === "sfw"}
           title={
-            speechEnabled
-              ? "보이스 재생 켜짐 · 클릭하면 보이스 생성을 중지합니다"
-              : "보이스 생성하지 않음 · 클릭하면 보이스를 다시 재생합니다"
+            mode === "sfw"
+              ? "SFW 모드에서는 보이스를 사용할 수 없습니다"
+              : speechEnabled
+                ? "보이스 재생 켜짐 · 클릭하면 보이스 생성을 중지합니다"
+                : "보이스 생성하지 않음 · 클릭하면 보이스를 다시 재생합니다"
           }
           onClick={onToggleSpeech}
         >
@@ -309,14 +342,13 @@ export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavP
                     <a
                       href={item.href}
                       className="settings-subnav-item"
+                      aria-label={item.label}
                       aria-current={isActive(item.href)}
                       onClick={linkClickHandler(item.href, onNavigate)}
                     >
                       <span className="settings-subnav-label">{item.label}</span>
                       {resolvedMeta && (
-                        <span className="settings-subnav-meta" aria-hidden="true">
-                          {resolvedMeta}
-                        </span>
+                        <span className="settings-subnav-meta">{resolvedMeta}</span>
                       )}
                     </a>
                   </li>
@@ -329,13 +361,12 @@ export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavP
       <a
         href={SETTINGS_LICENSE_ITEM.href}
         className="settings-subnav-item settings-subnav-license"
+        aria-label={SETTINGS_LICENSE_ITEM.label}
         aria-current={isActive(SETTINGS_LICENSE_ITEM.href)}
         onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href, onNavigate)}
       >
         <span className="settings-subnav-label">{SETTINGS_LICENSE_ITEM.label}</span>
-        <span className="settings-subnav-meta" aria-hidden="true">
-          {SETTINGS_LICENSE_ITEM.meta}
-        </span>
+        <span className="settings-subnav-meta">{SETTINGS_LICENSE_ITEM.meta}</span>
       </a>
     </nav>
   );

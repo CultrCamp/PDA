@@ -20,7 +20,12 @@ import { MobileTopBar } from "./ui/shell";
 import { AttachmentChip } from "./ui/AttachmentChip";
 import { Badge, Button, CompanionAvatar } from "./ui/primitives";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
-import { formatLocalDateTime as formatLocalTime, groupByDate, isoLocalDate } from "./dateGroups";
+import {
+  formatLocalDateTime as formatLocalTime,
+  groupByDate,
+  isoLocalDate,
+  localTimezoneLabel,
+} from "./dateGroups";
 
 export type AsyncUiState = "loading" | "ready" | "empty" | "error" | "denied" | "stale" | "degraded";
 
@@ -40,6 +45,17 @@ const DATE_PRESETS: ReadonlyArray<{ id: DatePreset; label: string }> = [
   { id: "30d", label: "30일" },
   { id: "custom", label: "직접" },
 ];
+
+function conversationTtl(conv: Conversation, retentionDays: number) {
+  const baseIso = conv.last_activity ?? conv.created_at;
+  if (!baseIso) return null;
+  const base = new Date(baseIso);
+  if (Number.isNaN(base.getTime())) return null;
+  const expiry = new Date(base.getTime() + retentionDays * 86400000);
+  const remainingDays = Math.ceil((expiry.getTime() - Date.now()) / 86400000);
+  const progress = Math.max(0, Math.min(1, remainingDays / Math.max(1, retentionDays)));
+  return { expiry: isoLocalDate(expiry), remainingDays, progress };
+}
 
 function presetRange(preset: DatePreset): { from: string; to: string } {
   if (preset === "all" || preset === "custom") return { from: "", to: "" };
@@ -84,6 +100,7 @@ export function HistoryView({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [retentionDays, setRetentionDays] = useState(30);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -334,21 +351,11 @@ export function HistoryView({
     0,
   );
 
-  const ttl = (() => {
-    if (!highlighted) return null;
-    const baseIso = highlighted.last_activity ?? highlighted.created_at;
-    if (!baseIso) return null;
-    const base = new Date(baseIso);
-    if (Number.isNaN(base.getTime())) return null;
-    const expiry = new Date(base.getTime() + retentionDays * 86400000);
-    const remainingDays = Math.ceil((expiry.getTime() - Date.now()) / 86400000);
-    const progress = Math.max(0, Math.min(1, remainingDays / Math.max(1, retentionDays)));
-    return {
-      expiry: isoLocalDate(expiry),
-      remainingDays,
-      progress,
-    };
-  })();
+  const ttl = highlighted ? conversationTtl(highlighted, retentionDays) : null;
+  const activeFilterCount =
+    (appliedFilters.q ? 1 : 0) +
+    (appliedFilters.from || appliedFilters.to ? 1 : 0) +
+    (characterFilter ? 1 : 0);
 
   return (
     <section
@@ -465,6 +472,11 @@ export function HistoryView({
                 <Button type="button" size="sm" variant="ghost" onClick={handleResetFilters}>
                   초기화
                 </Button>
+                {activeFilterCount > 0 && (
+                  <span className="provider-meta" role="status">
+                    활성 필터 {activeFilterCount}개
+                  </span>
+                )}
               </div>
             </div>
             <div className="ui-card history-filter-card">
@@ -505,6 +517,7 @@ export function HistoryView({
                   }}
                 />
               </div>
+              <p className="provider-meta">{localTimezoneLabel()}</p>
             </div>
           </form>
           <div className="ui-card history-info-card">
@@ -531,49 +544,108 @@ export function HistoryView({
                 <div key={label} className="history-date-group">
                   <h3 className="history-date-heading">{label}</h3>
                   <ul className="conversation-list">
-                    {group.map((conv) => (
-                      <li
-                        key={conv.id}
-                        className={`conversation-card${conv.id === selectedId ? " conversation-card-selected" : ""}`}
-                        data-conversation-id={conv.id}
-                      >
-                        <button
-                          type="button"
-                          className="conversation-card-select"
-                          aria-pressed={conv.id === selectedId}
-                          onClick={() => setSelectedId(conv.id)}
+                    {group.map((conv) => {
+                      const cardTtl = conversationTtl(conv, retentionDays);
+                      const menuOpen = menuFor === conv.id;
+                      return (
+                        <li
+                          key={conv.id}
+                          className={`conversation-card${conv.id === selectedId ? " conversation-card-selected" : ""}`}
+                          data-conversation-id={conv.id}
                         >
-                          <span className="conversation-card-meta">
-                            <Badge tone={conv.active ? "success" : "neutral"}>
-                              {conv.active
-                                ? "활성 대화"
-                                : conv.status === "archived"
-                                  ? "아카이브됨"
-                                  : "보관된 영속 대화"}
-                            </Badge>
-                            {conv.id === selectedId && <Badge tone="info">미리보기</Badge>}
-                            <span className="conversation-time">
-                              {formatLocalTime(conv.last_activity ?? conv.created_at)}
-                            </span>
-                            <span className="conversation-count">
-                              메시지 {conv.message_count ?? 0}건
-                            </span>
-                          </span>
-                          <span className="conversation-preview">
-                            {conv.preview || "아직 기록된 메시지가 없습니다."}
-                          </span>
-                        </button>
-                        <div className="conversation-card-actions">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => navigateTo(`/app/chat/${encodeURIComponent(conv.id)}`)}
+                          <button
+                            type="button"
+                            className="conversation-card-select"
+                            aria-pressed={conv.id === selectedId}
+                            onClick={() => setSelectedId(conv.id)}
                           >
-                            대화 다시 열기
-                          </Button>
-                        </div>
-                      </li>
-                    ))}
+                            <span className="conversation-card-meta">
+                              <Badge tone={conv.active ? "success" : "neutral"}>
+                                {conv.active
+                                  ? "활성 대화"
+                                  : conv.status === "archived"
+                                    ? "아카이브됨"
+                                    : "보관된 영속 대화"}
+                              </Badge>
+                              {conv.id === selectedId && <Badge tone="info">미리보기</Badge>}
+                              <Badge tone="neutral">
+                                원래 캐릭터 · {conv.character?.name ?? conv.persona_name}
+                              </Badge>
+                              {cardTtl && (
+                                <Badge
+                                  tone={
+                                    cardTtl.remainingDays <= 0
+                                      ? "danger"
+                                      : cardTtl.remainingDays <= 3
+                                        ? "warning"
+                                        : "neutral"
+                                  }
+                                >
+                                  {cardTtl.remainingDays <= 0
+                                    ? "원문 만료"
+                                    : `원문 D-${cardTtl.remainingDays}`}
+                                </Badge>
+                              )}
+                              <span className="conversation-time">
+                                {formatLocalTime(conv.last_activity ?? conv.created_at)}
+                              </span>
+                              <span className="conversation-count">
+                                메시지 {conv.message_count ?? 0}건
+                              </span>
+                            </span>
+                            <span className="conversation-preview">
+                              {conv.preview || "아직 기록된 메시지가 없습니다."}
+                            </span>
+                          </button>
+                          <div className="conversation-card-actions">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                navigateTo(`/app/chat/${encodeURIComponent(conv.id)}`)
+                              }
+                            >
+                              대화 다시 열기
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={`${conv.preview || "대화"} 메뉴`}
+                              aria-haspopup="menu"
+                              aria-expanded={menuOpen}
+                              onClick={() => setMenuFor(menuOpen ? null : conv.id)}
+                            >
+                              ⋯
+                            </Button>
+                            {menuOpen && (
+                              <div className="conversation-menu" role="menu" aria-label="대화 메뉴">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setMenuFor(null);
+                                    navigateTo(`/app/chat/${encodeURIComponent(conv.id)}`);
+                                  }}
+                                >
+                                  대화 다시 열기
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="conversation-menu-danger"
+                                  onClick={() => {
+                                    setMenuFor(null);
+                                    setPendingDelete(conv);
+                                  }}
+                                >
+                                  대화 삭제
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               ))}
@@ -596,7 +668,7 @@ export function HistoryView({
             {effectiveState === "empty" && (
               <div className="history-empty ui-card">
                 <p>조건에 맞는 대화 이력이 없습니다.</p>
-                {(appliedFilters.q || appliedFilters.from || appliedFilters.to) && (
+                {(appliedFilters.q || appliedFilters.from || appliedFilters.to || characterFilter) && (
                   <Button size="sm" variant="ghost" onClick={handleResetFilters}>
                     필터 초기화
                   </Button>

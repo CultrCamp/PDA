@@ -39,6 +39,19 @@ export function dateGroupLabel(iso: string | null | undefined, now = new Date())
   return `${date.getFullYear()}년 ${date.getMonth() + 1}월 ${date.getDate()}일`;
 }
 
+export function localTimezoneLabel(date = new Date()): string {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  const hours = Math.floor(Math.abs(offset) / 60);
+  const minutes = Math.abs(offset) % 60;
+  const utc =
+    minutes === 0
+      ? `UTC${sign}${hours}`
+      : `UTC${sign}${hours}:${String(minutes).padStart(2, "0")}`;
+  return `${zone} (${utc}) 기준 · 사용자 현지 날짜`;
+}
+
 export function groupByDate<T>(
   items: readonly T[],
   dateOf: (item: T) => string | null | undefined,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatRequestError } from "./chat.ts";
 import { formatLocalDateTime, formatLocalTime, groupByDate } from "./dateGroups";
 import { linkClickHandler, navigateTo } from "./navigation.ts";
@@ -115,6 +115,9 @@ export function InboxView({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [recovered, setRecovered] = useState(false);
+  const previousOnline = useRef(online);
   const pushSupport = readPushSupport();
   const degraded = backendMode === "degraded";
 
@@ -140,12 +143,13 @@ export function InboxView({
       setNextCursor(page.next_cursor);
       setError("");
       setDenied(false);
+      setLastSyncedAt(new Date());
     } catch (reason) {
       handleFailure(reason);
     } finally {
       setLoading(false);
     }
-  }, [handleFailure, online, reloadNonce]);
+  }, [handleFailure, online]);
 
   const loadMore = useCallback(async () => {
     if (nextCursor === null) return;
@@ -161,7 +165,16 @@ export function InboxView({
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, reloadNonce]);
+
+  useEffect(() => {
+    const wasOnline = previousOnline.current;
+    previousOnline.current = online;
+    if (wasOnline || !online) return;
+    setRecovered(true);
+    const timer = window.setTimeout(() => setRecovered(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [online]);
 
   useEffect(() => {
     if (!online) return;
@@ -369,6 +382,22 @@ export function InboxView({
             복구 상태 보기
           </a>
         </div>
+      )}
+      {loading && items.length > 0 && lastSyncedAt && (
+        <div className="state-banner state-banner-stale" role="status">
+          <span>
+            마지막 동기화: {formatLocalTime(lastSyncedAt.toISOString())} · 일부 알림이 지연 표시될
+            수 있습니다.
+          </span>
+          <Button size="sm" onClick={() => setReloadNonce((value) => value + 1)}>
+            새로고침
+          </Button>
+        </div>
+      )}
+      {recovered && (
+        <p className="inbox-toast" role="status">
+          다시 연결되어 알림을 갱신했습니다.
+        </p>
       )}
       {actionError && (
         <p className="notice" role="alert">
@@ -595,99 +624,100 @@ export function InboxView({
               </Button>
             </div>
           ) : selected ? (
-            <>
-              <header className="inbox-detail-head">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => navigateTo("/app/inbox")}
-                >
-                  ‹ 인박스
-                </Button>
-                <div className="inbox-detail-badges">
-                  <Badge tone={severityTone(selected.severity)}>
-                    {SEVERITY_LABEL[selected.severity]}
-                  </Badge>
-                  <Badge tone={statusTone(selected.status)}>
-                    {STATUS_LABEL[selected.status]}
-                  </Badge>
-                  {selected.severity === "CRITICAL" && selected.status !== "acked" && (
-                    <>
-                      <Badge tone="danger">미확인</Badge>
-                      <Badge tone="warning">재통지 예약</Badge>
-                    </>
+            <div className="inbox-detail-grid">
+              <section className="inbox-detail-main" aria-label="알림 내용">
+                <header className="inbox-detail-head">
+                  <Button size="sm" variant="ghost" onClick={() => navigateTo("/app/inbox")}>
+                    ‹ 인박스
+                  </Button>
+                  <div className="inbox-detail-badges">
+                    <Badge tone={severityTone(selected.severity)}>
+                      {SEVERITY_LABEL[selected.severity]}
+                    </Badge>
+                    <Badge tone={statusTone(selected.status)}>
+                      {STATUS_LABEL[selected.status]}
+                    </Badge>
+                    {selected.severity === "CRITICAL" && selected.status !== "acked" && (
+                      <>
+                        <Badge tone="danger">미확인</Badge>
+                        <Badge tone="warning">재통지 예약</Badge>
+                      </>
+                    )}
+                  </div>
+                </header>
+                <h3>{selected.summary}</h3>
+                {detail?.routing && (
+                  <p className="pwa-note">
+                    라우팅: {detail.routing.channels.join(", ")} · 확인 필요{" "}
+                    {detail.routing.require_ack ? "예" : "아니오"} · 방해금지 지연{" "}
+                    {detail.routing.deferred_by_quiet_hours ? "예" : "아니오"}
+                  </p>
+                )}
+                <h4>전달 이력</h4>
+                {detail?.deliveries.length ? (
+                  <ul className="inbox-deliveries">
+                    {detail.deliveries.map((delivery) => (
+                      <li key={delivery.id} className="inbox-delivery-row">
+                        <Badge tone={deliveryTone(delivery.status)}>
+                          {deliveryLabel(delivery)}
+                        </Badge>
+                        <span>
+                          {CHANNEL_LABEL[delivery.channel] ?? delivery.channel}
+                          {delivery.destination_ref ? ` · ${delivery.destination_ref}` : ""} · 시도{" "}
+                          {delivery.attempt} · {formatLocalDateTime(delivery.sent_at)}
+                          {delivery.retry_at ? ` · 재시도 ${formatLocalDateTime(delivery.retry_at)}` : ""}
+                          {delivery.error_redacted ? ` · ${delivery.error_redacted}` : ""}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p role="status">기록된 전달 이력이 없습니다.</p>
+                )}
+              </section>
+              <aside className="inbox-detail-side" aria-label="알림 상태">
+                <h4>알림 상태</h4>
+                <dl className="pwa-kv">
+                  <dt>등급</dt>
+                  <dd>{SEVERITY_LABEL[selected.severity]}</dd>
+                  <dt>상태</dt>
+                  <dd>{STATUS_LABEL[selected.status]}</dd>
+                  <dt>생성</dt>
+                  <dd>{formatLocalDateTime(selected.created_at)}</dd>
+                  <dt>읽음</dt>
+                  <dd>{formatLocalDateTime(selected.read_at)}</dd>
+                  <dt>확인</dt>
+                  <dd>{formatLocalDateTime(selected.ack_at)}</dd>
+                  <dt>전달</dt>
+                  <dd>{formatLocalDateTime(selected.delivered_at)}</dd>
+                  <dt>재통지</dt>
+                  <dd>{selected.renotify_count}회</dd>
+                  <dt>출처</dt>
+                  <dd>{selected.source_ref}</dd>
+                </dl>
+                <div className="inbox-detail-actions">
+                  {selected.status === "unread" && (
+                    <Button size="sm" onClick={() => void onRead(selected.id)}>
+                      읽음
+                    </Button>
+                  )}
+                  {selected.status !== "acked" && (
+                    <Button size="sm" variant="primary" onClick={() => void onAck(selected.id)}>
+                      확인
+                    </Button>
+                  )}
+                  {isAllowlistedDeepLink(selected.deep_link) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => navigateTo(selected.deep_link!)}
+                    >
+                      연결 화면으로 이동
+                    </Button>
                   )}
                 </div>
-              </header>
-              <h3>{selected.summary}</h3>
-              <div className="inbox-detail-actions">
-                {selected.status === "unread" && (
-                  <Button size="sm" onClick={() => void onRead(selected.id)}>
-                    읽음
-                  </Button>
-                )}
-                {selected.status !== "acked" && (
-                  <Button size="sm" variant="primary" onClick={() => void onAck(selected.id)}>
-                    확인
-                  </Button>
-                )}
-                {isAllowlistedDeepLink(selected.deep_link) && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => navigateTo(selected.deep_link!)}
-                  >
-                    연결 화면으로 이동
-                  </Button>
-                )}
-              </div>
-              <dl className="pwa-kv">
-                <dt>등급</dt>
-                <dd>{SEVERITY_LABEL[selected.severity]}</dd>
-                <dt>상태</dt>
-                <dd>{STATUS_LABEL[selected.status]}</dd>
-                <dt>생성</dt>
-                <dd>{formatLocalDateTime(selected.created_at)}</dd>
-                <dt>읽음</dt>
-                <dd>{formatLocalDateTime(selected.read_at)}</dd>
-                <dt>확인</dt>
-                <dd>{formatLocalDateTime(selected.ack_at)}</dd>
-                <dt>전달</dt>
-                <dd>{formatLocalDateTime(selected.delivered_at)}</dd>
-                <dt>재통지</dt>
-                <dd>{selected.renotify_count}회</dd>
-                <dt>출처</dt>
-                <dd>{selected.source_ref}</dd>
-              </dl>
-              {detail?.routing && (
-                <p className="pwa-note">
-                  라우팅: {detail.routing.channels.join(", ")} · 확인 필요{" "}
-                  {detail.routing.require_ack ? "예" : "아니오"} · 방해금지 지연{" "}
-                  {detail.routing.deferred_by_quiet_hours ? "예" : "아니오"}
-                </p>
-              )}
-              <h4>전달 이력</h4>
-              {detail?.deliveries.length ? (
-                <ul className="inbox-deliveries">
-                  {detail.deliveries.map((delivery) => (
-                    <li key={delivery.id} className="inbox-delivery-row">
-                      <Badge tone={deliveryTone(delivery.status)}>
-                        {deliveryLabel(delivery)}
-                      </Badge>
-                      <span>
-                        {CHANNEL_LABEL[delivery.channel] ?? delivery.channel}
-                        {delivery.destination_ref ? ` · ${delivery.destination_ref}` : ""} · 시도{" "}
-                        {delivery.attempt} · {formatLocalDateTime(delivery.sent_at)}
-                        {delivery.retry_at ? ` · 재시도 ${formatLocalDateTime(delivery.retry_at)}` : ""}
-                        {delivery.error_redacted ? ` · ${delivery.error_redacted}` : ""}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p role="status">기록된 전달 이력이 없습니다.</p>
-              )}
-            </>
+              </aside>
+            </div>
           ) : (
             <div className="inbox-detail-empty">
               <p>알림을 선택하면 상태와 전달 이력을 확인할 수 있습니다.</p>
@@ -699,4 +729,3 @@ export function InboxView({
   );
 }
 
-export { ChatRequestError };

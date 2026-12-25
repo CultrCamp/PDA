@@ -54,13 +54,8 @@ import {
   writeSidebarCollapsed,
 } from "./devicePrefs";
 import type { ChatMode } from "./devicePrefs";
-import {
-  detectInstallSupport,
-  readCurrentInstallEnvironment,
-  registerAppServiceWorker,
-} from "./pwa";
-import type { BeforeInstallPromptEvent } from "./pwa";
 import { PwaStatusPanel } from "./PwaStatusPanel";
+import { usePwaPanel } from "./usePwaPanel";
 import {
   connectRealtimeStream,
   mergeMessages,
@@ -69,7 +64,7 @@ import {
 import type { RealtimeTransport, SpeechEvent, TransportPreference } from "./realtime";
 import { speechChunkAudio, voiceFailedMessage } from "./voice";
 import { VoicePlayer } from "./voicePlayer";
-import { ChatTopBar, AppSidebar, MobileTabBar, ReadySoonView } from "./ui/shell";
+import { ChatTopBar, PdaShell, ReadySoonView } from "./ui/shell";
 import { Badge, Button } from "./ui/primitives";
 import { ChevronRightIcon } from "./ui/icons";
 
@@ -107,9 +102,6 @@ export function App() {
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [authDenied, setAuthDenied] = useState(false);
-  const [online, setOnline] = useState(() =>
-    typeof navigator === "undefined" ? true : navigator.onLine,
-  );
   const [backendMode, setBackendMode] = useState<"normal" | "degraded" | "unknown">("unknown");
   const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
   const [gatewayLabel, setGatewayLabel] = useState<string | null>(null);
@@ -120,14 +112,28 @@ export function App() {
   const [widgetRailParts, setWidgetRailParts] = useState<WidgetPart[]>([]);
   const { intensity: expressionIntensity } = useExpressionIntensity();
 
-  // PWA state
-  const [pwaPanelOpen, setPwaPanelOpen] = useState(false);
-  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [installFeedback, setInstallFeedback] = useState("");
-  const [swRegistered, setSwRegistered] = useState(false);
-  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
-  const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
+  const {
+    online,
+    pwaPanelOpen,
+    setPwaPanelOpen,
+    installing,
+    installFeedback,
+    swRegistered,
+    swUpdateAvailable,
+    swRegistrationRef,
+    installInfo,
+    handleInstallPwa,
+    handleApplySwUpdate,
+  } = usePwaPanel({
+    onOnline: () => {
+      setNotice("");
+      setAttempt((previous) => previous + 1);
+    },
+    onOffline: () => {
+      setActiveTransport(null);
+      setConnection("오프라인");
+    },
+  });
 
   const trackerRef = useRef(new RealtimeEventTracker());
   const messagesRef = useRef<Message[]>([]);
@@ -173,50 +179,6 @@ export function App() {
       })
       .catch(() => {});
     return () => controller.abort();
-  }, []);
-
-  // Register Service Worker & listen to PWA install prompt and network online/offline events.
-  useEffect(() => {
-    const onOnline = () => {
-      setOnline(true);
-      setNotice("");
-      setAttempt((previous) => previous + 1);
-    };
-    const onOffline = () => {
-      setOnline(false);
-      setActiveTransport(null);
-      setConnection("오프라인");
-    };
-    const onBeforeInstallPrompt = (event: Event) => {
-      event.preventDefault();
-      setInstallPrompt(event as BeforeInstallPromptEvent);
-    };
-    const onAppInstalled = () => {
-      setInstallPrompt(null);
-      setInstallFeedback("PWA가 이 기기에 설치되었습니다.");
-    };
-
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
-    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-    window.addEventListener("appinstalled", onAppInstalled);
-
-    let active = true;
-    void registerAppServiceWorker(() => {
-      if (active) setSwUpdateAvailable(true);
-    }).then((registration) => {
-      if (!active || !registration) return;
-      swRegistrationRef.current = registration;
-      setSwRegistered(true);
-    });
-
-    return () => {
-      active = false;
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-      window.removeEventListener("appinstalled", onAppInstalled);
-    };
   }, []);
 
   // Temporary conversation state is server-shared and non-persistent.
@@ -710,35 +672,6 @@ export function App() {
     }
   }
 
-  async function handleInstallPwa() {
-    if (!installPrompt) return;
-    setInstalling(true);
-    setInstallFeedback("");
-    try {
-      await installPrompt.prompt();
-      const choice = await installPrompt.userChoice;
-      setInstallFeedback(
-        choice.outcome === "accepted"
-          ? "앱 설치를 진행하고 있습니다."
-          : "앱 설치가 취소되었습니다. 언제든 다시 설치할 수 있습니다.",
-      );
-      if (choice.outcome === "accepted") setInstallPrompt(null);
-    } catch {
-      setInstallFeedback("설치 프롬프트를 열 수 없습니다.");
-    } finally {
-      setInstalling(false);
-    }
-  }
-
-  function handleApplySwUpdate() {
-    const waiting = swRegistrationRef.current?.waiting;
-    if (waiting) {
-      waiting.postMessage({ type: "SKIP_WAITING" });
-    }
-    setSwUpdateAvailable(false);
-    window.location.reload();
-  }
-
   const replies = new Map(
     messages.filter((message) => message.role === "assistant").map((message) => [message.turn_id, message]),
   );
@@ -805,10 +738,6 @@ export function App() {
                 ? "empty"
                 : "ready";
 
-  const installInfo = detectInstallSupport(
-    readCurrentInstallEnvironment(installPrompt !== null),
-  );
-
   const titleSource = (latestTurn?.text ?? conversation?.persona_name ?? "대화")
     .replace(/\s+/g, " ")
     .trim();
@@ -824,21 +753,28 @@ export function App() {
   }
 
   return (
-    <div className="pda-layout" data-route={route.kind} data-chat-mode={chatMode}>
-      <a href="#main-content" className="skip-link">
-        본문으로 건너뛰기
-      </a>
-
-      <AppSidebar
-        active={routeNav.main}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={toggleSidebar}
-        onNavigate={navigateTo}
-        connection={connectionInfo}
-        gatewayLabel={gatewayLabel}
-        pwaOpen={pwaPanelOpen}
-        onOpenPwa={() => setPwaPanelOpen(true)}
-      />
+    <>
+      <PdaShell
+        className="pda-layout"
+        dataRoute={route.kind}
+        dataChatMode={chatMode}
+        leading={
+          <a href="#main-content" className="skip-link">
+            본문으로 건너뛰기
+          </a>
+        }
+        sidebar={{
+          active: routeNav.main,
+          collapsed: sidebarCollapsed,
+          onToggleCollapse: toggleSidebar,
+          onNavigate: navigateTo,
+          connection: connectionInfo,
+          gatewayLabel,
+          pwaOpen: pwaPanelOpen,
+          onOpenPwa: () => setPwaPanelOpen(true),
+        }}
+        tabBar={{ active: routeNav.mobile, onNavigate: navigateTo, connection: connectionInfo }}
+      >
 
       <main
         id="main-content"
@@ -1020,7 +956,7 @@ export function App() {
         )}
       </main>
 
-      <MobileTabBar active={routeNav.mobile} onNavigate={navigateTo} connection={connectionInfo} />
+      </PdaShell>
 
       <PwaStatusPanel
         open={pwaPanelOpen}
@@ -1045,6 +981,6 @@ export function App() {
         backendMode={backendMode}
         onResync={reconnect}
       />
-    </div>
+    </>
   );
 }

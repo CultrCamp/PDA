@@ -102,6 +102,7 @@ export function SettingsHub({
                 <a
                   href={item.href}
                   className="settings-hub-item"
+                  aria-label={item.label}
                   onClick={linkClickHandler(item.href)}
                 >
                   <span>{item.label}</span>
@@ -116,6 +117,7 @@ export function SettingsHub({
       <a
         href={SETTINGS_LICENSE_ITEM.href}
         className="settings-hub-item settings-hub-license"
+        aria-label={SETTINGS_LICENSE_ITEM.label}
         onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href)}
       >
         <span>{SETTINGS_LICENSE_ITEM.label}</span>

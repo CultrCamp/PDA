@@ -500,6 +500,25 @@ export function CharacterSettings() {
       )}
     </section>
 
+    {activeCharacter && !editOpen && (
+      <section
+        className="provider-section settings-grid-span"
+        aria-label="활성 캐릭터 음성"
+      >
+        <h2>음성 · 표현</h2>
+        <CharacterSpeechPanel
+          key={`speech-page-${activeCharacter.id}`}
+          characterId={activeCharacter.id}
+          disabled={locked}
+        />
+        <SpeechPreviewPanel
+          key={`preview-page-${activeCharacter.id}`}
+          characterId={activeCharacter.id}
+          disabled={locked}
+        />
+      </section>
+    )}
+
     {createOpen && <div className="provider-modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) closeCreate(); }}>
       <section ref={createDialogRef} className="provider-modal character-modal" role="dialog" aria-modal="true" aria-labelledby="character-create-title">
         <div className="provider-modal-header">
