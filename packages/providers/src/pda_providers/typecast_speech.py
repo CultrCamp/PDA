@@ -67,20 +67,26 @@ _BASE_PRESETS = frozenset(
 )
 _MODEL_PRESETS = {"ssfm-v21": frozenset({"normal", "happy", "sad", "angry"})}
 
-# SpeechRequest.language can carry BCP-47-ish codes from STT speech options
-# (default "ko"). Known ISO 639-1 codes are mapped to ISO 639-3 for TypeCast;
-# unknown codes pass through unchanged.
+# SpeechRequest.language can carry BCP-47 tags (e.g. "ko-KR", "en_US") from
+# character speech profiles and STT speech options. The primary language subtag
+# is mapped from ISO 639-1 (or ISO 639-3) to ISO 639-3 for TypeCast; unknown
+# codes pass through unchanged.
 _LANGUAGE_ALIASES = {
     "ko": "kor",
+    "kor": "kor",
     "en": "eng",
+    "eng": "eng",
     "ja": "jpn",
+    "jpn": "jpn",
     "zh": "zho",
+    "zho": "zho",
 }
 
 
 def _language_code(language: str) -> str:
     code = language.strip()
-    return _LANGUAGE_ALIASES.get(code.lower(), code)
+    primary = re.split(r"[-_]", code, maxsplit=1)[0].lower()
+    return _LANGUAGE_ALIASES.get(primary, code)
 
 
 def _allowed_presets(model: str) -> frozenset[str]:

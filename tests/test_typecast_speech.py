@@ -285,6 +285,34 @@ def test_payload_shape_and_language_mapping():
     assert seen[2]["language"] == "unknown-x"
 
 
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        ("ko-KR", "kor"),
+        ("en-US", "eng"),
+        ("ja-JP", "jpn"),
+        ("zh-CN", "zho"),
+        ("ko_KR", "kor"),
+        ("kor", "kor"),
+    ],
+)
+def test_bcp47_language_tag_is_normalized_to_iso639_3(language, expected):
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx2.Response(200, content=make_wav(b"\x01\x02"), headers=AUDIO_WAV)
+
+    provider = make_provider(handler, capabilities=voice_caps())
+    asyncio.run(
+        collect(
+            provider,
+            SpeechRequest(uuid4(), "hello", voice="voice-1", language=language),
+        )
+    )
+    assert seen[0]["language"] == expected
+
+
 def test_style_maps_to_preset_prompt():
     seen = []
 
