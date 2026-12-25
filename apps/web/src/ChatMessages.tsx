@@ -1,5 +1,6 @@
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
 import type { Conversation, Message, WidgetPart } from "./chat";
+import { replyFailureMessage } from "./chatTurn.ts";
 import { MathText } from "./MathRenderer";
 import { MessageContent } from "./MessageContent";
 import { AttachmentChip } from "./ui/AttachmentChip";
@@ -108,7 +109,7 @@ export function ChatMessages({
             )}
             {latestTurn?.state === "failed" && (
               <p className="caption-text reply-error">
-                응답을 작성하지 못했습니다. 다시 메시지를 보내 주세요.
+                {replyFailureMessage(latestTurn.error_code)}
               </p>
             )}
             {latestTurn?.state === "cancelled" && (

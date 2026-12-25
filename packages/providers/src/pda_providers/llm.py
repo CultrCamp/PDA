@@ -224,6 +224,10 @@ class LLMRequestCancelled(LLMProviderError):
 class LLMRateLimited(LLMProviderError):
     """The provider rejected the request before execution due to a rate limit."""
 
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 class LLMTimeout(LLMProviderError):
     """A timeout occurred. The remote request may still be executing."""

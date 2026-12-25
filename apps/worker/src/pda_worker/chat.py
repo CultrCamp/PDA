@@ -43,7 +43,7 @@ from pda_persistence.parts import (
 )
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
-from pda_providers.llm import LLMProviderError
+from pda_providers.llm import LLMProviderError, classify_llm_error
 from pda_providers.vision import VisionProvider, VisionRequest
 from pda_security.service import ToolService
 from pda_security.tools import Principal, ToolError
@@ -210,6 +210,9 @@ class ChatWorker:
                 code = exc.code
             elif isinstance(exc, LLMGatewayBusy):
                 code = "provider_busy"
+            elif isinstance(exc, LLMProviderError):
+                _, classified = classify_llm_error(exc)
+                code = "reply_failed" if classified == "provider_error" else classified
             else:
                 code = "reply_failed"
             logging.getLogger(__name__).warning(

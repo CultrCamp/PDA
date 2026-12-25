@@ -552,7 +552,7 @@ def test_provider_failure_after_tool_call_is_distinct_from_tool_failure(
             "claimed",
             "succeeded",
         ]
-        assert store.finished == [("chat.failed", None, "reply_failed")]
+        assert store.finished == [("chat.failed", None, "rate_limited")]
 
     asyncio.run(exercise())
 
