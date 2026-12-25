@@ -1,0 +1,27 @@
+role: secretary
+prompt_version: 1
+input_schema: SecretaryInput
+output_schema: SecretaryOutput
+allowed_tool_classes:
+  - secretary_read
+  - secretary_write
+  - widget_render
+memory_scopes:
+  - scope_kind: owner_shared
+    areas: [schedule, tasks, mail, documents, smart_home, knowledge]
+    resources: []
+default_priority: P2
+priority_overrides: {}
+timeout_seconds: 45
+max_steps: 6
+max_tokens: 3072
+max_tool_calls: 12
+effect_policy:
+  mode: scoped_write
+  effects: []
+retry_rules:
+  max_attempts: 2
+  base_delay_ms: 500
+  max_delay_ms: 8000
+  jitter_ratio: 0.2
+execution_mode: llm

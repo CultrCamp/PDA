@@ -1,0 +1,25 @@
+role: emotion
+prompt_version: 1
+input_schema: EmotionInput
+output_schema: EmotionOutput
+allowed_tool_classes:
+  - emotion_proposal
+memory_scopes:
+  - scope_kind: character
+    areas: [emotion, relationship]
+    resources: []
+default_priority: P5
+priority_overrides: {}
+timeout_seconds: 10
+max_steps: 1
+max_tokens: 1024
+max_tool_calls: 0
+effect_policy:
+  mode: proposal_only
+  effects: []
+retry_rules:
+  max_attempts: 1
+  base_delay_ms: 0
+  max_delay_ms: 0
+  jitter_ratio: 0.0
+execution_mode: deterministic
