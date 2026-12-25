@@ -454,7 +454,35 @@ def test_rate_limit_and_challenge_expiry():
             == 401
         )
         assert post(client, "setup-options", {"token": "wrong"}).status_code == 401
+        assert post(client, "setup-options", {"token": "wrong"}).status_code == 401
         assert post(client, "setup-options", {"token": token}).status_code == 429
+
+
+def test_successful_auth_actions_do_not_consume_rate_limit():
+    app, _, token = fixture(attempt_limit=2)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, device).status_code == 200
+        for _ in range(5):
+            assert post(client, "sessions").status_code == 200
+            assert post(client, "credentials").status_code == 200
+        options = post(client, "reauth-options").json()
+        assert (
+            post(
+                client, "complete", {"credential": device.respond(options)}
+            ).status_code
+            == 200
+        )
+        options = post(client, "register-options").json()
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": Authenticator().respond(options, register=True)},
+            ).status_code
+            == 200
+        )
+        assert len(post(client, "credentials").json()["items"]) == 2
 
 
 def test_setup_and_session_absolute_expiry_and_same_origin():
