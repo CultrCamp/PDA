@@ -44,11 +44,12 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
             schedule_data_dir=schedule_dir,
             timezone="Asia/Seoul",
         )
-        assert [item.label for item in created] == ["시계", "일정"]
+        assert [item.label for item in created] == ["시계", "달력", "일정"]
         assert all(item.source is IntegrationSource.BUNDLED for item in created)
         assert all(item.enabled and not item.widget_enabled for item in created)
         by_label = {item.label: item for item in await manager.list_integrations(owner)}
         assert by_label["시계"].args == ("clock", "--timezone", "Asia/Seoul")
+        assert by_label["달력"].args == ("calendar", "--timezone", "Asia/Seoul")
         assert by_label["일정"].args == (
             "schedule",
             "--data-dir",
@@ -59,6 +60,14 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         assert [
             tool.name for tool in await manager.list_tools(owner, by_label["시계"].id)
         ] == ["clock.now", "clock.convert"]
+        assert [
+            tool.name for tool in await manager.list_tools(owner, by_label["달력"].id)
+        ] == [
+            "calendar.today",
+            "calendar.add_days",
+            "calendar.weekday",
+            "calendar.d_day",
+        ]
         assert [
             tool.name for tool in await manager.list_tools(owner, by_label["일정"].id)
         ] == [
@@ -87,7 +96,7 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         assert current.enabled is False
         assert current.widget_enabled is True
         assert current.args == ("clock", "--timezone", "UTC")
-        assert len(await manager.list_integrations(owner)) == 2
+        assert len(await manager.list_integrations(owner)) == 3
 
     asyncio.run(exercise())
 
@@ -123,10 +132,10 @@ def test_seeding_does_not_overwrite_a_user_integration_with_the_same_label(
             schedule_data_dir=tmp_path / "schedule",
             timezone="Asia/Seoul",
         )
-        assert [item.label for item in created] == ["일정"]
+        assert [item.label for item in created] == ["달력", "일정"]
         kept = await manager.get(owner, user_clock.id)
         assert kept.source is IntegrationSource.USER
         assert kept.args == ("clock", "--timezone", "UTC")
-        assert len(await manager.list_integrations(owner)) == 2
+        assert len(await manager.list_integrations(owner)) == 3
 
     asyncio.run(exercise())

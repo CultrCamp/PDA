@@ -324,7 +324,7 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
                 for item in integrations.json()["items"]
                 if item["source"] == "bundled"
             ]
-            assert {item["label"] for item in bundled} == {"시계", "일정"}
+            assert {item["label"] for item in bundled} == {"시계", "달력", "일정"}
             assert all(item["enabled"] for item in bundled)
             by_label = {item["label"]: item for item in bundled}
             clock_tools = client.get(
@@ -334,6 +334,16 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
             assert {tool["name"] for tool in clock_tools.json()["items"]} == {
                 "clock.now",
                 "clock.convert",
+            }
+            calendar_tools = client.get(
+                f"/api/v1/integrations/{by_label['달력']['id']}/tools"
+            )
+            assert calendar_tools.status_code == 200
+            assert {tool["name"] for tool in calendar_tools.json()["items"]} == {
+                "calendar.today",
+                "calendar.add_days",
+                "calendar.weekday",
+                "calendar.d_day",
             }
             deleted = client.delete(
                 f"/api/v1/providers/{provider_id}",
@@ -372,7 +382,11 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
                 for item in restarted_integrations.json()["items"]
                 if item["source"] == "bundled"
             ]
-            assert {item["label"] for item in restarted_bundled} == {"시계", "일정"}
+            assert {item["label"] for item in restarted_bundled} == {
+                "시계",
+                "달력",
+                "일정",
+            }
             providers = client.get("/api/v1/providers")
             assert providers.status_code == 200
             items = providers.json()["items"]

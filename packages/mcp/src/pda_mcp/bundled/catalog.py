@@ -13,6 +13,7 @@ class BundledSpec:
 
 BUNDLED_SPECS: tuple[BundledSpec, ...] = (
     BundledSpec(kind="clock", label="시계"),
+    BundledSpec(kind="calendar", label="달력"),
     BundledSpec(kind="schedule", label="일정"),
 )
 

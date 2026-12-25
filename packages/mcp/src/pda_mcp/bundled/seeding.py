@@ -35,6 +35,8 @@ def _desired_args(
 ) -> tuple[str, ...]:
     if spec.kind == "clock":
         return ("clock", "--timezone", timezone)
+    if spec.kind == "calendar":
+        return ("calendar", "--timezone", timezone)
     if spec.kind == "schedule":
         directory = str(Path(schedule_data_dir).expanduser().resolve())
         return ("schedule", "--data-dir", directory, "--resources", "default")
