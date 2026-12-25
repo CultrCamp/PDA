@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from pda_memory.knowledge import (
     EmbeddingSpace,
+    KnowledgeConflictLink,
     KnowledgeDocumentInput,
     KnowledgeIndexingService,
     ScopedSearchGrant,
@@ -135,9 +136,97 @@ async def _exercise_filters(dsn: str) -> None:
             {row.id: (1.0, 0.0) for _, row in active_chunks},
         )
         await store.switch_active_space_atomic(owner_id, space.id, now)
-        assert await store.search_vectors(other_grant, space.id, (1.0, 0.0), 2, 10) == ()
+        assert (
+            await store.search_vectors(other_grant, space.id, (1.0, 0.0), 2, 10) == ()
+        )
         hits = await store.search_vectors(grant, space.id, (1.0, 0.0), 2, 10)
         assert [hit.document_id for hit in hits] == [allowed.id]
+
+        forbidden = await indexing.create_document(
+            owner_id, KnowledgeDocumentInput(title="Reference", body="Reference")
+        )
+        chunks = await store.list_chunks(owner_id, forbidden.id)
+        allowed_chunks = await store.list_chunks(owner_id, allowed.id)
+        space = await store.create_embedding_space(
+            EmbeddingSpace(
+                id=uuid4(),
+                owner_id=owner_id,
+                provider_id="synthetic",
+                model="synthetic",
+                dimensions=2,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await store.upsert_vectors(
+            owner_id,
+            space.id,
+            {
+                chunk.id: ((1.0, 0.0) if doc.id == forbidden.id else (0.0, 1.0))
+                for doc, chunk in await store.list_active_chunks(owner_id, now)
+            },
+        )
+        await store.switch_active_space_atomic(owner_id, space.id, now)
+        await store.upsert_conflict_link(
+            KnowledgeConflictLink(
+                owner_id=owner_id,
+                from_document_id=allowed.id,
+                to_document_id=forbidden.id,
+                kind="contradicts",
+                note="Private conflict",
+            )
+        )
+        unrestricted = await store.search_vectors(grant, space.id, (1.0, 0.0), 2, 1)
+        assert unrestricted[0].document_id == forbidden.id
+        restricted = ScopedSearchGrant.for_context(
+            owner_id,
+            character_id,
+            ("knowledge",),
+            as_of=now,
+            allowed_document_ids=(allowed.id,),
+        )
+        assert [
+            hit.document_id for hit in await store.search_fts(restricted, query, 1)
+        ] == [allowed.id]
+        vector_hits = await store.search_vectors(restricted, space.id, (1.0, 0.0), 2, 1)
+        assert [hit.document_id for hit in vector_hits] == [allowed.id]
+        assert vector_hits[0].vector_rank == 1
+        assert await store.get_scoped_chunk(restricted, chunks[0].id) is None
+        assert await store.get_scoped_terms(restricted, chunks[0].id) is None
+        assert (
+            await store.list_conflicts_for_documents(
+                restricted, (allowed.id, forbidden.id)
+            )
+            == ()
+        )
+        assert [doc.id for doc in await store.list_documents(restricted)] == [
+            allowed.id
+        ]
+        assert [
+            doc.id
+            for doc in await store.list_documents(restricted, include_expired=True)
+        ] == [allowed.id]
+        empty = ScopedSearchGrant.for_context(owner_id, allowed_document_ids=())
+        assert await store.search_fts(empty, query, 1) == ()
+        assert await store.search_vectors(empty, space.id, (1.0, 0.0), 2, 1) == ()
+        assert await store.get_scoped_chunk(empty, allowed_chunks[0].id) is None
+        target = await store.create_target(
+            owner_id, TargetInput(kind="host", name="Synthetic restricted host")
+        )
+        infrastructure = await indexing.create_document(
+            owner_id,
+            KnowledgeDocumentInput(
+                title="Reference",
+                body="Restricted inventory",
+                area="infrastructure",
+                target_ids=(target.id,),
+            ),
+        )
+        all_owned = ScopedSearchGrant.for_context(owner_id, character_id)
+        assert (await store.get_targets_for_documents(all_owned, (infrastructure.id,)))[
+            infrastructure.id
+        ][0].id == target.id
+        assert await store.get_targets_for_documents(empty, (infrastructure.id,)) == {}
     finally:
         await engine.dispose()
 
@@ -213,18 +302,25 @@ async def _exercise_encrypted(dsn: str) -> None:
         assert terms is not None and "reference" in terms.title_lexemes
         async with sessions() as session:
             raw = (
-                await session.execute(
-                    select(
-                        knowledge_document.c.title_ciphertext,
-                        knowledge_document.c.body_ciphertext,
-                        knowledge_document.c.citation_ciphertext,
-                        knowledge_chunk.c.chunk_ciphertext,
+                (
+                    await session.execute(
+                        select(
+                            knowledge_document.c.title_ciphertext,
+                            knowledge_document.c.body_ciphertext,
+                            knowledge_document.c.citation_ciphertext,
+                            knowledge_chunk.c.chunk_ciphertext,
+                        )
+                        .select_from(knowledge_document)
+                        .join(
+                            knowledge_chunk,
+                            knowledge_chunk.c.document_id == knowledge_document.c.id,
+                        )
+                        .where(knowledge_document.c.id == doc.id)
                     )
-                    .select_from(knowledge_document)
-                    .join(knowledge_chunk, knowledge_chunk.c.document_id == knowledge_document.c.id)
-                    .where(knowledge_document.c.id == doc.id)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         assert raw is not None
         for field, plaintext in zip(
             (
@@ -324,9 +420,9 @@ async def _exercise_encrypted(dsn: str) -> None:
         async with sessions() as session:
             notes = (
                 await session.execute(
-                    text("SELECT notes_ciphertext FROM target WHERE id = :id").bindparams(
-                        id=target.id
-                    )
+                    text(
+                        "SELECT notes_ciphertext FROM target WHERE id = :id"
+                    ).bindparams(id=target.id)
                 )
             ).scalar_one()
         assert b"Private target notes" not in notes
@@ -344,9 +440,9 @@ async def _exercise_encrypted(dsn: str) -> None:
         async with sessions() as session:
             notes = (
                 await session.execute(
-                    text("SELECT notes_ciphertext FROM target WHERE id = :id").bindparams(
-                        id=target.id
-                    )
+                    text(
+                        "SELECT notes_ciphertext FROM target WHERE id = :id"
+                    ).bindparams(id=target.id)
                 )
             ).scalar_one()
         assert notes is None
@@ -366,9 +462,7 @@ async def _exercise_encrypted(dsn: str) -> None:
         assert await store.search_fts(grant, query, 1)
         async with sessions() as session, session.begin():
             await session.execute(
-                text(
-                    "ALTER TABLE outbox DROP CONSTRAINT outbox_test_knowledge_check"
-                )
+                text("ALTER TABLE outbox DROP CONSTRAINT outbox_test_knowledge_check")
             )
         deleted = await store.delete_document(owner_id, doc.id, doc.version)
         assert await store.delete_document(owner_id, doc.id, doc.version) == deleted
@@ -399,12 +493,16 @@ async def _exercise_encrypted(dsn: str) -> None:
         ids = [doc.id, chunk.id, target.id]
         async with sessions() as session:
             tombstones = (
-                await session.execute(
-                    select(deletion_tombstone.c.entity_id).where(
-                        deletion_tombstone.c.entity_id.in_(ids)
+                (
+                    await session.execute(
+                        select(deletion_tombstone.c.entity_id).where(
+                            deletion_tombstone.c.entity_id.in_(ids)
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             outbox_rows = (
                 await session.execute(
                     select(outbox.c.topic, outbox.c.entity_type).where(

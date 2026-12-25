@@ -11,6 +11,7 @@ from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import (
     EmbeddingSpace,
     InMemoryKnowledgeStore,
+    KnowledgeDocumentInput,
     KnowledgeIndexingService,
 )
 from pda_persistence.chat import ChatMissing
@@ -141,6 +142,146 @@ def test_document_crud_index_and_version_conflict(knowledge):
     assert tombstone["entity_id"] == doc["id"]
     assert not api(client, "POST", "/search", json={"query": "Nimbus"})["hits"]
     api(client, "GET", path, 404)
+
+
+def test_search_document_ids_narrow_candidates_without_expanding_scope(knowledge):
+    client, characters, owner_id, _ = knowledge
+    active, other = characters.ids[owner_id]
+    allowed = api(client, "POST", "/documents", 201, json=DOCUMENT)["document"]
+    stronger = api(
+        client,
+        "POST",
+        "/documents",
+        201,
+        json={"title": "Nimbus", "body": "Nimbus"},
+    )["document"]
+    private = api(
+        client,
+        "POST",
+        "/documents",
+        201,
+        json={**DOCUMENT, "scope_kind": "character", "character_id": str(other)},
+    )["document"]
+    foreign_owner = next(owner for owner in characters.ids if owner != owner_id)
+    foreign = anyio.run(
+        client.app.state.knowledge_service.create_document,
+        foreign_owner,
+        KnowledgeDocumentInput.model_validate(DOCUMENT),
+    )
+    external = api(
+        client,
+        "POST",
+        "/documents",
+        201,
+        json={**DOCUMENT, "area": "external"},
+    )["document"]
+    search = {"query": "Nimbus", "max_results": 1, "document_ids": [allowed["id"]]}
+    result = api(client, "POST", "/search", json=search)
+    assert [hit["document_id"] for hit in result["hits"]] == [allowed["id"]]
+    assert result["hits"][0]["fts_rank"] == 1
+    assert not api(client, "POST", "/search", json={**search, "document_ids": []})[
+        "hits"
+    ]
+    assert not api(
+        client,
+        "POST",
+        "/search",
+        json={
+            **search,
+            "character_id": str(active),
+            "document_ids": [private["id"], str(foreign.id)],
+        },
+    )["hits"]
+    assert not api(
+        client,
+        "POST",
+        "/search",
+        json={
+            **search,
+            "areas": ["knowledge"],
+            "document_ids": [external["id"]],
+        },
+    )["hits"]
+    assert [
+        hit["document_id"]
+        for hit in api(
+            client,
+            "POST",
+            "/search",
+            json={
+                **search,
+                "document_ids": [stronger["id"]],
+            },
+        )["hits"]
+    ] == [stronger["id"]]
+
+
+@pytest.mark.parametrize("document_ids", [["invalid-uuid"], [str(uuid4())] * 201])
+def test_search_rejects_invalid_or_oversized_document_id_filters(
+    knowledge, document_ids
+):
+    client, *_ = knowledge
+    api(
+        client,
+        "POST",
+        "/search",
+        422,
+        json={"query": "Nimbus", "document_ids": document_ids},
+    )
+
+
+@pytest.mark.parametrize("source_kind", ["conversation", "manual"])
+def test_document_responses_withhold_unverified_conversation_sources(
+    knowledge, source_kind
+):
+    client, _, owner_id, _ = knowledge
+    origin = str(uuid4())
+    citation = "Private conversation excerpt"
+    data = {
+        **DOCUMENT,
+        "source_kind": source_kind,
+        "origin_ref": [origin],
+        "citation": citation,
+        "source_time": "2026-01-01T00:00:00Z",
+        "fact_kind": "inferred",
+        "confidence": 0.6,
+    }
+    created = api(client, "POST", "/documents", 201, json=data)["document"]
+    expected_origins = [] if source_kind == "conversation" else [origin]
+    expected_citation = "" if source_kind == "conversation" else citation
+    assert created["origin_ref"] == expected_origins
+    assert created["citation"] == expected_citation
+    document_id = created["id"]
+    detail = api(client, "GET", f"/documents/{document_id}")
+    assert detail["document"]["origin_ref"] == expected_origins
+    assert (
+        detail["document"]["citation"]
+        == detail["provenance"]["citation"]
+        == expected_citation
+    )
+    assert detail["provenance"]["source_ids"] == [document_id, *expected_origins]
+    listed = api(client, "GET", "/documents")["items"][0]
+    assert listed["origin_ref"] == expected_origins
+    assert listed["source_kind"] == source_kind
+    assert listed["source_time"] == "2026-01-01T00:00:00Z"
+    assert listed["fact_kind"] == "inferred" and listed["confidence"] == 0.6
+    updated = api(
+        client,
+        "PATCH",
+        f"/documents/{document_id}",
+        json={"expected_version": 1, "pinned": True},
+    )
+    assert updated["origin_ref"] == expected_origins
+    assert updated["citation"] == expected_citation
+    hit = api(client, "POST", "/search", json={"query": "Nimbus"})["hits"][0]
+    assert hit["document_id"] == document_id
+    assert hit["provenance"]["citation"] == expected_citation
+    assert hit["source_ids"] == [document_id, hit["chunk_id"], *expected_origins]
+    original = anyio.run(
+        client.app.state.knowledge_service.get_document, owner_id, UUID(document_id)
+    )
+    assert original.origin_ref == (UUID(origin),)
+    assert original.citation == citation
 
 
 def test_list_can_include_expired_documents(knowledge):

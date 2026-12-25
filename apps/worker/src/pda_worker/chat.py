@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import math
-import os
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -46,13 +45,6 @@ from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
 logger = logging.getLogger(__name__)
 
 
-def _chat_logging_enabled() -> bool:
-    value = os.environ.get("PDA_CHAT_LOGGING")
-    if value is None:
-        return False
-    return value.strip().lower() not in {"", "0", "false", "no", "off"}
-
-
 def _widget_record(rendered: RenderedWidget) -> WidgetRecord:
     part = WidgetPart(
         widget_id=rendered.widget_id,
@@ -89,6 +81,7 @@ class ChatWorker:
         tool_service: ToolService | None = None,
         mcp_manager: MCPManager | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
+        chat_logging: bool = False,
     ) -> None:
         self._store = store
         self._main = main
@@ -104,6 +97,7 @@ class ChatWorker:
         self._tool_service = tool_service
         self._mcp_manager = mcp_manager
         self._principal_mode = principal_mode
+        self._chat_logging = chat_logging
         if (
             not math.isfinite(lease_renew_interval_seconds)
             or not 0 < lease_renew_interval_seconds <= 2
@@ -279,7 +273,7 @@ class ChatWorker:
             history = await self._store.context(claim)
             captured.append(history)
             memory_context = await self._memory_context(claim)
-            log_chat = _chat_logging_enabled()
+            log_chat = self._chat_logging
             if log_chat:
                 request_text = next(
                     (text for role, text in reversed(history) if role == "user"),
@@ -528,6 +522,9 @@ class ChatWorker:
                     self._owner_id,
                     proposal,
                     actor="memory_role",
+                    origin_character_id=claim.character_id,
+                    origin_conversation_id=claim.turn.conversation_id,
+                    origin_turn_id=claim.turn.id,
                     temporary=claim.temporary,
                 )
         except Exception:  # noqa: BLE001 - memory failure must not break chat completion.

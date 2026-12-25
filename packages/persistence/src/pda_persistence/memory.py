@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_memory.model import (
+    MemoryAccessScope,
     MemoryConflict,
     MemoryExport,
     MemoryLink,
@@ -72,16 +73,20 @@ class PostgresMemoryStore:
         if not revision_ids:
             return {}
         rows = (
-            await session.execute(
-                select(memory_source)
-                .where(memory_source.c.memory_revision_id.in_(revision_ids))
-                .order_by(
-                    memory_source.c.memory_revision_id,
-                    memory_source.c.source_time.nulls_last(),
-                    memory_source.c.id,
+            (
+                await session.execute(
+                    select(memory_source)
+                    .where(memory_source.c.memory_revision_id.in_(revision_ids))
+                    .order_by(
+                        memory_source.c.memory_revision_id,
+                        memory_source.c.source_time.nulls_last(),
+                        memory_source.c.id,
+                    )
                 )
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         grouped: dict[UUID, list[MemorySource]] = {}
         for row in rows:
             grouped.setdefault(row["memory_revision_id"], []).append(
@@ -89,9 +94,7 @@ class PostgresMemoryStore:
             )
         return {key: tuple(value) for key, value in grouped.items()}
 
-    def _record_from_row(
-        self, row, sources: tuple[MemorySource, ...]
-    ) -> MemoryRecord:
+    def _record_from_row(self, row, sources: tuple[MemorySource, ...]) -> MemoryRecord:
         return MemoryRecord(
             id=row["id"],
             owner_id=row["owner_id"],
@@ -143,13 +146,17 @@ class PostgresMemoryStore:
     async def get(self, owner_id: UUID, memory_id: UUID) -> MemoryRecord | None:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(memory).where(
-                        memory.c.id == memory_id,
-                        memory.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(memory).where(
+                            memory.c.id == memory_id,
+                            memory.c.owner_id == owner_id,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 return None
             sources = await self._sources(session, [row["current_revision_id"]])
@@ -170,21 +177,25 @@ class PostgresMemoryStore:
         normalized = normalize_content(content)
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(memory)
-                    .where(
-                        memory.c.owner_id == owner_id,
-                        memory.c.status == "active",
-                        memory.c.scope_kind == scope_kind,
-                        memory.c.character_id.is_not_distinct_from(character_id),
-                        memory.c.area == area,
-                        memory.c.type == type,
-                        memory.c.normalized_content == normalized,
+                (
+                    await session.execute(
+                        select(memory)
+                        .where(
+                            memory.c.owner_id == owner_id,
+                            memory.c.status == "active",
+                            memory.c.scope_kind == scope_kind,
+                            memory.c.character_id.is_not_distinct_from(character_id),
+                            memory.c.area == area,
+                            memory.c.type == type,
+                            memory.c.normalized_content == normalized,
+                        )
+                        .order_by(memory.c.created_at, memory.c.id)
+                        .limit(1)
                     )
-                    .order_by(memory.c.created_at, memory.c.id)
-                    .limit(1)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 return None
             sources = await self._sources(session, [row["current_revision_id"]])
@@ -245,9 +256,7 @@ class PostgresMemoryStore:
                 )
             )
             await self._insert_sources(session, revision.id, revision.sources)
-            return record.model_copy(
-                update={"created_at": now, "updated_at": now}
-            )
+            return record.model_copy(update={"created_at": now, "updated_at": now})
 
     async def update(
         self,
@@ -279,15 +288,19 @@ class PostgresMemoryStore:
                 columns[name] = fields[name]
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    select(memory)
-                    .where(
-                        memory.c.id == memory_id,
-                        memory.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(memory)
+                        .where(
+                            memory.c.id == memory_id,
+                            memory.c.owner_id == owner_id,
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise MemoryMissing
             if int(row["version"]) != expected_version:
@@ -319,17 +332,19 @@ class PostgresMemoryStore:
                 )
                 await self._insert_sources(session, revision.id, revision.sources)
             updated = (
-                await session.execute(
-                    select(memory).where(
-                        memory.c.id == memory_id,
-                        memory.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(memory).where(
+                            memory.c.id == memory_id,
+                            memory.c.owner_id == owner_id,
+                        )
                     )
                 )
-            ).mappings().first()
-            assert updated is not None
-            sources = await self._sources(
-                session, [updated["current_revision_id"]]
+                .mappings()
+                .first()
             )
+            assert updated is not None
+            sources = await self._sources(session, [updated["current_revision_id"]])
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
@@ -344,41 +359,47 @@ class PostgresMemoryStore:
     ) -> MemoryRecord:
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    select(memory)
-                    .where(
-                        memory.c.id == memory_id,
-                        memory.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(memory)
+                        .where(
+                            memory.c.id == memory_id,
+                            memory.c.owner_id == owner_id,
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise MemoryMissing
             if int(row["version"]) != expected_version:
                 raise MemoryConflict("memory_version_conflict")
             updated = (
-                await session.execute(
-                    update(memory)
-                    .where(
-                        memory.c.id == memory_id,
-                        memory.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        update(memory)
+                        .where(
+                            memory.c.id == memory_id,
+                            memory.c.owner_id == owner_id,
+                        )
+                        .values(
+                            status="deleted",
+                            version=memory.c.version + 1,
+                            updated_at=now,
+                        )
+                        .returning(memory)
                     )
-                    .values(
-                        status="deleted",
-                        version=memory.c.version + 1,
-                        updated_at=now,
-                    )
-                    .returning(memory)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert updated is not None
             # Propagate deletion to revisions (cascading provenance), links and
             # the durable outbox before recording the tombstone as propagated.
             await session.execute(
-                delete(memory_revision).where(
-                    memory_revision.c.memory_id == memory_id
-                )
+                delete(memory_revision).where(memory_revision.c.memory_id == memory_id)
             )
             await session.execute(
                 delete(memory_link).where(
@@ -423,9 +444,7 @@ class PostgresMemoryStore:
                 },
             )
             await session.execute(tombstone)
-            sources = await self._sources(
-                session, [updated["current_revision_id"]]
-            )
+            sources = await self._sources(session, [updated["current_revision_id"]])
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())
             )
@@ -448,14 +467,18 @@ class PostgresMemoryStore:
             )
             await session.execute(statement)
             row = (
-                await session.execute(
-                    select(memory_link).where(
-                        memory_link.c.from_memory_id == link.from_memory_id,
-                        memory_link.c.to_memory_id == link.to_memory_id,
-                        memory_link.c.kind == link.kind,
+                (
+                    await session.execute(
+                        select(memory_link).where(
+                            memory_link.c.from_memory_id == link.from_memory_id,
+                            memory_link.c.to_memory_id == link.to_memory_id,
+                            memory_link.c.kind == link.kind,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert row is not None
             return MemoryLink(
                 id=row["id"],
@@ -480,16 +503,20 @@ class PostgresMemoryStore:
             if not found:
                 raise MemoryMissing
             rows = (
-                await session.execute(
-                    select(memory_link)
-                    .where(
-                        memory_link.c.owner_id == owner_id,
-                        (memory_link.c.from_memory_id == memory_id)
-                        | (memory_link.c.to_memory_id == memory_id),
+                (
+                    await session.execute(
+                        select(memory_link)
+                        .where(
+                            memory_link.c.owner_id == owner_id,
+                            (memory_link.c.from_memory_id == memory_id)
+                            | (memory_link.c.to_memory_id == memory_id),
+                        )
+                        .order_by(memory_link.c.created_at, memory_link.c.id)
                     )
-                    .order_by(memory_link.c.created_at, memory_link.c.id)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [
             MemoryLink(
                 id=row["id"],
@@ -501,9 +528,7 @@ class PostgresMemoryStore:
             for row in rows
         ]
 
-    async def revisions(
-        self, owner_id: UUID, memory_id: UUID
-    ) -> list[MemoryRevision]:
+    async def revisions(self, owner_id: UUID, memory_id: UUID) -> list[MemoryRevision]:
         async with self._connection() as session:
             found = await session.scalar(
                 select(
@@ -518,15 +543,17 @@ class PostgresMemoryStore:
             if not found:
                 raise MemoryMissing
             rows = (
-                await session.execute(
-                    select(memory_revision)
-                    .where(memory_revision.c.memory_id == memory_id)
-                    .order_by(memory_revision.c.created_at, memory_revision.c.id)
+                (
+                    await session.execute(
+                        select(memory_revision)
+                        .where(memory_revision.c.memory_id == memory_id)
+                        .order_by(memory_revision.c.created_at, memory_revision.c.id)
+                    )
                 )
-            ).mappings().all()
-            sources = await self._sources(
-                session, [row["id"] for row in rows]
+                .mappings()
+                .all()
             )
+            sources = await self._sources(session, [row["id"] for row in rows])
         return [
             MemoryRevision(
                 id=row["id"],
@@ -576,10 +603,7 @@ class PostgresMemoryStore:
             )
         else:
             conditions.append(
-                (
-                    (memory.c.scope_kind == "owner_shared")
-                    & bool(query.include_shared)
-                )
+                ((memory.c.scope_kind == "owner_shared") & bool(query.include_shared))
                 | (
                     (memory.c.scope_kind == "character")
                     & (memory.c.character_id == allowed_character_id)
@@ -591,8 +615,7 @@ class PostgresMemoryStore:
             )
         if query.valid_at is not None:
             conditions.append(
-                memory.c.valid_from.is_(None)
-                | (memory.c.valid_from <= query.valid_at)
+                memory.c.valid_from.is_(None) | (memory.c.valid_from <= query.valid_at)
             )
             conditions.append(
                 memory.c.valid_to.is_(None) | (memory.c.valid_to >= query.valid_at)
@@ -601,25 +624,27 @@ class PostgresMemoryStore:
             conditions.append(memory.c.content.ilike(f"%{query.query}%"))
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(memory)
-                    .where(*conditions)
-                    .order_by(
-                        memory.c.pinned.desc(),
-                        memory.c.importance.desc(),
-                        memory.c.updated_at.desc(),
-                        memory.c.id,
+                (
+                    await session.execute(
+                        select(memory)
+                        .where(*conditions)
+                        .order_by(
+                            memory.c.pinned.desc(),
+                            memory.c.importance.desc(),
+                            memory.c.updated_at.desc(),
+                            memory.c.id,
+                        )
+                        .limit(query.limit)
                     )
-                    .limit(query.limit)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             sources = await self._sources(
                 session, [row["current_revision_id"] for row in rows]
             )
         return [
-            self._record_from_row(
-                row, sources.get(row["current_revision_id"], ())
-            )
+            self._record_from_row(row, sources.get(row["current_revision_id"], ()))
             for row in rows
         ]
 
@@ -638,26 +663,44 @@ class PostgresMemoryStore:
                 .values(last_accessed=now)
             )
 
-    async def export(self, owner_id: UUID, now: datetime) -> MemoryExport:
+    async def export(
+        self, owner_id: UUID, now: datetime, *, scope: MemoryAccessScope | None = None
+    ) -> MemoryExport:
+        filters = [memory.c.owner_id == owner_id]
+        if scope is not None:
+            shared = memory.c.scope_kind == "owner_shared"
+            character = (memory.c.scope_kind == "character") & (
+                memory.c.character_id == scope.character_id
+            )
+            if scope.scope_kind == "owner_shared":
+                filters.append(shared)
+            elif scope.scope_kind == "character":
+                filters.append(character)
+            else:
+                filters.append(shared | character)
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(memory)
-                    .where(memory.c.owner_id == owner_id)
-                    .order_by(memory.c.created_at, memory.c.id)
+                (
+                    await session.execute(
+                        select(memory)
+                        .where(*filters)
+                        .order_by(memory.c.created_at, memory.c.id)
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             memory_ids = [row["id"] for row in rows]
             revision_rows = (
                 (
                     await session.execute(
                         select(memory_revision)
                         .where(memory_revision.c.memory_id.in_(memory_ids))
-                        .order_by(
-                            memory_revision.c.created_at, memory_revision.c.id
-                        )
+                        .order_by(memory_revision.c.created_at, memory_revision.c.id)
                     )
-                ).mappings().all()
+                )
+                .mappings()
+                .all()
                 if memory_ids
                 else []
             )
@@ -671,10 +714,16 @@ class PostgresMemoryStore:
                 (
                     await session.execute(
                         select(memory_link)
-                        .where(memory_link.c.owner_id == owner_id)
+                        .where(
+                            memory_link.c.owner_id == owner_id,
+                            memory_link.c.from_memory_id.in_(memory_ids),
+                            memory_link.c.to_memory_id.in_(memory_ids),
+                        )
                         .order_by(memory_link.c.created_at, memory_link.c.id)
                     )
-                ).mappings().all()
+                )
+                .mappings()
+                .all()
                 if memory_ids
                 else []
             )
@@ -691,7 +740,9 @@ class PostgresMemoryStore:
                             deletion_tombstone.c.entity_id,
                         )
                     )
-                ).mappings().all()
+                )
+                .mappings()
+                .all()
                 if memory_ids
                 else []
             )

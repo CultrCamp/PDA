@@ -1,0 +1,243 @@
+"""Install configuration YAML: schema, validation, and atomic storage (ADR-026)."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+from typing import Annotated, Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
+
+from pda_persistence.env_config import ServerEnvConfig
+from pda_persistence.providers import (
+    DecisionProviderOptions,
+    ProviderAdapterType,
+    ProviderCapability,
+    ProviderCapabilitySettings,
+    ProviderQueueSettings,
+    ProviderSpeechOptions,
+    UsagePolicyConfig,
+    is_decision_adapter_type,
+    normalize_capabilities,
+)
+
+INSTALL_SCHEMA_VERSION = 1
+CONFIG_FILE_ENV = "PDA_CONFIG_FILE"
+DEFAULT_CONFIG_PATH = Path("deploy/config.yaml")
+_DEFAULT_CAPABILITIES: list[ProviderCapability] = ["llm"]
+
+
+class InstallConfigError(ValueError):
+    """Identifiable install configuration failure without secret values."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        fields: list[dict[str, str]] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.fields = fields or []
+
+
+class InstallProviderConfig(BaseModel):
+    """One provider source entry in the install YAML (secrets are plaintext)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    provider_key: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=64,
+            pattern=r"^[a-zA-Z0-9._-]+$",
+        ),
+    ]
+    adapter_type: ProviderAdapterType = "openai_compatible"
+    endpoint: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
+    ]
+    capabilities: Annotated[
+        list[ProviderCapability], Field(min_length=1, max_length=5)
+    ] = Field(default_factory=lambda: list(_DEFAULT_CAPABILITIES))
+    capability_models: dict[
+        ProviderCapability,
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)],
+    ] = Field(default_factory=dict)
+    capability_settings: ProviderCapabilitySettings = Field(
+        default_factory=ProviderCapabilitySettings
+    )
+    api_key: Annotated[str, Field(max_length=1024)] | None = None
+    max_concurrent_requests: Literal[1] = 1
+    timeout_seconds: PositiveFloat = 60.0
+    is_default: bool = False
+    enabled: bool = True
+    allow_fallback: bool = False
+    fallback_order: Annotated[int, Field(ge=0, le=100)] = 0
+    speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
+    usage_policy: UsagePolicyConfig = Field(default_factory=UsagePolicyConfig)
+    decision_options: DecisionProviderOptions | None = None
+
+    @model_validator(mode="after")
+    def _validate_decision_fields(self) -> InstallProviderConfig:
+        normalized = normalize_capabilities(self.capabilities)
+        object.__setattr__(self, "capabilities", normalized)
+        is_decision = is_decision_adapter_type(self.adapter_type)
+        if is_decision:
+            if normalized != ["decision"]:
+                raise ValueError(
+                    "decision provider requires only the decision capability"
+                )
+        elif "decision" in normalized:
+            raise ValueError(
+                "decision capability requires a decision provider adapter type"
+            )
+        if not is_decision and self.decision_options is not None:
+            raise ValueError("decision_options are only valid for decision providers")
+        return self
+
+
+class InstallConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1] = INSTALL_SCHEMA_VERSION
+    server: ServerEnvConfig
+    providers: tuple[InstallProviderConfig, ...] = ()
+
+
+def _validation_fields(exc: ValidationError) -> list[dict[str, str]]:
+    fields: list[dict[str, str]] = []
+    for item in exc.errors():
+        location = ".".join(str(part) for part in item.get("loc", ()))
+        message = str(item.get("msg", "invalid"))
+        fields.append({"field": location, "message": message})
+    return fields
+
+
+def render_install_yaml(config: InstallConfig) -> str:
+    data = config.model_dump(mode="json", exclude_none=True)
+    return yaml.safe_dump(
+        data,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
+
+
+def load_install_config(path: Path) -> InstallConfig:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise InstallConfigError(
+            "config_missing", "설정 파일을 찾을 수 없습니다."
+        ) from None
+    except OSError:
+        raise InstallConfigError(
+            "config_unreadable", "설정 파일을 읽을 수 없습니다."
+        ) from None
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise InstallConfigError(
+            "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
+        ) from None
+    if not isinstance(raw, dict):
+        raise InstallConfigError(
+            "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
+        )
+    if "schema_version" not in raw:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=[{"field": "schema_version", "message": "Field required"}],
+        )
+    version = raw["schema_version"]
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != INSTALL_SCHEMA_VERSION
+    ):
+        raise InstallConfigError(
+            "unsupported_schema_version",
+            "지원하지 않는 설정 스키마 버전입니다.",
+            fields=[
+                {
+                    "field": "schema_version",
+                    "message": "unsupported schema version",
+                }
+            ],
+        )
+    try:
+        return InstallConfig.model_validate(raw)
+    except ValidationError as exc:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=_validation_fields(exc),
+        ) from None
+
+
+def write_install_config(path: Path, config: InstallConfig) -> None:
+    """Validate and atomically replace the install YAML with owner-only permissions."""
+    payload = render_install_yaml(config)
+    try:
+        reloaded = InstallConfig.model_validate(yaml.safe_load(payload))
+    except yaml.YAMLError, ValidationError:
+        raise InstallConfigError(
+            "invalid_config", "설정 파일 검증에 실패했습니다."
+        ) from None
+    if reloaded != config:
+        raise InstallConfigError("invalid_config", "설정 파일 검증에 실패했습니다.")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            descriptor = -1
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _restrict_permissions(temporary)
+        os.replace(temporary, path)
+        _restrict_permissions(path)
+    except BaseException:
+        if descriptor >= 0:
+            os.close(descriptor)
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _restrict_permissions(path: Path) -> None:
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def specified_config_path(explicit: Path | None = None) -> Path | None:
+    if explicit is not None:
+        return explicit
+    configured = os.environ.get(CONFIG_FILE_ENV, "").strip()
+    return Path(configured) if configured else None
+
+
+def resolve_config_path(explicit: Path | None = None) -> Path:
+    return specified_config_path(explicit) or DEFAULT_CONFIG_PATH

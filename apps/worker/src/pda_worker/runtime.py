@@ -159,6 +159,7 @@ def build_chat_worker(
     tool_service: ToolService | None = None,
     mcp_manager: MCPManager | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
+    chat_logging: bool = False,
 ) -> ChatWorker:
     router = build_worker_router(
         config,
@@ -177,6 +178,7 @@ def build_chat_worker(
         tool_service=tool_service,
         mcp_manager=mcp_manager,
         principal_mode=principal_mode,
+        chat_logging=chat_logging,
     )
 
 
@@ -279,6 +281,7 @@ async def build_worker_from_provider_store(
     tool_service: ToolService | None = None,
     mcp_manager: MCPManager | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
+    chat_logging: bool = False,
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -298,6 +301,7 @@ async def build_worker_from_provider_store(
         tool_service=tool_service,
         mcp_manager=mcp_manager,
         principal_mode=principal_mode,
+        chat_logging=chat_logging,
     )
 
 
@@ -320,6 +324,7 @@ class DynamicProviderChatWorker:
         tool_service: ToolService | None = None,
         mcp_manager: MCPManager | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
+        chat_logging: bool = False,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -334,6 +339,7 @@ class DynamicProviderChatWorker:
         self._tool_service = tool_service
         self._mcp_manager = mcp_manager
         self._principal_mode = principal_mode
+        self._chat_logging = chat_logging
 
     async def tick_owner(self, owner_id: UUID) -> bool:
         import logging
@@ -379,5 +385,6 @@ class DynamicProviderChatWorker:
             tool_service=self._tool_service,
             mcp_manager=self._mcp_manager,
             principal_mode=self._principal_mode,
+            chat_logging=self._chat_logging,
         )
         return await worker.tick()

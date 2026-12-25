@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from itertools import islice
 from uuid import UUID
 
@@ -94,6 +95,7 @@ class SearchInput(_Input):
     areas: tuple[MemoryArea, ...] | None = None
     scope_mode: ScopeMode = "active_context"
     character_id: UUID | None = None
+    document_ids: tuple[UUID, ...] | None = Field(default=None, max_length=200)
     max_results: int | None = Field(default=None, ge=1)
     max_token_budget: int | None = Field(default=None, ge=1)
 
@@ -110,6 +112,17 @@ class DependencyInput(_Input):
 
 class Page[T](BaseModel):
     items: tuple[T, ...]
+
+
+def _public_document[T: KnowledgeDocumentSummary](document: T) -> T:
+    # A shared derived fact does not authorize the original conversation.
+    # Preserve stored origins until a source resolver can verify them separately.
+    if document.source_kind != "conversation":
+        return document
+    updates: dict[str, object] = {"origin_ref": ()}
+    if isinstance(document, KnowledgeDocument):
+        updates["citation"] = ""
+    return document.model_copy(update=updates)
 
 
 def _service(request: Request) -> KnowledgeIndexingService:
@@ -206,7 +219,9 @@ def install_knowledge(
             data = data.model_copy(update={"character_id": grant.active_character_id})
         document = await service.create_document(owner_id, data)
         space, lag = await _index_state(service, grant)
-        return IndexedDocument(document=document, index_lag=lag, index_state=space)
+        return IndexedDocument(
+            document=_public_document(document), index_lag=lag, index_state=space
+        )
 
     @router.get("/documents")
     async def list_documents(
@@ -227,8 +242,10 @@ def install_knowledge(
             grant, include_expired=include_expired
         )
         items = (
-            KnowledgeDocumentSummary.model_validate(
-                row.model_dump(include=set(KnowledgeDocumentSummary.model_fields))
+            _public_document(
+                KnowledgeDocumentSummary.model_validate(
+                    row.model_dump(include=set(KnowledgeDocumentSummary.model_fields))
+                )
             )
             for row in rows
             if target_id is None or target_id in row.target_ids
@@ -245,7 +262,7 @@ def install_knowledge(
     ) -> DocumentDetail:
         grant = await _grant(request, owner_id, character_id)
         await _check_document(service, grant, document_id)
-        document = await service.get_document(owner_id, document_id)
+        document = _public_document(await service.get_document(owner_id, document_id))
         conflicts = await service.store.list_conflicts_for_documents(
             grant, (document_id,)
         )
@@ -292,7 +309,9 @@ def install_knowledge(
     ) -> KnowledgeDocument:
         grant = await _grant(request, owner_id, character_id)
         await _check_document(service, grant, document_id)
-        return await service.update_document(owner_id, document_id, body)
+        return _public_document(
+            await service.update_document(owner_id, document_id, body)
+        )
 
     @router.delete("/documents/{document_id}")
     async def delete_document(
@@ -350,6 +369,16 @@ def install_knowledge(
         grant = await _grant(
             request, owner_id, body.character_id, body.scope_mode, body.areas
         )
+        if body.document_ids is not None:
+            requested = frozenset(body.document_ids)
+            grant = replace(
+                grant,
+                allowed_document_ids=(
+                    requested
+                    if grant.allowed_document_ids is None
+                    else grant.allowed_document_ids.intersection(requested)
+                ),
+            )
         engine = getattr(request.app.state, "hybrid_search", None)
         if not isinstance(engine, HybridSearchEngine):
             raise KnowledgeUnavailable

@@ -110,12 +110,27 @@ _DOCUMENT_COLUMNS = (
     "updated_at",
     "deleted_at",
 )
+
+
+def _resource_predicate(document_id, grant: ScopedSearchGrant):
+    if grant.allowed_document_ids is None:
+        return literal(True)
+    return document_id.in_(sorted(grant.allowed_document_ids))
+
+
 def _scope_predicate(table, grant: ScopedSearchGrant):
     """Owner/area/scope/active predicate matching the previous _SCOPE string."""
     return and_(
+        _resource_predicate(
+            table.c.id if "id" in table.c else table.c.document_id, grant
+        ),
         table.c.owner_id == grant.owner_id,
         table.c.area
-        == any_(bindparam("allowed_areas", value=sorted(grant.allowed_areas), type_=ARRAY(Text))),
+        == any_(
+            bindparam(
+                "allowed_areas", value=sorted(grant.allowed_areas), type_=ARRAY(Text)
+            )
+        ),
         or_(
             and_(
                 table.c.scope_kind == "owner_shared",
@@ -124,7 +139,11 @@ def _scope_predicate(table, grant: ScopedSearchGrant):
             ),
             and_(
                 table.c.scope_kind == "character",
-                table.c.character_id == cast(bindparam("character_id", value=grant.active_character_id), PG_UUID(as_uuid=True)),
+                table.c.character_id
+                == cast(
+                    bindparam("character_id", value=grant.active_character_id),
+                    PG_UUID(as_uuid=True),
+                ),
                 bindparam("scope_mode", value=grant.scope_mode) != "shared_only",
             ),
         ),
@@ -192,13 +211,20 @@ def _document_columns(alias=None):
 def _chunk_metadata_expr(alias=None):
     c = alias if alias is not None else knowledge_chunk.c
     return func.jsonb_build_object(
-        "id", c.id,
-        "document_id", c.document_id,
-        "ordinal", c.ordinal,
-        "chunk_hash", c.chunk_hash,
-        "token_estimate", c.token_estimate,
-        "index_version", c.index_version,
-        "key_version", c.key_version,
+        "id",
+        c.id,
+        "document_id",
+        c.document_id,
+        "ordinal",
+        c.ordinal,
+        "chunk_hash",
+        c.chunk_hash,
+        "token_estimate",
+        c.token_estimate,
+        "index_version",
+        c.index_version,
+        "key_version",
+        c.key_version,
     ).label("chunk_metadata")
 
 
@@ -256,6 +282,7 @@ class PostgresKnowledgeStore:
                     view.c.tsv,
                 )
                 .where(
+                    _resource_predicate(view.c.document_id, grant),
                     view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
                     view.c.area
                     == any_(
@@ -269,9 +296,7 @@ class PostgresKnowledgeStore:
                         and_(
                             view.c.scope_kind == "owner_shared",
                             view.c.character_id.is_(None),
-                            bindparam(
-                                "scope_mode_shared", value=grant.scope_mode
-                            )
+                            bindparam("scope_mode_shared", value=grant.scope_mode)
                             != "character_only",
                         ),
                         and_(
@@ -284,16 +309,13 @@ class PostgresKnowledgeStore:
                                 ),
                                 PG_UUID(as_uuid=True),
                             ),
-                            bindparam(
-                                "scope_mode_character", value=grant.scope_mode
-                            )
+                            bindparam("scope_mode_character", value=grant.scope_mode)
                             != "shared_only",
                         ),
                     ),
                     or_(
                         view.c.expires_at.is_(None),
-                        view.c.expires_at
-                        > bindparam("as_of", value=grant.as_of),
+                        view.c.expires_at > bindparam("as_of", value=grant.as_of),
                     ),
                 )
                 .cte("scoped")
@@ -370,6 +392,7 @@ class PostgresKnowledgeStore:
                     view.c.space_id,
                 )
                 .where(
+                    _resource_predicate(view.c.document_id, grant),
                     view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
                     view.c.area
                     == any_(
@@ -383,9 +406,7 @@ class PostgresKnowledgeStore:
                         and_(
                             view.c.scope_kind == "owner_shared",
                             view.c.character_id.is_(None),
-                            bindparam(
-                                "scope_mode_shared", value=grant.scope_mode
-                            )
+                            bindparam("scope_mode_shared", value=grant.scope_mode)
                             != "character_only",
                         ),
                         and_(
@@ -398,19 +419,15 @@ class PostgresKnowledgeStore:
                                 ),
                                 PG_UUID(as_uuid=True),
                             ),
-                            bindparam(
-                                "scope_mode_character", value=grant.scope_mode
-                            )
+                            bindparam("scope_mode_character", value=grant.scope_mode)
                             != "shared_only",
                         ),
                     ),
                     or_(
                         view.c.expires_at.is_(None),
-                        view.c.expires_at
-                        > bindparam("as_of", value=grant.as_of),
+                        view.c.expires_at > bindparam("as_of", value=grant.as_of),
                     ),
-                    view.c.space_id
-                    == bindparam("space_id", value=space_id),
+                    view.c.space_id == bindparam("space_id", value=space_id),
                     view.c.dimension == bindparam("dimensions", value=dimensions),
                 )
                 .cte("scoped")
@@ -482,6 +499,7 @@ class PostgresKnowledgeStore:
             conditions = [_scope_predicate(knowledge_document, grant)]
             if include_expired:
                 conditions = [
+                    _resource_predicate(knowledge_document.c.id, grant),
                     knowledge_document.c.owner_id
                     == bindparam("owner_id", value=grant.owner_id),
                     knowledge_document.c.area
@@ -496,9 +514,7 @@ class PostgresKnowledgeStore:
                         and_(
                             knowledge_document.c.scope_kind == "owner_shared",
                             knowledge_document.c.character_id.is_(None),
-                            bindparam(
-                                "scope_mode_shared", value=grant.scope_mode
-                            )
+                            bindparam("scope_mode_shared", value=grant.scope_mode)
                             != "character_only",
                         ),
                         and_(
@@ -511,9 +527,7 @@ class PostgresKnowledgeStore:
                                 ),
                                 PG_UUID(as_uuid=True),
                             ),
-                            bindparam(
-                                "scope_mode_character", value=grant.scope_mode
-                            )
+                            bindparam("scope_mode_character", value=grant.scope_mode)
                             != "shared_only",
                         ),
                     ),
@@ -536,27 +550,29 @@ class PostgresKnowledgeStore:
         async with self._connection() as session:
             await _get_document(session, owner_id, document_id)
             rows = (
-                await session.execute(
-                    select(
-                        knowledge_chunk.c.id,
-                        knowledge_chunk.c.document_id,
-                        knowledge_chunk.c.ordinal,
-                        knowledge_chunk.c.chunk_hash,
-                        knowledge_chunk.c.token_estimate,
-                        knowledge_chunk.c.index_version,
-                        knowledge_chunk.c.chunk_ciphertext,
-                        knowledge_chunk.c.key_version,
+                (
+                    await session.execute(
+                        select(
+                            knowledge_chunk.c.id,
+                            knowledge_chunk.c.document_id,
+                            knowledge_chunk.c.ordinal,
+                            knowledge_chunk.c.chunk_hash,
+                            knowledge_chunk.c.token_estimate,
+                            knowledge_chunk.c.index_version,
+                            knowledge_chunk.c.chunk_ciphertext,
+                            knowledge_chunk.c.key_version,
+                        )
+                        .where(
+                            knowledge_chunk.c.owner_id == owner_id,
+                            knowledge_chunk.c.document_id == document_id,
+                        )
+                        .order_by(knowledge_chunk.c.ordinal)
                     )
-                    .where(
-                        knowledge_chunk.c.owner_id == owner_id,
-                        knowledge_chunk.c.document_id == document_id,
-                    )
-                    .order_by(knowledge_chunk.c.ordinal)
                 )
-            ).mappings().all()
-            return tuple(
-                StoredKnowledgeChunk.model_validate(dict(row)) for row in rows
+                .mappings()
+                .all()
             )
+            return tuple(StoredKnowledgeChunk.model_validate(dict(row)) for row in rows)
 
     async def get_scoped_chunk(
         self,
@@ -583,9 +599,7 @@ class PostgresKnowledgeStore:
                     scoped,
                     target_ids,
                     _chunk_metadata_expr(),
-                    knowledge_chunk.c.chunk_ciphertext.label(
-                        "stored_chunk_ciphertext"
-                    ),
+                    knowledge_chunk.c.chunk_ciphertext.label("stored_chunk_ciphertext"),
                 )
                 .join(
                     knowledge_chunk,
@@ -643,8 +657,7 @@ class PostgresKnowledgeStore:
             target_ids = func.array(
                 select(knowledge_document_target.c.target_id)
                 .where(
-                    knowledge_document_target.c.document_id
-                    == knowledge_document.c.id,
+                    knowledge_document_target.c.document_id == knowledge_document.c.id,
                     knowledge_document_target.c.owner_id
                     == knowledge_document.c.owner_id,
                 )
@@ -656,9 +669,7 @@ class PostgresKnowledgeStore:
                     knowledge_document,
                     target_ids,
                     _chunk_metadata_expr(),
-                    knowledge_chunk.c.chunk_ciphertext.label(
-                        "stored_chunk_ciphertext"
-                    ),
+                    knowledge_chunk.c.chunk_ciphertext.label("stored_chunk_ciphertext"),
                 )
                 .join(
                     knowledge_chunk,
@@ -691,8 +702,7 @@ class PostgresKnowledgeStore:
             target_ids = func.array(
                 select(knowledge_document_target.c.target_id)
                 .where(
-                    knowledge_document_target.c.document_id
-                    == knowledge_document.c.id,
+                    knowledge_document_target.c.document_id == knowledge_document.c.id,
                     knowledge_document_target.c.owner_id
                     == knowledge_document.c.owner_id,
                 )
@@ -704,9 +714,7 @@ class PostgresKnowledgeStore:
                     knowledge_document,
                     target_ids,
                     _chunk_metadata_expr(),
-                    knowledge_chunk.c.chunk_ciphertext.label(
-                        "stored_chunk_ciphertext"
-                    ),
+                    knowledge_chunk.c.chunk_ciphertext.label("stored_chunk_ciphertext"),
                 )
                 .join(
                     knowledge_chunk,
@@ -736,20 +744,24 @@ class PostgresKnowledgeStore:
         async with self._connection() as session, session.begin():
             await _lock_owner(session, document.owner_id)
             old = (
-                await session.execute(
-                    select(
-                        knowledge_document.c.owner_id,
-                        knowledge_document.c.version,
-                        knowledge_document.c.deleted_at,
-                        knowledge_document.c.area,
-                        knowledge_document.c.scope_kind,
-                        knowledge_document.c.character_id,
-                        knowledge_document.c.content_hash,
+                (
+                    await session.execute(
+                        select(
+                            knowledge_document.c.owner_id,
+                            knowledge_document.c.version,
+                            knowledge_document.c.deleted_at,
+                            knowledge_document.c.area,
+                            knowledge_document.c.scope_kind,
+                            knowledge_document.c.character_id,
+                            knowledge_document.c.content_hash,
+                        )
+                        .where(knowledge_document.c.id == document.id)
+                        .with_for_update()
                     )
-                    .where(knowledge_document.c.id == document.id)
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if (old is None and expected_version is not None) or (
                 old is not None
                 and (
@@ -759,42 +771,37 @@ class PostgresKnowledgeStore:
                     or old["area"] != document.area
                     or old["scope_kind"] != document.scope_kind
                     or old["character_id"] != document.character_id
-                    or (
-                        old["content_hash"] != document.content_hash
-                        and index is None
-                    )
+                    or (old["content_hash"] != document.content_hash and index is None)
                 )
             ):
                 raise KnowledgeConflict("Document changed while indexing")
             if document.target_ids:
                 targets = (
-                    await session.execute(
-                        select(target.c.id).where(
-                            target.c.owner_id == document.owner_id,
-                            target.c.id.in_(list(document.target_ids)),
-                            target.c.status == "active",
+                    (
+                        await session.execute(
+                            select(target.c.id).where(
+                                target.c.owner_id == document.owner_id,
+                                target.c.id.in_(list(document.target_ids)),
+                                target.c.status == "active",
+                            )
                         )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
             else:
                 targets = []
             _validate_document(document, set(targets))
             space = await _active_space(session, document.owner_id)
-            if index is not None and (
-                space.id if space else None
-            ) != active_space_id:
-                raise KnowledgeConflict(
-                    "Active embedding space changed while indexing"
-                )
+            if index is not None and (space.id if space else None) != active_space_id:
+                raise KnowledgeConflict("Active embedding space changed while indexing")
 
             values = document.model_dump()
             statement = insert(knowledge_document).values(
                 **{column: values[column] for column in _DOCUMENT_COLUMNS}
             )
             excluded = statement.excluded
-            update_set = {
-                column: excluded[column] for column in _DOCUMENT_COLUMNS[2:]
-            }
+            update_set = {column: excluded[column] for column in _DOCUMENT_COLUMNS[2:]}
             statement = statement.on_conflict_do_update(
                 index_elements=["id"],
                 set_=update_set,
@@ -849,8 +856,7 @@ class PostgresKnowledgeStore:
             versions = (
                 select(
                     (
-                        func.coalesce(func.max(embedding_space.c.space_version), 0)
-                        + 1
+                        func.coalesce(func.max(embedding_space.c.space_version), 0) + 1
                     ).label("next_version")
                 )
                 .where(embedding_space.c.owner_id == space.owner_id)
@@ -908,32 +914,32 @@ class PostgresKnowledgeStore:
     ) -> EmbeddingSpace:
         async with self._connection() as session, session.begin():
             if space.state not in ("building", "failed"):
-                raise EmbeddingSpaceSwitchError(
-                    "Embedding space transition is invalid"
-                )
+                raise EmbeddingSpaceSwitchError("Embedding space transition is invalid")
             await _lock_owner(session, space.owner_id)
             row = (
-                await session.execute(
-                    update(embedding_space)
-                    .where(
-                        embedding_space.c.owner_id == space.owner_id,
-                        embedding_space.c.id == space.id,
-                        embedding_space.c.state == "building",
+                (
+                    await session.execute(
+                        update(embedding_space)
+                        .where(
+                            embedding_space.c.owner_id == space.owner_id,
+                            embedding_space.c.id == space.id,
+                            embedding_space.c.state == "building",
+                        )
+                        .values(
+                            state=space.state,
+                            indexed_chunks=space.indexed_chunks,
+                            total_chunks=space.total_chunks,
+                            last_error=space.last_error,
+                            updated_at=space.updated_at,
+                        )
+                        .returning(embedding_space)
                     )
-                    .values(
-                        state=space.state,
-                        indexed_chunks=space.indexed_chunks,
-                        total_chunks=space.total_chunks,
-                        last_error=space.last_error,
-                        updated_at=space.updated_at,
-                    )
-                    .returning(embedding_space)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
-                raise EmbeddingSpaceSwitchError(
-                    "Embedding space transition is invalid"
-                )
+                raise EmbeddingSpaceSwitchError("Embedding space transition is invalid")
             if space.state == "failed":
                 await session.execute(
                     delete(search_vector).where(
@@ -952,60 +958,65 @@ class PostgresKnowledgeStore:
         async with self._connection() as session, session.begin():
             await _lock_owner(session, owner_id)
             spaces = (
-                await session.execute(
-                    select(embedding_space.c.id, embedding_space.c.state)
-                    .where(
-                        embedding_space.c.owner_id == owner_id,
-                        or_(
-                            embedding_space.c.id == space_id,
-                            embedding_space.c.state == "active",
-                        ),
+                (
+                    await session.execute(
+                        select(embedding_space.c.id, embedding_space.c.state)
+                        .where(
+                            embedding_space.c.owner_id == owner_id,
+                            or_(
+                                embedding_space.c.id == space_id,
+                                embedding_space.c.state == "active",
+                            ),
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             if not any(
-                row["id"] == space_id and row["state"] == "building"
-                for row in spaces
+                row["id"] == space_id and row["state"] == "building" for row in spaces
             ):
                 raise EmbeddingSpaceSwitchError(
                     "Embedding space is not eligible for activation"
                 )
             counts = (
-                await session.execute(
-                    select(
-                        func.count().label("total"),
-                        func.count(search_vector.c.chunk_id).label("indexed"),
-                    )
-                    .select_from(knowledge_document)
-                    .join(
-                        knowledge_chunk,
-                        knowledge_chunk.c.document_id == knowledge_document.c.id,
-                    )
-                    .outerjoin(
-                        search_vector,
-                        and_(
-                            search_vector.c.area == knowledge_chunk.c.area,
-                            search_vector.c.chunk_id == knowledge_chunk.c.id,
-                            search_vector.c.space_id == space_id,
-                        ),
-                    )
-                    .where(
-                        knowledge_document.c.owner_id == owner_id,
-                        knowledge_document.c.status == "active",
-                        knowledge_document.c.deleted_at.is_(None),
-                        or_(
-                            knowledge_document.c.expires_at.is_(None),
-                            knowledge_document.c.expires_at > as_of,
-                        ),
+                (
+                    await session.execute(
+                        select(
+                            func.count().label("total"),
+                            func.count(search_vector.c.chunk_id).label("indexed"),
+                        )
+                        .select_from(knowledge_document)
+                        .join(
+                            knowledge_chunk,
+                            knowledge_chunk.c.document_id == knowledge_document.c.id,
+                        )
+                        .outerjoin(
+                            search_vector,
+                            and_(
+                                search_vector.c.area == knowledge_chunk.c.area,
+                                search_vector.c.chunk_id == knowledge_chunk.c.id,
+                                search_vector.c.space_id == space_id,
+                            ),
+                        )
+                        .where(
+                            knowledge_document.c.owner_id == owner_id,
+                            knowledge_document.c.status == "active",
+                            knowledge_document.c.deleted_at.is_(None),
+                            or_(
+                                knowledge_document.c.expires_at.is_(None),
+                                knowledge_document.c.expires_at > as_of,
+                            ),
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert counts is not None
             if counts["total"] != counts["indexed"]:
-                raise EmbeddingSpacePendingChunks(
-                    "Embedding space has pending chunks"
-                )
+                raise EmbeddingSpacePendingChunks("Embedding space has pending chunks")
             await session.execute(
                 update(embedding_space)
                 .where(
@@ -1015,22 +1026,26 @@ class PostgresKnowledgeStore:
                 .values(state="retired", updated_at=as_of)
             )
             row = (
-                await session.execute(
-                    update(embedding_space)
-                    .where(
-                        embedding_space.c.owner_id == owner_id,
-                        embedding_space.c.id == space_id,
+                (
+                    await session.execute(
+                        update(embedding_space)
+                        .where(
+                            embedding_space.c.owner_id == owner_id,
+                            embedding_space.c.id == space_id,
+                        )
+                        .values(
+                            state="active",
+                            activated_at=as_of,
+                            updated_at=as_of,
+                            total_chunks=counts["total"],
+                            indexed_chunks=counts["total"],
+                        )
+                        .returning(embedding_space)
                     )
-                    .values(
-                        state="active",
-                        activated_at=as_of,
-                        updated_at=as_of,
-                        total_chunks=counts["total"],
-                        indexed_chunks=counts["total"],
-                    )
-                    .returning(embedding_space)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             return _space_from_row(row)
 
     async def get_vector(
@@ -1059,16 +1074,20 @@ class PostgresKnowledgeStore:
         async with self._connection() as session, session.begin():
             await _lock_owner(session, owner_id)
             row = (
-                await session.execute(
-                    select(embedding_space)
-                    .where(
-                        embedding_space.c.owner_id == owner_id,
-                        embedding_space.c.id == space_id,
-                        embedding_space.c.state == "building",
+                (
+                    await session.execute(
+                        select(embedding_space)
+                        .where(
+                            embedding_space.c.owner_id == owner_id,
+                            embedding_space.c.id == space_id,
+                            embedding_space.c.state == "building",
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise EmbeddingSpaceSwitchError("Embedding space is not building")
             space = _space_from_row(row)
@@ -1086,26 +1105,30 @@ class PostgresKnowledgeStore:
                 .cte("d")
             )
             row = (
-                await session.execute(
-                    select(
-                        func.count().label("total"),
-                        func.count(search_vector.c.chunk_id).label("indexed"),
-                    )
-                    .select_from(scoped)
-                    .join(
-                        knowledge_chunk,
-                        knowledge_chunk.c.document_id == scoped.c.id,
-                    )
-                    .outerjoin(
-                        search_vector,
-                        and_(
-                            search_vector.c.area == knowledge_chunk.c.area,
-                            search_vector.c.chunk_id == knowledge_chunk.c.id,
-                            search_vector.c.space_id == space_id,
-                        ),
+                (
+                    await session.execute(
+                        select(
+                            func.count().label("total"),
+                            func.count(search_vector.c.chunk_id).label("indexed"),
+                        )
+                        .select_from(scoped)
+                        .join(
+                            knowledge_chunk,
+                            knowledge_chunk.c.document_id == scoped.c.id,
+                        )
+                        .outerjoin(
+                            search_vector,
+                            and_(
+                                search_vector.c.area == knowledge_chunk.c.area,
+                                search_vector.c.chunk_id == knowledge_chunk.c.id,
+                                search_vector.c.space_id == space_id,
+                            ),
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert row is not None
             return IndexLagStatus(
                 space_id=space_id,
@@ -1123,20 +1146,24 @@ class PostgresKnowledgeStore:
         async with self._connection() as session, session.begin():
             await _lock_owner(session, owner_id)
             row = (
-                await session.execute(
-                    select(
-                        knowledge_document.c.version,
-                        knowledge_document.c.scope_kind,
-                        knowledge_document.c.character_id,
-                        knowledge_document.c.deleted_at,
+                (
+                    await session.execute(
+                        select(
+                            knowledge_document.c.version,
+                            knowledge_document.c.scope_kind,
+                            knowledge_document.c.character_id,
+                            knowledge_document.c.deleted_at,
+                        )
+                        .where(
+                            knowledge_document.c.owner_id == owner_id,
+                            knowledge_document.c.id == document_id,
+                        )
+                        .with_for_update()
                     )
-                    .where(
-                        knowledge_document.c.owner_id == owner_id,
-                        knowledge_document.c.id == document_id,
-                    )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise KnowledgeMissing("Knowledge document not found")
             previous_version = row["version"] - (row["deleted_at"] is not None)
@@ -1150,15 +1177,19 @@ class PostgresKnowledgeStore:
             assert deleted_at is not None
             version = row["version"] + 1
             chunks = (
-                await session.execute(
-                    delete(knowledge_chunk)
-                    .where(
-                        knowledge_chunk.c.owner_id == owner_id,
-                        knowledge_chunk.c.document_id == document_id,
+                (
+                    await session.execute(
+                        delete(knowledge_chunk)
+                        .where(
+                            knowledge_chunk.c.owner_id == owner_id,
+                            knowledge_chunk.c.document_id == document_id,
+                        )
+                        .returning(knowledge_chunk.c.id)
                     )
-                    .returning(knowledge_chunk.c.id)
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             for chunk_id in chunks:
                 await _record_deletion(
                     session,
@@ -1174,8 +1205,7 @@ class PostgresKnowledgeStore:
                 delete(knowledge_conflict_link).where(
                     knowledge_conflict_link.c.owner_id == owner_id,
                     or_(
-                        knowledge_conflict_link.c.from_document_id
-                        == document_id,
+                        knowledge_conflict_link.c.from_document_id == document_id,
                         knowledge_conflict_link.c.to_document_id == document_id,
                     ),
                 )
@@ -1229,19 +1259,23 @@ class PostgresKnowledgeStore:
             )
             try:
                 row = (
-                    await session.execute(
-                        target.insert()
-                        .values(
-                            id=target_id,
-                            owner_id=owner_id,
-                            slug=data.name,
-                            kind=data.kind,
-                            notes_ciphertext=ciphertext,
-                            key_version=key_version,
+                    (
+                        await session.execute(
+                            target.insert()
+                            .values(
+                                id=target_id,
+                                owner_id=owner_id,
+                                slug=data.name,
+                                kind=data.kind,
+                                notes_ciphertext=ciphertext,
+                                key_version=key_version,
+                            )
+                            .returning(target)
                         )
-                        .returning(target)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
             except SQLAlchemyError as exc:
                 if is_unique_violation(exc):
                     raise KnowledgeConflict(
@@ -1270,15 +1304,19 @@ class PostgresKnowledgeStore:
     ) -> tuple[TargetRecord, ...]:
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(target)
-                    .where(
-                        target.c.owner_id == owner_id,
-                        target.c.status == "active",
+                (
+                    await session.execute(
+                        select(target)
+                        .where(
+                            target.c.owner_id == owner_id,
+                            target.c.status == "active",
+                        )
+                        .order_by(target.c.created_at, target.c.id)
                     )
-                    .order_by(target.c.created_at, target.c.id)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             return tuple(self._target(row) for row in rows)
 
     async def delete_target(
@@ -1289,15 +1327,19 @@ class PostgresKnowledgeStore:
         async with self._connection() as session, session.begin():
             await _lock_owner(session, owner_id)
             row = (
-                await session.execute(
-                    select(target.c.version, target.c.deleted_at)
-                    .where(
-                        target.c.owner_id == owner_id,
-                        target.c.id == target_id,
+                (
+                    await session.execute(
+                        select(target.c.version, target.c.deleted_at)
+                        .where(
+                            target.c.owner_id == owner_id,
+                            target.c.id == target_id,
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise KnowledgeMissing("Infrastructure target not found")
             if row["deleted_at"] is not None:
@@ -1340,9 +1382,7 @@ class PostgresKnowledgeStore:
                 update(knowledge_document)
                 .where(
                     knowledge_document.c.owner_id == owner_id,
-                    knowledge_document.c.id.in_(
-                        select(removed.c.document_id)
-                    ),
+                    knowledge_document.c.id.in_(select(removed.c.document_id)),
                 )
                 .values(
                     version=knowledge_document.c.version + 1,
@@ -1431,31 +1471,33 @@ class PostgresKnowledgeStore:
         async with self._connection() as session:
             ids = list(target_ids)
             rows = (
-                await session.execute(
-                    select(
-                        target_dependency.c.id,
-                        target_dependency.c.owner_id,
-                        target_dependency.c.from_target_id,
-                        target_dependency.c.to_target_id,
-                        target_dependency.c.dependency_kind.label("kind"),
-                        target_dependency.c.created_at,
-                    )
-                    .where(
-                        target_dependency.c.owner_id == owner_id,
-                        or_(
-                            target_dependency.c.from_target_id.in_(ids),
-                            target_dependency.c.to_target_id.in_(ids),
-                        ),
-                    )
-                    .order_by(
-                        target_dependency.c.created_at,
-                        target_dependency.c.id,
+                (
+                    await session.execute(
+                        select(
+                            target_dependency.c.id,
+                            target_dependency.c.owner_id,
+                            target_dependency.c.from_target_id,
+                            target_dependency.c.to_target_id,
+                            target_dependency.c.dependency_kind.label("kind"),
+                            target_dependency.c.created_at,
+                        )
+                        .where(
+                            target_dependency.c.owner_id == owner_id,
+                            or_(
+                                target_dependency.c.from_target_id.in_(ids),
+                                target_dependency.c.to_target_id.in_(ids),
+                            ),
+                        )
+                        .order_by(
+                            target_dependency.c.created_at,
+                            target_dependency.c.id,
+                        )
                     )
                 )
-            ).mappings().all()
-            return tuple(
-                TargetDependency.model_validate(dict(row)) for row in rows
+                .mappings()
+                .all()
             )
+            return tuple(TargetDependency.model_validate(dict(row)) for row in rows)
 
     async def get_targets_for_documents(
         self,
@@ -1474,28 +1516,32 @@ class PostgresKnowledgeStore:
                 .cte("d")
             )
             rows = (
-                await session.execute(
-                    select(
-                        scoped.c.id.label("document_id"),
-                        target,
+                (
+                    await session.execute(
+                        select(
+                            scoped.c.id.label("document_id"),
+                            target,
+                        )
+                        .select_from(scoped)
+                        .outerjoin(
+                            knowledge_document_target,
+                            knowledge_document_target.c.document_id == scoped.c.id,
+                        )
+                        .outerjoin(
+                            target,
+                            and_(
+                                target.c.id == knowledge_document_target.c.target_id,
+                                target.c.owner_id
+                                == knowledge_document_target.c.owner_id,
+                                target.c.status == "active",
+                            ),
+                        )
+                        .order_by(scoped.c.id, target.c.id)
                     )
-                    .select_from(scoped)
-                    .outerjoin(
-                        knowledge_document_target,
-                        knowledge_document_target.c.document_id == scoped.c.id,
-                    )
-                    .outerjoin(
-                        target,
-                        and_(
-                            target.c.id == knowledge_document_target.c.target_id,
-                            target.c.owner_id
-                            == knowledge_document_target.c.owner_id,
-                            target.c.status == "active",
-                        ),
-                    )
-                    .order_by(scoped.c.id, target.c.id)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             targets: dict[UUID, list[TargetRecord]] = {}
             for row in rows:
                 group = targets.setdefault(row["document_id"], [])
@@ -1509,9 +1555,7 @@ class PostgresKnowledgeStore:
     ) -> KnowledgeConflictLink:
         async with self._connection() as session, session.begin():
             if link.from_document_id == link.to_document_id:
-                raise KnowledgeValidationError(
-                    "A conflict requires distinct documents"
-                )
+                raise KnowledgeValidationError("A conflict requires distinct documents")
             ciphertext, key_version = self._cipher.encrypt(
                 link.note, _conflict_aad(link.owner_id, link.id)
             )
@@ -1563,33 +1607,36 @@ class PostgresKnowledgeStore:
             scoped_b = scoped.alias("b")
             link = knowledge_conflict_link
             rows = (
-                await session.execute(
-                    select(
-                        link.c.id,
-                        link.c.owner_id,
-                        link.c.from_document_id,
-                        link.c.to_document_id,
-                        link.c.kind,
-                        link.c.resolution_state,
-                        link.c.note_ciphertext,
-                        link.c.key_version,
-                        link.c.created_at,
+                (
+                    await session.execute(
+                        select(
+                            link.c.id,
+                            link.c.owner_id,
+                            link.c.from_document_id,
+                            link.c.to_document_id,
+                            link.c.kind,
+                            link.c.resolution_state,
+                            link.c.note_ciphertext,
+                            link.c.key_version,
+                            link.c.created_at,
+                        )
+                        .select_from(link)
+                        .join(scoped_a, scoped_a.c.id == link.c.from_document_id)
+                        .join(scoped_b, scoped_b.c.id == link.c.to_document_id)
+                        .where(
+                            link.c.owner_id
+                            == bindparam("link_owner_id", value=grant.owner_id),
+                            or_(
+                                link.c.from_document_id.in_(ids),
+                                link.c.to_document_id.in_(ids),
+                            ),
+                        )
+                        .order_by(link.c.created_at, link.c.id)
                     )
-                    .select_from(link)
-                    .join(scoped_a, scoped_a.c.id == link.c.from_document_id)
-                    .join(scoped_b, scoped_b.c.id == link.c.to_document_id)
-                    .where(
-                        link.c.owner_id == bindparam(
-                            "link_owner_id", value=grant.owner_id
-                        ),
-                        or_(
-                            link.c.from_document_id.in_(ids),
-                            link.c.to_document_id.in_(ids),
-                        ),
-                    )
-                    .order_by(link.c.created_at, link.c.id)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             links = []
             for row in rows:
                 values = dict(row)
@@ -1619,14 +1666,18 @@ async def _get_document(
     document_id: UUID,
 ) -> StoredKnowledgeDocument:
     row = (
-        await session.execute(
-            select(knowledge_document, _target_ids_expr()).where(
-                knowledge_document.c.owner_id == owner_id,
-                knowledge_document.c.id == document_id,
-                knowledge_document.c.deleted_at.is_(None),
+        (
+            await session.execute(
+                select(knowledge_document, _target_ids_expr()).where(
+                    knowledge_document.c.owner_id == owner_id,
+                    knowledge_document.c.id == document_id,
+                    knowledge_document.c.deleted_at.is_(None),
+                )
             )
         )
-    ).mappings().first()
+        .mappings()
+        .first()
+    )
     if row is None:
         raise KnowledgeMissing("Knowledge document not found")
     return _document(row)
@@ -1638,17 +1689,19 @@ def _space_from_row(row) -> EmbeddingSpace:
     return EmbeddingSpace.model_validate(data)
 
 
-async def _active_space(
-    session: AsyncSession, owner_id: UUID
-) -> EmbeddingSpace | None:
+async def _active_space(session: AsyncSession, owner_id: UUID) -> EmbeddingSpace | None:
     row = (
-        await session.execute(
-            select(embedding_space).where(
-                embedding_space.c.owner_id == owner_id,
-                embedding_space.c.state == "active",
+        (
+            await session.execute(
+                select(embedding_space).where(
+                    embedding_space.c.owner_id == owner_id,
+                    embedding_space.c.state == "active",
+                )
             )
         )
-    ).mappings().first()
+        .mappings()
+        .first()
+    )
     return _space_from_row(row) if row else None
 
 
@@ -1712,11 +1765,7 @@ async def _replace_index(
         await _write_vectors(
             session,
             space,
-            {
-                chunk.id: vector
-                for chunk, _, vector in index
-                if vector is not None
-            },
+            {chunk.id: vector for chunk, _, vector in index if vector is not None},
         )
     await session.execute(
         update(knowledge_document)
@@ -1796,20 +1845,24 @@ async def _get_tombstone(
     entity_id: UUID,
 ) -> KnowledgeTombstone:
     row = (
-        await session.execute(
-            select(
-                deletion_tombstone.c.entity_type,
-                deletion_tombstone.c.entity_id,
-                deletion_tombstone.c.deleted_at,
-                deletion_tombstone.c.scope_kind.label("scope"),
-                deletion_tombstone.c.version,
-                deletion_tombstone.c.propagation_state,
-            ).where(
-                deletion_tombstone.c.entity_type == entity_type,
-                deletion_tombstone.c.entity_id == entity_id,
+        (
+            await session.execute(
+                select(
+                    deletion_tombstone.c.entity_type,
+                    deletion_tombstone.c.entity_id,
+                    deletion_tombstone.c.deleted_at,
+                    deletion_tombstone.c.scope_kind.label("scope"),
+                    deletion_tombstone.c.version,
+                    deletion_tombstone.c.propagation_state,
+                ).where(
+                    deletion_tombstone.c.entity_type == entity_type,
+                    deletion_tombstone.c.entity_id == entity_id,
+                )
             )
         )
-    ).mappings().first()
+        .mappings()
+        .first()
+    )
     if row is None:
         raise KnowledgeMissing("Knowledge tombstone not found")
     return KnowledgeTombstone.model_validate({**dict(row), "owner_id": owner_id})

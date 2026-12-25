@@ -107,21 +107,15 @@ async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> No
     try:
         async with sessions() as session, session.begin():
             await session.execute(select(func.pg_advisory_xact_lock(8162292)))
-            existing = (
-                await session.execute(select(owner.c.id))
-            ).scalar_one_or_none()
+            existing = (await session.execute(select(owner.c.id))).scalar_one_or_none()
             directory = settings.gateway_slot_directory
             if existing == settings.owner_id:
-                LLMSlotStore(
-                    directory, subscription_id=settings.owner_id
-                ).request_id()
+                LLMSlotStore(directory, subscription_id=settings.owner_id).request_id()
                 return
             if existing is not None:
                 raise RuntimeError("Smoke fixture requires an isolated database")
             persona_id = uuid4()
-            await session.execute(
-                insert(owner).values(id=settings.owner_id)
-            )
+            await session.execute(insert(owner).values(id=settings.owner_id))
             await session.execute(
                 insert(persona).values(
                     id=persona_id,
@@ -145,20 +139,20 @@ async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> No
             if not directory.exists():
                 LLMSlotStore.initialize(directory, subscription_id=settings.owner_id)
             else:
-                LLMSlotStore(
-                    directory, subscription_id=settings.owner_id
-                ).request_id()
+                LLMSlotStore(directory, subscription_id=settings.owner_id).request_id()
     finally:
         await engine.dispose()
 
 
-def worker(store: PostgresChat, settings: ChatSettings) -> ChatWorker:
+def worker(
+    store: PostgresChat, settings: ChatSettings, *, request_timeout_seconds: float = 4.0
+) -> ChatWorker:
     directory = settings.gateway_slot_directory
     provider = SmokeProvider()
     gateway = LLMGateway(
         provider,
         slot_store=LLMSlotStore(directory, subscription_id=settings.owner_id),
-        timeout_seconds=4,
+        timeout_seconds=request_timeout_seconds,
     )
     return ChatWorker(store, MainAgent(gateway, MODEL), settings.owner_id)
 
@@ -194,14 +188,17 @@ def fixture_app(
 
 
 def read_settings() -> ChatSettings:
-    return ChatSettings.read(Path(os.environ["PDA_SMOKE_CONFIG"]))
+    return ChatSettings.read(Path(os.environ["PDA_CONFIG_FILE"]))
 
 
 def compose_app() -> FastAPI:
+    settings = read_settings()
+    if settings.owner_ref is None or settings.origin is None:
+        raise RuntimeError("chat fixture config requires owner_ref and origin")
     app = fixture_app(
-        read_settings(),
-        Path(os.environ["PDA_SMOKE_OWNER_REF"]).read_text().strip(),
-        os.environ["PDA_SMOKE_ORIGIN"],
+        settings,
+        settings.owner_ref.read_text().strip(),
+        settings.origin,
     )
     web = Path("/app/web")
     if web.is_dir():

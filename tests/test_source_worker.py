@@ -264,10 +264,10 @@ def test_server_schedule_binds_profile_resource_and_due_time(tmp_path) -> None:
     from pda_worker.sources import load_schedules
 
     path = tmp_path / "schedules.json"
-    config = ServerEnvConfig.from_mapping(
+    config = ServerEnvConfig.model_validate(
         {
-            "PDA_POSTGRES_DSN": "postgresql://db.test/pda",
-            "PDA_MCP_SCHEDULES_REF": str(path),
+            "postgres_dsn": "postgresql://db.test/pda",
+            "mcp_schedules_ref": path,
         }
     )
     owner, integration, schedule_id = uuid4(), uuid4(), uuid4()

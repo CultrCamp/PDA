@@ -10,6 +10,8 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await expect(page.getByRole("heading", { name: "최초 소유자 등록" })).toBeVisible();
   await page.getByLabel("Setup Token", { exact: true }).fill("synthetic-browser-setup-token-not-a-real-secret-123456");
   await page.getByRole("button", { name: "소유자 Passkey 등록" }).click();
+  await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible();
+  await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();
   await page.getByRole("button", { name: "복구 코드 새로 발행" }).click();
   await expect(page.locator("code")).toHaveCount(8);
