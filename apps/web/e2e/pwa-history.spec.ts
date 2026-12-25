@@ -27,8 +27,8 @@ async function registerOwnerIfNeeded(page: Page, context: BrowserContext) {
   if (await setupHeading.isVisible({ timeout: 3000 }).catch(() => false)) {
     await page.getByLabel("Setup Token", { exact: true }).fill(SETUP_TOKEN);
     await page.getByRole("button", { name: "소유자 Passkey 등록" }).click();
-    await expect(page.getByRole("heading", { name: "서버 설정" })).toBeVisible();
-    await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+    await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible();
+    await page.getByRole("button", { name: "대화로 이동" }).click();
   } else {
     const loginBtn = page.getByRole("button", { name: "Passkey로 로그인", exact: true });
     if (await loginBtn.isVisible({ timeout: 2000 }).catch(() => false)) {

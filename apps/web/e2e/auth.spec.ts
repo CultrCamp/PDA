@@ -11,7 +11,15 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await page.getByLabel("Setup Token", { exact: true }).fill("synthetic-browser-setup-token-not-a-real-secret-123456");
   await page.getByLabel("Passkey 이름 (선택)", { exact: true }).fill("노트북 Passkey");
   await page.getByRole("button", { name: "소유자 Passkey 등록" }).click();
+  await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Provider 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "설치용 YAML 생성" })).toBeVisible();
+  await page.screenshot({ path: "test-results/auth-setup.png", fullPage: true });
+  await page.getByRole("button", { name: "서버 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "서버 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "DB/Redis 연결 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Provider 설정" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "설치용 YAML 생성" })).toHaveCount(0);
   await page.screenshot({ path: "test-results/auth-server-settings.png", fullPage: true });
   await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();

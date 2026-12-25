@@ -6,6 +6,7 @@ import { CharacterSettings } from "./CharacterSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
 import { AUTH_DENIED_EVENT, navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
+import { ServerSettings } from "./ServerSettings";
 import { SetupWizard } from "./SetupWizard";
 import { readBootstrapStatus } from "./setupApi";
 import type { BootstrapStatus, SetupStatus } from "./setupApi";
@@ -16,7 +17,8 @@ type Item = { id: string; label?: string; current?: boolean };
 
 function pageTitle(page: string, loggedIn: boolean, status?: Status): string {
   if (loggedIn) {
-    if (page === "/setup") return "서버 설정";
+    if (page === "/setup") return "초기 설정";
+    if (page === "/settings/server") return "서버 설정";
     if (page === "/settings/providers") return "Provider 설정";
     if (page === "/settings/integrations") return "MCP 설정";
     if (page === "/settings/appearance") return "화면 설정";
@@ -171,8 +173,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const appearance = page === "/settings/appearance";
   if (bootstrapStatus?.required) {
     return <main className="auth-page">
-      <section className="auth-card auth-card-wide" aria-label="서버 설정">
-        <h1>서버 설정</h1>
+      <section className="auth-card auth-card-wide" aria-label="초기 설정">
+        <h1>초기 설정</h1>
         <BootstrapSetup status={bootstrapStatus} onRestart={refresh} />
       </section>
     </main>;
@@ -203,11 +205,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
   const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
   const security = page === "/settings/security";
+  const server = page === "/settings/server";
   const providers = page === "/settings/providers";
   const setup = page === "/setup";
   const integrations = page === "/settings/integrations";
-  const inSettings = security || providers || integrations || character || appearance;
-  const wide = providers || integrations || appearance || setup;
+  const inSettings = security || server || providers || integrations || character || appearance;
+  const wide = providers || integrations || appearance || setup || server;
   const title = pageTitle(page, Boolean(loggedIn), status);
   if (loggedIn && !inSettings && !setup && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
@@ -222,16 +225,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <h1>{title}</h1>
       {(inSettings || setup) && loggedIn && !unavailable && (
         <nav className="settings-tabs" aria-label="설정 메뉴">
-          {setupStatus && !setupStatus.completed && (
-            <button
-              type="button"
-              className="chip"
-              aria-pressed={setup}
-              onClick={() => navigate("/setup")}
-            >
-              서버 설정
-            </button>
-          )}
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={server}
+            onClick={() => navigate("/settings/server")}
+          >
+            서버 설정
+          </button>
           <button
             type="button"
             className="chip"
@@ -278,6 +279,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
       {error && <p role="alert">{error}</p>}
       {unavailable ? <button onClick={() => void run(refresh)} disabled={busy}>다시 연결</button> : !status ? <p role="status">인증 상태 확인 중</p> : setup && loggedIn ? <>
         <SetupWizard status={setupStatus} onRefresh={refresh} />
+      </> : server && loggedIn ? <>
+        <ServerSettings status={setupStatus} onRefresh={refresh} />
         <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
       </> : providers && loggedIn ? <>
         <ProviderSettings />
