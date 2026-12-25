@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { filterTimezones, listTimezones } from "./timezoneOptions";
+import { Button } from "./ui/primitives";
 
 type Props = {
   id: string;
@@ -109,8 +110,9 @@ export function TimezoneSelect({ id, value, onChange }: Props) {
         onKeyDown={handleKeyDown}
         required
       />
-      <button
+      <Button
         type="button"
+        size="sm"
         className="timezone-toggle"
         aria-label="시간대 목록 열기"
         tabIndex={-1}
@@ -125,7 +127,7 @@ export function TimezoneSelect({ id, value, onChange }: Props) {
         }}
       >
         ▾
-      </button>
+      </Button>
       {open && (
         <ul
           id={listId}

@@ -8,6 +8,7 @@ import type {
   MCPServerAuthForm,
 } from "./integrations";
 import { useModalFocusTrap } from "./useModalFocusTrap";
+import { Button } from "./ui/primitives";
 
 type IntegrationCreateDialogProps = {
   error: string;
@@ -81,15 +82,16 @@ export function IntegrationCreateDialog({
       >
         <div className="provider-modal-header">
           <h2 id="integration-create-title">새 MCP 등록</h2>
-          <button
+          <Button
             ref={closeButtonRef}
             type="button"
+            size="sm"
             className="chip"
             onClick={onClose}
             aria-label="새 MCP 등록 닫기"
           >
             닫기
-          </button>
+          </Button>
         </div>
         {error && <p className="notice" role="alert">{error}</p>}
         <form onSubmit={(event) => void handleSubmit(event)} className="provider-form">
@@ -199,9 +201,9 @@ export function IntegrationCreateDialog({
             등록하면 서버가 즉시 도구를 발견합니다. 위젯 capability를 켜면 위젯 템플릿·가이드라인을
             검증 후 자동으로 반영합니다.
           </p>
-          <button type="submit" disabled={busy}>
+          <Button type="submit" variant="primary" size="sm" hug disabled={busy}>
             {busy ? "저장 중" : "MCP 등록"}
-          </button>
+          </Button>
         </form>
       </section>
     </div>

@@ -28,6 +28,7 @@ import type {
   UsageMetric,
   UsageWindow,
 } from "./providersApi";
+import { Button } from "./ui/primitives";
 
 type ProviderCardProps = {
   item: ProviderItem;
@@ -325,13 +326,15 @@ export function ProviderCard({
                         <option key={model} value={model}>{model}</option>
                       ))}
                     </select>
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
+                      hug
                       disabled={busy}
                       onClick={() => void onSelectModel(item, cap, typecastTtsModel)}
                     >
                       모델 저장
-                    </button>
+                    </Button>
                   </>
                 ) : !useManual ? (
                   <select
@@ -366,8 +369,9 @@ export function ProviderCard({
                       placeholder="모델 ID 입력 또는 연결·모델 검사 실행"
                       maxLength={128}
                     />
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
                       disabled={busy}
                       onClick={() => {
                         setCustomMode((prev) => ({ ...prev, [cap]: false }));
@@ -375,15 +379,16 @@ export function ProviderCard({
                       }}
                     >
                       모델 저장
-                    </button>
+                    </Button>
                     {discovered.length > 0 && (
-                      <button
+                      <Button
                         type="button"
+                        size="sm"
                         disabled={busy}
                         onClick={() => setCustomMode((prev) => ({ ...prev, [cap]: false }))}
                       >
                         목록에서 선택
-                      </button>
+                      </Button>
                     )}
                   </div>
                 )}
@@ -415,28 +420,31 @@ export function ProviderCard({
       )}
 
       <div className="provider-actions">
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
           disabled={busy || !item.enabled}
           onClick={() => void onTest(item)}
         >
           {busy ? "처리 중" : isDecision ? "설정 검사" : "연결·모델 검사"}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          size="sm"
           disabled={busy}
           onClick={() => (editing ? setEditing(false) : openEdit())}
         >
           {editing ? "편집 닫기" : "설정·키 편집"}
-        </button>
+        </Button>
         {hasLlm && (
-          <button type="button" disabled={busy} onClick={() => void onCheckSlot(item)}>
+          <Button type="button" size="sm" disabled={busy} onClick={() => void onCheckSlot(item)}>
             슬롯 상태 확인
-          </button>
+          </Button>
         )}
-        <button type="button" disabled={busy} onClick={() => void onDelete(item)}>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void onDelete(item)}>
           삭제
-        </button>
+        </Button>
       </div>
 
       {editing && (
@@ -493,7 +501,7 @@ export function ProviderCard({
                   </label>
                 </div>
                 <p className="provider-meta">저장 후 다음 요청부터 적용합니다. 스트리밍을 끄면 이 소스의 텍스트 대화를 사용할 수 없습니다. 원격 취소 확인은 현재 어댑터에서 지원하지 않습니다.</p>
-                <button type="button" onClick={() => setCapabilitySettings({ supports_streaming: true, supports_usage_reporting: true, supports_remote_cancel: false })}>capability 기본값 복원</button>
+                <Button type="button" variant="ghost" size="sm" hug onClick={() => setCapabilitySettings({ supports_streaming: true, supports_usage_reporting: true, supports_remote_cancel: false })}>capability 기본값 복원</Button>
               </fieldset>
             </>
           )}
@@ -645,7 +653,7 @@ export function ProviderCard({
               </>
             )}
           </div>
-          <button type="submit" disabled={busy}>변경 저장</button>
+          <Button type="submit" variant="primary" size="sm" disabled={busy}>변경 저장</Button>
         </form>
       )}
 
@@ -666,15 +674,16 @@ export function ProviderCard({
                 placeholder="원격 요청 종료 확인 사유 입력"
                 maxLength={200}
               />
-              <button
+              <Button
                 type="button"
+                size="sm"
                 disabled={busy}
                 onClick={() =>
                   void onReleaseSlot(item, slot, releaseReason).then(() => setReleaseReason(""))
                 }
               >
                 불명 슬롯 운영자 해제
-              </button>
+              </Button>
             </div>
           )}
         </div>

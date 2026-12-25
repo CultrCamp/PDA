@@ -18,6 +18,7 @@ export type {
   AvatarRenderFrameOptions,
   AvatarRendererPort,
   AvatarStatus,
+  AvatarViewport,
   AvatarViseme,
   BasicAvatarExpressionId,
   LipSyncInput,
