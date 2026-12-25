@@ -485,27 +485,43 @@ async def _preview_candidates(
             trace_id,
             exc,
         )
+        failed_provider_id = (
+            primary_target.provider_id if primary_target is not None else None
+        )
+        failed_provider_key = (
+            primary_target.provider_key if primary_target is not None else None
+        )
+        failed_model = primary_target.model if primary_target is not None else ""
+        failed_voice = (
+            primary_target.voice
+            if primary_target is not None
+            else character.voice.voice
+        )
         fallback_codes.append("tts_unavailable")
         errors.append(
             SpeechErrorReport(
                 binding_index=0,
                 role="primary",
-                provider_id=(
-                    primary_target.provider_id if primary_target is not None else None
-                ),
-                provider_key=(
-                    primary_target.provider_key if primary_target is not None else None
-                ),
-                model_id=primary_target.model if primary_target is not None else "",
-                voice=(
-                    primary_target.voice
-                    if primary_target is not None
-                    else character.voice.voice
-                ),
+                provider_id=failed_provider_id,
+                provider_key=failed_provider_key,
+                model_id=failed_model,
+                voice=failed_voice,
                 stage="resolve" if primary_target is None else "capabilities",
                 code="tts_unavailable",
             )
         )
+        primary_binding = SpeechBinding(
+            role="primary",
+            provider_id=failed_provider_id,
+            model_id=failed_model,
+            voice=failed_voice,
+            language=profile.baseline.language,
+            region=None,
+            configuration_version=profile.version,
+        )
+        bindings.append(primary_binding)
+        targets.append(None)
+        capability_results.append(None)
         primary_target = None
         primary_caps = None
         primary_manifest = None
@@ -831,18 +847,6 @@ def install_character_speech(
                         character.id,
                         request_trace_id,
                         timeout_error,
-                    )
-                    await _record_preview_usage(
-                        app,
-                        owner,
-                        target,
-                        selected,
-                        usage,
-                        outcome="timeout",
-                        error_code=code,
-                        latency_ms=0,
-                        character_id=character.id,
-                        trace_id=request_trace_id,
                     )
                     failures.append(
                         BindingFailure(

@@ -13,11 +13,16 @@ import {
   attemptStatusLabel,
   bindingRoleLabel,
   combinationStatusLabel,
+  componentNameLabel,
+  errorStageLabel,
   evidenceLabel,
+  featureNameLabel,
   lossOutcomeLabel,
+  reasonCodeLabel,
   resolutionOutcomeLabel,
   speechProfileUpdate,
   splitPcmChunks,
+  usageOutcomeLabel,
 } from "../src/characterSpeech.ts";
 import type {
   CharacterSpeechProfile,
@@ -294,6 +299,81 @@ test("disabled vocalization contract uses sigh and never sighing", () => {
   assert.equal(events.includes("sighing"), false);
   assert.equal("sigh" in VOCALIZATION_LABELS, true);
   assert.equal("sighing" in VOCALIZATION_LABELS, false);
+});
+
+test("component, usage outcome, and error stage labels are Korean", () => {
+  assert.equal(componentNameLabel("provider"), "제공자");
+  assert.equal(componentNameLabel("model"), "모델");
+  assert.equal(componentNameLabel("voice"), "음성");
+  assert.equal(componentNameLabel("language"), "언어");
+  assert.equal(componentNameLabel("region"), "리전");
+
+  assert.equal(usageOutcomeLabel("succeeded"), "성공");
+  assert.equal(usageOutcomeLabel("failed"), "실패");
+  assert.equal(usageOutcomeLabel("text_fallback"), "텍스트 대체");
+
+  assert.equal(errorStageLabel("resolve"), "해석");
+  assert.equal(errorStageLabel("capabilities"), "기능 확인");
+  assert.equal(errorStageLabel("synthesize"), "합성");
+});
+
+test("reasonCodeLabel maps known codes and prefixes without leaking raw codes", () => {
+  const known = [
+    "no_bindings",
+    "all_bindings_failed",
+    "no_eligible_binding",
+    "profile_version_mismatch",
+    "binding_configuration_version_mismatch",
+    "manifest_missing",
+    "text_unsupported",
+    "model_mismatch",
+    "voice_unsupported",
+    "voice_not_available",
+    "language_mismatch",
+    "language_not_listed",
+    "region_mismatch",
+    "compile_failed",
+    "tts_unavailable",
+    "tts_timeout",
+    "tts_failed",
+    "tts_invalid_audio",
+    "tts_audio_limit",
+    "tts_unsupported_option",
+  ];
+  for (const code of known) {
+    const label = reasonCodeLabel(code);
+    assert.notEqual(label, "처리 불가", code);
+    assert.equal(label.includes("_"), false, code);
+    assert.equal(/^[a-z0-9_]+$/.test(label), false, code);
+  }
+  assert.equal(reasonCodeLabel("tts_timeout"), "음성 합성 시간 초과");
+  assert.equal(reasonCodeLabel("combination_unknown:voice"), "음성 확인 필요");
+  assert.equal(
+    reasonCodeLabel("required_feature_unsatisfied:language"),
+    "필수 표현 미충족: 언어",
+  );
+  assert.equal(
+    reasonCodeLabel("synthesis_failed:tts_failed"),
+    "합성 실패: 음성 합성 실패",
+  );
+  assert.equal(
+    reasonCodeLabel("dsp_disabled:rate"),
+    "후처리 DSP 꺼짐: 말하기 속도",
+  );
+  assert.equal(
+    reasonCodeLabel("binding_failed:tts_failed"),
+    "바인딩 실패: 음성 합성 실패",
+  );
+  assert.equal(reasonCodeLabel("unknown_internal_code"), "처리 불가");
+  assert.equal(reasonCodeLabel("synthesis_failed:unknown_internal_code"), "합성 실패: 처리 불가");
+});
+
+test("featureNameLabel maps loss features to Korean labels", () => {
+  assert.equal(featureNameLabel("language"), "언어");
+  assert.equal(featureNameLabel("text"), "문장");
+  assert.equal(featureNameLabel("preset"), "프리셋");
+  assert.equal(featureNameLabel("pitch_variation"), "피치 변화");
+  assert.equal(featureNameLabel("unknown_feature"), "표현");
 });
 
 test("speech labels and preview chunk size match the backend contract", () => {

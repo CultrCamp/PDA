@@ -6,19 +6,23 @@ import {
   INTENT_KEYS,
   INTENT_LABELS,
   PREVIEW_CHUNK_BYTES,
-  REQUIRED_FEATURE_LABELS,
   SITUATION_KEYS,
   SITUATION_LABELS,
   VOCALIZATION_LABELS,
   attemptStatusLabel,
   bindingRoleLabel,
   combinationStatusLabel,
+  componentNameLabel,
+  errorStageLabel,
   evidenceLabel,
+  featureNameLabel,
   lossOutcomeLabel,
   previewSpeech,
   readSpeechProfile,
+  reasonCodeLabel,
   resolutionOutcomeLabel,
   splitPcmChunks,
+  usageOutcomeLabel,
 } from "./characterSpeech";
 import type {
   FeatureStatus,
@@ -32,11 +36,12 @@ function formatNumber(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(3);
 }
 
-function requiredFeatureLabel(feature: string): string {
-  for (const [key, label] of Object.entries(REQUIRED_FEATURE_LABELS)) {
-    if (key === feature) return label;
-  }
-  return feature;
+function providerSourceLabel(
+  providerId: string | null,
+  providerKey: string | null,
+): string {
+  if (providerId === null) return "주입 소스";
+  return providerKey ?? "등록된 소스";
 }
 
 function speechText(result: SpeechPreviewResponse): string {
@@ -204,6 +209,19 @@ export function SpeechPreviewPanel({
   const requiredFeatures = selectedEvaluation
     ? selectedEvaluation.features.filter((feature) => feature.required)
     : [];
+  const providerKeys = new Map<string, string>();
+  if (result?.usage.provider_id && result.usage.provider_key) {
+    providerKeys.set(result.usage.provider_id, result.usage.provider_key);
+  }
+  for (const item of result?.errors ?? []) {
+    if (item.provider_id && item.provider_key) {
+      providerKeys.set(item.provider_id, item.provider_key);
+    }
+  }
+  const bindingProviderLabel = (providerId: string | null): string => {
+    if (providerId === null) return "주입 소스";
+    return providerKeys.get(providerId) ?? "등록된 소스";
+  };
 
   return (
     <section aria-label="발화 미리 듣기" className="speech-preview-panel">
@@ -442,8 +460,9 @@ export function SpeechPreviewPanel({
                 );
                 return (
                   <li key={feature} data-outcome={outcome}>
-                    <span>{lossOutcomeLabel(outcome)}</span> · {feature}
-                    {reason ? ` · 요청됨 · 사유 ${reason}` : ""}
+                    <span>{lossOutcomeLabel(outcome)}</span> ·{" "}
+                    {featureNameLabel(feature)}
+                    {reason ? ` · 요청됨 · 사유 ${reasonCodeLabel(reason)}` : ""}
                   </li>
                 );
               })}
@@ -454,9 +473,7 @@ export function SpeechPreviewPanel({
               <h5>경고</h5>
               <ul className="speech-loss-list">
                 {result.loss_report.warnings.map((warning) => (
-                  <li key={warning}>
-                    <code>{warning}</code>
-                  </li>
+                  <li key={warning}>{reasonCodeLabel(warning)}</li>
                 ))}
               </ul>
             </div>
@@ -473,17 +490,11 @@ export function SpeechPreviewPanel({
                     <dt>선택 바인딩</dt>
                     <dd>
                       {bindingRoleLabel(resolution.selected.role)} ·{" "}
-                      {resolution.selected.provider_id ?? "없음"} /{" "}
+                      {bindingProviderLabel(resolution.selected.provider_id)} /{" "}
                       {resolution.selected.model_id || "없음"} · 음성{" "}
                       {resolution.selected.voice ?? "지정 없음"} · 언어{" "}
                       {resolution.selected.language ?? "지정 없음"} · 리전{" "}
                       {resolution.selected.region ?? "지정 없음"}
-                    </dd>
-                    <dt>버전</dt>
-                    <dd>
-                      설정 v{resolution.selected.configuration_version} · 프로필
-                      v{resolution.profile_version} · 매핑 v
-                      {resolution.mapping_version}
                     </dd>
                     {selectedEvaluation.combination && (
                       <>
@@ -498,7 +509,7 @@ export function SpeechPreviewPanel({
                           {selectedEvaluation.combination.components
                             .map(
                               (component) =>
-                                `${component.component} ${combinationStatusLabel(component.status)}${component.code ? ` (${component.code})` : ""}`,
+                                `${componentNameLabel(component.component)} ${combinationStatusLabel(component.status)}${component.code ? ` (${reasonCodeLabel(component.code)})` : ""}`,
                             )
                             .join(" · ")}
                         </dd>
@@ -511,7 +522,7 @@ export function SpeechPreviewPanel({
                         : requiredFeatures
                             .map(
                               (feature) =>
-                                `${requiredFeatureLabel(feature.feature)} ${feature.status === "applied" ? "충족" : "미충족"}`,
+                                `${featureNameLabel(feature.feature)} ${feature.status === "applied" ? "충족" : "미충족"}`,
                             )
                             .join(" · ")}
                     </dd>
@@ -522,7 +533,7 @@ export function SpeechPreviewPanel({
                     <>
                       <dt>대체 사유</dt>
                       <dd>
-                        <code>{resolution.text_fallback_reason}</code>
+                        {reasonCodeLabel(resolution.text_fallback_reason)}
                       </dd>
                     </>
                   )}
@@ -536,18 +547,18 @@ export function SpeechPreviewPanel({
                     <li key={evaluation.index}>
                       #{evaluation.index} ·{" "}
                       {bindingRoleLabel(evaluation.binding.role)} ·{" "}
-                      {evaluation.binding.provider_id ?? "없음"} /{" "}
+                      {bindingProviderLabel(evaluation.binding.provider_id)} /{" "}
                       {evaluation.binding.model_id || "없음"} · 음성{" "}
                       {evaluation.binding.voice ?? "지정 없음"} ·{" "}
                       {attemptStatusLabel(evaluation.status)}
                       {evaluation.failure
-                        ? ` · ${evaluation.failure}`
+                        ? ` · ${reasonCodeLabel(evaluation.failure)}`
                         : ""}
                       {evaluation.combination
                         ? ` · ${evaluation.combination.components
                             .map(
                               (component) =>
-                                `${component.component} ${combinationStatusLabel(component.status)}`,
+                                `${componentNameLabel(component.component)} ${combinationStatusLabel(component.status)}`,
                             )
                             .join(" · ")} · ${evidenceLabel(evaluation.combination.evidence)}`
                         : ""}
@@ -558,21 +569,19 @@ export function SpeechPreviewPanel({
 
               <h4>사용량</h4>
               <dl className="character-meta">
-                <dt>시도</dt>
-                <dd>
-                  {result.usage.attempts}회 · 기록 {result.usage.recorded} ·
-                  미기록 {result.usage.unrecorded}
-                </dd>
                 <dt>Provider / 모델</dt>
                 <dd>
-                  {result.usage.provider_key ?? "없음"} /{" "}
-                  {result.usage.model ?? "없음"}
+                  {providerSourceLabel(
+                    result.usage.provider_id,
+                    result.usage.provider_key,
+                  )}{" "}
+                  / {result.usage.model || "없음"}
                 </dd>
                 <dt>결과</dt>
                 <dd>
-                  {result.usage.outcome}
+                  {usageOutcomeLabel(result.usage.outcome)}
                   {result.usage.error_code
-                    ? ` · ${result.usage.error_code}`
+                    ? ` · ${reasonCodeLabel(result.usage.error_code)}`
                     : ""}
                 </dd>
                 <dt>지연</dt>
@@ -591,7 +600,9 @@ export function SpeechPreviewPanel({
                         key={`${item.binding_index}-${item.stage}-${item.code}-${index}`}
                       >
                         #{item.binding_index} · {bindingRoleLabel(item.role)} ·{" "}
-                        {item.stage} · <code>{item.code}</code>
+                        {providerSourceLabel(item.provider_id, item.provider_key)}{" "}
+                        · {errorStageLabel(item.stage)} ·{" "}
+                        {reasonCodeLabel(item.code)}
                       </li>
                     ))}
                   </ul>

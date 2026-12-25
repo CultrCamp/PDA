@@ -31,6 +31,7 @@ const MAX_FALLBACK_BINDINGS = 4;
 export type SpeechSourceOption = {
   id: string;
   provider_key: string;
+  enabled: boolean;
   tts_model: string;
   voices: string[];
 };
@@ -338,7 +339,7 @@ export function CharacterSpeechPanel({
   }
 
   const fallbackSources = sources.filter(
-    (source) => source.tts_model.length > 0,
+    (source) => source.enabled && source.tts_model.trim().length > 0,
   );
   const overrideKeys = draft
     ? CANONICAL_EMOTION_KEYS.filter((key) => Boolean(draft.emotion_overrides[key]))

@@ -21,7 +21,10 @@ from fastapi.testclient import TestClient
 from pda_api import character_speech
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
-from pda_api.voice_providers import invalidate_speech_providers
+from pda_api.voice_providers import (
+    SpeechProviderTarget,
+    invalidate_speech_providers,
+)
 from pda_emotion import EmotionEngine, InMemoryEmotionStore
 from pda_persistence.character_speech import InMemorySpeechProfiles
 from pda_persistence.characters import CharacterBundle
@@ -580,6 +583,16 @@ def test_preview_falls_back_to_text_when_tts_is_not_configured() -> None:
         assert body["loss_report"]["features"]["volume"] == "omitted"
         assert body["loss_report"]["features"]["breathiness"] == "omitted"
         assert body["loss_report"]["features"]["instruction"] == "omitted"
+        bindings = body["resolution"]["bindings"]
+        assert len(bindings) == 1
+        assert bindings[0]["index"] == 0
+        assert bindings[0]["binding"]["role"] == "primary"
+        assert bindings[0]["status"] == "ineligible"
+        assert bindings[0]["failure"] == "manifest_missing"
+        assert len(body["errors"]) == 1
+        assert body["errors"][0]["binding_index"] == 0
+        assert body["errors"][0]["role"] == "primary"
+        assert body["errors"][0]["code"] == "tts_unavailable"
 
 
 @pytest.mark.parametrize(
@@ -1539,8 +1552,68 @@ def test_preview_enforces_total_deadline_budget_across_bindings(monkeypatch) -> 
         warnings = body["loss_report"]["warnings"]
         assert "tts_timeout" in warnings
         assert "tts_fallback" in warnings
+        assert body["usage"]["attempts"] == 1
+        assert body["usage"]["provider_id"] is None
+        assert body["usage"]["outcome"] == "failed"
+        assert body["usage"]["error_code"] == "tts_timeout"
+    summary = asyncio.run(store.usage_summary(owner))
+    assert summary.total_requests == 0
+
+
+def test_preview_skips_deadline_exhausted_fallback_without_usage_record(
+    monkeypatch,
+) -> None:
+    app, owner, character, store, fallback_provider = _app_with_fallback(
+        transport=_audio_transport()
+    )
+    primary = asyncio.run(
+        _add_provider(
+            store,
+            owner,
+            provider_key="primary-tts",
+            voices=["voice-1"],
+        )
+    )
+    character.voice.provider_id = primary.id
+    character.voice.voice = "voice-1"
+    calls: list[SpeechProviderTarget] = []
+
+    async def slow_synthesize(target, _compiled, _capabilities):
+        calls.append(target)
+        await asyncio.sleep(5)
+        return 24000, b"\x01\x02"
+
+    monkeypatch.setattr(character_speech, "PREVIEW_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(character_speech, "_synthesize_preview", slow_synthesize)
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _save_fallback(client, character.id, fallback_provider.id)
+        assert saved.status_code == 200, saved.text
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(calls) == 1
+        assert calls[0].provider_id == primary.id
+        assert body["text_fallback"] is True
+        assert [error["code"] for error in body["errors"]] == [
+            "tts_timeout",
+            "tts_timeout",
+        ]
+        assert [error["binding_index"] for error in body["errors"]] == [0, 1]
+        assert [error["role"] for error in body["errors"]] == ["primary", "fallback"]
+        assert [binding["status"] for binding in body["resolution"]["bindings"]] == [
+            "failed",
+            "failed",
+        ]
+        assert body["usage"]["attempts"] == 1
+        assert body["usage"]["provider_id"] == str(primary.id)
+        assert body["usage"]["provider_key"] == "primary-tts"
+        assert body["usage"]["outcome"] == "failed"
+        assert body["usage"]["error_code"] == "tts_timeout"
+        assert body["usage"]["recorded"] == 1
     summary = asyncio.run(store.usage_summary(owner))
     assert summary.total_requests == 1
+    assert summary.recent[0].provider_id == primary.id
+    assert summary.recent[0].provider_key == "primary-tts"
     assert summary.recent[0].outcome == "timeout"
     assert summary.recent[0].error_code == "tts_timeout"
 

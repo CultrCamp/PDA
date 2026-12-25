@@ -90,22 +90,6 @@ class ResolutionResult(SpeechModel):
     bindings: tuple[BindingEvaluation, ...] = ()
     warnings: tuple[str, ...] = ()
 
-    @property
-    def evaluations(self) -> tuple[BindingEvaluation, ...]:
-        return self.bindings
-
-    @property
-    def selected_binding(self) -> SpeechBinding | None:
-        return self.selected
-
-    @property
-    def features(self) -> tuple[ResolutionFeature, ...]:
-        if self.selected_index is None:
-            return ()
-        if not 0 <= self.selected_index < len(self.bindings):
-            return ()
-        return self.bindings[self.selected_index].features
-
 
 def _worst_evidence(manifest: CapabilityManifest) -> EvidenceStatus:
     values: list[EvidenceStatus] = [
