@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import Field, ValidationError
 
-from pda_mcp.bundled.server import build_tool_spec, validate_arguments
+from pda_mcp.bundled.server import StrictModel, build_tool_spec, validate_arguments
 from pda_mcp.bundled.time import parse_aware, parse_local, utc_iso
 from pda_mcp.model import canonical_hash
 from pda_mcp.transports import TransportUnavailable
@@ -42,11 +42,7 @@ _ITEM_FIELDS = (
 _MAX_LIST_ITEMS = 100
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-
-class ScheduleItem(_StrictModel):
+class ScheduleItem(StrictModel):
     id: str
     kind: ScheduleKind
     title: str
@@ -58,19 +54,19 @@ class ScheduleItem(_StrictModel):
     updated_at: str
 
 
-class ScheduleListArguments(_StrictModel):
+class ScheduleListArguments(StrictModel):
     resource: str = Field(min_length=1, max_length=64)
     kind: ScheduleKind | None = None
     from_at: str | None = Field(default=None, min_length=1, max_length=64)
     to_at: str | None = Field(default=None, min_length=1, max_length=64)
 
 
-class ScheduleReadArguments(_StrictModel):
+class ScheduleReadArguments(StrictModel):
     resource: str = Field(min_length=1, max_length=64)
     id: str = Field(min_length=1, max_length=64)
 
 
-class ScheduleCreateArguments(_StrictModel):
+class ScheduleCreateArguments(StrictModel):
     resource: str = Field(min_length=1, max_length=64)
     kind: ScheduleKind
     title: str = Field(min_length=1, max_length=200)
@@ -81,7 +77,7 @@ class ScheduleCreateArguments(_StrictModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
-class ScheduleUpdateArguments(_StrictModel):
+class ScheduleUpdateArguments(StrictModel):
     resource: str = Field(min_length=1, max_length=64)
     id: str = Field(min_length=1, max_length=64)
     kind: ScheduleKind | None = None
@@ -91,34 +87,34 @@ class ScheduleUpdateArguments(_StrictModel):
     repeat: ScheduleRepeat | None = None
 
 
-class ScheduleDeleteArguments(_StrictModel):
+class ScheduleDeleteArguments(StrictModel):
     resource: str = Field(min_length=1, max_length=64)
     id: str = Field(min_length=1, max_length=64)
 
 
-class ScheduleListResult(_StrictModel):
+class ScheduleListResult(StrictModel):
     resource: str
     items: list[ScheduleItem]
     truncated: bool = False
 
 
-class ScheduleReadResult(_StrictModel):
+class ScheduleReadResult(StrictModel):
     resource: str
     item: ScheduleItem
 
 
-class ScheduleCreateResult(_StrictModel):
+class ScheduleCreateResult(StrictModel):
     resource: str
     item: ScheduleItem
     created: bool
 
 
-class ScheduleUpdateResult(_StrictModel):
+class ScheduleUpdateResult(StrictModel):
     resource: str
     item: ScheduleItem
 
 
-class ScheduleDeleteResult(_StrictModel):
+class ScheduleDeleteResult(StrictModel):
     resource: str
     id: str
     deleted: bool

@@ -5,11 +5,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from pda_mcp.model import canonical_hash
 from pda_mcp.transports import TransportUnavailable
 from pda_security.tools import Effect
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class BundledServer(Protocol):
@@ -117,6 +121,7 @@ class MemoryBundledClient:
 __all__ = [
     "BundledServer",
     "MemoryBundledClient",
+    "StrictModel",
     "build_tool_spec",
     "dispatch",
     "validate_arguments",

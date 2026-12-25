@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from pda_mcp.bundled.server import (
+    StrictModel,
     build_tool_spec,
     validate_arguments,
 )
@@ -23,20 +24,16 @@ from pda_mcp.transports import TransportUnavailable
 from pda_security.tools import Effect
 
 
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-
-class ClockNowArguments(_StrictModel):
+class ClockNowArguments(StrictModel):
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
 
 
-class ClockConvertArguments(_StrictModel):
+class ClockConvertArguments(StrictModel):
     at: str = Field(min_length=1, max_length=64)
     timezone: str = Field(min_length=1, max_length=64)
 
 
-class ClockTimeResult(_StrictModel):
+class ClockTimeResult(StrictModel):
     utc: str
     local: str
     timezone: str
@@ -117,7 +114,7 @@ class ClockServer:
                 name="clock.now",
                 description=(
                     "Return the current UTC time and the local time with UTC "
-                    "offset in the user's timezone."
+                    "offset in the user's timezone or the provided IANA timezone."
                 ),
                 effect=Effect.SERVER_READ,
                 input_model=ClockNowArguments,
