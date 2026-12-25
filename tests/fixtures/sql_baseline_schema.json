@@ -5,6 +5,7 @@
   "auth_state",
   "character_bundle",
   "character_registration",
+  "character_speech_profile",
   "chat_attempt",
   "chat_job",
   "chat_outbox",
@@ -244,6 +245,42 @@
   [
    "character_registration_request_hash_not_null",
    "character_registration"
+  ],
+  [
+   "character_speech_profile_character_id_not_null",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_character_id_owner_id_fkey",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_owner_id_not_null",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_pkey",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_profile_check",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_profile_not_null",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_updated_at_not_null",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_version_check",
+   "character_speech_profile"
+  ],
+  [
+   "character_speech_profile_version_not_null",
+   "character_speech_profile"
   ],
   [
    "chat_attempt_id_not_null",
@@ -3880,6 +3917,10 @@
    "character_registration"
   ],
   [
+   "character_speech_profile_pkey",
+   "character_speech_profile"
+  ],
+  [
    "chat_attempt_job_id_key",
    "chat_attempt"
   ],
@@ -4775,6 +4816,36 @@
    "character_registration",
    "request_hash",
    "bytea",
+   "NO"
+  ],
+  [
+   "character_speech_profile",
+   "character_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "character_speech_profile",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "character_speech_profile",
+   "profile",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "character_speech_profile",
+   "updated_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "character_speech_profile",
+   "version",
+   "integer",
    "NO"
   ],
   [
@@ -8618,5 +8689,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "9913190a50b1144ac78f5ad8fa5bf9d48120c80dc6d2df0a453b4a2ecf506422"
+ "definitions_digest": "c5c106f66ac4b7651666204d591f609b35776df232e42c8f2b7862fec3669ca2"
 }

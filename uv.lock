@@ -17,6 +17,7 @@ members = [
     "pda-providers",
     "pda-request-queue",
     "pda-security",
+    "pda-speech",
     "pda-worker",
 ]
 
@@ -486,6 +487,7 @@ dependencies = [
     { name = "pda-notifications" },
     { name = "pda-providers" },
     { name = "pda-request-queue" },
+    { name = "pda-speech" },
     { name = "pda-worker" },
 ]
 
@@ -510,6 +512,7 @@ requires-dist = [
     { name = "pda-notifications", editable = "packages/notifications" },
     { name = "pda-providers", editable = "packages/providers" },
     { name = "pda-request-queue", editable = "packages/request-queue" },
+    { name = "pda-speech", editable = "packages/speech" },
     { name = "pda-worker", editable = "apps/worker" },
 ]
 
@@ -557,6 +560,7 @@ dependencies = [
     { name = "pda-persistence" },
     { name = "pda-providers" },
     { name = "pda-security" },
+    { name = "pda-speech" },
     { name = "pda-worker" },
     { name = "uvicorn" },
     { name = "websockets" },
@@ -575,6 +579,7 @@ requires-dist = [
     { name = "pda-persistence", editable = "packages/persistence" },
     { name = "pda-providers", editable = "packages/providers" },
     { name = "pda-security", editable = "packages/security" },
+    { name = "pda-speech", editable = "packages/speech" },
     { name = "pda-worker", editable = "apps/worker" },
     { name = "uvicorn", specifier = ">=0.58,<1" },
     { name = "websockets", specifier = ">=14,<17" },
@@ -685,6 +690,7 @@ dependencies = [
     { name = "pda-memory" },
     { name = "pda-request-queue" },
     { name = "pda-security" },
+    { name = "pda-speech" },
     { name = "pgvector" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -705,6 +711,7 @@ requires-dist = [
     { name = "pda-memory", editable = "packages/memory" },
     { name = "pda-request-queue", editable = "packages/request-queue" },
     { name = "pda-security", editable = "packages/security" },
+    { name = "pda-speech", editable = "packages/speech" },
     { name = "pgvector", specifier = ">=0.4,<1" },
     { name = "pydantic", specifier = ">=2.13,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
@@ -743,6 +750,21 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+
+[[package]]
+name = "pda-speech"
+version = "0.3.0"
+source = { editable = "packages/speech" }
+dependencies = [
+    { name = "pda-emotion" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+]
 
 [[package]]
 name = "pda-worker"
