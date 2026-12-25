@@ -24,7 +24,7 @@
 
 ## User Story 저장
 
-이슈·문서에 User Stories 절이 있으면 스토리 목록은 [docs/user_story/](../user_story/README.md)의 `US-NN.md` 파일에 두고, 이슈 본문에는 해당 파일 링크를 남긴다. 작성·이관 규칙은 [User Story 작성 지침](user_story_authoring.md)을 따른다.
+이슈·문서에 User Stories 절이 있으면 스토리 목록은 [docs/user_story/](../user_story/README.md)의 `US-NN.md` 파일에 두고, 이슈 본문에는 해당 파일 링크를 남긴다. 작성·이관 규칙은 [User Story 작성 지침](general/user_story_authoring.md)을 따른다.
 
 - 본문에 사용자 승인 근거와 관련 FR/ADR 절을 연결한다. 인수 기준에는 필수 동작뿐 아니라 입력 방식, 금지 조건, 단계 순서 및 사전 조건도 반영한다. 구체적인 요구사항을 포괄적인 표현으로 바꿀 때는 원래 조건을 별도 기준이나 연결된 절에 보존한다.
 - 이슈를 분할할 때 원본 요구사항별 담당 이슈와 검증 기준을 대응표로 남긴다. 여러 이슈를 조합해야 동작하는 흐름은 전체 흐름을 검증할 담당 이슈를 지정한다. 후속 이슈로 넘긴 요구사항은 추적을 유지하고, 완료로 처리하지 않는다.

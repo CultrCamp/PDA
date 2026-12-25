@@ -8,6 +8,6 @@ AI Companion은 단일 컨텍스트(single-context)로 다룬다. Main과 전문
 2. 루트에 `GLOSSARY.md`가 있으면 이슈 제목, 설계 제안, 테스트 이름에 정의된 용어를 사용한다. 용어집이 생기기 전에는 SRS와 분야별 명세의 용어를 따른다.
 3. 결정 기록은 [ADR](../adrs/README.md) 목록에서 확인한다. 작업과 관련된 항목은 `docs/adrs/ADR-NNN.md` 개별 파일을 읽는다. 요구사항은 [SRS](../srs/README.md) 목록에서 `docs/srs/` 파일을 읽는다. 사용자 스토리는 [User Story](../user_story/README.md) 목록에서 `docs/user_story/` 파일을 읽는다.
 4. 요구사항이나 기존 결정이 사용자의 최신 지시와 충돌하면 해당 FR·ADR 파일을 최신 지시에 맞춰 동기화한다. 운영 중 별도 확인 대기 단계를 요구하지 않는다. 실행에 필요한 값이 모호한 경우에만 질문한다.
-5. ADR·SRS·User Story 작성과 handoff 작성은 [ADR 작성 지침](general/adr_authoring.md), [SRS 작성 지침](general/srs_authoring.md), [User Story 작성 지침](user_story_authoring.md), [Handoff 작성 지침](general/handoff_authoring.md)을 따른다.
+5. ADR·SRS·User Story 작성과 handoff 작성은 [ADR 작성 지침](general/adr_authoring.md), [SRS 작성 지침](general/srs_authoring.md), [User Story 작성 지침](general/user_story_authoring.md), [Handoff 작성 지침](general/handoff_authoring.md)을 따른다.
 
 제품의 등록·설정·사용·테스트에 관한 운영 원칙은 [ADR-017](../adrs/ADR-017.md)을 따른다. 캐릭터팩·Provider를 포함해 종류별 별도 심사 대기 절차를 두지 않는다.
