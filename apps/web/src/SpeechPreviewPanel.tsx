@@ -9,9 +9,20 @@ import {
   SITUATION_KEYS,
   SITUATION_LABELS,
   VOCALIZATION_LABELS,
+  attemptStatusLabel,
+  bindingRoleLabel,
+  combinationStatusLabel,
+  componentNameLabel,
+  errorStageLabel,
+  evidenceLabel,
+  featureNameLabel,
   lossOutcomeLabel,
   previewSpeech,
+  readSpeechProfile,
+  reasonCodeLabel,
+  resolutionOutcomeLabel,
   splitPcmChunks,
+  usageOutcomeLabel,
 } from "./characterSpeech";
 import type {
   FeatureStatus,
@@ -23,6 +34,18 @@ import { VoicePlayer } from "./voicePlayer";
 
 function formatNumber(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(3);
+}
+
+function providerSourceLabel(
+  providerId: string | null,
+  providerKey: string | null,
+): string {
+  if (providerId === null) {
+    if (providerKey && providerKey !== "injected") return providerKey;
+    if (providerKey === "injected") return "기본 소스";
+    return "소스 없음";
+  }
+  return providerKey || "등록된 소스";
 }
 
 function speechText(result: SpeechPreviewResponse): string {
@@ -58,6 +81,7 @@ export function SpeechPreviewPanel({
   const [result, setResult] = useState<SpeechPreviewResponse | null>(null);
   const [playing, setPlaying] = useState(false);
   const [playbackStatus, setPlaybackStatus] = useState("");
+  const [profileVersion, setProfileVersion] = useState<number | null>(null);
   const playerRef = useRef<VoicePlayer | null>(null);
 
   useEffect(() => {
@@ -69,7 +93,18 @@ export function SpeechPreviewPanel({
     setError("");
     setPlaybackStatus("");
     setPlaying(false);
+    setProfileVersion(null);
+    let active = true;
+    void readSpeechProfile(characterId).then(
+      (profile) => {
+        if (active) setProfileVersion(profile.version);
+      },
+      () => {
+        // Preview still works without an expected profile version.
+      },
+    );
     return () => {
+      active = false;
       playerRef.current?.stop();
       playerRef.current = null;
     };
@@ -128,8 +163,12 @@ export function SpeechPreviewPanel({
         intent: intent === "" ? null : intent,
         situation,
         work_context: workContext,
+        ...(profileVersion !== null
+          ? { expected_profile_version: profileVersion }
+          : {}),
       });
       setResult(response);
+      setProfileVersion(response.profile_version);
     } catch (reason) {
       if (
         reason instanceof ChatRequestError &&
@@ -137,6 +176,20 @@ export function SpeechPreviewPanel({
         reason.code === "preview_in_progress"
       ) {
         setError("미리 듣기가 이미 진행 중입니다. 잠시 후 다시 시도해 주세요.");
+      } else if (
+        reason instanceof ChatRequestError &&
+        reason.status === 409 &&
+        reason.code === "speech_profile_version_conflict"
+      ) {
+        setError(
+          "표현 프로파일이 변경되었습니다. 최신 버전을 불러왔습니다. 다시 미리 들어 주세요.",
+        );
+        try {
+          const latest = await readSpeechProfile(characterId);
+          setProfileVersion(latest.version);
+        } catch {
+          // Keep the previous version; the next request reports conflicts again.
+        }
       } else if (reason instanceof ChatRequestError) {
         setError(`${reason.message} (${reason.code})`);
       } else {
@@ -150,6 +203,36 @@ export function SpeechPreviewPanel({
   const featureEntries = result
     ? Object.entries(result.loss_report.features)
     : [];
+  const resolution = result?.resolution;
+  const selectedEvaluation =
+    resolution && resolution.selected_index !== null
+      ? resolution.bindings.find(
+          (evaluation) => evaluation.index === resolution.selected_index,
+        )
+      : undefined;
+  const requiredFeatures = selectedEvaluation
+    ? selectedEvaluation.features.filter((feature) => feature.required)
+    : [];
+  const providerKeys = new Map<string, string>();
+  let injectedProviderKey: string | null = null;
+  if (result?.usage.provider_id && result.usage.provider_key) {
+    providerKeys.set(result.usage.provider_id, result.usage.provider_key);
+  } else if (result?.usage.provider_id === null && result.usage.provider_key) {
+    injectedProviderKey = result.usage.provider_key;
+  }
+  for (const item of result?.errors ?? []) {
+    if (item.provider_id && item.provider_key) {
+      providerKeys.set(item.provider_id, item.provider_key);
+    } else if (item.provider_id === null && item.provider_key) {
+      injectedProviderKey = item.provider_key;
+    }
+  }
+  const bindingProviderLabel = (providerId: string | null): string => {
+    if (providerId === null) {
+      return providerSourceLabel(null, injectedProviderKey);
+    }
+    return providerKeys.get(providerId) ?? "등록된 소스";
+  };
 
   return (
     <section aria-label="발화 미리 듣기" className="speech-preview-panel">
@@ -388,8 +471,9 @@ export function SpeechPreviewPanel({
                 );
                 return (
                   <li key={feature} data-outcome={outcome}>
-                    <span>{lossOutcomeLabel(outcome)}</span> · {feature}
-                    {reason ? ` · 요청됨 · 사유 ${reason}` : ""}
+                    <span>{lossOutcomeLabel(outcome)}</span> ·{" "}
+                    {featureNameLabel(feature)}
+                    {reason ? ` · 요청됨 · 사유 ${reasonCodeLabel(reason)}` : ""}
                   </li>
                 );
               })}
@@ -400,12 +484,144 @@ export function SpeechPreviewPanel({
               <h5>경고</h5>
               <ul className="speech-loss-list">
                 {result.loss_report.warnings.map((warning) => (
-                  <li key={warning}>
-                    <code>{warning}</code>
-                  </li>
+                  <li key={warning}>{reasonCodeLabel(warning)}</li>
                 ))}
               </ul>
             </div>
+          )}
+
+          {resolution && (
+            <>
+              <h4>바인딩 해석</h4>
+              <dl className="character-meta">
+                <dt>결과</dt>
+                <dd>{resolutionOutcomeLabel(resolution)}</dd>
+                {resolution.selected && selectedEvaluation && (
+                  <>
+                    <dt>선택 바인딩</dt>
+                    <dd>
+                      {bindingRoleLabel(resolution.selected.role)} ·{" "}
+                      {bindingProviderLabel(resolution.selected.provider_id)} /{" "}
+                      {resolution.selected.model_id || "없음"} · 음성{" "}
+                      {resolution.selected.voice ?? "지정 없음"} · 언어{" "}
+                      {resolution.selected.language ?? "지정 없음"} · 리전{" "}
+                      {resolution.selected.region ?? "지정 없음"}
+                    </dd>
+                    {selectedEvaluation.combination && (
+                      <>
+                        <dt>조합 근거</dt>
+                        <dd>
+                          {evidenceLabel(
+                            selectedEvaluation.combination.evidence,
+                          )}
+                        </dd>
+                        <dt>조합 컴포넌트</dt>
+                        <dd>
+                          {selectedEvaluation.combination.components
+                            .map(
+                              (component) =>
+                                `${componentNameLabel(component.component)} ${combinationStatusLabel(component.status)}${component.code ? ` (${reasonCodeLabel(component.code)})` : ""}`,
+                            )
+                            .join(" · ")}
+                        </dd>
+                      </>
+                    )}
+                    <dt>필수 표현</dt>
+                    <dd>
+                      {requiredFeatures.length === 0
+                        ? "없음"
+                        : requiredFeatures
+                            .map(
+                              (feature) =>
+                                `${featureNameLabel(feature.feature)} ${feature.status === "applied" ? "충족" : "미충족"}`,
+                            )
+                            .join(" · ")}
+                    </dd>
+                  </>
+                )}
+                {resolution.text_fallback &&
+                  resolution.text_fallback_reason && (
+                    <>
+                      <dt>대체 사유</dt>
+                      <dd>
+                        {reasonCodeLabel(resolution.text_fallback_reason)}
+                      </dd>
+                    </>
+                  )}
+              </dl>
+              <h5>시도별 평가</h5>
+              {resolution.bindings.length === 0 ? (
+                <p className="provider-meta">평가된 바인딩이 없습니다.</p>
+              ) : (
+                <ul className="speech-loss-list">
+                  {resolution.bindings.map((evaluation) => (
+                    <li key={evaluation.index}>
+                      #{evaluation.index} ·{" "}
+                      {bindingRoleLabel(evaluation.binding.role)} ·{" "}
+                      {bindingProviderLabel(evaluation.binding.provider_id)} /{" "}
+                      {evaluation.binding.model_id || "없음"} · 음성{" "}
+                      {evaluation.binding.voice ?? "지정 없음"} ·{" "}
+                      {attemptStatusLabel(evaluation.status)}
+                      {evaluation.failure
+                        ? ` · ${reasonCodeLabel(evaluation.failure)}`
+                        : ""}
+                      {evaluation.combination
+                        ? ` · ${evaluation.combination.components
+                            .map(
+                              (component) =>
+                                `${componentNameLabel(component.component)} ${combinationStatusLabel(component.status)}`,
+                            )
+                            .join(" · ")} · ${evidenceLabel(evaluation.combination.evidence)}`
+                        : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <h4>사용량</h4>
+              <dl className="character-meta">
+                <dt>Provider / 모델</dt>
+                <dd>
+                  {result.usage.attempts === 0
+                    ? "없음"
+                    : providerSourceLabel(
+                        result.usage.provider_id,
+                        result.usage.provider_key,
+                      )}{" "}
+                  / {result.usage.model || "없음"}
+                </dd>
+                <dt>결과</dt>
+                <dd>
+                  {usageOutcomeLabel(result.usage.outcome)}
+                  {result.usage.error_code
+                    ? ` · ${reasonCodeLabel(result.usage.error_code)}`
+                    : ""}
+                </dd>
+                <dt>지연</dt>
+                <dd>
+                  {result.usage.latency_ms}ms ·{" "}
+                  {result.usage.measured ? "실측" : "미실측"}
+                </dd>
+              </dl>
+
+              {result.errors.length > 0 && (
+                <>
+                  <h4>오류</h4>
+                  <ul className="speech-loss-list">
+                    {result.errors.map((item, index) => (
+                      <li
+                        key={`${item.binding_index}-${item.stage}-${item.code}-${index}`}
+                      >
+                        #{item.binding_index} · {bindingRoleLabel(item.role)} ·{" "}
+                        {providerSourceLabel(item.provider_id, item.provider_key)}{" "}
+                        · {errorStageLabel(item.stage)} ·{" "}
+                        {reasonCodeLabel(item.code)}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </>
           )}
         </div>
       )}

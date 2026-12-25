@@ -13,6 +13,8 @@ from pydantic import ValidationError
 
 from pda_emotion.canonical import CanonicalEmotion
 from pda_speech import (
+    DSP_GATED_FEATURES,
+    REGION_PATTERN,
     TEMPLATE_BASIC,
     TEMPLATE_INSTRUCTION,
     TEMPLATE_PRESET,
@@ -23,11 +25,13 @@ from pda_speech import (
     SpeechDirector,
     SpeechIR,
     VocalHabits,
+    apply_dsp_policy,
     default_profile,
     get_template,
     manifest_for_provider,
     manifest_from_capabilities,
     template_family,
+    template_for_manifest,
     unavailable_manifest,
 )
 
@@ -556,3 +560,139 @@ def test_voice_is_validated_and_copied() -> None:
     for bad in ("", "   ", "bad\nvoice", "v" * 201):
         with pytest.raises(ValueError):
             compiler.compile(ir, capabilities=mock, template=TEMPLATE_BASIC, voice=bad)
+
+
+def test_manifest_extension_fields_defaults_and_validation() -> None:
+    manifest = CapabilityManifest(provider="p", model="m")
+    assert manifest.region is None
+    assert manifest.manifest_version == 1
+    assert manifest.evidence == "unverified"
+    assert manifest.languages == ()
+    assert manifest.voices == ()
+    assert manifest.feature_evidence == {}
+    assert manifest.verified_at is None
+
+    extended = CapabilityManifest(
+        provider="p",
+        model="m",
+        region="us-east-1",
+        manifest_version=2,
+        evidence="measured",
+        languages=("ko-KR", "en-US"),
+        voices=("  alloy  ", "nova"),
+        feature_evidence={"text": "documented", "rate": "measured"},
+        verified_at=NOW,
+    )
+    assert extended.region == "us-east-1"
+    assert extended.manifest_version == 2
+    assert extended.evidence == "measured"
+    assert extended.languages == ("ko-KR", "en-US")
+    assert extended.voices == ("alloy", "nova")
+    assert extended.feature_evidence == {"text": "documented", "rate": "measured"}
+    assert extended.verified_at == NOW
+
+    assert REGION_PATTERN.startswith("^")
+    for bad_region in ("", "bad region", "-leading", "a" * 65, "한국"):
+        with pytest.raises(ValidationError):
+            CapabilityManifest(provider="p", region=bad_region)
+    with pytest.raises(ValidationError):
+        CapabilityManifest(provider="p", manifest_version=0)
+    with pytest.raises(ValidationError):
+        CapabilityManifest.model_validate({"provider": "p", "evidence": "guessed"})
+    for bad_language in ("", "ko_KR", "k", "ko-KR\n"):
+        with pytest.raises(ValidationError):
+            CapabilityManifest(provider="p", languages=(bad_language,))
+    for bad_voice in ("", "   ", "v" * 201, "bad\nvoice"):
+        with pytest.raises(ValidationError):
+            CapabilityManifest(provider="p", voices=(bad_voice,))
+    with pytest.raises(ValidationError):
+        CapabilityManifest(provider="p", feature_evidence={"unknown": "measured"})
+    with pytest.raises(ValidationError):
+        CapabilityManifest(provider="p", feature_evidence={"text": "guessed"})
+
+
+def test_manifest_from_capabilities_preserves_voices_and_accepts_extensions() -> None:
+    manifest = manifest_from_capabilities(
+        "openai",
+        "tts-1",
+        supports_language=True,
+        supports_style=True,
+        voices=("alloy", "nova"),
+        region="us-east-1",
+        evidence="documented",
+        languages=("en-US", "ko-KR"),
+        manifest_version=3,
+    )
+    assert manifest.voices == ("alloy", "nova")
+    assert manifest.region == "us-east-1"
+    assert manifest.evidence == "documented"
+    assert manifest.languages == ("en-US", "ko-KR")
+    assert manifest.manifest_version == 3
+    assert manifest.instruction == "approximate"
+    assert manifest.pause == "emulated"
+
+    defaults = manifest_from_capabilities("mock", "mock-basic", voices=("alloy",))
+    assert defaults.voices == ("alloy",)
+    assert defaults.region is None
+    assert defaults.evidence == "unverified"
+    assert defaults.languages == ()
+    assert defaults.manifest_version == 1
+
+
+def test_template_for_manifest_selects_instruction_preset_or_basic() -> None:
+    for level in ("native", "emulated", "approximate"):
+        assert (
+            template_for_manifest(
+                CapabilityManifest(
+                    provider="p", instruction=level, preset="approximate"
+                )
+            )
+            == TEMPLATE_INSTRUCTION
+        )
+    for level in ("native", "emulated", "approximate"):
+        assert (
+            template_for_manifest(
+                CapabilityManifest(
+                    provider="p", instruction="unsupported", preset=level
+                )
+            )
+            == TEMPLATE_PRESET
+        )
+    assert (
+        template_for_manifest(
+            CapabilityManifest(
+                provider="p",
+                instruction="unknown",
+                preset="unsupported",
+            )
+        )
+        == TEMPLATE_BASIC
+    )
+    assert template_for_manifest(CapabilityManifest(provider="p")) == TEMPLATE_BASIC
+
+
+def test_apply_dsp_policy_demotes_only_emulated_gated_features() -> None:
+    assert DSP_GATED_FEATURES == ("rate", "pitch", "volume", "breathiness")
+    manifest = CapabilityManifest(
+        provider="p",
+        model="m",
+        rate="emulated",
+        pitch="native",
+        volume="approximate",
+        breathiness="emulated",
+        pause="emulated",
+    )
+    assert apply_dsp_policy(manifest, dsp_allowed=True) is manifest
+
+    gated = apply_dsp_policy(manifest, dsp_allowed=False)
+    assert gated is not manifest
+    assert gated.rate == "unsupported"
+    assert gated.pitch == "native"
+    assert gated.volume == "approximate"
+    assert gated.breathiness == "unsupported"
+    assert gated.pause == "emulated"
+    assert manifest.rate == "emulated"
+    assert manifest.breathiness == "emulated"
+
+    with pytest.raises(TypeError):
+        apply_dsp_policy(cast(Any, "not-a-manifest"), dsp_allowed=False)

@@ -5,6 +5,8 @@ import {
   CANONICAL_EMOTION_KEYS,
   CANONICAL_EMOTION_LABELS,
   DISABLED_VOCALIZATIONS,
+  REQUIRED_FEATURES,
+  REQUIRED_FEATURE_LABELS,
   VOCALIZATION_LABELS,
   readSpeechProfile,
   saveSpeechProfile,
@@ -18,9 +20,21 @@ import type {
   EmotionOverrides,
   ExpressionPolicy,
   ExpressionProfile,
+  RequiredFeature,
+  SpeechBinding,
   VocalHabits,
   VocalizationEvent,
 } from "./characterSpeech";
+
+const MAX_FALLBACK_BINDINGS = 4;
+
+export type SpeechSourceOption = {
+  id: string;
+  provider_key: string;
+  enabled: boolean;
+  tts_model: string;
+  voices: string[];
+};
 
 type Draft = {
   expression: ExpressionProfile;
@@ -29,6 +43,9 @@ type Draft = {
   expression_policy: ExpressionPolicy;
   emotion_overrides: EmotionOverrides;
   disabled_vocalizations: VocalizationEvent[];
+  dsp_allowed: boolean;
+  required_features: RequiredFeature[];
+  fallback_bindings: SpeechBinding[];
 };
 
 function cloneOverrides(overrides: EmotionOverrides): EmotionOverrides {
@@ -48,6 +65,11 @@ function draftFromProfile(profile: CharacterSpeechProfile): Draft {
     expression_policy: { ...profile.expression_policy },
     emotion_overrides: cloneOverrides(profile.emotion_overrides),
     disabled_vocalizations: [...profile.disabled_vocalizations],
+    dsp_allowed: profile.dsp_allowed,
+    required_features: [...profile.required_features],
+    fallback_bindings: profile.fallback_bindings.map((binding) => ({
+      ...binding,
+    })),
   };
 }
 
@@ -66,9 +88,11 @@ function numeric(value: string, fallback: number): number {
 export function CharacterSpeechPanel({
   characterId,
   disabled = false,
+  sources = [],
 }: {
   characterId: string;
   disabled?: boolean;
+  sources?: SpeechSourceOption[];
 }) {
   const [profile, setProfile] = useState<CharacterSpeechProfile | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -169,6 +193,80 @@ export function CharacterSpeechPanel({
     });
   }
 
+  function toggleRequiredFeature(feature: RequiredFeature, checked: boolean) {
+    setDraft((current) => {
+      if (!current) return current;
+      const requiredSet = new Set(current.required_features);
+      if (checked) requiredSet.add(feature);
+      else requiredSet.delete(feature);
+      return {
+        ...current,
+        required_features: REQUIRED_FEATURES.filter((item) =>
+          requiredSet.has(item),
+        ),
+      };
+    });
+  }
+
+  function updateFallbackBinding(
+    index: number,
+    patch: Partial<SpeechBinding>,
+  ) {
+    setDraft((current) => {
+      if (!current) return current;
+      const fallback_bindings = current.fallback_bindings.map((binding, at) =>
+        at === index ? { ...binding, ...patch } : binding,
+      );
+      return { ...current, fallback_bindings };
+    });
+  }
+
+  function addFallbackBinding() {
+    setDraft((current) => {
+      if (!current) return current;
+      if (
+        current.fallback_bindings.length >= MAX_FALLBACK_BINDINGS ||
+        fallbackSources.length === 0
+      ) {
+        return current;
+      }
+      const used = new Set(
+        current.fallback_bindings.map((binding) => binding.provider_id),
+      );
+      const source =
+        fallbackSources.find((item) => !used.has(item.id)) ??
+        fallbackSources[0];
+      if (!source) return current;
+      return {
+        ...current,
+        fallback_bindings: [
+          ...current.fallback_bindings,
+          {
+            role: "fallback",
+            provider_id: source.id,
+            model_id: source.tts_model,
+            voice: null,
+            language: null,
+            region: null,
+            configuration_version: profile?.version ?? 0,
+          },
+        ],
+      };
+    });
+  }
+
+  function removeFallbackBinding(index: number) {
+    setDraft((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        fallback_bindings: current.fallback_bindings.filter(
+          (_, at) => at !== index,
+        ),
+      };
+    });
+  }
+
   function updateOverride<K extends keyof EmotionOverride>(
     label: CanonicalEmotionLabel,
     key: K,
@@ -240,6 +338,9 @@ export function CharacterSpeechPanel({
     }
   }
 
+  const fallbackSources = sources.filter(
+    (source) => source.enabled && source.tts_model.trim().length > 0,
+  );
   const overrideKeys = draft
     ? CANONICAL_EMOTION_KEYS.filter((key) => Boolean(draft.emotion_overrides[key]))
     : [];
@@ -627,6 +728,20 @@ export function CharacterSpeechPanel({
               />
               음색 정체성 보존
             </label>
+            <label className="speech-checkbox" htmlFor="speech-dsp-allowed">
+              <input
+                id="speech-dsp-allowed"
+                type="checkbox"
+                disabled={disabled || saving}
+                checked={draft.dsp_allowed}
+                onChange={(e) =>
+                  setDraft((current) =>
+                    current ? { ...current, dsp_allowed: e.target.checked } : current,
+                  )
+                }
+              />
+              후처리 DSP
+            </label>
           </fieldset>
 
           <fieldset className="speech-fieldset">
@@ -649,6 +764,162 @@ export function CharacterSpeechPanel({
                 </label>
               ))}
             </div>
+          </fieldset>
+
+          <fieldset className="speech-fieldset">
+            <legend>필수 표현</legend>
+            <div className="speech-checkbox-grid">
+              {REQUIRED_FEATURES.map((feature) => (
+                <label
+                  key={feature}
+                  className="speech-checkbox"
+                  htmlFor={`speech-required-${feature}`}
+                >
+                  <input
+                    id={`speech-required-${feature}`}
+                    type="checkbox"
+                    disabled={disabled || saving}
+                    checked={draft.required_features.includes(feature)}
+                    onChange={(e) =>
+                      toggleRequiredFeature(feature, e.target.checked)
+                    }
+                  />
+                  {REQUIRED_FEATURE_LABELS[feature]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <fieldset className="speech-fieldset">
+            <legend>대체 바인딩</legend>
+            <ul className="speech-override-list">
+              {draft.fallback_bindings.map((binding, index) => {
+                const currentId = binding.provider_id ?? "";
+                const known = fallbackSources.some(
+                  (source) => source.id === currentId,
+                );
+                const currentSource = sources.find(
+                  (source) => source.id === currentId,
+                );
+                const selectedSource = fallbackSources.find(
+                  (source) => source.id === currentId,
+                );
+                return (
+                  <li key={index} className="speech-override-row">
+                    <label htmlFor={`speech-fallback-provider-${index}`}>
+                      Provider
+                      <select
+                        id={`speech-fallback-provider-${index}`}
+                        disabled={disabled || saving}
+                        value={currentId}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          const source = fallbackSources.find(
+                            (item) => item.id === next,
+                          );
+                          updateFallbackBinding(index, {
+                            provider_id: next,
+                            model_id: source?.tts_model ?? binding.model_id,
+                            voice: null,
+                          });
+                        }}
+                      >
+                        {!known && (
+                          <option value={currentId}>
+                            {currentSource?.provider_key ?? currentId}
+                          </option>
+                        )}
+                        {fallbackSources.map((source) => (
+                          <option key={source.id} value={source.id}>
+                            {source.provider_key}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label htmlFor={`speech-fallback-model-${index}`}>
+                      모델
+                      <input
+                        id={`speech-fallback-model-${index}`}
+                        type="text"
+                        readOnly
+                        value={binding.model_id}
+                      />
+                    </label>
+                    <label htmlFor={`speech-fallback-voice-${index}`}>
+                      음성
+                      <input
+                        id={`speech-fallback-voice-${index}`}
+                        type="text"
+                        maxLength={200}
+                        list={`speech-fallback-voices-${index}`}
+                        disabled={disabled || saving}
+                        value={binding.voice ?? ""}
+                        onChange={(e) =>
+                          updateFallbackBinding(index, {
+                            voice: e.target.value || null,
+                          })
+                        }
+                      />
+                    </label>
+                    <datalist id={`speech-fallback-voices-${index}`}>
+                      {selectedSource?.voices.map((voice) => (
+                        <option key={voice} value={voice} />
+                      ))}
+                    </datalist>
+                    <label htmlFor={`speech-fallback-language-${index}`}>
+                      언어
+                      <input
+                        id={`speech-fallback-language-${index}`}
+                        type="text"
+                        maxLength={35}
+                        disabled={disabled || saving}
+                        value={binding.language ?? ""}
+                        onChange={(e) =>
+                          updateFallbackBinding(index, {
+                            language: e.target.value || null,
+                          })
+                        }
+                      />
+                    </label>
+                    <label htmlFor={`speech-fallback-region-${index}`}>
+                      리전
+                      <input
+                        id={`speech-fallback-region-${index}`}
+                        type="text"
+                        maxLength={64}
+                        disabled={disabled || saving}
+                        value={binding.region ?? ""}
+                        onChange={(e) =>
+                          updateFallbackBinding(index, {
+                            region: e.target.value || null,
+                          })
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={disabled || saving}
+                      onClick={() => removeFallbackBinding(index)}
+                      aria-label={`대체 바인딩 ${index + 1} 삭제`}
+                    >
+                      삭제
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <button
+              type="button"
+              disabled={
+                disabled ||
+                saving ||
+                draft.fallback_bindings.length >= MAX_FALLBACK_BINDINGS ||
+                fallbackSources.length === 0
+              }
+              onClick={() => addFallbackBinding()}
+            >
+              대체 바인딩 추가
+            </button>
           </fieldset>
 
           <fieldset className="speech-fieldset">

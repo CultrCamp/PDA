@@ -80,6 +80,182 @@ export const SITUATION_KEYS = Object.keys(SITUATION_LABELS) as SituationLabel[];
 
 export const PREVIEW_CHUNK_BYTES = 8192;
 
+export const EVIDENCE_STATUSES = [
+  "documented",
+  "measured",
+  "unverified",
+] as const;
+
+export type EvidenceStatus = (typeof EVIDENCE_STATUSES)[number];
+
+export const REQUIRED_FEATURES = [
+  "language",
+  "rate",
+  "pitch",
+  "volume",
+  "breathiness",
+  "pause",
+  "vocalization",
+  "emotion",
+  "emotion_intensity",
+  "style",
+  "segment_emotion",
+] as const;
+
+export type RequiredFeature = (typeof REQUIRED_FEATURES)[number];
+
+export const REQUIRED_FEATURE_LABELS: Record<RequiredFeature, string> = {
+  language: "언어",
+  rate: "말하기 속도",
+  pitch: "피치",
+  volume: "볼륨",
+  breathiness: "숨결",
+  pause: "멈춤",
+  vocalization: "비언어 발성",
+  emotion: "감정",
+  emotion_intensity: "감정 강도",
+  style: "말하기 스타일",
+  segment_emotion: "구간 감정",
+};
+
+export const SPEECH_FEATURE_LABELS: Record<string, string> = {
+  ...REQUIRED_FEATURE_LABELS,
+  text: "문장",
+  instruction: "지시",
+  preset: "프리셋",
+  pitch_variation: "피치 변화",
+  transition_smoothing: "전환 완화",
+  preserve_voice_identity: "음색 보존",
+};
+
+export function featureNameLabel(feature: string): string {
+  return SPEECH_FEATURE_LABELS[feature] ?? "표현";
+}
+
+export type BindingRole = "primary" | "fallback";
+
+export type CapabilityLevel =
+  | "native"
+  | "approximate"
+  | "emulated"
+  | "unsupported"
+  | "unknown";
+
+export type BindingStatus = "eligible" | "ineligible" | "failed";
+
+export type CombinationStatus =
+  | "matched"
+  | "unknown"
+  | "mismatch"
+  | "unsupported"
+  | "unavailable";
+
+export type CombinationComponentName =
+  | "provider"
+  | "model"
+  | "voice"
+  | "language"
+  | "region";
+
+export type SpeechBinding = {
+  role: BindingRole;
+  provider_id: string | null;
+  model_id: string;
+  voice: string | null;
+  language: string | null;
+  region: string | null;
+  configuration_version: number;
+};
+
+export type SpeechBindingUpdate = {
+  provider_id: string;
+  model_id: string;
+  voice: string | null;
+  language: string | null;
+  region: string | null;
+};
+
+export type ResolutionFeature = {
+  feature: string;
+  status: FeatureStatus;
+  required: boolean;
+};
+
+export type CombinationComponent = {
+  component: CombinationComponentName;
+  status: CombinationStatus;
+  code: string | null;
+};
+
+export type CombinationEvaluation = {
+  compatible: boolean;
+  evidence: EvidenceStatus;
+  components: CombinationComponent[];
+  failure: string | null;
+};
+
+export type BindingFailure = {
+  code: string;
+  binding_index: number | null;
+  provider_id: string | null;
+  model_id: string | null;
+  voice: string | null;
+};
+
+export type CompilationResult = {
+  speech: CompiledSpeech;
+  losses: LossReport;
+};
+
+export type BindingEvaluation = {
+  index: number;
+  binding: SpeechBinding;
+  status: BindingStatus;
+  failure: string | null;
+  warnings: string[];
+  combination: CombinationEvaluation | null;
+  features: ResolutionFeature[];
+  compilation: CompilationResult | null;
+};
+
+export type ResolutionResult = {
+  mapping_version: number;
+  profile_version: number;
+  character_id: string;
+  version_mismatch: boolean;
+  selected_index: number | null;
+  selected: SpeechBinding | null;
+  compilation: CompilationResult | null;
+  text_fallback: boolean;
+  text_fallback_reason: string | null;
+  bindings: BindingEvaluation[];
+  warnings: string[];
+};
+
+export type SpeechUsageReport = {
+  attempts: number;
+  recorded: number;
+  unrecorded: number;
+  provider_id: string | null;
+  provider_key: string | null;
+  model: string | null;
+  outcome: "succeeded" | "failed" | "text_fallback";
+  error_code: string | null;
+  latency_ms: number;
+  measured: boolean;
+};
+
+export type SpeechErrorReport = {
+  binding_index: number;
+  role: BindingRole;
+  provider_id: string | null;
+  provider_key: string | null;
+  model_id: string;
+  voice: string | null;
+  stage: "resolve" | "capabilities" | "synthesize";
+  code: string;
+};
+
 export type ExpressionProfile = {
   expressiveness: number;
   warmth: number;
@@ -132,6 +308,9 @@ export type CharacterSpeechProfile = {
   expression_policy: ExpressionPolicy;
   emotion_overrides: EmotionOverrides;
   disabled_vocalizations: VocalizationEvent[];
+  dsp_allowed: boolean;
+  required_features: RequiredFeature[];
+  fallback_bindings: SpeechBinding[];
   updated_at: string;
 };
 
@@ -143,6 +322,9 @@ export type SpeechProfileUpdate = {
   expression_policy: ExpressionPolicy;
   emotion_overrides: EmotionOverrides;
   disabled_vocalizations: VocalizationEvent[];
+  dsp_allowed: boolean;
+  required_features: RequiredFeature[];
+  fallback_bindings: SpeechBindingUpdate[];
 };
 
 export type CanonicalEmotion = {
@@ -261,6 +443,7 @@ export type SpeechPreviewRequest = {
   situation?: SituationLabel;
   work_context?: boolean;
   proposal?: Record<string, unknown> | null;
+  expected_profile_version?: number | null;
 };
 
 export type SpeechPreviewResponse = {
@@ -277,6 +460,9 @@ export type SpeechPreviewResponse = {
   loss_report: LossReport;
   audio: SpeechPreviewAudio | null;
   text_fallback: boolean;
+  resolution: ResolutionResult;
+  usage: SpeechUsageReport;
+  errors: SpeechErrorReport[];
 };
 
 /**
@@ -293,7 +479,22 @@ export function speechProfileUpdate(
     habits: profile.habits,
     expression_policy: profile.expression_policy,
     emotion_overrides: profile.emotion_overrides,
-    disabled_vocalizations: profile.disabled_vocalizations,
+    disabled_vocalizations: [...profile.disabled_vocalizations],
+    dsp_allowed: profile.dsp_allowed,
+    required_features: [...profile.required_features],
+    fallback_bindings: profile.fallback_bindings.flatMap((binding) =>
+      binding.provider_id === null
+        ? []
+        : [
+            {
+              provider_id: binding.provider_id,
+              model_id: binding.model_id,
+              voice: binding.voice,
+              language: binding.language,
+              region: binding.region,
+            },
+          ],
+    ),
   };
 }
 
@@ -334,6 +535,153 @@ export function lossOutcomeLabel(outcome: FeatureStatus): string {
   if (outcome === "applied") return "적용";
   if (outcome === "approximate") return "근사";
   return "생략";
+}
+
+export function resolutionOutcomeLabel(
+  result: Pick<ResolutionResult, "version_mismatch" | "text_fallback">,
+): string {
+  if (result.version_mismatch) return "프로필 버전 불일치 · 텍스트 대체";
+  if (result.text_fallback) return "텍스트 대체";
+  return "선택된 바인딩 사용";
+}
+
+export function evidenceLabel(evidence: EvidenceStatus): string {
+  if (evidence === "documented") return "문서 근거";
+  if (evidence === "measured") return "실측";
+  return "미확인";
+}
+
+export function bindingRoleLabel(role: BindingRole): string {
+  return role === "primary" ? "주 바인딩" : "대체 바인딩";
+}
+
+export function attemptStatusLabel(status: BindingStatus): string {
+  if (status === "eligible") return "사용 가능";
+  if (status === "failed") return "시도 실패";
+  return "제외";
+}
+
+export function combinationStatusLabel(
+  status: CapabilityLevel | CombinationStatus,
+): string {
+  switch (status) {
+    case "native":
+      return "지원";
+    case "approximate":
+      return "근사";
+    case "emulated":
+      return "에뮬레이션";
+    case "unsupported":
+      return "미지원";
+    case "matched":
+      return "일치";
+    case "mismatch":
+      return "불일치";
+    case "unavailable":
+      return "사용 불가";
+    default:
+      return "미확인";
+  }
+}
+
+const COMPONENT_NAME_LABELS: Record<CombinationComponentName, string> = {
+  provider: "제공자",
+  model: "모델",
+  voice: "음성",
+  language: "언어",
+  region: "리전",
+};
+
+export function componentNameLabel(
+  name: CombinationComponent["component"],
+): string {
+  return COMPONENT_NAME_LABELS[name] ?? "항목";
+}
+
+const USAGE_OUTCOME_LABELS: Record<SpeechUsageReport["outcome"], string> = {
+  succeeded: "성공",
+  failed: "실패",
+  text_fallback: "텍스트 대체",
+};
+
+export function usageOutcomeLabel(
+  outcome: SpeechUsageReport["outcome"],
+): string {
+  return USAGE_OUTCOME_LABELS[outcome] ?? "처리 불가";
+}
+
+const ERROR_STAGE_LABELS: Record<SpeechErrorReport["stage"], string> = {
+  resolve: "해석",
+  capabilities: "기능 확인",
+  synthesize: "합성",
+};
+
+export function errorStageLabel(stage: SpeechErrorReport["stage"]): string {
+  return ERROR_STAGE_LABELS[stage] ?? "처리 불가";
+}
+
+const REASON_CODE_LABELS: Record<string, string> = {
+  no_bindings: "설정된 바인딩 없음",
+  all_bindings_failed: "모든 바인딩 시도 실패",
+  no_eligible_binding: "사용 가능한 바인딩 없음",
+  profile_version_mismatch: "프로필 버전 불일치",
+  binding_configuration_version_mismatch: "바인딩 설정 버전 불일치",
+  manifest_missing: "기능 정보 없음",
+  text_unsupported: "텍스트 합성 미지원",
+  model_mismatch: "모델 불일치",
+  voice_unsupported: "음성 미지원",
+  voice_not_available: "사용할 수 없는 음성",
+  language_mismatch: "언어 불일치",
+  language_not_listed: "지원 목록에 없는 언어",
+  region_mismatch: "리전 불일치",
+  compile_failed: "컴파일 실패",
+  tts_unavailable: "음성 합성 사용 불가",
+  tts_timeout: "음성 합성 시간 초과",
+  tts_failed: "음성 합성 실패",
+  tts_invalid_audio: "음성 데이터 오류",
+  tts_audio_limit: "음성 길이 제한 초과",
+  tts_unsupported_option: "지원하지 않는 옵션",
+  tts_unsupported_format: "지원하지 않는 음성 형식",
+  tts_fallback: "텍스트 대체",
+  emotion_label_conflict: "감정 표현 충돌",
+  proposal_ignored_fields: "반영하지 않은 제안 항목",
+  proposal_invalid: "잘못된 제안",
+  style_ignored: "무시한 스타일",
+};
+
+export function reasonCodeLabel(code: string): string {
+  const direct = REASON_CODE_LABELS[code];
+  if (direct) return direct;
+  const separator = code.indexOf(":");
+  if (separator > 0) {
+    const prefix = code.slice(0, separator);
+    const detail = code.slice(separator + 1);
+    switch (prefix) {
+      case "combination_unknown":
+        return `${componentNameLabel(detail as CombinationComponentName)} 확인 필요`;
+      case "required_feature_unsatisfied":
+        return `필수 표현 미충족: ${featureNameLabel(detail)}`;
+      case "synthesis_failed":
+        return `합성 실패: ${REASON_CODE_LABELS[detail] ?? "처리 불가"}`;
+      case "dsp_disabled":
+        return `후처리 DSP 꺼짐: ${featureNameLabel(detail)}`;
+      case "binding_failed":
+        return `바인딩 실패: ${REASON_CODE_LABELS[detail] ?? "처리 불가"}`;
+      case "feature_applied":
+        return `적용: ${featureNameLabel(detail)}`;
+      case "feature_approximate":
+        return `근사: ${featureNameLabel(detail)}`;
+      case "feature_omitted":
+        return `생략: ${featureNameLabel(detail)}`;
+      case "proposal_invalid":
+        return "잘못된 제안";
+      case "style_ignored":
+        return "무시한 스타일";
+      default:
+        break;
+    }
+  }
+  return "처리 불가";
 }
 
 async function requestSpeech<T>(

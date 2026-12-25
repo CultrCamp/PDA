@@ -30,11 +30,13 @@ from pda_speech.profile import (
     EmotionOverride,
     ExpressionPolicy,
     ExpressionProfile,
+    SpeechBindingUpdate,
     SpeechProfileUpdate,
     VocalHabits,
 )
 
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+FALLBACK_PROVIDER_ID = UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
 
 
 def _update(expected_version: int, **overrides) -> SpeechProfileUpdate:
@@ -73,6 +75,17 @@ def _update(expected_version: int, **overrides) -> SpeechProfileUpdate:
             )
         },
         "disabled_vocalizations": ("sigh", "laughter"),
+        "dsp_allowed": True,
+        "required_features": ("style", "language"),
+        "fallback_bindings": (
+            SpeechBindingUpdate(
+                provider_id=FALLBACK_PROVIDER_ID,
+                model_id="fallback-model",
+                voice="fallback-voice",
+                language="ko-KR",
+                region="us-east-1",
+            ),
+        ),
     }
     fields.update(overrides)
     return SpeechProfileUpdate.model_validate(
@@ -206,6 +219,16 @@ async def _exercise_postgres(dsn: str) -> None:
             speaking_rate_multiplier=1.1,
         )
         assert updated.disabled_vocalizations == ("laughter", "sigh")
+        assert updated.dsp_allowed is True
+        assert updated.required_features == ("language", "style")
+        assert len(updated.fallback_bindings) == 1
+        assert updated.fallback_bindings[0].role == "fallback"
+        assert updated.fallback_bindings[0].provider_id == FALLBACK_PROVIDER_ID
+        assert updated.fallback_bindings[0].model_id == "fallback-model"
+        assert updated.fallback_bindings[0].voice == "fallback-voice"
+        assert updated.fallback_bindings[0].language == "ko-KR"
+        assert updated.fallback_bindings[0].region == "us-east-1"
+        assert updated.fallback_bindings[0].configuration_version == 1
 
         fetched = await store.get(owner_id, character_id)
         assert fetched == updated
@@ -242,6 +265,7 @@ async def _exercise_postgres(dsn: str) -> None:
         assert second.version == 2
         assert second.baseline.language == "en-US"
         assert second.disabled_vocalizations == ("hesitation",)
+        assert second.fallback_bindings[0].configuration_version == 2
         assert await store.get(owner_id, character_id) == second
 
         with pytest.raises(
@@ -323,6 +347,67 @@ async def _exercise_corrupted_row(dsn: str, caplog) -> None:
         await engine.dispose()
 
 
+def test_character_speech_profile_recovers_from_version_and_character_mismatch(
+    postgres_dsn: str, caplog
+) -> None:
+    caplog.set_level("WARNING")
+    asyncio.run(_exercise_row_mismatch_recovery(postgres_dsn, caplog))
+
+
+async def _exercise_row_mismatch_recovery(dsn: str, caplog) -> None:
+    await apply_migrations(dsn, Path("migrations"))
+    owner_id = uuid4()
+    character_id = uuid4()
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        await _seed_owner_character(
+            sessions, owner_id, character_id, name="Synthetic Mismatch"
+        )
+        mismatched_version = default_profile(character_id, updated_at=NOW).model_copy(
+            update={"version": 4}
+        )
+        mismatched_character = default_profile(uuid4(), updated_at=NOW).model_copy(
+            update={"version": 5}
+        )
+        async with sessions() as session, session.begin():
+            await session.execute(
+                insert(character_speech_profile).values(
+                    character_id=character_id,
+                    owner_id=owner_id,
+                    version=5,
+                    profile=mismatched_version.model_dump(mode="json"),
+                    updated_at=NOW,
+                )
+            )
+        store = PostgresSpeechProfiles(sessions, clock=lambda: NOW)
+        recovered_version = await store.get(owner_id, character_id)
+        assert recovered_version == default_profile(character_id).model_copy(
+            update={"version": 5}
+        )
+        assert "speech_profile_corrupted" in caplog.text
+
+        caplog.clear()
+        async with sessions() as session, session.begin():
+            await session.execute(
+                character_speech_profile.update()
+                .where(character_speech_profile.c.character_id == character_id)
+                .values(
+                    version=5,
+                    profile=mismatched_character.model_dump(mode="json"),
+                    updated_at=NOW,
+                )
+            )
+        recovered_character = await store.get(owner_id, character_id)
+        assert recovered_character == default_profile(character_id).model_copy(
+            update={"version": 5}
+        )
+        assert recovered_character.character_id == str(character_id)
+        assert "speech_profile_corrupted" in caplog.text
+    finally:
+        await engine.dispose()
+
+
 def test_in_memory_speech_profiles_versioning_and_ownership() -> None:
     asyncio.run(_exercise_memory())
 
@@ -345,6 +430,9 @@ async def _exercise_memory() -> None:
     updated = await store.update(owner_id, character_id, _update(0))
     assert updated.version == 1
     assert updated.disabled_vocalizations == ("laughter", "sigh")
+    assert updated.dsp_allowed is True
+    assert updated.required_features == ("language", "style")
+    assert updated.fallback_bindings[0].configuration_version == 1
     assert await store.get(owner_id, character_id) == updated
     assert len(store.profiles) == 1
 
@@ -353,6 +441,7 @@ async def _exercise_memory() -> None:
 
     second = await store.update(owner_id, character_id, _update(1))
     assert second.version == 2
+    assert second.fallback_bindings[0].configuration_version == 2
     assert await store.get(owner_id, character_id) == second
 
     with pytest.raises(ChatMissing):

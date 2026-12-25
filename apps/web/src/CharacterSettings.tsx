@@ -12,7 +12,7 @@ import { MemoryPanel } from "./MemoryView";
 import { CharacterSpeechPanel } from "./CharacterSpeechPanel";
 import { SpeechPreviewPanel } from "./SpeechPreviewPanel";
 
-type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[]; voices: string[] };
+type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[]; voices: string[]; tts_model: string };
 type PersonalityTraits = {
   tone_tags: string[];
   tastes: string[];
@@ -222,7 +222,7 @@ export function CharacterSettings() {
     const [characters, conversation, providers] = await Promise.all([
       chatRequest<CharacterBundle[]>("/characters"),
       chatRequest<Conversation>("/conversations/active"),
-      chatRequest<{ items: (Omit<Source, "voices"> & { capability: { voices?: string[] } })[] }>("/providers"),
+      chatRequest<{ items: (Omit<Source, "voices" | "tts_model"> & { capability: { voices?: string[] }; capability_models?: Record<string, string> })[] }>("/providers"),
     ]);
     setItems(characters);
     setLegacy(conversation.character_id ? undefined : conversation);
@@ -232,6 +232,7 @@ export function CharacterSettings() {
       .map((p) => ({
         id: p.id, provider_key: p.provider_key, enabled: p.enabled,
         capabilities: p.capabilities, voices: p.capability.voices ?? [],
+        tts_model: p.capability_models?.tts ?? "",
       })));
     const selected = characters.find((item) => item.id === detailRef.current?.id)
       ?? characters.find((item) => item.id === conversation.character_id) ?? characters[0];
@@ -552,7 +553,7 @@ export function CharacterSettings() {
           <p className="provider-meta">음성과 말하기 스타일은 이 캐릭터에 저장됩니다. 말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.{editSource ? ` 캐시된 보이스 ${editSource.voices.length}개.` : ""}</p>
           <button disabled={locked}>{busy ? "저장 중…" : "음성 설정 저장"}</button>
         </form>
-        <CharacterSpeechPanel key={`speech-${detail.id}`} characterId={detail.id} disabled={locked} />
+        <CharacterSpeechPanel key={`speech-${detail.id}`} characterId={detail.id} disabled={locked} sources={sources} />
         <SpeechPreviewPanel key={`preview-${detail.id}`} characterId={detail.id} disabled={locked} />
         <form className="character-create-form" aria-label="모델 업데이트" onSubmit={(event) => void updateModelSettings(event)}>
           <h3>모델 업데이트</h3>

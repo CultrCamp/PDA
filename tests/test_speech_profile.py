@@ -4,18 +4,22 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
 
 from pda_emotion.canonical import CANONICAL_EMOTION_LABELS
 from pda_speech import (
+    MAX_FALLBACK_BINDINGS,
+    REQUIRED_FEATURES,
     BaselineProsody,
     CharacterSpeechProfile,
     EmotionOverride,
     ExpressionPolicy,
     ExpressionProfile,
+    SpeechBinding,
+    SpeechBindingUpdate,
     VocalHabits,
     default_profile,
     profile_from_update,
@@ -262,3 +266,284 @@ def test_registry_constants_and_payload_and_reference() -> None:
     assert reference.profile_version == 1
     assert reference.voice_profile_id == "pda.default.voice"
     assert reference.mapping_version == MAPPING_VERSION
+
+
+def _profile_payload(**overrides: object) -> dict[str, Any]:
+    payload = default_profile(CHARACTER_ID, updated_at=NOW).model_dump(mode="json")
+    payload.update(overrides)
+    return payload
+
+
+def _profile_update(**overrides: object) -> SpeechProfileUpdate:
+    fields: dict[str, Any] = {
+        "expected_version": 1,
+        "expression": ExpressionProfile(),
+        "baseline": BaselineProsody(),
+        "habits": VocalHabits(),
+        "expression_policy": ExpressionPolicy(),
+        "emotion_overrides": {},
+        "disabled_vocalizations": (),
+    }
+    fields.update(overrides)
+    return SpeechProfileUpdate.model_validate(cast(Any, fields))
+
+
+def test_default_profile_extension_defaults() -> None:
+    profile = default_profile(CHARACTER_ID, updated_at=NOW)
+    assert profile.dsp_allowed is False
+    assert profile.required_features == ()
+    assert profile.fallback_bindings == ()
+    assert REQUIRED_FEATURES == (
+        "language",
+        "rate",
+        "pitch",
+        "volume",
+        "breathiness",
+        "pause",
+        "vocalization",
+        "emotion",
+        "emotion_intensity",
+        "style",
+        "segment_emotion",
+    )
+    assert MAX_FALLBACK_BINDINGS == 4
+
+
+def test_speech_binding_validation_and_normalization() -> None:
+    provider_id = uuid4()
+    binding = SpeechBinding(
+        provider_id=provider_id,
+        model_id="  model-a  ",
+        voice="  voice-1  ",
+        language=" ko-KR ",
+        region=" us-east-1 ",
+        configuration_version=3,
+    )
+    assert binding.role == "fallback"
+    assert binding.provider_id == provider_id
+    assert binding.model_id == "model-a"
+    assert binding.voice == "voice-1"
+    assert binding.language == "ko-KR"
+    assert binding.region == "us-east-1"
+    assert binding.configuration_version == 3
+
+    cleared = SpeechBinding(
+        provider_id=provider_id,
+        model_id="m",
+        voice="   ",
+        language="",
+        region="  ",
+    )
+    assert cleared.voice is None
+    assert cleared.language is None
+    assert cleared.region is None
+
+    primary = SpeechBinding(role="primary")
+    assert primary.provider_id is None
+    assert primary.model_id == ""
+    assert primary.configuration_version == 0
+
+    with pytest.raises(ValidationError):
+        SpeechBinding(model_id="m")
+    with pytest.raises(ValidationError):
+        SpeechBinding(provider_id=provider_id, model_id="   ")
+    with pytest.raises(ValidationError):
+        SpeechBinding(provider_id=provider_id, model_id="bad\nmodel")
+    with pytest.raises(ValidationError):
+        SpeechBinding(provider_id=provider_id, model_id="m", voice="bad\nvoice")
+    with pytest.raises(ValidationError):
+        SpeechBinding(provider_id=provider_id, model_id="m", language="ko_KR")
+    with pytest.raises(ValidationError):
+        SpeechBinding(provider_id=provider_id, model_id="m", region="-bad")
+    with pytest.raises(ValidationError):
+        SpeechBinding(provider_id=provider_id, model_id="m", configuration_version=-1)
+    with pytest.raises(ValidationError):
+        SpeechBinding.model_validate(
+            cast(
+                Any,
+                {
+                    "role": "fallback",
+                    "provider_id": str(provider_id),
+                    "model_id": "m",
+                    "unexpected": True,
+                },
+            )
+        )
+
+
+def test_speech_binding_update_forbids_role_and_configuration_version() -> None:
+    provider_id = uuid4()
+    update = SpeechBindingUpdate(
+        provider_id=provider_id,
+        model_id="  model-a ",
+        voice="  ",
+        language="",
+        region="  ",
+    )
+    assert update.provider_id == provider_id
+    assert update.model_id == "model-a"
+    assert update.voice is None
+    assert update.language is None
+    assert update.region is None
+
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate(provider_id=provider_id, model_id="   ")
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate(provider_id=provider_id, model_id="bad\nmodel")
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate(provider_id=provider_id, model_id="m", voice="bad\nvoice")
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate(provider_id=provider_id, model_id="m", language="ko_KR")
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate(provider_id=provider_id, model_id="m", region="-bad")
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate.model_validate(
+            cast(
+                Any,
+                {
+                    "provider_id": str(provider_id),
+                    "model_id": "m",
+                    "role": "fallback",
+                },
+            )
+        )
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate.model_validate(
+            cast(
+                Any,
+                {
+                    "provider_id": str(provider_id),
+                    "model_id": "m",
+                    "configuration_version": 2,
+                },
+            )
+        )
+    with pytest.raises(ValidationError):
+        SpeechBindingUpdate.model_validate(cast(Any, {"model_id": "m"}))
+
+
+def test_required_features_are_canonical_deduplicated_and_validated() -> None:
+    profile = CharacterSpeechProfile.model_validate(
+        _profile_payload(
+            required_features=["style", "language", "style", "emotion", "language"]
+        )
+    )
+    assert profile.required_features == ("language", "emotion", "style")
+
+    update = _profile_update(
+        required_features=("segment_emotion", "rate", "rate", "language")
+    )
+    assert update.required_features == ("language", "rate", "segment_emotion")
+
+    for bad in ("language", b"language", None, 123, ["unknown"]):
+        with pytest.raises(ValidationError):
+            CharacterSpeechProfile.model_validate(
+                _profile_payload(required_features=bad)
+            )
+        with pytest.raises(ValidationError):
+            _profile_update(required_features=bad)
+
+
+def test_fallback_bindings_limit_role_and_duplicate_detection() -> None:
+    provider_id = uuid4()
+    first = SpeechBindingUpdate(
+        provider_id=provider_id,
+        model_id="model-a",
+        voice="voice-1",
+        language="ko-KR",
+        region="us-east-1",
+    )
+    duplicate = SpeechBindingUpdate(
+        provider_id=provider_id,
+        model_id="model-a",
+        voice="voice-1",
+        language="ko-kr",
+        region="US-EAST-1",
+    )
+    with pytest.raises(ValidationError):
+        _profile_update(fallback_bindings=(first, duplicate))
+
+    distinct = tuple(
+        SpeechBindingUpdate(provider_id=provider_id, model_id=f"model-{index}")
+        for index in range(MAX_FALLBACK_BINDINGS)
+    )
+    update = _profile_update(fallback_bindings=distinct)
+    assert len(update.fallback_bindings) == MAX_FALLBACK_BINDINGS
+
+    too_many = (
+        *distinct,
+        SpeechBindingUpdate(provider_id=provider_id, model_id="model-extra"),
+    )
+    with pytest.raises(ValidationError):
+        _profile_update(fallback_bindings=too_many)
+
+    profile_bindings = tuple(
+        SpeechBinding(
+            provider_id=provider_id,
+            model_id=binding.model_id,
+            configuration_version=2,
+        )
+        for binding in distinct
+    )
+    profile = CharacterSpeechProfile.model_validate(
+        _profile_payload(
+            fallback_bindings=[
+                binding.model_dump(mode="json") for binding in profile_bindings
+            ]
+        )
+    )
+    assert len(profile.fallback_bindings) == MAX_FALLBACK_BINDINGS
+
+    primary = SpeechBinding(role="primary")
+    with pytest.raises(ValidationError):
+        CharacterSpeechProfile.model_validate(
+            _profile_payload(fallback_bindings=[primary.model_dump(mode="json")])
+        )
+    with pytest.raises(ValidationError):
+        CharacterSpeechProfile.model_validate(
+            _profile_payload(
+                fallback_bindings=[
+                    binding.model_dump(mode="json")
+                    for binding in (*profile_bindings, primary)
+                ]
+            )
+        )
+
+
+def test_profile_from_update_stamps_fallback_configuration_version() -> None:
+    provider_id = uuid4()
+    profile = default_profile(CHARACTER_ID, updated_at=NOW)
+    update = _profile_update(
+        expected_version=1,
+        dsp_allowed=True,
+        required_features=("style", "language"),
+        fallback_bindings=(
+            SpeechBindingUpdate(
+                provider_id=provider_id,
+                model_id="fallback-model",
+                voice="fallback-voice",
+                language="ko-KR",
+                region="us-east-1",
+            ),
+        ),
+    )
+    updated = profile_from_update(profile, update, updated_at=NOW)
+    assert updated.version == 2
+    assert updated.dsp_allowed is True
+    assert updated.required_features == ("language", "style")
+    assert len(updated.fallback_bindings) == 1
+    binding = updated.fallback_bindings[0]
+    assert binding.role == "fallback"
+    assert binding.provider_id == provider_id
+    assert binding.model_id == "fallback-model"
+    assert binding.voice == "fallback-voice"
+    assert binding.language == "ko-KR"
+    assert binding.region == "us-east-1"
+    assert binding.configuration_version == 2
+
+    payload = profile_payload(updated)
+    assert payload["dsp_allowed"] is True
+    assert payload["required_features"] == ["language", "style"]
+    assert payload["fallback_bindings"][0]["configuration_version"] == 2
+    assert PROFILE_SCHEMA_VERSION == "1.0"
+    assert MAPPING_VERSION == 1
