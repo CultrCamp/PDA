@@ -1,5 +1,6 @@
 """Bundled MCP servers distributed with the project (ADR-025)."""
 
+from pda_mcp.bundled.calendar import CalendarServer
 from pda_mcp.bundled.catalog import BUNDLED_SPECS, BundledSpec
 from pda_mcp.bundled.clock import ClockServer
 from pda_mcp.bundled.http import StreamableHttpApp, create_http_server
@@ -23,6 +24,7 @@ __all__ = [
     "BUNDLED_SPECS",
     "BundledServer",
     "BundledSpec",
+    "CalendarServer",
     "ClockServer",
     "JsonScheduleStore",
     "MemoryBundledClient",

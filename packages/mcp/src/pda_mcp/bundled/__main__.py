@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pda_mcp.bundled.calendar import CalendarServer
 from pda_mcp.bundled.clock import ClockServer
 from pda_mcp.bundled.http import serve_http
 from pda_mcp.bundled.server import BundledServer, dispatch
@@ -27,6 +28,8 @@ def _parse_http(value: str) -> tuple[str, int]:
 def build_server(kind: str, args: argparse.Namespace) -> BundledServer:
     if kind == "clock":
         return ClockServer(timezone=args.timezone)
+    if kind == "calendar":
+        return CalendarServer(timezone=args.timezone)
     if kind == "schedule":
         from pda_mcp.bundled.schedule import JsonScheduleStore, ScheduleServer
 
@@ -84,7 +87,7 @@ def serve_stdio(server: BundledServer) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pda-bundle-mcp")
-    parser.add_argument("kind", choices=("clock", "schedule"))
+    parser.add_argument("kind", choices=("clock", "calendar", "schedule"))
     parser.add_argument("--timezone", default="UTC")
     parser.add_argument(
         "--data-dir",
