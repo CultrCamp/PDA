@@ -107,6 +107,7 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 | `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | 아니오 | 대화 내용 암호화용 AEAD 키 링 경로 |
 | `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | 아니오 | 프로바이더 자격 증명용 키 링 경로 |
 | `provider_slot_root` | `./deploy/.smoke-secrets/provider-slots` | 아니오 | 단일 요청 슬롯 영속 디렉터리 |
+| `mcp_schedule_data_dir` | `./deploy/.smoke-secrets/schedule` | 아니오 | 번들 일정 MCP 로컬 저장 디렉터리 (쓰기 가능한 영속 경로) |
 | `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | 아니오 | Web Push 키 쌍 경로 |
 | `vapid_subject` | `mailto:owner@example.invalid` | 아니오 | VAPID 연락처 subject |
 | `debug` | `false` | 아니오 | 리로드와 디버그 로깅 |
@@ -118,6 +119,8 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 | `ephemeral_ttl_seconds` | `1800` | 아니오 | 임시 대화 TTL |
 
 그 밖의 `server` 필드: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+
+`mcp_schedule_data_dir`는 번들 일정 MCP가 일정·할 일(VTODO)·리마인더를 리소스별 JSON 파일(`<resource>.json`)로 저장하는 로컬 디렉터리입니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되며, 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 일정 내용은 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다.
 
 선택적 `providers` 목록은 Provider 소스(`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`)를 담습니다. 서버는 시작 시 등록된 소유자에 대해 이 항목을 생성·갱신합니다.
 
