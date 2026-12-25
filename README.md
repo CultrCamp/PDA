@@ -191,6 +191,7 @@ docker compose -f deploy/chat-smoke.compose.yml down --volumes
 
 - [SRS](docs/SRS.md) and per-requirement files under [docs/srs/](docs/srs/README.md)
 - [ADR index](docs/ADR.md) and per-decision files under [docs/adrs/](docs/adrs/README.md)
+- [User Story index](docs/USER_STORY.md) and per-group files under [docs/user_story/](docs/user_story/README.md)
 - [Roadmap and exit criteria](docs/ROADMAP.md)
 - [Security model and threat model](docs/SECURITY.md)
 - [Deployment and disaster recovery](docs/DEPLOYMENT.md)

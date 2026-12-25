@@ -1,0 +1,22 @@
+# User Stories
+
+사용자 스토리 묶음을 개별 파일로 관리한다. 각 파일은 하나의 기능·스펙에 속한 사용자 스토리를 담고 파일명은 묶음 번호를 그대로 쓴다. 관련 요구사항 ID는 [SRS](../srs/README.md), 결정은 [ADR](../adrs/README.md)과 대응한다.
+
+| ID | 제목 | 출처 | 관련 요구사항·결정 |
+| --- | --- | --- | --- |
+| [US-01](US-01.md) | 레이아웃 팩과 컬러 스킴 | [ADR-018](../adrs/ADR-018.md) | [FR-13](../srs/FR-13.md), [ADR-018](../adrs/ADR-018.md), [ADR-027](../adrs/ADR-027.md) |
+| [US-02](US-02.md) | MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층 | [디시전 모델 필터 스펙](../decision-model-filter-spec.md), [#98](https://github.com/CultrCamp/PDA/issues/98) | [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-022](../adrs/ADR-022.md), [ADR-024](../adrs/ADR-024.md), NFR-05/13 |
+| [US-03](US-03.md) | SQLAlchemy 2.x 전면 도입, 비동기 Alembic 마이그레이션, raw SQL 금지 | [#103](https://github.com/CultrCamp/PDA/issues/103) | [FR-09](../srs/FR-09.md), [FR-24/25/26](../srs/FR-24-25-26.md), [ADR-023](../adrs/ADR-023.md), NFR-05/10 |
+| [US-04](US-04.md) | 사용자 작업(Agentic Task) 자율 실행 | [#151](https://github.com/CultrCamp/PDA/issues/151) | [FR-28](../srs/FR-28.md), [FR-14](../srs/FR-14.md), [ADR-029](../adrs/ADR-029.md), [ADR-004](../adrs/ADR-004.md) |
+| [US-05](US-05.md) | 채팅 tool 실행 루프와 도구 정책·위젯 렌더 경로 | [#168](https://github.com/CultrCamp/PDA/issues/168) | [FR-11](../srs/FR-11.md), [ADR-006](../adrs/ADR-006.md), [ADR-015](../adrs/ADR-015.md), [ADR-016](../adrs/ADR-016.md), [ADR-017](../adrs/ADR-017.md) |
+| [US-06](US-06.md) | 디버그용 콘텍스트 캡처와 내보내기 | [#193](https://github.com/CultrCamp/PDA/issues/193) | [FR-13](../srs/FR-13.md), [ADR-032](../adrs/ADR-032.md), NFR-10 |
+| [US-07](US-07.md) | User Story 문서 저장소와 기존 스토리 이관 | [#203](https://github.com/CultrCamp/PDA/issues/203) | [USER_STORY](../USER_STORY.md), [작성 지침](../agents/user_story_authoring.md) |
+
+## 작성 규칙
+
+- 사용자 스토리 하나 또는 묶음 스토리는 `docs/user_story/` 아래 파일 하나에 담는다. 파일명은 묶음 번호를 쓴다(`US-01.md`).
+- 제목은 `# US-NN — 제목` 형식으로 쓴다.
+- 묶음 번호는 새 번호로 늘리고 기존 번호를 재사용하거나 덮어쓰지 않는다. 개별 스토리는 묶음 번호와 원본 번호를 붙여 `US-NN.M`으로 참조한다(예: `US-05.1`). 원본 번호는 재할당하지 않는다.
+- 각 파일에는 출처, 원본 번호, 관련 요구사항·결정, 상태와 검증 기준을 적는다. 스토리 문장은 옮길 때 원문을 보존한다.
+- 스토리를 옮긴 원본 이슈·문서에는 전체 목록 대신 해당 파일 링크를 남긴다.
+- 새 스토리와 이관 절차는 [User Story 작성 지침](../agents/user_story_authoring.md)을 따른다.
