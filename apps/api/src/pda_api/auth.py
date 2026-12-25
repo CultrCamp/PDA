@@ -276,7 +276,9 @@ class AuthService:
         ):
             raise AuthFailure(403, "csrf_rejected")
 
-    def rate(self, state: AuthState, bucket: str, now: float) -> None:
+    def rate(
+        self, state: AuthState, bucket: str, now: float, *, record: bool = True
+    ) -> None:
         entries = [
             at
             for at in state.attempts.get(bucket, [])
@@ -284,7 +286,7 @@ class AuthService:
         ]
         if len(entries) >= self.settings.attempt_limit:
             raise AuthFailure(429, "rate_limited")
-        state.attempts[bucket] = [*entries, now]
+        state.attempts[bucket] = [*entries, now] if record else entries
 
     def issue_session(
         self,
@@ -442,13 +444,15 @@ def install_auth(
             now = time.time()
             context = service.audit_context(tx.state, request, now)
             try:
-                service.rate(tx.state, "auth", now)
+                service.rate(tx.state, "auth", now, record=False)
                 result = dispatch(service, tx, action, body, request, response, now)
             except HTTPException as exc:
                 failure = exc
             except (ValueError, KeyError, TypeError) as exc:
                 failure = AuthFailure(401, "invalid_credential")
                 del exc
+            if failure is not None and failure.status_code != 429:
+                service.rate(tx.state, "auth", now)
             tx.audit.append(
                 service.audit_record(
                     tx.state, request, action, now, failure, body=body, context=context
