@@ -2679,7 +2679,7 @@ job = Table(
     Column("lease_epoch", BigInteger, nullable=False, server_default=text("0")),
     Column("lease_until", DateTime(timezone=True), nullable=True),
     Column("deadline", DateTime(timezone=True), nullable=True),
-    Column("budget", JSONB, nullable=True),
+    Column("budget", JSONB(none_as_null=True), nullable=True),
     Column(
         "usage",
         JSONB,
