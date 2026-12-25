@@ -13,6 +13,7 @@ import {
   validateBootstrapConnection,
 } from "./setupApi";
 import type { BootstrapStatus, SetupFieldError } from "./setupApi";
+import { resolveInitialTimezone } from "./timezoneOptions";
 import { Button } from "./ui/primitives";
 
 type Props = {
@@ -23,7 +24,10 @@ type Props = {
 export function BootstrapSetup({ status, onRestart }: Props) {
   const [token, setToken] = useState("");
   const [draft, setDraft] = useState<ServerConnectionDraft>(() =>
-    emptyConnectionDraft(status.defaults.origin, status.defaults.timezone),
+    emptyConnectionDraft(
+      status.defaults.origin,
+      resolveInitialTimezone(status.defaults.timezone),
+    ),
   );
   const [fieldErrors, setFieldErrors] = useState<Record<string, SetupFieldError>>({});
   const [serverValid, setServerValid] = useState(false);
