@@ -50,9 +50,9 @@ v1.1 / 2026-12-21 KST. 단계 번호는 기능 출시 순서이며 상호 의존
 **Exit:** 업무·툴 정상 요청, 인수 변조/중복 실행/권한 누락 차단, 메일 read state 불변, L2 검사, MCP 외부 인젝션 방어, 순서·cancel·retry·idempotency 테스트.
 
 ## Phase 6 — 능동성 및 멀티모달
-- 규칙 + AI proactive decision, briefing/interest/안부/제안, quiet/caps, user opt-out. 실시간 알림 및 5 UI 모드, Multi-device sync 완성.
+- 규칙 + AI proactive decision, briefing/interest/안부/제안, quiet/caps, user opt-out. 실시간 알림 및 `Normal`/`SFW` 화면 모드(ADR-019), Multi-device sync 완성.
 - 첨부 문서/PDF/Office/이미지 검증 및 분석, camera/screen explicit activation, client face tracking, frame-only vision.
-**Exit:** 알림 제한과 긴급 예외, 불필요한 context 전송 금지, stop and permission revoke, 임시 모드·첨부 TTL, 5 modes/모바일 동작 테스트.
+**Exit:** 알림 제한과 긴급 예외, 불필요한 context 전송 금지, stop and permission revoke, 임시 모드·첨부 TTL, `Normal`/`SFW` 모드/모바일 동작 테스트.
 
 ## Phase 7 — 회복력, 운영 및 공개 준비
 - PG/Redis 외부 deployment, SQLite encrypted emergency store/actor/journal, mode transition and replay, auth failure handling.

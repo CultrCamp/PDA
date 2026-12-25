@@ -1,6 +1,6 @@
 # 미디자인 화면 목록 (Design TODO)
 
-기준일: 2026-12-25 | 근거: [IA.md](../IA.md), [SRS.md](../SRS.md), [ADR 목록](../adrs/README.md)(ADR-001~031), [chat.md](specs/chat.md), [setting.md](specs/setting.md), Penpot `PDA` 파일
+기준일: 2026-12-25 | 근거: [IA.md](../IA.md), [SRS.md](../SRS.md), [ADR 목록](../adrs/README.md)(ADR-001~032), [chat.md](specs/chat.md), [setting.md](specs/setting.md), Penpot `PDA` 파일
 
 ## 현재 디자인 완료 현황 (Penpot `PDA`)
 
@@ -9,6 +9,7 @@
 | 진입 · 인증 · 공개 (`/setup`, `/login`, `/recover`, `/licenses`) | 완료 (반응형 단일) | 반응형 공유 | 반응형 공유 | Penpot `Auth & Public` 페이지 · [auth-public.md](specs/auth-public.md) |
 | 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 Companion 레이아웃 · Normal/SFW ([ADR-019](../adrs/ADR-019.md)) |
 | 대화 이력 (`/app/history`) | 완료 | 완료 | 완료 | 검색·캐릭터·현지 날짜 필터, 원래 캐릭터·출처·TTL, 삭제·복구 상태 계약 · [history.md](specs/history.md) |
+| 인박스 · 알림 상세 (`/app/inbox`, `/app/inbox/notifications/:id`) | 완료 | 완료 | 완료 | 등급·읽음·확인 필터, 미확인 CRITICAL 강조·재통지, 전달 이력, 일회성 승인 응답, 딥링크·상태 계약 · [inbox.md](specs/inbox.md) |
 | 설정 — 캐릭터 · 음성 (`/settings/character`) | 완료 | 완료 | 완료 | 하위 모달·생성/이력·음성 평가 미디자인 |
 | 설정 — 화면 설정 (`/settings/appearance`) | 완료 | 미완료 | 미완료 | 커스텀 스킴 모달·파생 토큰 초기화 상세 미디자인 |
 | 설정 — AI Provider (`/settings/providers`) | 미완료 | 완료 | 미완료 | 소스 추가/편집 모달·Decision Provider 미디자인 |
@@ -33,13 +34,14 @@
 
 ### 1.2 일반 사용 화면 `/app/*` (8개 도메인 · 12개 라우트)
 
-> 일정·할 일·인박스·서버/인시던트는 MCP 위젯 엔진([ADR-015](../adrs/ADR-015.md)/[ADR-016](../adrs/ADR-016.md))으로 표시하되, 전용 화면 셸·필터·상세·비동기 상태 시안이 필요합니다.
+> 일정·할 일·서버/인시던트는 MCP 위젯 엔진([ADR-015](../adrs/ADR-015.md)/[ADR-016](../adrs/ADR-016.md))으로 표시하되, 전용 화면 셸·필터·상세·비동기 상태 시안이 필요합니다. 인박스는 [inbox.md](specs/inbox.md)에서 완료했다.
 
 - [x] **`/app/history` — 대화 이력** ([IA.md](../IA.md), [FR-10](../srs/FR-10.md), [FR-13](../srs/FR-13.md), [history.md](specs/history.md))
   - 검색·캐릭터·현지 날짜 기간 필터, 이전 대화 재열기/삭제, 원래 캐릭터·출처·원문 TTL 표시, 임시 대화 제외 안내
   - Desktop/Fold/Mobile 시안 완료(Penpot `PDA` · [history.md](specs/history.md)). 삭제 확인 모달과 비동기·미연결·복구 상태의 별도 정적 시안은 후속 범위
-- [ ] **`/app/inbox` · `/app/inbox/notifications/:id` — 인박스 및 알림 상세** ([IA.md](../IA.md), [FR-18](../srs/FR-18.md), [FR-28](../srs/FR-28.md))
-  - 등급(`CRITICAL`/`NORMAL`/`LOW`)·읽음·확인 필터, 미확인 `CRITICAL` 강조, 기발송 전달 이력, 딥링크 상세, 자율 작업 일회성 승인 응답
+- [x] **`/app/inbox` · `/app/inbox/notifications/:id` — 인박스 및 알림 상세** ([IA.md](../IA.md), [FR-18](../srs/FR-18.md), [FR-28](../srs/FR-28.md), [inbox.md](specs/inbox.md))
+  - 등급(`CRITICAL`/`HIGH`/`NORMAL`/`LOW`/`SILENT`)·읽음·확인 필터, 미확인 `CRITICAL` 강조·재통지, 기발송 전달 이력, 딥링크 상세, 자율 작업 일회성 승인 응답
+  - Desktop/Fold/Mobile 시안 완료(Penpot `PDA` · [inbox.md](specs/inbox.md)). 목록과 알림 상세(승인 요청 대표 상태)를 포함하며, 상태별 별도 정적 시안은 후속 범위
 - [ ] **`/app/calendar` — 일정** ([IA.md](../IA.md), [FR-02](../srs/FR-02.md), [FR-13](../srs/FR-13.md))
   - 일/주/월 뷰, 외부 일정, 등록/변경/삭제, 시간대·반복 일정·동기화 실패 상태
 - [ ] **`/app/tasks` — 할 일** ([IA.md](../IA.md), [FR-02](../srs/FR-02.md), [FR-13](../srs/FR-13.md))
@@ -55,7 +57,7 @@
 - [ ] **`/app/knowledge` — 지식 관리** ([IA.md](../IA.md), [FR-22](../srs/FR-22.md))
   - 문서 등록/검색/출처, 색인 상태, 보안·권한·최신성 표시
 
-### 1.3 설정 화면 `/settings/*` (9개 + 하위 평가 화면 1개)
+### 1.3 설정 화면 `/settings/*` (11개 + 하위 평가 화면 1개)
 
 - [ ] **`/settings/integrations` — 연동 · MCP 관리** ([ADR-031](../adrs/ADR-031.md), [ADR-016](../adrs/ADR-016.md), [ADR-021](../adrs/ADR-021.md), [ADR-025](../adrs/ADR-025.md), [ADR-030](../adrs/ADR-030.md))
   - 목록 카드(번들 3종/사용자 구분, STDIO/Streamable HTTP/Native, endpoint/command·args·cwd, 인증·`has_secret`, 도구 권한 요약, 활성/위젯 capability 토글 — 비활성 시 위젯 잠금)
@@ -70,6 +72,10 @@
   - 기기별 Push 구독 관리, 등급별 전달 채널(Firebase/Push/SMTP/Webhook/MQTT)과 대체 경로, 테스트 발송, 영구 실패 비활성 구독 안내, 민감 내용 옵션
 - [ ] **`/settings/memory` — 기억 · 보존 설정** ([IA.md](../IA.md), [FR-10](../srs/FR-10.md), [FR-19/20](../srs/FR-19-20.md))
   - 공유/캐릭터 범위, 원문·작업공간·이력 TTL, 임시 모드 recall, 보존·재색인, 내보내기/삭제(원문·추출 기억·설정 패키지·개인 백업 범위 분리)
+- [ ] **`/settings/server` — 서버 설정** ([ADR-026](../adrs/ADR-026.md), [IA.md](../IA.md))
+  - 운영 중 PostgreSQL·Redis 연결 설정만 표시·검증(개별 필드), 초기 설정 완료 전 `초기 설정` 탭으로 `/setup` 이어가기, Provider 설정·설치용 YAML 생성은 `/setup`에서만 제공
+- [ ] **`/settings/diagnostics` — 진단 설정** ([ADR-032](../adrs/ADR-032.md), [FR-13](../srs/FR-13.md))
+  - 캡처 켜기·끄기, 보존 기간, 저장량 요약, 캡처 전체 삭제, 임시 대화 미캡처 안내, 스트림 목록(대화·작업 실행), 단계별 구성 요소 조회, 원본·가림 JSON 내보내기, 캡처 없음·잘림·저장소 불가 상태
 - [ ] **`/settings/security` — 보안 · 인증 설정** ([IA.md](../IA.md), [FR-12/26/27](../srs/FR-12-26-27.md), [SECURITY.md](../SECURITY.md))
   - Passkey 등록/철회, OIDC IdP(Discovery/JWKS) 설정 및 계정 연결, 기기·세션 조회/폐기, 일회성 복구 코드 발급, 보안 변경 전 재인증 흐름, 인증 모드(`enforce`/`disabled` 경고)
 - [ ] **`/settings/operations` — 운영 · 감사** ([IA.md](../IA.md), [FR-18](../srs/FR-18.md), [FR-23](../srs/FR-23.md), [ADR-024](../adrs/ADR-024.md))
@@ -100,10 +106,11 @@
 
 ## 4. 문서 정합성 메모
 
-- **운영 설정 경로명 통일 필요**: [IA.md](../IA.md)는 `/settings/operations`, [setting.md](specs/setting.md)는 `/settings/ops`로 표기되어 있어 하나로 통일 필요.
 - **완료된 정리 (2026-12-25)**:
   - 화면 모드 구분을 기존 `Companion`/`Assistant`/`Dashboard`/`Mini`/`Ambient` 5모드에서 `Normal`/`SFW` 2종으로 변경하고 4개 모드를 제거함([ADR-019 추가 승인](../adrs/ADR-019.md)).
   - [ADR-019](../adrs/ADR-019.md)의 디자인 기준을 Figma에서 Penpot `PDA` 파일로 대체함.
   - Penpot `AppSidebar` 메뉴를 최신 [IA.md](../IA.md) 기준(`대화 → 대화 이력 → 인박스 → 일정 → 할 일 → 작업 → 서버 → 기억 → 지식`, 하단 `설정`)으로 갱신하고, `SettingsSubNav`의 `화면 설정`(`전역 동기화`)·`연동 · MCP`(`번들 3`) 메타를 최신 문서에 맞춤.
   - Penpot Fold·Mobile 설정 화면을 업데이트된 Desktop 설정 화면 기준(장황한 ADR·설명 배지/문구 제거, `자동으로 말투 채우기` 통일)으로 동기화함.
   - `/app/history` Desktop·Fold·Mobile 시안과 [history.md](specs/history.md) 명세를 추가함(검색·원래 캐릭터·현지 날짜 필터, 원래 캐릭터·출처·원문 TTL, 삭제·복구·미연결 상태 계약).
+  - `/app/inbox` · `/app/inbox/notifications/:id` Desktop·Fold·Mobile 시안과 [inbox.md](specs/inbox.md) 명세를 추가함(등급·읽음·확인 필터, 미확인 CRITICAL 강조·재통지, 기발송 전달 이력, 딥링크 인증 복귀, 자율 작업 일회성 승인 응답·멱등 재개, 상태 계약).
+  - [setting.md](specs/setting.md)의 운영 설정 경로를 `/settings/operations`로 통일하고, 설정 경로 목록을 IA의 16개 경로(서버 설정·진단 설정 포함)에 맞춤.
