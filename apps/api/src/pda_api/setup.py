@@ -15,6 +15,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from pda_api.integrations import seed_bundled_integrations
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.env_config import ServerEnvConfig, build_redis_client
 from pda_persistence.install_config import (
@@ -619,5 +620,15 @@ def install_setup(
                 "storage_unavailable",
                 "초기 설정 상태를 저장할 수 없습니다.",
             ) from None
+        manager = getattr(request.app.state, "mcp_manager", None)
+        bundled_command = getattr(request.app.state, "bundled_mcp_command", None)
+        if manager is not None and bundled_command is not None:
+            await seed_bundled_integrations(
+                manager,
+                owner_id,
+                command=bundled_command,
+                schedule_data_dir=server.mcp_schedule_data_dir,
+                timezone=server.timezone,
+            )
         logger.info("setup_completed schema_version=%s", INSTALL_SCHEMA_VERSION)
         return SetupCompleteResponse(schema_version=INSTALL_SCHEMA_VERSION)
