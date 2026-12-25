@@ -95,8 +95,13 @@ class PostgresSpeechProfiles:
         if row is None:
             return _default_stored_profile(character_id)
         try:
-            return CharacterSpeechProfile.model_validate(row["profile"])
-        except ValidationError:
+            profile = CharacterSpeechProfile.model_validate(row["profile"])
+            if profile.version != int(row["version"]) or profile.character_id != str(
+                character_id
+            ):
+                raise ValueError("speech profile row does not match payload")
+            return profile
+        except ValidationError, ValueError:
             logger.warning(
                 "speech_profile_corrupted character_id=%s version=%s",
                 character_id,

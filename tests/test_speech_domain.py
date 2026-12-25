@@ -30,6 +30,7 @@ def test_speech_package_exists_with_expected_modules() -> None:
         "capabilities",
         "templates",
         "compiler",
+        "resolver",
     } <= names
 
 

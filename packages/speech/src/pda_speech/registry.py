@@ -16,6 +16,7 @@ from pda_speech.profile import (
     EmotionOverride,
     ExpressionPolicy,
     ExpressionProfile,
+    SpeechBinding,
     SpeechProfileUpdate,
     VocalHabits,
 )
@@ -87,6 +88,9 @@ def default_profile(
             for label, override in _DEFAULT_EMOTION_OVERRIDES.items()
         },
         disabled_vocalizations=(),
+        dsp_allowed=False,
+        required_features=(),
+        fallback_bindings=(),
         updated_at=updated_at or DEFAULT_PROFILE_TIMESTAMP,
     )
 
@@ -102,18 +106,34 @@ def profile_from_update(
             f"profile version conflict: expected {update.expected_version}, "
             f"current {profile.version}"
         )
+    new_version = profile.version + 1
+    fallback_bindings = tuple(
+        SpeechBinding(
+            role="fallback",
+            provider_id=binding.provider_id,
+            model_id=binding.model_id,
+            voice=binding.voice,
+            language=binding.language,
+            region=binding.region,
+            configuration_version=new_version,
+        )
+        for binding in update.fallback_bindings
+    )
     return CharacterSpeechProfile(
         schema_version=profile.schema_version,
         character_id=profile.character_id,
         speech_config_id=profile.speech_config_id,
         voice_profile_id=profile.voice_profile_id,
-        version=profile.version + 1,
+        version=new_version,
         expression=update.expression,
         baseline=update.baseline,
         habits=update.habits,
         expression_policy=update.expression_policy,
         emotion_overrides=update.emotion_overrides,
         disabled_vocalizations=update.disabled_vocalizations,
+        dsp_allowed=update.dsp_allowed,
+        required_features=update.required_features,
+        fallback_bindings=fallback_bindings,
         updated_at=updated_at or datetime.now(UTC),
     )
 
