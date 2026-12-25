@@ -8,6 +8,7 @@
 |---|---|---|---|---|
 | 진입 · 인증 · 공개 (`/setup`, `/login`, `/recover`, `/licenses`) | 완료 (반응형 단일) | 반응형 공유 | 반응형 공유 | Penpot `Auth & Public` 페이지 · [auth-public.md](specs/auth-public.md) |
 | 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 Companion 레이아웃 · Normal/SFW ([ADR-019](../adrs/ADR-019.md)) |
+| 대화 이력 (`/app/history`) | 완료 | 완료 | 완료 | 검색·캐릭터·현지 날짜 필터, 원래 캐릭터·출처·TTL, 삭제·복구 상태 계약 · [history.md](specs/history.md) |
 | 설정 — 캐릭터 · 음성 (`/settings/character`) | 완료 | 완료 | 완료 | 하위 모달·생성/이력·음성 평가 미디자인 |
 | 설정 — 화면 설정 (`/settings/appearance`) | 완료 | 미완료 | 미완료 | 커스텀 스킴 모달·파생 토큰 초기화 상세 미디자인 |
 | 설정 — AI Provider (`/settings/providers`) | 미완료 | 완료 | 미완료 | 소스 추가/편집 모달·Decision Provider 미디자인 |
@@ -34,8 +35,9 @@
 
 > 일정·할 일·인박스·서버/인시던트는 MCP 위젯 엔진([ADR-015](../adrs/ADR-015.md)/[ADR-016](../adrs/ADR-016.md))으로 표시하되, 전용 화면 셸·필터·상세·비동기 상태 시안이 필요합니다.
 
-- [ ] **`/app/history` — 대화 이력** ([IA.md](../IA.md), [FR-10](../srs/FR-10.md), [FR-13](../srs/FR-13.md))
+- [x] **`/app/history` — 대화 이력** ([IA.md](../IA.md), [FR-10](../srs/FR-10.md), [FR-13](../srs/FR-13.md), [history.md](specs/history.md))
   - 검색·캐릭터·현지 날짜 기간 필터, 이전 대화 재열기/삭제, 원래 캐릭터·출처·원문 TTL 표시, 임시 대화 제외 안내
+  - Desktop/Fold/Mobile 시안 완료(Penpot `PDA` · [history.md](specs/history.md)). 삭제 확인 모달과 비동기·미연결·복구 상태의 별도 정적 시안은 후속 범위
 - [ ] **`/app/inbox` · `/app/inbox/notifications/:id` — 인박스 및 알림 상세** ([IA.md](../IA.md), [FR-18](../srs/FR-18.md), [FR-28](../srs/FR-28.md))
   - 등급(`CRITICAL`/`NORMAL`/`LOW`)·읽음·확인 필터, 미확인 `CRITICAL` 강조, 기발송 전달 이력, 딥링크 상세, 자율 작업 일회성 승인 응답
 - [ ] **`/app/calendar` — 일정** ([IA.md](../IA.md), [FR-02](../srs/FR-02.md), [FR-13](../srs/FR-13.md))
@@ -104,3 +106,4 @@
   - [ADR-019](../adrs/ADR-019.md)의 디자인 기준을 Figma에서 Penpot `PDA` 파일로 대체함.
   - Penpot `AppSidebar` 메뉴를 최신 [IA.md](../IA.md) 기준(`대화 → 대화 이력 → 인박스 → 일정 → 할 일 → 작업 → 서버 → 기억 → 지식`, 하단 `설정`)으로 갱신하고, `SettingsSubNav`의 `화면 설정`(`전역 동기화`)·`연동 · MCP`(`번들 3`) 메타를 최신 문서에 맞춤.
   - Penpot Fold·Mobile 설정 화면을 업데이트된 Desktop 설정 화면 기준(장황한 ADR·설명 배지/문구 제거, `자동으로 말투 채우기` 통일)으로 동기화함.
+  - `/app/history` Desktop·Fold·Mobile 시안과 [history.md](specs/history.md) 명세를 추가함(검색·원래 캐릭터·현지 날짜 필터, 원래 캐릭터·출처·원문 TTL, 삭제·복구·미연결 상태 계약).
