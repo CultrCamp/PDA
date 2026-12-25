@@ -97,7 +97,7 @@
 
 ## 3. 후속 스코프 · 횡단 상태
 
-- [ ] **Normal/SFW 모드 전환·SFW 레이아웃** ([ADR-019](../adrs/ADR-019.md), [IA.md §3](../IA.md), [FR-13](../srs/FR-13.md)): 상단바 전환 컨트롤, SFW에서 채팅창이 Live2D 영역 전체 차지, TTS·음성 입력 비활성 상태 시안
+- [ ] **Normal/SFW 모드 전환·SFW 레이아웃** ([ADR-019](../adrs/ADR-019.md), [IA.md §3](../IA.md), [FR-13](../srs/FR-13.md)): 상단바 전환 컨트롤은 2026-12-26 반영됨. SFW 전용 정적 보드(채팅창이 Live2D 영역 전체 차지, TTS·음성 입력 비활성)는 후속 범위
 - [x] ~~**채팅 외 4개 UI 모드** (`Assistant`, `Dashboard`, `Mini`, `Ambient`)~~ — 2026-12-25 사용자 지시로 제거. 화면 모드는 `Normal`/`SFW` 2종으로 변경([ADR-019](../adrs/ADR-019.md))
 - [ ] **레이아웃 팩 변형** ([ADR-018](../adrs/ADR-018.md), [IA.md §4](../IA.md)): `default` 외 `topbar`, `split` 레이아웃 팩 시안
 - [ ] **횡단 상태 · 오버레이** ([IA.md §5–§6](../IA.md), [chat.md §4.2](specs/chat.md)): `EMERGENCY` / `DEGRADED_DB` / `AUTH_DISABLED` / 오프라인 PWA 배너, 마이크·카메라·화면 공유 권한 거부 및 활성 중지 인디케이터, 공통 비동기 상태(`loading`/`empty`/`error`/`denied`/`stale`/`degraded`)
@@ -106,6 +106,14 @@
 
 ## 4. 문서 정합성 메모
 
+- **완료된 정리 (2026-12-26)**:
+  - `ChatTopBar`에 `Normal`/`SFW` 전환 컨트롤을 추가하고 Mobile 연결 도트를 반영함(Desktop · Fold · Mobile). Fold Chat은 중앙 힌지 32px 거터(`x=496..528`)와 `CompanionStage 280px` + `ChatAndWidgetPane 480px`로 조정함.
+  - Desktop · Fold `SettingsSubNav`와 Mobile 설정 허브에 `서버 설정(/settings/server)`·`진단 설정(/settings/diagnostics)`을 추가해 IA 16개 경로를 모두 노출함.
+  - 화면 설정(Appearance)의 `컬러 스킨` 표기를 `컬러 스킴`으로 통일하고, `{COLOR_SCHEME_LICENSE}` 플레이스홀더와 구현 설명 문구를 제거함.
+  - Fold · Mobile 캐릭터 화면에 `말하기 스타일(style · 수동 입력)` 필드와 5축 표현 프로파일(`장난기`, `발화 속도` 포함)을 추가하고, Mobile 상단바에 `전역 활성 · v3` 배지를 반영함.
+  - Fold Providers의 번들 MCP 상태에서 `이메일 R/W · 위젯` 칩을 제거함(번들 MCP 3종만 표시).
+  - History Desktop 상세에 `대화 삭제`·삭제 안내·`변경되지 않음`·위젯 저장 결과 안내를 추가하고, 세 폼팩터에 임시 대화·불변식 안내 카드를 추가함. History 필터·대화 카드를 Flex/Hug 레이아웃으로 정리함.
+  - `/login` Passkey UP-only·사전 연결 계정 안내와 `/licenses` 용어·문구 정리를 반영함. 상세 내역은 [specs/design-review-2026-12-26.md](specs/design-review-2026-12-26.md).
 - **완료된 정리 (2026-12-25)**:
   - 화면 모드 구분을 기존 `Companion`/`Assistant`/`Dashboard`/`Mini`/`Ambient` 5모드에서 `Normal`/`SFW` 2종으로 변경하고 4개 모드를 제거함([ADR-019 추가 승인](../adrs/ADR-019.md)).
   - [ADR-019](../adrs/ADR-019.md)의 디자인 기준을 Figma에서 Penpot `PDA` 파일로 대체함.
