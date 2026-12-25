@@ -343,7 +343,7 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
   await editDialog.getByRole("button", { name: "캐릭터 수정 닫기" }).click();
   await expect(editDialog).toBeHidden();
 
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   const pane = page.locator(".avatar-pane");
   await expect(pane).toHaveAttribute("data-avatar-model", "custom-pack-01");
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
@@ -426,7 +426,7 @@ test("S4: character registration preserves its bundle across reconnect and rende
     );
   }
 
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   await expect(pane).toHaveAttribute("data-avatar-model", "iruka");
   await expect(pane).toHaveAttribute("data-character-id", STUB_CHARACTER_ID);
   await expect(pane).toHaveAttribute("data-bundle-version", "1");
@@ -576,7 +576,7 @@ test("the active character can be switched from the character edit modal", async
   await expect(firstCard.locator(".character-active-dot")).toHaveCount(0);
 
   // The active character is also used by the conversation screen.
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-000000000002");
 });
 

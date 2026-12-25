@@ -195,7 +195,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <section className="auth-card auth-card-wide" aria-label="화면 설정">
           <h1>화면 설정</h1>
           <AppearanceSettings />
-          <button type="button" onClick={() => navigate("/app")}>대화로 돌아가기</button>
+          <button type="button" onClick={() => navigate("/app")}>돌아가기</button>
         </section>
       </main>;
     }
@@ -204,7 +204,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <section className="auth-card" aria-label="캐릭터 설정">
           <h1>캐릭터 설정</h1>
           <CharacterSettings />
-          <button type="button" onClick={() => navigate("/app")}>대화로 돌아가기</button>
+          <button type="button" onClick={() => navigate("/app")}>돌아가기</button>
         </section>
       </main>;
     }
@@ -303,19 +303,19 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <SetupWizard status={setupStatus} onRefresh={refresh} />
       </> : server && loggedIn ? <>
         <ServerSettings status={setupStatus} onRefresh={refresh} />
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+        <button onClick={() => navigate("/app")}>돌아가기</button>
       </> : providers && loggedIn ? <>
         <ProviderSettings />
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+        <button onClick={() => navigate("/app")}>돌아가기</button>
       </> : integrations && loggedIn ? <>
         <IntegrationsSettings />
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+        <button onClick={() => navigate("/app")}>돌아가기</button>
       </> : appearance && loggedIn ? <>
         <AppearanceSettings />
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+        <button onClick={() => navigate("/app")}>돌아가기</button>
       </> : character && loggedIn ? <>
         <CharacterSettings />
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+        <button onClick={() => navigate("/app")}>돌아가기</button>
       </> : security && loggedIn ? <>
         <form onSubmit={(event) => { event.preventDefault(); runAuthorized(async () => { await passkey("register-options", {}, passkeyLabel()); setPasskeyName(""); await inspect(); }); }}>
           <label htmlFor="passkey-name">Passkey 이름</label>
@@ -330,7 +330,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <button disabled={busy} onClick={() => runAuthorized(() => command("revoke-all"))}>모든 기기에서 로그아웃</button>
         <button disabled={busy} onClick={() => runAuthorized(async () => { setCodes((await command<{ codes: string[] }>("recovery-codes")).codes); })}>복구 코드 새로 발행</button>
         {codes.length > 0 && <div><p>이번에만 표시됩니다. 안전한 별도 장소에 보관하세요. 이전 코드는 무효화되었습니다.</p><ul>{codes.map((value) => <li key={value}><code>{value}</code></li>)}</ul><button onClick={() => setCodes([])}>코드 숨기기</button></div>}
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+        <button onClick={() => navigate("/app")}>돌아가기</button>
         <button disabled={busy} onClick={() => void run(() => command("logout"))}>로그아웃</button>
       </> : status.setup_pending ? <form onSubmit={(event) => { event.preventDefault(); void run(async () => { await passkey("setup-options", { token }, passkeyLabel()); setToken(""); setPasskeyName(""); navigate("/setup"); }); }}>
         <p>운영자가 안전하게 전달한 일회용 Setup Token을 입력하세요.</p>

@@ -42,7 +42,7 @@ export function SetupWizard({ status, onRefresh }: Props) {
           볼륨에 저장했습니다. 파일 내용과 비밀값은 표시하지 않습니다.
         </p>
         <button type="button" onClick={() => navigateTo("/app")}>
-          대화로 이동
+          다음
         </button>
       </div>
     );
@@ -150,7 +150,7 @@ function SetupWizardBody({
           설치용 YAML 생성
         </button>
         <button type="button" onClick={() => navigateTo("/app")}>
-          대화로 이동
+          다음
         </button>
       </section>
     </div>

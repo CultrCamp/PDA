@@ -24,7 +24,7 @@ test("built-in layout presets apply immediately, persist per device, and fall ba
   // Switch to topbar: applied immediately and navigation moves to the top row.
   await page.getByRole("radio", { name: /topbar/ }).check();
   await expect(page.locator("html")).toHaveAttribute("data-layout", "topbar");
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
   const topbarNav = await page.locator(".app-nav").boundingBox();
   const topbarMain = await page.locator("main.companion").boundingBox();
@@ -44,7 +44,7 @@ test("built-in layout presets apply immediately, persist per device, and fall ba
   await splitRadio.focus();
   await page.keyboard.press("Space");
   await expect(page.locator("html")).toHaveAttribute("data-layout", "split");
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
   const avatar = await page.locator(".avatar-render-area").boundingBox();
   const response = await page.getByRole("region", { name: "에이전트 응답" }).boundingBox();
@@ -149,7 +149,7 @@ test("Catppuccin palettes apply app-wide with color-scheme, persist, and fall ba
   // Persists after reload and applies to conversation and history screens.
   await page.reload();
   await expect(page.getByRole("radio", { name: /Catppuccin\/Mocha/ })).toBeChecked();
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
   expect(
     await page.locator("main.companion").evaluate((element) => getComputedStyle(element).color),
