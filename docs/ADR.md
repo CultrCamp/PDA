@@ -37,6 +37,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-031](adrs/ADR-031.md) | MCP 연동 관리 화면과 상태 계약 | FR-11, FR-13, NFR-05/08/13 |
 | [ADR-032](adrs/ADR-032.md) | 디버그용 콘텍스트 캡처와 내보내기 | FR-13, NFR-10 |
 | [ADR-033](adrs/ADR-033.md) | 서버 전역 IANA 타임존 설정 | FR-02/05/11/18/24~26 |
+| [ADR-034](adrs/ADR-034.md) | 다국어 UI와 서버 언어 설정 | FR-13 |
 
 ## 상태와 번호
 

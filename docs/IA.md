@@ -27,7 +27,7 @@
 │  │  └─ /memory/:id
 │  └─ /knowledge
 └─ /settings
-   ├─ /server                  [운영 중 서버 설정: PostgreSQL·Redis 연결 설정, 시간대]
+   ├─ /server                  [운영 중 서버 설정: PostgreSQL·Redis 연결 설정, 시간대, UI 언어]
    ├─ /character               [캐릭터 목록·생성·전환·설정 복제·패키지]
    │  ├─ /character/:id         [결합 버전·Live2D·성격·감정]
    │  └─ /character/:id/speech  [음성 구성·표현·바인딩·미리 듣기]
@@ -107,7 +107,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 
 ### 설정 화면 세부 동작
 
-- **서버 설정** 초기 설정이 완료되기 전에는 `초기 설정` 탭으로 `/setup`을 이어간다. 초기 설정이 완료되면 운영 중 설정 화면의 `서버 설정` 탭에서 PostgreSQL·Redis 연결 설정을 표시·검증하고, 서버 전역 IANA 타임존을 표시·변경한다. 시간대 변경은 설치용 YAML과 DB에 함께 저장하고 재시작 없이 적용한다. Provider 설정과 설치용 YAML 생성·완료는 `/setup` 초기 설정 화면에서만 제공한다([ADR-026](adrs/ADR-026.md), [ADR-033](adrs/ADR-033.md)).
+- **서버 설정** 초기 설정이 완료되기 전에는 `초기 설정` 탭으로 `/setup`을 이어간다. 초기 설정이 완료되면 운영 중 설정 화면의 `서버 설정` 탭에서 PostgreSQL·Redis 연결 설정을 표시·검증하고, 서버 전역 IANA 타임존과 UI 언어를 표시·변경한다. 시간대와 UI 언어 변경은 설치용 YAML과 DB에 함께 저장하고 재시작 없이 적용한다. Provider 설정과 설치용 YAML 생성·완료는 `/setup` 초기 설정 화면에서만 제공한다([ADR-026](adrs/ADR-026.md), [ADR-033](adrs/ADR-033.md), [ADR-034](adrs/ADR-034.md)).
 - **캐릭터** ([#10](https://github.com/CultrCamp/PDA/issues/10), [#11](https://github.com/CultrCamp/PDA/issues/11), [#12](https://github.com/CultrCamp/PDA/issues/12), [#56](https://github.com/CultrCamp/PDA/issues/56), [#87](https://github.com/CultrCamp/PDA/issues/87)) 모델 선택 항목에 모델명·원작자·라이선스를 함께 표시한다. 등록·상세에서 캐릭터 카드와 성격 말투를 따로 편집한다. 카드로 채우는 항목은 성격 말투뿐이다. 음성과 말하기 스타일은 캐릭터 음성 설정에서 직접 선택·입력한다. 성격 이력에서 원문·보정안·적용 버전을 구분하고 복원할 수 있다.
 - **화면 설정** ([#83](https://github.com/CultrCamp/PDA/issues/83), [#85](https://github.com/CultrCamp/PDA/issues/85), [#131](https://github.com/CultrCamp/PDA/issues/131)) Penpot `PDA` 디자인을 옮긴 `Affection` 레이아웃 팩 하나를 제공한다. PC는 왼쪽 탐색 메뉴와 주 패널, Fold는 중앙 힌지 32px 거터를 비운 2단, 모바일은 하단 5탭과 설정 허브 드릴다운 구조다. 알 수 없는 레이아웃·이전 저장값(`default`/`topbar`/`split`)은 `affection`으로 폴백한다. 내장 컬러 스킴은 Catppuccin 4종과 `Affection/Dark`, 기본값은 `Catppuccin/Latte`다. 스킴별로 팔레트를 묶고 커스텀 컬러 스킴 추가·수정·삭제와 대비 경고를 제공한다. 중복·예약 이름(`Catppuccin`, `Affection`)은 해당 입력에 연결하고 형식 오류는 저장을 막는다. 선택과 커스텀 정의는 기기 로컬(`localStorage`)에 저장한다(2026-12-26 사용자 결정, 서버 전역 동기화 미포함). 설정 화면 라벨은 `캐릭터 · 음성`, `화면 설정`, `AI Provider`, `연동 · MCP`, `권한 · 정책`, `보안 · 인증`, `운영 · 감사`, `백업 · 비상` 등 디자인 명칭을 사용한다.
 - **메일** ([#92](https://github.com/CultrCamp/PDA/issues/92)) 연동 설정에서 계정별 SMTP·IMAP 사용 여부와 활성 상태, 읽기·쓰기 설정을 조회·수정한다. 수신자 허용 목록이 비면 발송할 수 없다고 안내한다. 저장된 비밀번호는 표시하지 않는다.
@@ -117,7 +117,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 - **진단 설정** ([#193](https://github.com/CultrCamp/PDA/issues/193), [ADR-032](adrs/ADR-032.md)) 모델에 보낸 입력을 단계별로 보고 스트림별로 내보낸다. 본문 가림 내보내기는 길이와 해시만 담는다. 임시 대화는 캡처하지 않는다. 캡처된 원문은 단계를 열 때만 불러온다.
 
 ## 5. 주요 흐름
-1. 최초 설치([#120](https://github.com/CultrCamp/PDA/issues/120), [#121](https://github.com/CultrCamp/PDA/issues/121))에서는 설치용 YAML이 없으면 서버가 초기 설정 모드로 기동해 `/setup`에서 STDOUT의 Setup Token으로 보호된 PostgreSQL·Redis 연결(개별 필드), 서버 주소, 시간대(검색 가능한 드롭다운, 기본값은 브라우저 시스템 타임존)를 입력받고 YAML을 저장한 뒤 다시 시작한다. 이어서 일회용 토큰으로 Passkey를 등록하고, 등록 후 새로고침하면 인증된 세션에서 서버 연결 정보 확인과 Provider 테스트를 이어간다. [설치 조건](srs/FR-24-25-26.md)을 충족하면 서버에 YAML을 저장한다. 실패하면 원인과 재시도 동작을 표시한다. 성공하면 초기 설정을 닫고 파일 내용이나 키를 노출하지 않는다. 초기 설정 완료 전에는 `초기 설정` 탭으로 `/setup`을 이어가고, 완료 후 운영 중 설정 화면의 `서버 설정` 탭은 PostgreSQL·Redis 연결 설정을 표시·검증하고 서버 타임존을 표시·변경하며 `/setup`의 Provider 설정·설치용 YAML 생성과 중복되는 항목을 두지 않는다([ADR-026](adrs/ADR-026.md), [ADR-033](adrs/ADR-033.md)). 재기동 후 로그인해 일반 설정에서 OIDC 연결, 캐릭터와 음성 구성, 모니터링·MCP 설정과 Push 테스트를 진행한다.
+1. 최초 설치([#120](https://github.com/CultrCamp/PDA/issues/120), [#121](https://github.com/CultrCamp/PDA/issues/121))에서는 설치용 YAML이 없으면 서버가 초기 설정 모드로 기동해 `/setup`에서 STDOUT의 Setup Token으로 보호된 PostgreSQL·Redis 연결(개별 필드), 서버 주소, 시간대(검색 가능한 드롭다운, 기본값은 브라우저 시스템 타임존), UI 언어(기본값은 브라우저 로케일을 지원 언어로 매핑한 값)를 입력받고 YAML을 저장한 뒤 다시 시작한다. UI 언어 선택을 바꾸면 화면에 즉시 적용되고 저장된 언어는 재시작 뒤에도 유지되며 운영 중 서버 설정에서도 바꿀 수 있다([ADR-034](adrs/ADR-034.md)). 이어서 일회용 토큰으로 Passkey를 등록하고, 등록 후 새로고침하면 인증된 세션에서 서버 연결 정보 확인과 Provider 테스트를 이어간다. [설치 조건](srs/FR-24-25-26.md)을 충족하면 서버에 YAML을 저장한다. 실패하면 원인과 재시도 동작을 표시한다. 성공하면 초기 설정을 닫고 파일 내용이나 키를 노출하지 않는다. 초기 설정 완료 전에는 `초기 설정` 탭으로 `/setup`을 이어가고, 완료 후 운영 중 설정 화면의 `서버 설정` 탭은 PostgreSQL·Redis 연결 설정을 표시·검증하고 서버 타임존과 UI 언어를 표시·변경하며 `/setup`의 Provider 설정·설치용 YAML 생성과 중복되는 항목을 두지 않는다([ADR-026](adrs/ADR-026.md), [ADR-033](adrs/ADR-033.md), [ADR-034](adrs/ADR-034.md)). 재기동 후 로그인해 일반 설정에서 OIDC 연결, 캐릭터와 음성 구성, 모니터링·MCP 설정과 Push 테스트를 진행한다.
 2. 로그인: Passkey 또는 선택 OIDC redirect→callback 검증→기존 계정 연결 확인→세션 생성→목적지. 실패 시 복구 링크·다른 등록 인증 방식. CF Access는 외부 진입 계층으로 별도 처리.
 3. 대화: 활성 캐릭터/설정 버전 고정→입력 모드 선택→메시지 생성→검증된 문장/자연스러운 구절→감정 엔진 상태와 Director 계획→stream/표정/음성→취소 또는 완료→원래 캐릭터의 일반 대화 이력/기억 정책. 임시 모드는 헤더에 지속 표시, 공유/캐릭터 영역 모두 장기 학습 금지.
 4. 도구([#22](https://github.com/CultrCamp/PDA/issues/22), [#168](https://github.com/CultrCamp/PDA/issues/168), [#177](https://github.com/CultrCamp/PDA/issues/177))는 실행 대상·영향과 결과를 표시한다. 내부 호출 조각과 도구 원문은 대화에서 숨긴다. 도구 비활성·미등록, 범위 초과·정책 거부, 잘못된 입력, 시간 초과, 도구 연동 장애, 모델 응답 실패와 호출 한도 초과를 구분해 후속 행동을 안내한다. 취소하면 미완성 답변을 지우고 취소 상태를 표시한다. 위젯은 답변이 끝나기 전에 한 번 표시하고 이력을 다시 열 때 저장한 결과를 사용한다.
