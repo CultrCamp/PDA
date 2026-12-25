@@ -179,6 +179,7 @@ def test_experience_memories_cannot_be_owner_shared(memory_type: str) -> None:
 
     asyncio.run(run())
 
+
 @pytest.mark.parametrize("op", ["update", "merge", "pin", "delete"])
 def test_existing_shared_short_term_memory_remains_manageable(op) -> None:
     import asyncio

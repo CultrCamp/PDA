@@ -24,7 +24,7 @@
 ![Fold / Settings — Providers & MCP (1024×768 · 4:3)](../imgs/settings/settings-fold-providers.png)
 
 - **`Fold / Settings — Character & Speech`** ([`settings-fold-character.png`](../imgs/settings/settings-fold-character.png)): 좌측 반구(`x = 0..496px`)에 `AppSidebar(200px)`와 `SettingsSubNav(280px)`를, 우측 반구(`x = 528..1008px`)에 1열 `DetailPane(480px)`을 배치해 중앙 폴드 힌지(`x = 512px`)를 가로지르는 텍스트·입력 필드·슬라이더가 없도록 구성한다.
-- **`Fold / Settings — Providers & MCP`** ([`settings-fold-providers.png`](../imgs/settings/settings-fold-providers.png)): 단일 활성 LLM 슬롯과 공용 대기열·운영자 슬롯 해제(`ADR-003`, `ADR-024`), OpenAI-compatible 소스 설정·Write-only 암호화 참조·즉시 연결 테스트(`ADR-012`), TTS 음성의 캐릭터 설정 소유 안내(`ADR-013`), Soft 사용량 정책(`FR-23`)과 번들 4종 MCP(`시계`, `달력`, `일정`, `이메일`) 상태(`ADR-016`, `ADR-025`)를 우측 힌지 안전 패널에 배치한다.
+- **`Fold / Settings — Providers & MCP`** ([`settings-fold-providers.png`](../imgs/settings/settings-fold-providers.png)): 단일 활성 LLM 슬롯과 공용 대기열·운영자 슬롯 해제(`ADR-003`, `ADR-024`), OpenAI-compatible 소스 설정·Write-only 암호화 참조·즉시 연결 테스트(`ADR-012`), TTS 음성의 캐릭터 설정 소유 안내(`ADR-013`), Soft 사용량 정책(`FR-23`)과 번들 3종 MCP(`시계`, `달력`, `일정`) 상태(`ADR-016`, `ADR-025`)를 우측 힌지 안전 패널에 배치한다.
 
 ---
 
@@ -66,7 +66,7 @@
 | **컴패니언 & 화면** | 캐릭터 · 음성 (`/settings/character`) | `아리아 v3` | **서버 전역 (모든 기기 동기화)** | `ADR-013`, `ADR-014`, `ADR-020`, `FR-03`, `FR-21` |
 | | 화면 설정 (`/settings/appearance`) | `전역 동기화` | **서버 전역 (레이아웃 팩 · 컬러 스킴)** | `ADR-018`, `ADR-027`, `ADR-028`, `COLOR_SCHEME.md`, `FR-13` |
 | **AI & 연동** | AI Provider (`/settings/providers`) | `1/1 정상` | 서버 전역 (Write-only 비밀 참조) | `ADR-003`, `ADR-012`, `ADR-024`, `FR-23` |
-| | 연동 · MCP (`/settings/integrations`) | `번들 4` / `번들 4 · 위젯` | 서버 전역 (개별 `enabled` / `widget_enabled`) | `ADR-016`, `ADR-025`, `FR-10`, `FR-16` |
+| | 연동 · MCP (`/settings/integrations`) | `번들 3` / `번들 3 · 위젯` | 서버 전역 (개별 `enabled` / `widget_enabled`) | `ADR-016`, `ADR-025`, `ADR-030`, `FR-10`, `FR-16` |
 | | 권한 · 정책 (`/settings/permissions`) | `DENY 잠금` | 서버 전역 (AI 도구 퍼미션 필터 · `ALLOW`/`CONFIRM`/상위 `DENY` 잠금) | `ADR-006`, `SECURITY.md`, `FR-18` |
 | **자동화 & 데이터** | 모니터링 (`/settings/monitoring`) | `L2 읽기` | 서버 전역 (읽기 전용 / 수동 액션 분리) | `FR-07`, `FR-16` |
 | | 자동화 (`/settings/automation`) | `하트비트` | 서버 전역 | `FR-11` |
@@ -93,7 +93,7 @@
 | **`ADR-006` / `ADR-017` 권한 및 제어 경계** | `AppSidebar`의 `승인` 진입점과 `/settings/permissions`의 AI 도구 퍼미션 필터(`ALLOW`/`CONFIRM`/상위 `DENY` 잠금)를 유지하며 승인 대상 AI 작업은 반드시 사용자 승인을 거친다. 사용자 직접 등록·설정·활성화·테스트는 대상 종류를 불문하고 즉시 반영한다 | 전 6종 시안 |
 | **`ADR-018` / `ADR-027` / `ADR-028`** | 레이아웃 팩 단위 전환(서버 전역) + 내장·커스텀 컬러 스킴(서버 전역, 불필요한 제한 없음) + 15개 필수 의미론적 토큰 & 25개 파생 오버라이드 + WCAG 2.2 AA 5개 대비 지표 + 인증 불필요 `/licenses` 고정 링크 | Desktop #2, 전 시안 서브네비/허브 |
 | **`ADR-019` UI 크롬 정리** | `AppSidebar`에서 앱 로고 헤더를 제거하고 내비게이션을 최상단부터 배치. 모바일에서는 채팅 상단바를 비우고 `Gateway 1/1 · 정상 · WS`를 `더보기` 설정 허브 상단 카드에 배치 | 전 6종 시안 |
-| **`ADR-003` / `ADR-012` / `ADR-024` / `ADR-025`** | 단일 활성 LLM 슬롯(`1/1 유휴`), 공용 큐 대기열·`QUEUE_FULL` 거부 지표, 운영자 `슬롯 해제`, OpenAI-compatible Endpoint(SSRF 검증) + Write-only 암호화 참조(`secret://provider/main`), 4기능 모델 매핑(`LLM/STT/TTS/Embed`), 번들 MCP 4종 상태 칩 | Fold #2 |
+| **`ADR-003` / `ADR-012` / `ADR-024` / `ADR-025`** | 단일 활성 LLM 슬롯(`1/1 유휴`), 공용 큐 대기열·`QUEUE_FULL` 거부 지표, 운영자 `슬롯 해제`, OpenAI-compatible Endpoint(SSRF 검증) + Write-only 암호화 참조(`secret://provider/main`), 4기능 모델 매핑(`LLM/STT/TTS/Embed`), 번들 MCP 3종 상태 칩 | Fold #2 |
 
 ---
 

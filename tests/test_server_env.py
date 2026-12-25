@@ -88,3 +88,17 @@ def test_env_config_variables_do_not_change_server_config(
     assert cfg.debug is False
     assert cfg.chat_logging is False
     assert "PDA_TOOL_APPROVAL_KEY_REF" not in ServerEnvConfig.model_fields
+
+
+def test_mcp_cwd_allowlist_is_part_of_server_config() -> None:
+    cfg = ServerEnvConfig.model_validate(
+        {
+            "postgres_dsn": "postgresql://owner@db.example.test:5432/pda",
+            "mcp_cwd_allowlist": ["/srv/mcp", "/opt/mcp"],
+        }
+    )
+    assert cfg.mcp_cwd_allowlist == ("/srv/mcp", "/opt/mcp")
+    default = ServerEnvConfig.model_validate(
+        {"postgres_dsn": "postgresql://owner@db.example.test:5432/pda"}
+    )
+    assert default.mcp_cwd_allowlist == ()

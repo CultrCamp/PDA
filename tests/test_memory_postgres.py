@@ -408,12 +408,15 @@ async def exercise(dsn: str) -> None:
             MemoryAccessScope(character_id=other_character_id, scope_kind="character"),
         ):
             scoped = await engine.export(owner_id, scope=access)
-            expected_ids = {item.id for item in exported.memories if access.allows(item)}
+            expected_ids = {
+                item.id for item in exported.memories if access.allows(item)
+            }
             assert {item.id for item in scoped.memories} == expected_ids
             assert all(item.memory_id in expected_ids for item in scoped.revisions)
             assert all(item.entity_id in expected_ids for item in scoped.tombstones)
             assert all(
-                item.from_memory_id in expected_ids and item.to_memory_id in expected_ids
+                item.from_memory_id in expected_ids
+                and item.to_memory_id in expected_ids
                 for item in scoped.links
             )
         async with sessions() as session:

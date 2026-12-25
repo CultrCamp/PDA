@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { CharacterSettings } from "./CharacterSettings";
+import { IntegrationsSettings } from "./IntegrationsSettings";
 import { AUTH_DENIED_EVENT, navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
 import { SetupWizard } from "./SetupWizard";
@@ -10,6 +11,20 @@ import { useAppearance } from "./useAppearance";
 
 type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
 type Item = { id: string; label?: string; current?: boolean };
+
+function pageTitle(page: string, loggedIn: boolean, status?: Status): string {
+  if (loggedIn) {
+    if (page === "/setup") return "초기 설정";
+    if (page === "/settings/providers") return "Provider 설정";
+    if (page === "/settings/integrations") return "MCP 설정";
+    if (page === "/settings/appearance") return "화면 설정";
+    if (page === "/settings/character") return "캐릭터 설정";
+    if (page === "/settings/security") return "보안 설정";
+  }
+  if (status?.setup_pending) return "최초 소유자 등록";
+  if (page === "/recover") return "접근 복구";
+  return "Passkey 로그인";
+}
 
 export function csrfToken(): string {
   return document.cookie.split("; ").find((cookie) => cookie.startsWith("__Host-pda-csrf="))?.split("=")[1] ?? "";
@@ -159,8 +174,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const security = page === "/settings/security";
   const providers = page === "/settings/providers";
   const setup = page === "/setup";
-  const inSettings = security || providers || character || appearance;
-  const wide = providers || appearance || setup;
+  const integrations = page === "/settings/integrations";
+  const inSettings = security || providers || integrations || character || appearance;
+  const wide = providers || integrations || appearance || setup;
+  const title = pageTitle(page, Boolean(loggedIn), status);
   if (loggedIn && !inSettings && !setup && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
     {children}
@@ -169,9 +186,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
   return <main className="auth-page">
     <section
       className={`auth-card${wide ? " auth-card-wide" : ""}`}
-      aria-label={setup && loggedIn ? "초기 설정" : providers && loggedIn ? "Provider 설정" : appearance && loggedIn ? "화면 설정" : character && loggedIn ? "캐릭터 설정" : "소유자 인증"}
+      aria-label={loggedIn && (inSettings || setup) ? title : "소유자 인증"}
     >
-      <h1>{setup && loggedIn ? "초기 설정" : providers && loggedIn ? "Provider 설정" : appearance && loggedIn ? "화면 설정" : character && loggedIn ? "캐릭터 설정" : security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
+      <h1>{title}</h1>
       {(inSettings || setup) && loggedIn && !unavailable && (
         <nav className="settings-tabs" aria-label="설정 메뉴">
           {setupStatus && !setupStatus.completed && (
@@ -203,6 +220,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
           <button
             type="button"
             className="chip"
+            aria-pressed={integrations}
+            onClick={() => navigate("/settings/integrations")}
+          >
+            MCP 설정
+          </button>
+          <button
+            type="button"
+            className="chip"
             aria-pressed={character}
             onClick={() => navigate("/settings/character")}
           >
@@ -224,6 +249,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <SetupWizard status={setupStatus} onRefresh={refresh} />
       </> : providers && loggedIn ? <>
         <ProviderSettings />
+        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
+      </> : integrations && loggedIn ? <>
+        <IntegrationsSettings />
         <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
       </> : appearance && loggedIn ? <>
         <AppearanceSettings />

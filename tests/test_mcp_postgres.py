@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -17,6 +18,7 @@ from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.integrations import PostgresIntegrationStore
 from pda_persistence.schema import owner
+from pda_persistence.settings import ChatCipher
 from pda_security.tools import Effect
 
 
@@ -35,13 +37,16 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
         engine = create_engine(postgres_dsn)
         sessions = create_sessionmaker(engine)
         try:
-            store = PostgresIntegrationStore(sessions)
+            cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+            store = PostgresIntegrationStore(sessions, cipher)
             owner_a = await _owner(sessions)
             # Single-owner product: another owner UUID has no rows and sees nothing.
             owner_b = uuid4()
             manager = MCPManager(
                 store,
-                http_allowlist=frozenset({"mcp.example.test"}),
+                command_allowlist=frozenset({"python"}),
+                cwd_allowlist=frozenset({"/srv/mcp"}),
+                http_allowlist=frozenset({"mcp.example.test", "auth.example.test"}),
             )
 
             async def discover(integration, config):
@@ -70,9 +75,50 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                     label="monitoring",
                     kind=IntegrationKind.MCP_HTTP,
                     endpoint="https://mcp.example.test/mcp",
+                    auth_type="bearer",
+                    secret="mcp-pg-secret-value",
                     widget_enabled=True,
                 ),
             )
+            assert created.secret_ref == f"secret://mcp/{created.id}"
+            assert "mcp-pg-secret-value" not in created.model_dump_json()
+            assert await store.get_secret(owner_a, created.id) == "mcp-pg-secret-value"
+            await manager.update(
+                owner_a, created.id, IntegrationUpdate(secret="mcp-pg-rotated")
+            )
+            assert await store.get_secret(owner_a, created.id) == "mcp-pg-rotated"
+            local = await manager.register(
+                owner_a,
+                IntegrationCreate(
+                    label="local",
+                    kind=IntegrationKind.MCP_STDIO,
+                    command="python",
+                    args=("-m", "srv"),
+                    cwd="/srv/mcp",
+                ),
+            )
+            assert (await manager.get(owner_a, local.id)).cwd == "/srv/mcp"
+            oauth = await manager.register(
+                owner_a,
+                IntegrationCreate(
+                    label="oauth",
+                    kind=IntegrationKind.MCP_HTTP,
+                    endpoint="https://mcp.example.test/mcp",
+                    auth_type="oauth2",
+                    oauth2_flow="authorization_code",
+                    oauth2_authorization_url="https://auth.example.test/authorize",
+                    oauth2_token_url="https://auth.example.test/token",
+                    oauth2_client_id="client-id",
+                    enabled=False,
+                ),
+            )
+            stored_oauth = await manager.get(owner_a, oauth.id)
+            assert stored_oauth.oauth2_flow.value == "authorization_code"
+            assert (
+                stored_oauth.oauth2_authorization_url
+                == "https://auth.example.test/authorize"
+            )
+            assert stored_oauth.has_secret is False
             assert [t.name for t in await manager.list_tools(owner_a, created.id)] == [
                 "status"
             ]
@@ -93,7 +139,10 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                 "status"
             ]
             await manager.remove(owner_a, created.id)
+            await manager.remove(owner_a, local.id)
+            await manager.remove(owner_a, oauth.id)
             assert await manager.list_integrations(owner_a) == []
+            assert await store.get_secret(owner_a, created.id) is None
         finally:
             await engine.dispose()
 

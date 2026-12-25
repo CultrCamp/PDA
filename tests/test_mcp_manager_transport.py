@@ -41,7 +41,7 @@ def test_calls_share_integration_capacity_and_recheck_after_wait(
             InMemoryIntegrationStore(),
             command_allowlist=frozenset({"reader"}),
             http_allowlist=frozenset({HTTP_HOST}),
-            transport_factory=lambda _: BlockingTransport(),
+            transport_factory=lambda _, _secret: BlockingTransport(),
             max_concurrency=2,
         )
         owner = uuid4()
@@ -85,7 +85,7 @@ def test_manager_uses_transport_factory_for_discovery_and_calls() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
             http_allowlist=frozenset({HTTP_HOST}),
-            transport_factory=lambda integration: transport,
+            transport_factory=lambda integration, _secret: transport,
         )
         owner = uuid4()
         created = await manager.register(
@@ -119,7 +119,7 @@ def test_manager_uses_transport_factory_for_discovery_and_calls() -> None:
 
 def test_manager_reports_transport_failure_as_unavailable() -> None:
     async def exercise() -> None:
-        async def broken_factory(integration):
+        async def broken_factory(integration, _secret):
             raise TransportUnavailable("transport_unavailable")
 
         manager = MCPManager(
@@ -148,7 +148,7 @@ def test_changed_destination_cannot_replace_a_bound_source_at_dispatch() -> None
         manager = MCPManager(
             InMemoryIntegrationStore(),
             http_allowlist=frozenset({HTTP_HOST}),
-            transport_factory=lambda _: MockMCPTransport(
+            transport_factory=lambda _, _secret: MockMCPTransport(
                 results={"http.read": {"ok": True}}
             ),
         )

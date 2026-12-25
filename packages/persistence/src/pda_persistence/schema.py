@@ -2411,7 +2411,18 @@ integration = Table(
     Column("endpoint", Text, nullable=True),
     Column("command", Text, nullable=True),
     Column("args", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("cwd", Text, nullable=True),
     Column("secret_ref", Text, nullable=True),
+    Column("auth_type", Text, nullable=False, server_default=text("'none'")),
+    Column("auth_header", Text, nullable=True),
+    Column("auth_query_param", Text, nullable=True),
+    Column(
+        "oauth2_flow", Text, nullable=False, server_default=text("'client_credentials'")
+    ),
+    Column("oauth2_authorization_url", Text, nullable=True),
+    Column("oauth2_token_url", Text, nullable=True),
+    Column("oauth2_client_id", Text, nullable=True),
+    Column("oauth2_scope", Text, nullable=True),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
     Column("widget_enabled", Boolean, nullable=False, server_default=text("false")),
     Column("config_schema", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
@@ -2432,6 +2443,14 @@ integration = Table(
     CheckConstraint(
         "kind <> 'mcp_stdio' OR command IS NOT NULL",
         name="integration_stdio_command_check",
+    ),
+    CheckConstraint(
+        "auth_type IN ('none', 'bearer', 'oauth2', 'header', 'query')",
+        name="integration_auth_type_check",
+    ),
+    CheckConstraint(
+        "oauth2_flow IN ('client_credentials', 'authorization_code')",
+        name="integration_oauth2_flow_check",
     ),
 )
 

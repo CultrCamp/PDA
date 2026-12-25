@@ -956,9 +956,7 @@ def test_worker_does_not_apply_memory_or_personality_after_failed_turn(
         )
         == []
     )
-    assert (
-        asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
-    )
+    assert asyncio.run(personality_engine.current(owner_id, character_id)).version == 1
 
 
 def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(

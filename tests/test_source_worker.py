@@ -25,7 +25,7 @@ async def setup_source(name: str, results: dict):
     manager = MCPManager(
         InMemoryIntegrationStore(),
         http_allowlist=frozenset({"source.test"}),
-        transport_factory=lambda _: MockMCPTransport(
+        transport_factory=lambda _, _secret: MockMCPTransport(
             tools=[{"name": name}], results=results
         ),
     )
@@ -336,7 +336,7 @@ def test_scheduled_home_write_is_bound_to_one_profile_and_claimed_once() -> None
         manager = MCPManager(
             InMemoryIntegrationStore(),
             command_allowlist=frozenset({"pda-source"}),
-            transport_factory=lambda _: source,
+            transport_factory=lambda _, _secret: source,
         )
         owner = uuid4()
         integration = await manager.register(

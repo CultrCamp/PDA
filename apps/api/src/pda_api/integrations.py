@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict
 
 from pda_mcp.manager import MCPManager
@@ -28,7 +30,35 @@ _STATUS = {
     "integration_missing": (404, "요청한 MCP 통합을 찾을 수 없습니다."),
     "integration_label_conflict": (409, "같은 이름의 MCP 통합이 이미 있습니다."),
     "command_not_allowed": (422, "허용되지 않은 STDIO 실행 명령입니다."),
+    "cwd_not_allowed": (422, "허용되지 않은 STDIO 작업 디렉터리입니다."),
     "endpoint_not_allowed": (422, "허용되지 않은 MCP endpoint입니다."),
+    "auth_not_allowed": (422, "MCP HTTP 통합에만 인증을 설정할 수 있습니다."),
+    "secret_required": (422, "인증 방식에 필요한 비밀값을 입력해 주세요."),
+    "auth_header_required": (422, "인증 헤더 이름을 확인해 주세요."),
+    "auth_query_param_required": (422, "인증 쿼리 파라미터 이름을 확인해 주세요."),
+    "oauth2_token_url_required": (422, "OAuth2 토큰 URL을 입력해 주세요."),
+    "oauth2_token_url_invalid": (422, "OAuth2 토큰 URL은 HTTPS여야 합니다."),
+    "oauth2_client_id_required": (422, "OAuth2 Client ID를 입력해 주세요."),
+    "oauth2_authorization_url_required": (422, "OAuth2 인증 URL을 입력해 주세요."),
+    "oauth2_authorization_url_invalid": (422, "OAuth2 인증 URL은 HTTPS여야 합니다."),
+    "oauth_not_configured": (
+        422,
+        "OAuth2 Authorization Code 설정이 완료되지 않았습니다.",
+    ),
+    "oauth_state_invalid": (400, "OAuth2 인증 상태가 유효하지 않거나 만료되었습니다."),
+    "oauth_exchange_failed": (503, "OAuth2 토큰 교환에 실패했습니다."),
+    "oauth_not_authorized": (
+        409,
+        "OAuth2 인증이 필요합니다. 연동 화면에서 인증을 시작해 주세요.",
+    ),
+    "oauth_token_refresh_failed": (
+        503,
+        "OAuth2 토큰을 갱신하지 못했습니다. 다시 인증해 주세요.",
+    ),
+    "secret_missing": (
+        409,
+        "MCP 인증 비밀이 저장되지 않았습니다. 비밀값을 다시 입력해 주세요.",
+    ),
     "integration_disabled": (409, "비활성화된 MCP 통합입니다."),
     "discovery_failed": (503, "MCP 서버에서 도구 목록을 가져오지 못했습니다."),
     "widget_discovery_failed": (503, "MCP 서버에서 위젯을 가져오지 못했습니다."),
@@ -58,6 +88,12 @@ class IntegrationToolList(BaseModel):
 class WidgetList(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[WidgetSpec]
+
+
+class OAuthAuthorization(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    authorization_url: str
+    redirect_uri: str
 
 
 def _manager(request: Request) -> MCPManager:
@@ -130,6 +166,26 @@ def install_integrations(
 
     Owner = Depends(authorize)
 
+    @app.get("/api/v1/integrations/oauth/callback")
+    async def oauth_callback(
+        request: Request,
+        code: str | None = None,
+        state: str | None = None,
+        error: str | None = None,
+        owner_id: UUID = Owner,
+    ) -> RedirectResponse:
+        target = "/settings/integrations"
+        if error or not code or not state:
+            return RedirectResponse(url=f"{target}?oauth=error", status_code=303)
+        try:
+            await _manager(request).complete_oauth(owner_id, state, code)
+        except (IntegrationTransportDenied, MCPServerUnavailable) as exc:
+            reason = quote(getattr(exc, "code", "oauth_exchange_failed"))
+            return RedirectResponse(
+                url=f"{target}?oauth=error&reason={reason}", status_code=303
+            )
+        return RedirectResponse(url=f"{target}?oauth=success", status_code=303)
+
     @app.get("/api/v1/integrations")
     async def list_integrations(
         request: Request, owner_id: UUID = Owner
@@ -164,6 +220,17 @@ def install_integrations(
     ) -> dict[str, bool]:
         await _manager(request).remove(owner_id, integration_id)
         return {"deleted": True}
+
+    @app.post("/api/v1/integrations/{integration_id}/oauth/authorize")
+    async def start_oauth(
+        request: Request, integration_id: UUID, owner_id: UUID = Owner
+    ) -> OAuthAuthorization:
+        origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
+        redirect_uri = f"{origin.rstrip('/')}/api/v1/integrations/oauth/callback"
+        url = await _manager(request).start_oauth(
+            owner_id, integration_id, redirect_uri
+        )
+        return OAuthAuthorization(authorization_url=url, redirect_uri=redirect_uri)
 
     @app.get("/api/v1/integrations/{integration_id}/tools")
     async def list_integration_tools(

@@ -398,7 +398,10 @@ class InMemoryMemoryStore:
                 continue
             if character_id is not None:
                 # Character memory view: only memories owned by the selected character.
-                if record.scope_kind != "character" or record.character_id != character_id:
+                if (
+                    record.scope_kind != "character"
+                    or record.character_id != character_id
+                ):
                     continue
             elif record.scope_kind == "owner_shared":
                 if not query.include_shared:

@@ -37,8 +37,8 @@ def test_stdio_process_exposes_only_its_profile_and_never_its_secret() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
             command_allowlist=allowed,
-            transport_factory=lambda item: build_transport(
-                item, command_allowlist=allowed
+            transport_factory=lambda item, secret: build_transport(
+                item, command_allowlist=allowed, secret=secret
             ),
         )
         owner = uuid4()

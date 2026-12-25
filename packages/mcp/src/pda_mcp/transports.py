@@ -8,14 +8,37 @@ enforced here so every call path shares the same bounds.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import time
 from collections.abc import Mapping
 from typing import Any, Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx2
 
-from pda_mcp.model import Integration, IntegrationKind
+from pda_mcp.model import (
+    Integration,
+    IntegrationKind,
+    MCPServerAuthType,
+    OAuth2Flow,
+)
+
+_OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str], tuple[str, float]] = {}
+
+
+def _with_query_param(endpoint: str, name: str, value: str) -> str:
+    parts = urlsplit(endpoint)
+    query = [
+        (key, item)
+        for key, item in parse_qsl(parts.query, keep_blank_values=True)
+        if key != name
+    ]
+    query.append((name, value))
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
 
 
 class TransportUnavailable(RuntimeError):
@@ -72,6 +95,7 @@ class StreamableHttpTransport:
         self,
         integration: Integration,
         *,
+        secret: str | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
         timeout: float = 10.0,
         max_concurrency: int = 4,
@@ -83,22 +107,135 @@ class StreamableHttpTransport:
         if max_concurrency < 1:
             raise ValueError("invalid_concurrency")
         self.endpoint = integration.endpoint
+        self._secret = secret
+        self._auth_type = integration.auth_type
+        self._auth_header = integration.auth_header
+        self._auth_query_param = integration.auth_query_param
+        self._oauth2_flow = integration.oauth2_flow
+        self._oauth2_token_url = integration.oauth2_token_url
+        self._oauth2_client_id = integration.oauth2_client_id
+        self._oauth2_scope = integration.oauth2_scope
         self._transport = transport
         self._timeout = timeout
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
+    def _oauth2_cache_key(self) -> tuple[str, str, str, str]:
+        secret_hash = hashlib.sha256((self._secret or "").encode()).hexdigest()
+        return (
+            self._oauth2_token_url or "",
+            self._oauth2_client_id or "",
+            self._oauth2_scope or "",
+            secret_hash,
+        )
+
+    def _clear_oauth2_cache(self) -> None:
+        _OAUTH2_TOKEN_CACHE.pop(self._oauth2_cache_key(), None)
+
+    async def _oauth2_access_token(self) -> str:
+        if self._oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE:
+            try:
+                blob = json.loads(self._secret or "")
+            except ValueError:
+                blob = {}
+            token = blob.get("access_token") if isinstance(blob, dict) else None
+            if not isinstance(token, str) or not token:
+                raise TransportUnavailable("oauth_not_authorized")
+            return token
+        if not self._secret:
+            raise TransportUnavailable("secret_missing")
+        if not self._oauth2_token_url or not self._oauth2_client_id:
+            raise TransportUnavailable("oauth2_config_invalid")
+        cache_key = self._oauth2_cache_key()
+        cached = _OAUTH2_TOKEN_CACHE.get(cache_key)
+        if cached is not None and cached[1] > time.monotonic():
+            return cached[0]
+        data = {
+            "grant_type": "client_credentials",
+            "client_id": self._oauth2_client_id,
+            "client_secret": self._secret,
+        }
+        if self._oauth2_scope:
+            data["scope"] = self._oauth2_scope
+        try:
+            async with httpx2.AsyncClient(
+                transport=self._transport,
+                timeout=httpx2.Timeout(timeout=self._timeout),
+            ) as client:
+                response = await client.post(
+                    self._oauth2_token_url,
+                    data=data,
+                    headers={"Accept": "application/json"},
+                )
+        except httpx2.TimeoutException as exc:
+            raise TransportTimeout("oauth_token_timeout") from exc
+        except httpx2.HTTPError as exc:
+            raise TransportUnavailable("oauth_token_unavailable") from exc
+        if response.status_code >= 400:
+            raise TransportUnavailable("oauth_token_rejected")
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise TransportUnavailable("oauth_token_invalid_response") from exc
+        token = body.get("access_token") if isinstance(body, dict) else None
+        if not isinstance(token, str) or not token:
+            raise TransportUnavailable("oauth_token_invalid_response")
+        raw_expires = body.get("expires_in", 3600)
+        try:
+            expires_in = float(raw_expires)
+        except TypeError, ValueError:
+            expires_in = 3600.0
+        ttl = max(0.0, expires_in - 30.0)
+        _OAUTH2_TOKEN_CACHE[cache_key] = (token, time.monotonic() + ttl)
+        return token
+
+    async def _request_target(self) -> tuple[str, dict[str, str]]:
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if self._auth_type is MCPServerAuthType.NONE:
+            return self.endpoint, headers
+        if self._auth_type is MCPServerAuthType.OAUTH2:
+            headers["Authorization"] = f"Bearer {await self._oauth2_access_token()}"
+            return self.endpoint, headers
+        if not self._secret:
+            raise TransportUnavailable("secret_missing")
+        if self._auth_type is MCPServerAuthType.BEARER:
+            headers["Authorization"] = f"Bearer {self._secret}"
+        elif self._auth_type is MCPServerAuthType.HEADER:
+            if not self._auth_header:
+                raise TransportUnavailable("auth_header_required")
+            headers[self._auth_header] = self._secret
+        elif self._auth_type is MCPServerAuthType.QUERY:
+            if not self._auth_query_param:
+                raise TransportUnavailable("auth_query_param_required")
+            url = _with_query_param(self.endpoint, self._auth_query_param, self._secret)
+            return url, headers
+        return self.endpoint, headers
+
+    async def _send(
+        self, url: str, headers: dict[str, str], payload: dict[str, object]
+    ) -> httpx2.Response:
+        try:
+            async with httpx2.AsyncClient(
+                transport=self._transport,
+                timeout=httpx2.Timeout(timeout=self._timeout),
+            ) as client:
+                return await client.post(url, json=payload, headers=headers)
+        except httpx2.TimeoutException as exc:
+            raise TransportTimeout("transport_timeout") from exc
+        except httpx2.HTTPError as exc:
+            raise TransportUnavailable("transport_unavailable") from exc
+
     async def _post(self, payload: dict[str, object]) -> dict[str, object]:
         async with self._semaphore:
-            try:
-                async with httpx2.AsyncClient(
-                    transport=self._transport,
-                    timeout=httpx2.Timeout(timeout=self._timeout),
-                ) as client:
-                    response = await client.post(self.endpoint, json=payload)
-            except httpx2.TimeoutException as exc:
-                raise TransportTimeout("transport_timeout") from exc
-            except httpx2.HTTPError as exc:
-                raise TransportUnavailable("transport_unavailable") from exc
+            url, headers = await self._request_target()
+            response = await self._send(url, headers, payload)
+            if (
+                response.status_code == 401
+                and self._auth_type is MCPServerAuthType.OAUTH2
+                and self._oauth2_flow is OAuth2Flow.CLIENT_CREDENTIALS
+            ):
+                self._clear_oauth2_cache()
+                url, headers = await self._request_target()
+                response = await self._send(url, headers, payload)
         if response.status_code >= 400:
             raise TransportUnavailable("transport_error")
         try:
@@ -164,6 +301,7 @@ class StdioTransport:
             raise ValueError("invalid_concurrency")
         self.command = integration.command
         self.args = list(integration.args)
+        self.cwd = integration.cwd
         self._timeout = timeout
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
@@ -176,6 +314,7 @@ class StdioTransport:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
+                    cwd=self.cwd,
                     env=self._environment(),
                 )
             except OSError as exc:
@@ -233,6 +372,7 @@ def build_transport(
     integration: Integration,
     *,
     command_allowlist: frozenset[str],
+    secret: str | None = None,
     timeout: float = 10.0,
     max_concurrency: int = 4,
     http_transport: httpx2.AsyncBaseTransport | None = None,
@@ -241,6 +381,7 @@ def build_transport(
     if integration.kind is IntegrationKind.MCP_HTTP:
         return StreamableHttpTransport(
             integration,
+            secret=secret,
             transport=http_transport,
             timeout=timeout,
             max_concurrency=max_concurrency,

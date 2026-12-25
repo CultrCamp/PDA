@@ -107,21 +107,15 @@ async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> No
     try:
         async with sessions() as session, session.begin():
             await session.execute(select(func.pg_advisory_xact_lock(8162292)))
-            existing = (
-                await session.execute(select(owner.c.id))
-            ).scalar_one_or_none()
+            existing = (await session.execute(select(owner.c.id))).scalar_one_or_none()
             directory = settings.gateway_slot_directory
             if existing == settings.owner_id:
-                LLMSlotStore(
-                    directory, subscription_id=settings.owner_id
-                ).request_id()
+                LLMSlotStore(directory, subscription_id=settings.owner_id).request_id()
                 return
             if existing is not None:
                 raise RuntimeError("Smoke fixture requires an isolated database")
             persona_id = uuid4()
-            await session.execute(
-                insert(owner).values(id=settings.owner_id)
-            )
+            await session.execute(insert(owner).values(id=settings.owner_id))
             await session.execute(
                 insert(persona).values(
                     id=persona_id,
@@ -145,9 +139,7 @@ async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> No
             if not directory.exists():
                 LLMSlotStore.initialize(directory, subscription_id=settings.owner_id)
             else:
-                LLMSlotStore(
-                    directory, subscription_id=settings.owner_id
-                ).request_id()
+                LLMSlotStore(directory, subscription_id=settings.owner_id).request_id()
     finally:
         await engine.dispose()
 

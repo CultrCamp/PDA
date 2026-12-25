@@ -37,7 +37,7 @@ def test_only_the_configured_source_and_resource_are_reachable() -> None:
         manager = MCPManager(
             store,
             http_allowlist=frozenset({"kb.test"}),
-            transport_factory=lambda _: server,
+            transport_factory=lambda _, _secret: server,
         )
         owner = uuid4()
         integration = await manager.register(

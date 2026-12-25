@@ -187,7 +187,7 @@ def test_main_chat_turn_executes_enabled_mcp_tool_and_returns_final_answer(
         manager = MCPManager(
             integrations,
             http_allowlist=frozenset({"mcp.example.test"}),
-            transport_factory=lambda _: transport,
+            transport_factory=lambda _, _secret: transport,
         )
         await manager.register(
             owner,
@@ -375,7 +375,7 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
         manager = MCPManager(
             integrations,
             http_allowlist=frozenset({"mcp.example.test"}),
-            transport_factory=lambda _: transport,
+            transport_factory=lambda _, _secret: transport,
         )
         await manager.register(
             owner,
@@ -440,7 +440,7 @@ def test_mcp_discovery_classifies_non_read_only_tools_as_deny() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
             http_allowlist=frozenset({"mcp.example.test"}),
-            transport_factory=lambda _: MockMCPTransport(
+            transport_factory=lambda _, _secret: MockMCPTransport(
                 tools=[
                     {"name": "status", "annotations": {"readOnlyHint": True}},
                     {"name": "mutate", "annotations": {"destructiveHint": True}},
@@ -562,7 +562,7 @@ def test_tool_catalog_skips_pda_source_profile_integrations() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
             command_allowlist=frozenset({"pda-source"}),
-            transport_factory=lambda _: MockMCPTransport(
+            transport_factory=lambda _, _secret: MockMCPTransport(
                 tools=[{"name": "mail.read"}],
                 results={
                     "mail.read": {
@@ -656,7 +656,7 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
         manager = MCPManager(
             integrations,
             http_allowlist=frozenset({"mcp.example.test"}),
-            transport_factory=lambda _: transport,
+            transport_factory=lambda _, _secret: transport,
         )
         enabled = await manager.register(
             owner,

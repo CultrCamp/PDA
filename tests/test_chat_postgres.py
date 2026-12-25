@@ -54,7 +54,9 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
     settings_path.write_text(settings.model_dump_json())
 
     # Verify a partial schema fails the guard and forward migration completes it.
-    engine = create_engine(database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+    engine = create_engine(
+        database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0
+    )
     try:
         async with engine.connect() as connection:
 
@@ -194,7 +196,9 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             await process.wait()
 
         # Expire the killed worker's heartbeat so recovery proves readiness restoration.
-        engine = create_engine(database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        engine = create_engine(
+            database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0
+        )
         sessions = create_sessionmaker(engine)
         try:
             async with sessions() as session, session.begin():
@@ -209,9 +213,7 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
                     update(worker_heartbeat)
                     .where(worker_heartbeat.c.role == "agent")
                     .values(
-                        observed_at=text(
-                            "clock_timestamp() - interval '20 seconds'"
-                        )
+                        observed_at=text("clock_timestamp() - interval '20 seconds'")
                     )
                 )
         finally:
@@ -227,7 +229,9 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             while not await replacement.tick():
                 await asyncio.sleep(0.1)
 
-        engine = create_engine(database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        engine = create_engine(
+            database_dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0
+        )
         sessions = create_sessionmaker(engine)
         try:
             async with sessions() as session:

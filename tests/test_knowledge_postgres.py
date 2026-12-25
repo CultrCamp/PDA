@@ -302,18 +302,25 @@ async def _exercise_encrypted(dsn: str) -> None:
         assert terms is not None and "reference" in terms.title_lexemes
         async with sessions() as session:
             raw = (
-                await session.execute(
-                    select(
-                        knowledge_document.c.title_ciphertext,
-                        knowledge_document.c.body_ciphertext,
-                        knowledge_document.c.citation_ciphertext,
-                        knowledge_chunk.c.chunk_ciphertext,
+                (
+                    await session.execute(
+                        select(
+                            knowledge_document.c.title_ciphertext,
+                            knowledge_document.c.body_ciphertext,
+                            knowledge_document.c.citation_ciphertext,
+                            knowledge_chunk.c.chunk_ciphertext,
+                        )
+                        .select_from(knowledge_document)
+                        .join(
+                            knowledge_chunk,
+                            knowledge_chunk.c.document_id == knowledge_document.c.id,
+                        )
+                        .where(knowledge_document.c.id == doc.id)
                     )
-                    .select_from(knowledge_document)
-                    .join(knowledge_chunk, knowledge_chunk.c.document_id == knowledge_document.c.id)
-                    .where(knowledge_document.c.id == doc.id)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         assert raw is not None
         for field, plaintext in zip(
             (
@@ -413,9 +420,9 @@ async def _exercise_encrypted(dsn: str) -> None:
         async with sessions() as session:
             notes = (
                 await session.execute(
-                    text("SELECT notes_ciphertext FROM target WHERE id = :id").bindparams(
-                        id=target.id
-                    )
+                    text(
+                        "SELECT notes_ciphertext FROM target WHERE id = :id"
+                    ).bindparams(id=target.id)
                 )
             ).scalar_one()
         assert b"Private target notes" not in notes
@@ -433,9 +440,9 @@ async def _exercise_encrypted(dsn: str) -> None:
         async with sessions() as session:
             notes = (
                 await session.execute(
-                    text("SELECT notes_ciphertext FROM target WHERE id = :id").bindparams(
-                        id=target.id
-                    )
+                    text(
+                        "SELECT notes_ciphertext FROM target WHERE id = :id"
+                    ).bindparams(id=target.id)
                 )
             ).scalar_one()
         assert notes is None
@@ -455,9 +462,7 @@ async def _exercise_encrypted(dsn: str) -> None:
         assert await store.search_fts(grant, query, 1)
         async with sessions() as session, session.begin():
             await session.execute(
-                text(
-                    "ALTER TABLE outbox DROP CONSTRAINT outbox_test_knowledge_check"
-                )
+                text("ALTER TABLE outbox DROP CONSTRAINT outbox_test_knowledge_check")
             )
         deleted = await store.delete_document(owner_id, doc.id, doc.version)
         assert await store.delete_document(owner_id, doc.id, doc.version) == deleted
@@ -488,12 +493,16 @@ async def _exercise_encrypted(dsn: str) -> None:
         ids = [doc.id, chunk.id, target.id]
         async with sessions() as session:
             tombstones = (
-                await session.execute(
-                    select(deletion_tombstone.c.entity_id).where(
-                        deletion_tombstone.c.entity_id.in_(ids)
+                (
+                    await session.execute(
+                        select(deletion_tombstone.c.entity_id).where(
+                            deletion_tombstone.c.entity_id.in_(ids)
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             outbox_rows = (
                 await session.execute(
                     select(outbox.c.topic, outbox.c.entity_type).where(

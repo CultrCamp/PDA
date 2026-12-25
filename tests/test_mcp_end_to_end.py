@@ -29,7 +29,7 @@ def _manager(transports: dict[str, MockMCPTransport]) -> MCPManager:
         InMemoryIntegrationStore(),
         http_allowlist=frozenset({HTTP_HOST}),
         command_allowlist=frozenset({"python"}),
-        transport_factory=lambda integration: transports[integration.label],
+        transport_factory=lambda integration, _secret: transports[integration.label],
     )
 
 

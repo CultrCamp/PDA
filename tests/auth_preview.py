@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import httpx2
 import uvicorn
@@ -28,6 +29,9 @@ from pda_api.main import create_app
 from pda_api.providers import ProviderAPISettings, install_providers
 from pda_api.server import install_pwa_static_routes
 from pda_api.setup import SetupSettings, install_setup
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import Integration, IntegrationKind, IntegrationSource
+from pda_mcp.store import InMemoryIntegrationStore
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.providers import (
@@ -97,11 +101,58 @@ def preview():
     provider_store = InMemoryProviderStore(
         ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     )
+    mcp_store = InMemoryIntegrationStore()
+
+    async def mcp_discover(integration, config):
+        return [
+            {
+                "name": "status",
+                "description": "서버 상태를 조회합니다.",
+                "effect": "server_read",
+            },
+            {
+                "name": "restart",
+                "description": "서버를 재시작합니다.",
+                "effect": "server_write",
+            },
+        ]
+
+    async def mcp_widgets(integration, config):
+        return [
+            {
+                "widget_id": "server-card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+                "placement": "inline",
+            }
+        ]
+
+    mcp_manager = MCPManager(
+        mcp_store,
+        command_allowlist=frozenset({"python"}),
+        cwd_allowlist=frozenset({"/srv/mcp"}),
+        http_allowlist=frozenset({"mcp.example.test"}),
+    )
+    mcp_manager.discover = mcp_discover
+    mcp_manager.discover_widgets = mcp_widgets
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         with TemporaryDirectory(prefix="pda-auth-chat-preview-") as directory:
             owner_id = auth_store.state.owner_id or auth_store.state.pending_owner_id
+            app.state.mcp_manager = mcp_manager
+            now = datetime.datetime.now(datetime.UTC)
+            await mcp_store.create_integration(
+                Integration(
+                    id=uuid4(),
+                    owner_id=owner_id,
+                    label="시계",
+                    kind=IntegrationKind.NATIVE,
+                    source=IntegrationSource.BUNDLED,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
             slot_root = Path(directory) / "provider-slots"
             slot_root.mkdir()
             app.state.providers_settings = ProviderAPISettings(slot_root=slot_root)

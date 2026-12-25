@@ -130,6 +130,7 @@ class ServerEnvConfig(BaseModel):
     # ADR-016: fail-closed allowlists for data-source MCP transports.
     mcp_http_allowlist: tuple[str, ...] = ()
     mcp_command_allowlist: tuple[str, ...] = ()
+    mcp_cwd_allowlist: tuple[str, ...] = ()
     mcp_timeout_seconds: PositiveFloat = 10.0
     mcp_max_concurrency: PositiveInt = 4
     mcp_schedules_ref: Path | None = None

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from uuid import UUID
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
@@ -17,6 +18,8 @@ from pda_mcp.model import (
     IntegrationMissing,
     IntegrationSource,
     IntegrationTool,
+    MCPServerAuthType,
+    OAuth2Flow,
     WidgetMode,
     WidgetPlacement,
     WidgetSpec,
@@ -33,8 +36,12 @@ from pda_persistence.schema import (
     integration_tool as integration_tool_table,
 )
 from pda_persistence.schema import (
+    secret_ref as secret_ref_table,
+)
+from pda_persistence.schema import (
     widget_registry as widget_registry_table,
 )
+from pda_persistence.settings import ChatCipher
 from pda_security.tools import Effect
 
 
@@ -52,7 +59,16 @@ def _row_to_integration(row) -> Integration:
         endpoint=row["endpoint"],
         command=row["command"],
         args=tuple(row["args"] or ()),
+        cwd=row["cwd"],
         secret_ref=row["secret_ref"],
+        auth_type=MCPServerAuthType(row["auth_type"]),
+        auth_header=row["auth_header"],
+        auth_query_param=row["auth_query_param"],
+        oauth2_flow=OAuth2Flow(row["oauth2_flow"]),
+        oauth2_authorization_url=row["oauth2_authorization_url"],
+        oauth2_token_url=row["oauth2_token_url"],
+        oauth2_client_id=row["oauth2_client_id"],
+        oauth2_scope=row["oauth2_scope"],
         enabled=row["enabled"],
         widget_enabled=row["widget_enabled"],
         config_schema=dict(row["config_schema"] or {}),
@@ -60,6 +76,14 @@ def _row_to_integration(row) -> Integration:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _secret_logical_ref(integration_id: UUID) -> str:
+    return f"secret://mcp/{integration_id}"
+
+
+def _secret_binding(owner_id: UUID, logical_ref: str) -> bytes:
+    return f"mcp-secret:{owner_id}:{logical_ref}".encode()
 
 
 def _row_to_tool(row) -> IntegrationTool:
@@ -92,8 +116,9 @@ def _row_to_widget(row) -> WidgetSpec:
 class PostgresIntegrationStore:
     """Owner-scoped integration store backed by SQLAlchemy Core expressions."""
 
-    def __init__(self, session_factory) -> None:
+    def __init__(self, session_factory, cipher: ChatCipher | None = None) -> None:
         self._sessions = session_factory
+        self._cipher = cipher
 
     @asynccontextmanager
     async def _connection(self) -> AsyncGenerator[AsyncSession]:
@@ -153,7 +178,16 @@ class PostgresIntegrationStore:
                         endpoint=integration.endpoint,
                         command=integration.command,
                         args=list(integration.args),
+                        cwd=integration.cwd,
                         secret_ref=integration.secret_ref,
+                        auth_type=integration.auth_type.value,
+                        auth_header=integration.auth_header,
+                        auth_query_param=integration.auth_query_param,
+                        oauth2_flow=integration.oauth2_flow.value,
+                        oauth2_authorization_url=integration.oauth2_authorization_url,
+                        oauth2_token_url=integration.oauth2_token_url,
+                        oauth2_client_id=integration.oauth2_client_id,
+                        oauth2_scope=integration.oauth2_scope,
                         enabled=integration.enabled,
                         widget_enabled=integration.widget_enabled,
                         config_schema=dict(integration.config_schema),
@@ -182,7 +216,16 @@ class PostgresIntegrationStore:
                         endpoint=integration.endpoint,
                         command=integration.command,
                         args=list(integration.args),
+                        cwd=integration.cwd,
                         secret_ref=integration.secret_ref,
+                        auth_type=integration.auth_type.value,
+                        auth_header=integration.auth_header,
+                        auth_query_param=integration.auth_query_param,
+                        oauth2_flow=integration.oauth2_flow.value,
+                        oauth2_authorization_url=integration.oauth2_authorization_url,
+                        oauth2_token_url=integration.oauth2_token_url,
+                        oauth2_client_id=integration.oauth2_client_id,
+                        oauth2_scope=integration.oauth2_scope,
                         enabled=integration.enabled,
                         widget_enabled=integration.widget_enabled,
                         config_schema=dict(integration.config_schema),
@@ -220,6 +263,78 @@ class PostgresIntegrationStore:
         )
         if exists is None:
             raise IntegrationMissing("integration_missing")
+
+    async def set_secret(
+        self, owner_id: UUID, integration_id: UUID, value: str
+    ) -> None:
+        if self._cipher is None:
+            raise IntegrationUnavailable
+        logical_ref = _secret_logical_ref(integration_id)
+        cipher_bytes, key_version = self._cipher.encrypt(
+            value, _secret_binding(owner_id, logical_ref)
+        )
+        now = datetime.now(UTC)
+        async with self._connection() as session, session.begin():
+            await session.execute(
+                insert(secret_ref_table)
+                .values(
+                    id=uuid4(),
+                    owner_id=owner_id,
+                    logical_ref=logical_ref,
+                    key_version=key_version,
+                    secret_cipher=cipher_bytes,
+                    rotated_at=now,
+                )
+                .on_conflict_do_update(
+                    index_elements=[
+                        secret_ref_table.c.owner_id,
+                        secret_ref_table.c.logical_ref,
+                    ],
+                    set_={
+                        "key_version": key_version,
+                        "secret_cipher": cipher_bytes,
+                        "rotated_at": now,
+                    },
+                )
+            )
+
+    async def get_secret(self, owner_id: UUID, integration_id: UUID) -> str | None:
+        if self._cipher is None:
+            raise IntegrationUnavailable
+        logical_ref = _secret_logical_ref(integration_id)
+        async with self._connection() as session:
+            row = (
+                (
+                    await session.execute(
+                        select(
+                            secret_ref_table.c.key_version,
+                            secret_ref_table.c.secret_cipher,
+                        ).where(
+                            secret_ref_table.c.owner_id == owner_id,
+                            secret_ref_table.c.logical_ref == logical_ref,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        if row is None:
+            return None
+        return self._cipher.decrypt(
+            bytes(row["secret_cipher"]),
+            row["key_version"],
+            _secret_binding(owner_id, logical_ref),
+        )
+
+    async def delete_secret(self, owner_id: UUID, integration_id: UUID) -> None:
+        logical_ref = _secret_logical_ref(integration_id)
+        async with self._connection() as session, session.begin():
+            await session.execute(
+                delete(secret_ref_table).where(
+                    secret_ref_table.c.owner_id == owner_id,
+                    secret_ref_table.c.logical_ref == logical_ref,
+                )
+            )
 
     async def list_tools(
         self, owner_id: UUID, integration_id: UUID
