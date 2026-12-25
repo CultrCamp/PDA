@@ -8,6 +8,7 @@ import json
 import logging
 import secrets
 import struct
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,12 +21,14 @@ from fastapi.testclient import TestClient
 from pda_api import character_speech
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
+from pda_api.voice_providers import invalidate_speech_providers
 from pda_emotion import EmotionEngine, InMemoryEmotionStore
 from pda_persistence.character_speech import InMemorySpeechProfiles
 from pda_persistence.characters import CharacterBundle
 from pda_persistence.chat import ChatConflict, ChatMissing
 from pda_persistence.providers import (
     InMemoryProviderStore,
+    ProviderCapability,
     ProviderCapabilityView,
     ProviderCreateRecord,
     ProviderSpeechOptions,
@@ -34,7 +37,11 @@ from pda_persistence.providers import (
 from pda_persistence.settings import ChatCipher
 from pda_providers.mock_speech import MockTTSProvider
 from pda_providers.speech import SpeechCapabilities
-from pda_speech import default_profile
+from pda_speech import (
+    CapabilityManifest,
+    default_profile,
+    manifest_from_capabilities,
+)
 
 ORIGIN = "http://testserver"
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
@@ -830,3 +837,912 @@ def test_preview_recent_vocalizations_suppress_repeated_vocalization() -> None:
         assert vocalization_events(second) == []
         history = app.state.speech_preview_history[(owner, character.id)]
         assert list(history) == ["laughter"]
+
+
+def _provider_store() -> InMemoryProviderStore:
+    return InMemoryProviderStore(
+        ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+    )
+
+
+async def _add_provider(
+    store: InMemoryProviderStore,
+    owner: UUID,
+    *,
+    provider_key: str = "tts-main",
+    adapter_type: Any = "openai_compatible",
+    capabilities: list[ProviderCapability] | None = None,
+    capability_models: dict[ProviderCapability, str] | None = None,
+    enabled: bool = True,
+    voices: list[str] | None = None,
+    api_key: str | None = "secret-test",
+):
+    created = await store.create_provider(
+        owner,
+        ProviderCreateRecord(
+            provider_key=provider_key,
+            adapter_type=adapter_type,
+            endpoint="https://example.com/v1",
+            capabilities=capabilities if capabilities is not None else ["tts"],
+            capability_models=(
+                capability_models if capability_models is not None else {"tts": "tts-1"}
+            ),
+            api_key=api_key,
+            key_scope_hash=None,
+            timeout_seconds=3,
+            is_default=False,
+            enabled=enabled,
+            allow_fallback=False,
+            fallback_order=0,
+            usage_policy=UsagePolicyConfig(),
+            speech_options=ProviderSpeechOptions(),
+        ),
+    )
+    if voices is not None:
+        await store.update_capability(
+            owner, created.id, ProviderCapabilityView(voices=voices)
+        )
+        created = await store.get_provider(owner, created.id)
+    return created
+
+
+def _binding_payload(provider_id: UUID, **overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "provider_id": str(provider_id),
+        "model_id": "tts-1",
+        "voice": None,
+        "language": "ko-KR",
+        "region": None,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _patch_speech(
+    client: TestClient,
+    character_id: UUID,
+    expected_version: int = 0,
+    **overrides: Any,
+):
+    return client.patch(
+        f"/api/v1/characters/{character_id}/speech",
+        json=_update_payload(expected_version, **overrides),
+        headers={"Origin": ORIGIN},
+    )
+
+
+def _audio_transport(content: bytes = b"\x01\x02", *, status: int = 200):
+    def handler(_request):
+        if status != 200:
+            return httpx2.Response(
+                status, json={"error": {"message": "synthetic failure"}}
+            )
+        return httpx2.Response(
+            200, content=content, headers={"content-type": "audio/pcm"}
+        )
+
+    return httpx2.MockTransport(handler)
+
+
+def _injected_manifest(**updates: Any) -> CapabilityManifest:
+    base = manifest_from_capabilities(
+        "mock", "", supports_language=True, voices=("alloy",)
+    )
+    return base.model_copy(update=updates) if updates else base
+
+
+def _resolution_metadata(resolution: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "warnings": resolution["warnings"],
+        "selected": resolution["selected"],
+        "text_fallback_reason": resolution["text_fallback_reason"],
+        "bindings": [
+            {key: value for key, value in binding.items() if key != "compilation"}
+            for binding in resolution["bindings"]
+        ],
+    }
+
+
+def _app_with_fallback(
+    *,
+    tts: object = UNSET,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    provider_enabled: bool = True,
+    provider_key: str = "fallback-tts",
+    api_key: str | None = "secret-test",
+):
+    app, owner, character, _characters, _profiles, _engine = _app(tts=tts)
+    store = _provider_store()
+    app.state.providers_store = store
+    if transport is not None:
+        app.state.providers_transport = transport
+    provider = asyncio.run(
+        _add_provider(
+            store,
+            owner,
+            provider_key=provider_key,
+            enabled=provider_enabled,
+            voices=["voice-1"],
+            api_key=api_key,
+        )
+    )
+    return app, owner, character, store, provider
+
+
+def _save_fallback(
+    client: TestClient,
+    character_id: UUID,
+    provider_id: UUID,
+    **binding_overrides: Any,
+):
+    return _patch_speech(
+        client,
+        character_id,
+        0,
+        fallback_bindings=[
+            _binding_payload(provider_id, voice="voice-1", **binding_overrides)
+        ],
+    )
+
+
+def test_patch_legacy_payload_preserves_defaults() -> None:
+    app, _owner, character, *_ = _app()
+    with TestClient(app, base_url=ORIGIN) as client:
+        legacy = _patch_speech(client, character.id, 0)
+        assert legacy.status_code == 200, legacy.text
+        body = legacy.json()
+        assert body["version"] == 1
+        assert body["dsp_allowed"] is False
+        assert body["required_features"] == []
+        assert body["fallback_bindings"] == []
+
+
+def test_patch_round_trips_new_fields_and_canonicalizes_required_features() -> None:
+    app, owner, character, *_ = _app()
+    store = _provider_store()
+    app.state.providers_store = store
+    provider = asyncio.run(_add_provider(store, owner, voices=["voice-1"]))
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _patch_speech(
+            client,
+            character.id,
+            0,
+            dsp_allowed=True,
+            required_features=["style", "language"],
+            fallback_bindings=[
+                _binding_payload(
+                    provider.id,
+                    voice="voice-1",
+                    region="us-east-1",
+                )
+            ],
+        )
+        assert saved.status_code == 200, saved.text
+        body = saved.json()
+        assert body["version"] == 1
+        assert body["dsp_allowed"] is True
+        assert body["required_features"] == ["language", "style"]
+        assert len(body["fallback_bindings"]) == 1
+        binding = body["fallback_bindings"][0]
+        assert binding["role"] == "fallback"
+        assert binding["provider_id"] == str(provider.id)
+        assert binding["model_id"] == "tts-1"
+        assert binding["voice"] == "voice-1"
+        assert binding["language"] == "ko-KR"
+        assert binding["region"] == "us-east-1"
+        assert binding["configuration_version"] == body["version"] == 1
+        fetched = client.get(f"/api/v1/characters/{character.id}/speech")
+        assert fetched.status_code == 200
+        assert fetched.json() == body
+
+
+@pytest.mark.parametrize(
+    "fallback_bindings",
+    [
+        [
+            _binding_payload(uuid4(), model_id=f"tts-{index}", voice=f"voice-{index}")
+            for index in range(5)
+        ],
+        [
+            _binding_payload(UUID(int=48), voice="voice-1"),
+            _binding_payload(UUID(int=48), voice="voice-1"),
+        ],
+        [_binding_payload(uuid4(), model_id="bad\x00model")],
+        [_binding_payload(uuid4(), voice="bad\x00voice")],
+    ],
+)
+def test_patch_rejects_invalid_fallback_binding_shapes(
+    fallback_bindings: list[dict[str, Any]],
+) -> None:
+    app, _owner, character, *_ = _app()
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _patch_speech(
+            client,
+            character.id,
+            0,
+            fallback_bindings=fallback_bindings,
+        )
+        assert response.status_code == 422, response.text
+
+
+def test_patch_validates_fallback_bindings_against_provider_store() -> None:
+    app, owner, character, *_ = _app()
+    other_owner = uuid4()
+    store = _provider_store()
+    app.state.providers_store = store
+    valid = asyncio.run(
+        _add_provider(store, owner, provider_key="valid", voices=["voice-1"])
+    )
+    disabled = asyncio.run(
+        _add_provider(
+            store, owner, provider_key="disabled", enabled=False, voices=["voice-1"]
+        )
+    )
+    non_tts = asyncio.run(
+        _add_provider(
+            store,
+            owner,
+            provider_key="llm-only",
+            capabilities=["llm"],
+            capability_models={"llm": "gpt-4o"},
+        )
+    )
+    other = asyncio.run(
+        _add_provider(store, other_owner, provider_key="other", voices=["voice-1"])
+    )
+    no_voices = asyncio.run(
+        _add_provider(store, owner, provider_key="no-voices", voices=[])
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        cases = [
+            (uuid4(), "speech_binding_provider_unavailable", {}),
+            (other.id, "speech_binding_provider_unavailable", {}),
+            (disabled.id, "speech_binding_provider_disabled", {}),
+            (non_tts.id, "speech_binding_tts_unsupported", {}),
+            (valid.id, "speech_binding_model_mismatch", {"model_id": "other-model"}),
+            (valid.id, "speech_binding_voice_unavailable", {"voice": "voice-2"}),
+        ]
+        messages: dict[str, set[str]] = {}
+        for provider_id, expected_code, overrides in cases:
+            response = _patch_speech(
+                client,
+                character.id,
+                0,
+                fallback_bindings=[_binding_payload(provider_id, **overrides)],
+            )
+            assert response.status_code == 422, response.text
+            body = response.json()
+            assert set(body) == {"code", "message", "trace_id"}
+            assert body["code"] == expected_code
+            assert body["message"]
+            UUID(body["trace_id"])
+            assert response.headers["x-trace-id"] == body["trace_id"]
+            messages.setdefault(expected_code, set()).add(body["message"])
+            assert "secret-test" not in response.text
+        assert len(messages["speech_binding_provider_unavailable"]) == 1
+
+        ok = _patch_speech(
+            client,
+            character.id,
+            0,
+            fallback_bindings=[_binding_payload(no_voices.id, voice="custom-voice")],
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["version"] == 1
+        assert ok.json()["fallback_bindings"][0]["voice"] == "custom-voice"
+
+
+def test_patch_requires_provider_store_for_fallback_bindings() -> None:
+    app, _owner, character, *_ = _app()
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _patch_speech(
+            client,
+            character.id,
+            0,
+            fallback_bindings=[_binding_payload(uuid4())],
+        )
+        assert response.status_code == 503
+        assert response.json()["code"] == "storage_unavailable"
+
+
+def test_preview_expected_profile_version_conflict_and_validation() -> None:
+    app, _owner, character, *_ = _app(tts=MockTTSProvider())
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _patch_speech(client, character.id, 0)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["version"] == 1
+
+        conflict = _preview(
+            client,
+            character.id,
+            {"text": "안녕하세요.", "expected_profile_version": 0},
+        )
+        assert conflict.status_code == 409, conflict.text
+        body = conflict.json()
+        assert body["code"] == "speech_profile_version_conflict"
+        assert body["message"] == (
+            "표현 프로파일 버전이 변경되었습니다. "
+            "최신 값을 불러온 뒤 다시 시도해 주세요."
+        )
+        UUID(body["trace_id"])
+        assert conflict.headers["x-trace-id"] == body["trace_id"]
+
+        matching = _preview(
+            client,
+            character.id,
+            {"text": "안녕하세요.", "expected_profile_version": 1},
+        )
+        assert matching.status_code == 200, matching.text
+        unspecified = _preview(client, character.id, {"text": "안녕하세요."})
+        assert unspecified.status_code == 200, unspecified.text
+        negative = _preview(
+            client,
+            character.id,
+            {"text": "안녕하세요.", "expected_profile_version": -1},
+        )
+        assert negative.status_code == 422
+
+
+def test_preview_includes_resolution_usage_and_errors() -> None:
+    app, _owner, character, *_ = _app(tts=MockTTSProvider())
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        resolution = body["resolution"]
+        assert resolution["selected"]["role"] == "primary"
+        assert resolution["selected_index"] == 0
+        assert resolution["warnings"] == []
+        assert resolution["text_fallback"] is False
+        assert len(resolution["bindings"]) == 1
+        assert resolution["bindings"][0]["status"] == "eligible"
+        assert resolution["mapping_version"] == 1
+
+        usage = body["usage"]
+        assert set(usage) == {
+            "attempts",
+            "recorded",
+            "unrecorded",
+            "provider_id",
+            "provider_key",
+            "model",
+            "outcome",
+            "error_code",
+            "latency_ms",
+            "measured",
+        }
+        assert usage["attempts"] == 1
+        assert usage["recorded"] == 0
+        assert usage["unrecorded"] == 0
+        assert usage["provider_id"] is None
+        assert usage["provider_key"] == "injected"
+        assert usage["model"] == ""
+        assert usage["outcome"] == "succeeded"
+        assert usage["error_code"] is None
+        assert usage["latency_ms"] >= 0
+        assert usage["measured"] is False
+        assert body["errors"] == []
+
+
+def test_preview_reports_manifest_evidence_and_supports_callable_injection() -> None:
+    app, _owner, character, *_ = _app(tts=MockTTSProvider())
+    manifest = _injected_manifest(
+        evidence="documented",
+        feature_evidence={"language": "measured"},
+    )
+    app.state.speech_capability_manifests = {(None, ""): manifest}
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        evaluation = body["resolution"]["bindings"][0]
+        assert evaluation["combination"]["evidence"] == "documented"
+        language = next(
+            feature
+            for feature in evaluation["features"]
+            if feature["feature"] == "language"
+        )
+        assert language["status"] == "applied"
+        assert body["text_fallback"] is False
+
+    app.state.speech_capability_manifests = lambda key: (
+        manifest if key == (None, "") else None
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        evaluation = response.json()["resolution"]["bindings"][0]
+        assert evaluation["combination"]["evidence"] == "documented"
+
+
+def test_preview_text_unknown_manifest_falls_back_to_text() -> None:
+    app, _owner, character, *_ = _app(tts=MockTTSProvider())
+    app.state.speech_capability_manifests = {
+        (None, ""): _injected_manifest(text="unknown")
+    }
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["text_fallback"] is True
+        assert body["audio"] is None
+        evaluation = body["resolution"]["bindings"][0]
+        assert evaluation["status"] == "ineligible"
+        assert evaluation["failure"] == "text_unsupported"
+        assert "tts_fallback" in body["loss_report"]["warnings"]
+
+
+def test_preview_required_feature_unsatisfied_falls_back_to_text() -> None:
+    app, _owner, character, *_ = _app(tts=MockTTSProvider())
+    app.state.speech_capability_manifests = {
+        (None, ""): _injected_manifest(language="unsupported")
+    }
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _patch_speech(client, character.id, 0, required_features=["language"])
+        assert saved.status_code == 200, saved.text
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["text_fallback"] is True
+        assert body["audio"] is None
+        evaluation = body["resolution"]["bindings"][0]
+        assert evaluation["status"] == "ineligible"
+        assert evaluation["failure"] == "required_feature_unsatisfied:language"
+        warnings = body["loss_report"]["warnings"]
+        assert "required_feature_unsatisfied:language" in warnings
+        assert "tts_fallback" in warnings
+
+
+def test_preview_dsp_policy_warnings_follow_profile_setting() -> None:
+    app, _owner, character, *_ = _app(tts=MockTTSProvider())
+    app.state.speech_capability_manifests = {
+        (None, ""): _injected_manifest(rate="emulated")
+    }
+    with TestClient(app, base_url=ORIGIN) as client:
+        disabled = _preview(client, character.id, {"text": "안녕하세요."})
+        assert disabled.status_code == 200, disabled.text
+        disabled_body = disabled.json()
+        assert "dsp_disabled:rate" in disabled_body["loss_report"]["warnings"]
+        assert (
+            "dsp_disabled:rate"
+            in (disabled_body["resolution"]["bindings"][0]["warnings"])
+        )
+
+        saved = _patch_speech(client, character.id, 0, dsp_allowed=True)
+        assert saved.status_code == 200, saved.text
+        allowed = _preview(client, character.id, {"text": "안녕하세요."})
+        assert allowed.status_code == 200, allowed.text
+        allowed_body = allowed.json()
+        assert not any(
+            warning.startswith("dsp_disabled:")
+            for warning in allowed_body["loss_report"]["warnings"]
+        )
+        assert not any(
+            warning.startswith("dsp_disabled:")
+            for warning in allowed_body["resolution"]["bindings"][0]["warnings"]
+        )
+
+
+def test_preview_falls_back_to_configured_binding_when_primary_fails() -> None:
+    app, owner, character, store, provider = _app_with_fallback(
+        tts=FailingTTS(RuntimeError("SECRET_SENTINEL")),
+        transport=_audio_transport(),
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _save_fallback(client, character.id, provider.id)
+        assert saved.status_code == 200, saved.text
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["text_fallback"] is False
+        assert body["audio"] is not None
+        resolution = body["resolution"]
+        assert resolution["selected"]["role"] == "fallback"
+        assert resolution["selected_index"] == 1
+        assert resolution["bindings"][0]["status"] == "failed"
+        assert resolution["bindings"][1]["status"] == "eligible"
+        assert resolution["warnings"] == []
+        assert len(body["errors"]) == 1
+        error = body["errors"][0]
+        assert error["binding_index"] == 0
+        assert error["role"] == "primary"
+        assert error["stage"] == "synthesize"
+        assert error["code"] == "tts_failed"
+        assert error["provider_key"] == "injected"
+        warnings = body["loss_report"]["warnings"]
+        assert "tts_failed" in warnings
+        assert "tts_fallback" not in warnings
+        assert "SECRET_SENTINEL" not in response.text
+        usage = body["usage"]
+        assert usage["attempts"] == 2
+        assert usage["recorded"] == 1
+        assert usage["unrecorded"] == 0
+        assert usage["provider_id"] == str(provider.id)
+        assert usage["provider_key"] == "fallback-tts"
+        assert usage["model"] == "tts-1"
+        assert usage["outcome"] == "succeeded"
+        assert usage["measured"] is False
+    summary = asyncio.run(store.usage_summary(owner))
+    assert summary.total_requests == 1
+    entry = summary.recent[0]
+    assert entry.provider_id == provider.id
+    assert entry.provider_key == "fallback-tts"
+    assert entry.model == "tts-1"
+    assert entry.outcome == "succeeded"
+    assert entry.error_code is None
+    assert entry.prompt_tokens == 0
+    assert entry.completion_tokens == 0
+    assert entry.total_tokens == 0
+    assert entry.measured is False
+
+
+def test_preview_falls_back_to_text_when_primary_and_fallback_fail() -> None:
+    app, owner, character, store, provider = _app_with_fallback(
+        tts=FailingTTS(RuntimeError("primary failure")),
+        transport=_audio_transport(status=500),
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _save_fallback(client, character.id, provider.id)
+        assert saved.status_code == 200, saved.text
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["text_fallback"] is True
+        assert body["audio"] is None
+        resolution = body["resolution"]
+        assert resolution["selected"] is None
+        assert resolution["text_fallback"] is True
+        assert resolution["text_fallback_reason"] == "all_bindings_failed"
+        assert [binding["status"] for binding in resolution["bindings"]] == [
+            "failed",
+            "failed",
+        ]
+        assert len(body["errors"]) == 2
+        assert [error["role"] for error in body["errors"]] == ["primary", "fallback"]
+        assert [error["binding_index"] for error in body["errors"]] == [0, 1]
+        assert all(
+            error["stage"] == "synthesize" and error["code"] == "tts_failed"
+            for error in body["errors"]
+        )
+        warnings = body["loss_report"]["warnings"]
+        assert "tts_failed" in warnings
+        assert "tts_fallback" in warnings
+        usage = body["usage"]
+        assert usage["attempts"] == 2
+        assert usage["recorded"] == 1
+        assert usage["outcome"] == "failed"
+        assert usage["error_code"] == "tts_failed"
+        assert usage["provider_id"] == str(provider.id)
+    summary = asyncio.run(store.usage_summary(owner))
+    assert summary.total_requests == 1
+    entry = summary.recent[0]
+    assert entry.outcome == "failed"
+    assert entry.error_code == "tts_failed"
+    assert entry.total_tokens == 0
+    assert entry.measured is False
+
+
+def test_preview_never_uses_another_characters_fallback_binding() -> None:
+    owner = uuid4()
+    char_a = _character()
+    char_b = _character()
+
+    async def authorize(_request: Request) -> UUID:
+        return owner
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    characters = MemoryCharacters(
+        {(owner, char_a.id): char_a, (owner, char_b.id): char_b}
+    )
+    characters.active_by_owner[owner] = char_a.id
+    app.state.characters = characters
+    app.state.speech_profiles = InMemorySpeechProfiles(characters, clock=lambda: NOW)
+    app.state.emotion = EmotionEngine(
+        InMemoryEmotionStore(persona_id=char_a.persona_id, clock=lambda: NOW),
+        clock=lambda: NOW,
+    )
+    app.state.voice_tts = FailingTTS(RuntimeError("primary failure"))
+    store = _provider_store()
+    app.state.providers_store = store
+    app.state.providers_transport = _audio_transport()
+    provider = asyncio.run(
+        _add_provider(store, owner, provider_key="fallback-tts", voices=["voice-1"])
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved_b = _save_fallback(client, char_b.id, provider.id)
+        assert saved_b.status_code == 200, saved_b.text
+
+        response_a = _preview(client, char_a.id, {"text": "안녕하세요."})
+        assert response_a.status_code == 200, response_a.text
+        body_a = response_a.json()
+        assert body_a["text_fallback"] is True
+        assert body_a["audio"] is None
+        assert len(body_a["resolution"]["bindings"]) == 1
+        assert body_a["resolution"]["bindings"][0]["binding"]["role"] == "primary"
+        assert len(body_a["errors"]) == 1
+        assert body_a["usage"]["attempts"] == 1
+        assert body_a["usage"]["recorded"] == 0
+
+        response_b = _preview(client, char_b.id, {"text": "안녕하세요."})
+        assert response_b.status_code == 200, response_b.text
+        body_b = response_b.json()
+        assert body_b["text_fallback"] is False
+        assert body_b["resolution"]["selected"]["role"] == "fallback"
+        assert len(body_b["resolution"]["bindings"]) == 2
+    assert asyncio.run(store.usage_summary(owner)).total_requests == 1
+
+
+def test_preview_excludes_fallback_binding_with_stale_configuration_version() -> None:
+    app, owner, character, _characters, profiles, _engine = _app(
+        tts=FailingTTS(RuntimeError("primary failure"))
+    )
+    store = _provider_store()
+    app.state.providers_store = store
+    app.state.providers_transport = _audio_transport()
+    provider = asyncio.run(
+        _add_provider(store, owner, provider_key="fallback-tts", voices=["voice-1"])
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _save_fallback(client, character.id, provider.id)
+        assert saved.status_code == 200, saved.text
+        stored = profiles.profiles[(owner, character.id)]
+        assert stored.version == 1
+        assert stored.fallback_bindings[0].configuration_version == 1
+        profiles.profiles[(owner, character.id)] = stored.model_copy(
+            update={"version": 2}
+        )
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["text_fallback"] is True
+        assert body["audio"] is None
+        bindings = body["resolution"]["bindings"]
+        assert len(bindings) == 2
+        assert bindings[1]["status"] == "ineligible"
+        assert bindings[1]["failure"] == "binding_configuration_version_mismatch"
+        assert len(body["errors"]) == 1
+        assert body["errors"][0]["binding_index"] == 0
+
+
+def test_preview_enforces_total_deadline_budget_across_bindings(monkeypatch) -> None:
+    app, owner, character, store, provider = _app_with_fallback(
+        tts=MockTTSProvider(), transport=_audio_transport()
+    )
+    calls: list[object] = []
+
+    async def slow_synthesize(target, _compiled, _capabilities):
+        calls.append(target)
+        await asyncio.sleep(5)
+        return 24000, b"\x01\x02"
+
+    monkeypatch.setattr(character_speech, "PREVIEW_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(character_speech, "_synthesize_preview", slow_synthesize)
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = _save_fallback(client, character.id, provider.id)
+        assert saved.status_code == 200, saved.text
+        started = time.monotonic()
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        elapsed = time.monotonic() - started
+        assert response.status_code == 200, response.text
+        assert elapsed < 2.0
+        body = response.json()
+        assert len(calls) == 1
+        assert body["text_fallback"] is True
+        assert [error["code"] for error in body["errors"]] == [
+            "tts_timeout",
+            "tts_timeout",
+        ]
+        assert [binding["status"] for binding in body["resolution"]["bindings"]] == [
+            "failed",
+            "failed",
+        ]
+        warnings = body["loss_report"]["warnings"]
+        assert "tts_timeout" in warnings
+        assert "tts_fallback" in warnings
+    summary = asyncio.run(store.usage_summary(owner))
+    assert summary.total_requests == 1
+    assert summary.recent[0].outcome == "timeout"
+    assert summary.recent[0].error_code == "tts_timeout"
+
+
+def test_preview_records_usage_ledger_for_success_failure_and_timeout(
+    monkeypatch,
+) -> None:
+    app, owner, character, _characters, _profiles, _engine = _app()
+    store = _provider_store()
+    app.state.providers_store = store
+    app.state.providers_transport = _audio_transport()
+    provider = asyncio.run(
+        _add_provider(
+            store,
+            owner,
+            provider_key="primary-tts",
+            voices=["voice-1"],
+            api_key="SECRET_API_KEY_SENTINEL",
+        )
+    )
+    character.voice.provider_id = provider.id
+    character.voice.voice = "voice-1"
+    with TestClient(app, base_url=ORIGIN) as client:
+        success = _preview(client, character.id, {"text": "안녕하세요."})
+        assert success.status_code == 200, success.text
+        success_body = success.json()
+        assert success_body["text_fallback"] is False
+        assert success_body["usage"]["attempts"] == 1
+        assert success_body["usage"]["recorded"] == 1
+        assert success_body["usage"]["unrecorded"] == 0
+        assert success_body["usage"]["provider_id"] == str(provider.id)
+        assert success_body["usage"]["provider_key"] == "primary-tts"
+        assert success_body["usage"]["model"] == "tts-1"
+        assert success_body["usage"]["outcome"] == "succeeded"
+        assert success_body["usage"]["measured"] is False
+
+        app.state.providers_transport = _audio_transport(status=500)
+        invalidate_speech_providers(app)
+        failed = _preview(client, character.id, {"text": "안녕하세요."})
+        assert failed.status_code == 200, failed.text
+        failed_body = failed.json()
+        assert failed_body["text_fallback"] is True
+        assert failed_body["usage"]["outcome"] == "failed"
+        assert failed_body["usage"]["error_code"] == "tts_failed"
+        assert failed_body["usage"]["recorded"] == 1
+
+        async def timeout_synthesize(_target, _compiled, _capabilities):
+            raise TimeoutError
+
+        monkeypatch.setattr(character_speech, "_synthesize_preview", timeout_synthesize)
+        timed_out = _preview(client, character.id, {"text": "안녕하세요."})
+        assert timed_out.status_code == 200, timed_out.text
+        timeout_body = timed_out.json()
+        assert timeout_body["text_fallback"] is True
+        assert timeout_body["usage"]["outcome"] == "failed"
+        assert timeout_body["usage"]["error_code"] == "tts_timeout"
+        assert timeout_body["usage"]["recorded"] == 1
+    summary = asyncio.run(store.usage_summary(owner))
+    assert summary.total_requests == 3
+    entries = summary.recent
+    assert [entry.outcome for entry in entries] == [
+        "timeout",
+        "failed",
+        "succeeded",
+    ]
+    assert [entry.error_code for entry in entries] == [
+        "tts_timeout",
+        "tts_failed",
+        None,
+    ]
+    for entry in entries:
+        assert entry.provider_id == provider.id
+        assert entry.provider_key == "primary-tts"
+        assert entry.model == "tts-1"
+        assert entry.prompt_tokens == 0
+        assert entry.completion_tokens == 0
+        assert entry.total_tokens == 0
+        assert entry.measured is False
+        assert entry.latency_ms >= 0
+
+
+def test_preview_never_leaks_text_audio_exception_or_secret(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    user_text = "SECRET_TEXT_SENTINEL 안녕하세요."
+    app, owner, character, _characters, _profiles, _engine = _app()
+    store = _provider_store()
+    app.state.providers_store = store
+    audio = b"\x01\x02" * 64
+    app.state.providers_transport = _audio_transport(audio)
+    provider = asyncio.run(
+        _add_provider(
+            store,
+            owner,
+            provider_key="primary-tts",
+            voices=["voice-1"],
+            api_key="SECRET_API_KEY_SENTINEL",
+        )
+    )
+    character.voice.provider_id = provider.id
+    character.voice.voice = "voice-1"
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _preview(client, character.id, {"text": user_text})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        audio_data = body["audio"]["data"]
+        assert audio_data
+        sensitive_fields = json.dumps(
+            {
+                "resolution": _resolution_metadata(body["resolution"]),
+                "usage": body["usage"],
+                "errors": body["errors"],
+                "loss_report": body["loss_report"],
+            },
+            ensure_ascii=False,
+        )
+        for sentinel in (user_text, audio_data, "SECRET_API_KEY_SENTINEL"):
+            assert sentinel not in sensitive_fields
+            assert sentinel not in caplog.text
+        full_resolution = json.dumps(body["resolution"], ensure_ascii=False)
+        for sentinel in (audio_data, "SECRET_API_KEY_SENTINEL"):
+            assert sentinel not in full_resolution
+        summary = asyncio.run(store.usage_summary(owner))
+        summary_json = summary.model_dump_json()
+        for sentinel in (user_text, audio_data, "SECRET_API_KEY_SENTINEL"):
+            assert sentinel not in summary_json
+        assert summary.total_requests == 1
+
+    failing_app, failing_owner, failing_character, failing_store, failing_provider = (
+        _app_with_fallback(
+            tts=FailingTTS(RuntimeError("SECRET_EXCEPTION_SENTINEL")),
+            transport=_audio_transport(status=500),
+            api_key="SECRET_API_KEY_SENTINEL",
+        )
+    )
+    caplog.clear()
+    with TestClient(failing_app, base_url=ORIGIN) as client:
+        saved = _save_fallback(client, failing_character.id, failing_provider.id)
+        assert saved.status_code == 200, saved.text
+        failed = _preview(client, failing_character.id, {"text": user_text})
+        assert failed.status_code == 200, failed.text
+        failed_body = failed.json()
+        sensitive = json.dumps(
+            {
+                "resolution": _resolution_metadata(failed_body["resolution"]),
+                "usage": failed_body["usage"],
+                "errors": failed_body["errors"],
+                "loss_report": failed_body["loss_report"],
+            },
+            ensure_ascii=False,
+        )
+        for sentinel in (
+            user_text,
+            "SECRET_EXCEPTION_SENTINEL",
+            "SECRET_API_KEY_SENTINEL",
+        ):
+            assert sentinel not in sensitive
+            assert sentinel not in caplog.text
+        full_failed_resolution = json.dumps(
+            failed_body["resolution"], ensure_ascii=False
+        )
+        for sentinel in (
+            "SECRET_EXCEPTION_SENTINEL",
+            "SECRET_API_KEY_SENTINEL",
+        ):
+            assert sentinel not in full_failed_resolution
+        failed_summary = asyncio.run(failing_store.usage_summary(failing_owner))
+        failed_json = failed_summary.model_dump_json()
+        for sentinel in (
+            user_text,
+            "SECRET_EXCEPTION_SENTINEL",
+            "SECRET_API_KEY_SENTINEL",
+        ):
+            assert sentinel not in failed_json
+
+
+def test_preview_survives_usage_record_failure(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    app, owner, character, _characters, _profiles, _engine = _app()
+    store = _provider_store()
+    app.state.providers_store = store
+    app.state.providers_transport = _audio_transport()
+    provider = asyncio.run(
+        _add_provider(store, owner, provider_key="primary-tts", voices=["voice-1"])
+    )
+    character.voice.provider_id = provider.id
+    character.voice.voice = "voice-1"
+
+    async def failing_record_usage(owner_id: UUID, record: Any) -> Any:
+        raise RuntimeError("SECRET_RECORD_SENTINEL")
+
+    store.record_usage = failing_record_usage
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["audio"] is not None
+        assert body["text_fallback"] is False
+        assert body["usage"]["attempts"] == 1
+        assert body["usage"]["recorded"] == 0
+        assert body["usage"]["unrecorded"] == 1
+        assert body["usage"]["outcome"] == "succeeded"
+        assert "SECRET_RECORD_SENTINEL" not in response.text
+        assert "SECRET_RECORD_SENTINEL" not in caplog.text
+        assert "RuntimeError" in caplog.text
+    assert asyncio.run(store.usage_summary(owner)).total_requests == 0
