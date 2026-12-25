@@ -73,7 +73,7 @@
 | | 자동화 (`/settings/automation`) | `하트비트` | 서버 전역 | `FR-11` |
 | | 알림 (`/settings/notifications`) | `규칙 2` | 서버 전역 + 기기 구독 | `FR-05`, `FR-12` |
 | | 기억 · 보존 (`/settings/memory`) | `TTL 30일` | 서버 전역 (보존 TTL · 내보내기) | `FR-19`, `FR-20`, `DATA_MODEL.md` |
-| **보안 & 운영** | 서버 설정 (`/settings/server`) | `연결 확인` | 서버 전역 (PostgreSQL·Redis 연결 설정만) | `ADR-026`, `IA.md` |
+| **보안 & 운영** | 서버 설정 (`/settings/server`) | `연결 확인` | 서버 전역 (PostgreSQL·Redis 연결 설정, 시간대) | `ADR-026`, `ADR-033`, `IA.md` |
 | | 보안 · 인증 (`/settings/security`) | `Enforce` | 서버 전역 (단일 소유자 인증/패스키) | `SECURITY.md`, `FR-18` |
 | | 진단 설정 (`/settings/diagnostics`) | `캡처 7일` | 서버 전역 (콘텍스트 캡처·스트림 내보내기) | `ADR-032`, `FR-13` |
 | | 운영 · 감사 (`/settings/operations`) | `로그 · 알림` | 서버 전역 (감사 로그 · 알림 채널) | `FR-18`, `SECURITY.md` |

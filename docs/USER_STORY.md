@@ -11,6 +11,7 @@
 | [US-05](user_story/US-05.md) | 채팅 tool 실행 루프와 도구 정책·위젯 렌더 경로 | [#168](https://github.com/CultrCamp/PDA/issues/168) | [FR-11](srs/FR-11.md), [ADR-006](adrs/ADR-006.md), [ADR-015](adrs/ADR-015.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md) |
 | [US-06](user_story/US-06.md) | 디버그용 콘텍스트 캡처와 내보내기 | [#193](https://github.com/CultrCamp/PDA/issues/193) | [FR-13](srs/FR-13.md), [ADR-032](adrs/ADR-032.md), NFR-10 |
 | [US-07](user_story/US-07.md) | User Story 문서 저장소와 기존 스토리 이관 | [#203](https://github.com/CultrCamp/PDA/issues/203) | [USER_STORY](USER_STORY.md), [작성 지침](agents/general/user_story_authoring.md) |
+| [US-08](user_story/US-08.md) | 서버 전역 IANA 타임존 설정 | [서버 타임존 설정 스펙](server-timezone-spec.md) | [FR-02](srs/FR-02.md), [FR-05](srs/FR-05.md), [FR-11](srs/FR-11.md), [FR-18](srs/FR-18.md), [FR-24/25/26](srs/FR-24-25-26.md), [ADR-025](adrs/ADR-025.md), [ADR-026](adrs/ADR-026.md), [ADR-033](adrs/ADR-033.md) |
 
 ## 번호와 추적
 
