@@ -27,6 +27,7 @@ from pda_persistence.settings import ChatCipher
 
 DEFAULT_ORIGIN = "https://localhost:9444"
 DEFAULT_TIMEZONE = "Asia/Seoul"
+MAX_TIMEZONE_LENGTH = 64
 
 
 def validate_canonical_origin(value: str) -> str:
@@ -61,11 +62,26 @@ def validate_connection_host(value: str) -> str:
 
 
 def validate_timezone(value: str) -> str:
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or len(cleaned) > MAX_TIMEZONE_LENGTH
+        or cleaned[0] in {"+", "-"}
+        or ".." in cleaned
+        or "\\" in cleaned
+        or cleaned.startswith("/")
+        or cleaned.endswith("/")
+        or any(
+            char.isspace() or ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F
+            for char in cleaned
+        )
+    ):
+        raise ValueError("timezone must be a valid IANA timezone")
     try:
-        ZoneInfo(value)
+        ZoneInfo(cleaned)
     except ZoneInfoNotFoundError, ValueError:
         raise ValueError("timezone must be a valid IANA timezone") from None
-    return value
+    return cleaned
 
 
 class ServerEnvConfig(BaseModel):

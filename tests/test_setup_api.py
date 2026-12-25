@@ -234,6 +234,8 @@ def test_setup_validation_reports_field_errors_and_reachability(
             "redis.port",
             "redis.database",
         }
+        codes = {item["field"]: item["code"] for item in result["errors"]}
+        assert codes["timezone"] == "invalid_timezone"
         assert "secret" not in invalid.text
 
         dsn_rejected = _post_setup(
@@ -279,6 +281,78 @@ def test_setup_validation_reports_field_errors_and_reachability(
         assert valid.json() == {"valid": True, "errors": []}
         assert postgres_dsn not in valid.text
         assert fake_redis_url not in valid.text
+
+
+@pytest.mark.parametrize(
+    "bad_timezone",
+    [
+        "",
+        "   ",
+        "+09:00",
+        "KST",
+        "Mars/Phobos",
+        "../Asia/Seoul",
+        "Asia/Seoul\x00",
+        "A" * 65,
+    ],
+)
+def test_setup_rejects_invalid_timezone_with_invalid_timezone_field(
+    bad_timezone: str,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    body = _server_input(postgres_dsn, fake_redis_url)
+    body["timezone"] = bad_timezone
+    with client:
+        register_owner(client, token, Authenticator())
+        validated = _post_setup(client, "/server/validate", body)
+        assert validated.status_code == 200
+        assert validated.json()["valid"] is False
+        assert validated.json()["errors"] == [
+            {
+                "field": "timezone",
+                "code": "invalid_timezone",
+                "message": "유효한 IANA 시간대를 입력해 주세요.",
+            }
+        ]
+
+        completed = _post_setup(client, "/complete", body)
+        assert completed.status_code == 422
+        assert completed.json()["code"] == "invalid_server_config"
+        assert completed.json()["fields"] == [
+            {
+                "field": "timezone",
+                "code": "invalid_timezone",
+                "message": "유효한 IANA 시간대를 입력해 주세요.",
+            }
+        ]
+        assert not config_path.exists()
+
+
+def test_setup_complete_trims_changed_timezone(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        body = _server_input(postgres_dsn, fake_redis_url)
+        body["timezone"] = "  Europe/Berlin  "
+        validated = _post_setup(client, "/server/validate", body)
+        assert validated.json() == {"valid": True, "errors": []}
+        completed = _post_setup(client, "/complete", body)
+        assert completed.status_code == 200
+        config = load_install_config(config_path)
+        assert config.server.timezone == "Europe/Berlin"
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert raw["server"]["timezone"] == "Europe/Berlin"
 
 
 def test_complete_requires_tested_enabled_provider_and_writes_yaml_without_secrets(
@@ -359,6 +433,7 @@ def test_complete_without_body_keeps_current_server_config(
         assert config.server.postgres_dsn == postgres_dsn
         assert config.server.redis_host == "127.0.0.1"
         assert config.server.origin == ORIGIN
+        assert config.server.timezone == "Asia/Seoul"
         assert [item.provider_key for item in config.providers] == ["primary"]
 
 
