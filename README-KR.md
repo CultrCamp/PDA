@@ -1,5 +1,11 @@
-# PDA; Personal Digital Affection
-## More than an assistant, a companion.
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/design/brand/pda-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/design/brand/pda-logo-light.svg" />
+    <img alt="PDA; More than an assistant, a companion." src="docs/design/brand/pda-logo-light.svg" width="420" />
+  </picture><br />
+  <strong>Personal Digital Affection</strong>
+</div>
 
 PDA는 Live2D 아바타와 지속적인 인격 및 기억을 기반으로 사용자와 상호작용하는 자체 호스팅형 개인 AI 컴패니언입니다.
 
