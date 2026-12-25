@@ -28,10 +28,10 @@
 ## 테스트
 
 - `tests/test_mail_library.py`: `MailReader`/`MailSender` 프로토콜 fake 기반. 비동기 진입점 확인, 계정 모드 3종 매트릭스, 비활성·자격 증명 누락, To/Cc/Bcc 화이트리스트 거부·빈 화이트리스트 fail closed, 전송 성공 메시지 헤더, HTML→텍스트·첨부 메타데이터, 신뢰하지 않는 본문/헤더, 오류·로그 redaction, 쿼리/드래프트 검증, `to_thread`·블로킹 라이브러리 미사용 검사.
-- `tests/test_mail_transports.py`: 로컬 TCP 가짜 IMAP 서버 대역과 가짜 SMTP 서버 대역. `UID SEARCH`·`UID FETCH ... BODY.PEEK[]`·`UID STORE ... +FLAGS (\Seen)` 명령 검증(기본 비변경, `mark_read=True`만 변경), UID 중복 제거·limit, IMAP 인증/선택/timeout 오류의 안전 코드·비노출, SMTP To/Cc/Bcc RCPT 전송·Bcc 헤더 제거, 인증 실패·연결 실패·timeout 안전 코드, TLS 옵션·timeout 매핑.
+- `tests/test_mail_transports.py`: 로컬 TCP 가짜 IMAP 서버 대역과 가짜 SMTP 서버 대역. `UID SEARCH`·`UID FETCH ... BODY.PEEK[]`·`UID STORE ... +FLAGS (\Seen)` 명령 검증(기본 비변경, `mark_read=True`만 변경), UID 중복 제거·limit, IMAP 인증/선택/timeout 오류의 안전 코드·비노출, SMTP To/Cc/Bcc RCPT 전송·Bcc 헤더 제거, 부분 수신자 거부 실패 처리, 인증 실패·연결 실패·timeout 안전 코드, TLS 옵션·timeout 매핑.
 - 실행 결과:
-  - `uv run --locked pytest -q tests/test_mail_library.py tests/test_mail_transports.py tests/test_mail_policy.py tests/test_mail_api.py tests/test_source_mail_policy.py --tb=short` → 58 passed.
-  - `uv run --locked pytest -q --tb=short` → 1040 passed. (이 워크트리에 없던 PGlite 테스트 의존성을 `npm.cmd ci --prefix tests`로 설치한 뒤 실행. 저장소 추적 파일 변경 없음.)
+  - `uv run --locked pytest -q tests/test_mail_library.py tests/test_mail_transports.py tests/test_mail_policy.py tests/test_mail_api.py tests/test_source_mail_policy.py --tb=short` → 59 passed.
+  - `uv run --locked pytest -q --tb=short` → 1041 passed. (이 워크트리에 없던 PGlite 테스트 의존성을 `npm.cmd ci --prefix tests`로 설치한 뒤 실행. 저장소 추적 파일 변경 없음.)
   - `uv run --locked ruff check apps/api apps/worker packages tests deploy` → All checks passed.
   - `uv run --locked ty check apps/api apps/worker packages tests deploy` → All checks passed.
 

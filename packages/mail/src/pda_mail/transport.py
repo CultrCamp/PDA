@@ -369,7 +369,12 @@ class AiosmtplibMailSender:
                 tls_context=tls_context,
             )
             async with smtp:
-                await asyncio.wait_for(smtp.send_message(message), self.timeout)
+                errors, _response = await asyncio.wait_for(
+                    smtp.send_message(message), self.timeout
+                )
+            if errors:
+                logger.warning("mail_smtp_failed code=mail_smtp_send_failed")
+                raise MailClientError("mail_smtp_send_failed")
         except MailClientError:
             raise
         except TimeoutError, SMTPTimeoutError, SMTPConnectTimeoutError:

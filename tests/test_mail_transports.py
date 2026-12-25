@@ -146,8 +146,14 @@ class FakeImapServer:
 
 
 class FakeSmtpServer:
-    def __init__(self, *, auth_ok: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        auth_ok: bool = True,
+        refuse_recipients: tuple[str, ...] = (),
+    ) -> None:
         self.auth_ok = auth_ok
+        self.refuse_recipients = refuse_recipients
         self.mail_from: list[str] = []
         self.rcpt_to: list[str] = []
         self.data_messages: list[bytes] = []
@@ -200,8 +206,12 @@ class FakeSmtpServer:
                     self.mail_from.append(text.split(":", 1)[1].strip())
                     writer.write(b"250 OK\r\n")
                 elif upper.startswith("RCPT TO:"):
-                    self.rcpt_to.append(text.split(":", 1)[1].strip())
-                    writer.write(b"250 OK\r\n")
+                    recipient = text.split(":", 1)[1].strip()
+                    self.rcpt_to.append(recipient)
+                    if any(refused in recipient for refused in self.refuse_recipients):
+                        writer.write(b"550 5.1.1 Recipient rejected\r\n")
+                    else:
+                        writer.write(b"250 OK\r\n")
                 elif upper == "DATA":
                     writer.write(b"354 End data\r\n")
                     await writer.drain()
@@ -444,6 +454,34 @@ def test_smtp_sender_transmits_all_recipients_and_strips_bcc_header() -> None:
             assert b"Subject: Hello" in data
             assert b"Body text" in data
             assert message_id.encode() in data
+        finally:
+            await server.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_smtp_sender_rejects_partial_recipient_refusal() -> None:
+    async def scenario() -> None:
+        server = await FakeSmtpServer(
+            refuse_recipients=("blocked@example.test",)
+        ).start()
+        try:
+            message = EmailMessage()
+            message["From"] = "sender@example.test"
+            message["To"] = "ops@example.test"
+            message["Cc"] = "blocked@example.test"
+            message["Subject"] = "Hi"
+            message.set_content("Body")
+            with pytest.raises(MailClientError) as denied:
+                await AiosmtplibMailSender(timeout=2).send(
+                    SmtpEndpoint(host="127.0.0.1", port=server.port, tls=False),
+                    MailCredentials("sender@example.test", "smtp-secret"),
+                    message,
+                )
+            assert denied.value.code == "mail_smtp_send_failed"
+            assert "blocked@example.test" not in str(denied.value)
+            assert "<ops@example.test>" in server.rcpt_to
+            assert "<blocked@example.test>" in server.rcpt_to
         finally:
             await server.aclose()
 
