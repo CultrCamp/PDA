@@ -1,5 +1,11 @@
-# PDA; Personal Digital Affection
-## More than an assistant, a companion.
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/design/brand/pda-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/design/brand/pda-logo-light.svg" />
+    <img alt="PDA; More than an assistant, a companion." src="docs/design/brand/pda-logo-light.svg" width="420" />
+  </picture><br />
+  <strong>Personal Digital Affection</strong>
+</div>
 
 A single-user personal AI companion: a Live2D avatar with a persistent personality and memory, served from your own hardware.
 

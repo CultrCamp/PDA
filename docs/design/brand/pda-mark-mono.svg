@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192" role="img" aria-label="PDA Mark">
+  <ellipse cx="96" cy="96" rx="66" ry="30" transform="rotate(-26 96 96)" fill="none" stroke="currentColor" stroke-width="6" stroke-opacity="0.45"/>
+  <path fill-rule="evenodd" d="M96 42 C101.5 75.5 116.5 90.5 150 96 C116.5 101.5 101.5 116.5 96 150 C90.5 116.5 75.5 101.5 42 96 C75.5 90.5 90.5 75.5 96 42 Z M96 86 A10 10 0 1 0 96 106 A10 10 0 1 0 96 86 Z" fill="currentColor"/>
+  <circle cx="152" cy="68" r="8" fill="currentColor"/>
+</svg>
