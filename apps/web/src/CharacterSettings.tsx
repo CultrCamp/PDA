@@ -471,7 +471,6 @@ export function CharacterSettings() {
     <section className="provider-section character-active-summary" aria-label="전역 활성 캐릭터">
       <div className="provider-section-header">
         <h2>전역 활성 캐릭터</h2>
-        {activeCharacter && <Badge tone="success">전역 동기화</Badge>}
       </div>
       {activeCharacter ? (
         <>

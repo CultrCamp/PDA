@@ -73,7 +73,6 @@ export function SettingsHub({
             </span>
           )}
         </div>
-        <span className="settings-hub-badge">전역 동기화</span>
       </section>
 
       <section className="ui-card settings-hub-card settings-hub-telemetry" aria-label="연결 상태">

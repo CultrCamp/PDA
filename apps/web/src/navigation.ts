@@ -207,7 +207,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     title: "컴패니언 & 화면",
     items: [
       { href: "/settings/character", label: "캐릭터 · 음성" },
-      { href: "/settings/appearance", label: "화면 설정", meta: "전역 동기화" },
+      { href: "/settings/appearance", label: "화면 설정" },
     ],
   },
   {
