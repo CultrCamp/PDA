@@ -17,3 +17,18 @@ export function turnOutcome(messages: readonly Message[], turnId: string): TurnO
 export function isTurnFinished(messages: readonly Message[], turnId: string): boolean {
   return turnOutcome(messages, turnId) !== "pending";
 }
+
+/** Latest assistant reply from a turn before the given turn, kept while a new reply is pending. */
+export function previousAssistantReply(
+  messages: readonly Message[],
+  latestTurnId: string | undefined,
+): Message | undefined {
+  if (!latestTurnId) return undefined;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === "assistant" && message.turn_id !== latestTurnId) {
+      return message;
+    }
+  }
+  return undefined;
+}
