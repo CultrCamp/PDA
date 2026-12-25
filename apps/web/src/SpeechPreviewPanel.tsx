@@ -40,8 +40,12 @@ function providerSourceLabel(
   providerId: string | null,
   providerKey: string | null,
 ): string {
-  if (providerId === null) return "주입 소스";
-  return providerKey ?? "등록된 소스";
+  if (providerId === null) {
+    if (providerKey && providerKey !== "injected") return providerKey;
+    if (providerKey === "injected") return "기본 소스";
+    return "소스 없음";
+  }
+  return providerKey || "등록된 소스";
 }
 
 function speechText(result: SpeechPreviewResponse): string {
@@ -210,16 +214,23 @@ export function SpeechPreviewPanel({
     ? selectedEvaluation.features.filter((feature) => feature.required)
     : [];
   const providerKeys = new Map<string, string>();
+  let injectedProviderKey: string | null = null;
   if (result?.usage.provider_id && result.usage.provider_key) {
     providerKeys.set(result.usage.provider_id, result.usage.provider_key);
+  } else if (result?.usage.provider_id === null && result.usage.provider_key) {
+    injectedProviderKey = result.usage.provider_key;
   }
   for (const item of result?.errors ?? []) {
     if (item.provider_id && item.provider_key) {
       providerKeys.set(item.provider_id, item.provider_key);
+    } else if (item.provider_id === null && item.provider_key) {
+      injectedProviderKey = item.provider_key;
     }
   }
   const bindingProviderLabel = (providerId: string | null): string => {
-    if (providerId === null) return "주입 소스";
+    if (providerId === null) {
+      return providerSourceLabel(null, injectedProviderKey);
+    }
     return providerKeys.get(providerId) ?? "등록된 소스";
   };
 
@@ -571,10 +582,12 @@ export function SpeechPreviewPanel({
               <dl className="character-meta">
                 <dt>Provider / 모델</dt>
                 <dd>
-                  {providerSourceLabel(
-                    result.usage.provider_id,
-                    result.usage.provider_key,
-                  )}{" "}
+                  {result.usage.attempts === 0
+                    ? "없음"
+                    : providerSourceLabel(
+                        result.usage.provider_id,
+                        result.usage.provider_key,
+                      )}{" "}
                   / {result.usage.model || "없음"}
                 </dd>
                 <dt>결과</dt>
