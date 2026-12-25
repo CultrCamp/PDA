@@ -17,12 +17,16 @@ _BLOCKED_PDF_KEYS = frozenset(
         "/Launch",
         "/EmbeddedFile",
         "/EmbeddedFiles",
+        "/EF",
+        "/FS",
         "/RichMedia",
         "/XFA",
         "/SubmitForm",
         "/ImportData",
     }
 )
+# Dictionaries declaring these /Type values carry embedded or rich media payloads.
+_BLOCKED_PDF_TYPES = frozenset({"/EmbeddedFile", "/RichMedia", "/XFA"})
 _MAX_WALK_DEPTH = 64
 _MAX_WALK_NODES = 5_000
 
@@ -44,7 +48,10 @@ def _walk_pdf(value: object, visited: set[int], depth: int, budget: list[int]) -
             raise AttachmentError("parse_failed") from None
     if isinstance(value, DictionaryObject):
         for key, item in value.items():
-            if str(key) in _BLOCKED_PDF_KEYS:
+            key_name = str(key)
+            if key_name in _BLOCKED_PDF_KEYS:
+                raise AttachmentError("active_content")
+            if key_name == "/Type" and str(item) in _BLOCKED_PDF_TYPES:
                 raise AttachmentError("active_content")
             _walk_pdf(item, visited, depth + 1, budget)
     elif isinstance(value, ArrayObject):

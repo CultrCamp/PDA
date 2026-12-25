@@ -13,9 +13,11 @@ from sqlalchemy.exc import IntegrityError
 
 from pda_attachments import parse_attachment
 from pda_persistence.alembic_runner import apply_migrations
-from pda_persistence.chat import AttachmentGone, ChatConflict
+from pda_persistence.chat import AttachmentGone, ChatConflict, ChatMissing
 from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.postgres import PostgresChat
+from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import (
     attachment_blob,
     conversation,
@@ -172,8 +174,6 @@ async def exercise_upload_attach(dsn: str) -> None:
 
         # Another owner cannot read or delete the attachment.
         other_owner = uuid4()
-        from pda_persistence.chat import ChatMissing
-
         with pytest.raises(ChatMissing):
             await chat.get_attachment(other_owner, text_view.id)
         with pytest.raises(ChatMissing):
@@ -384,9 +384,109 @@ async def exercise_cleanup(dsn: str) -> None:
                 )
                 == 0
             )
-        from pda_persistence.chat import ChatMissing
-
         with pytest.raises(ChatMissing):
             await chat.get_attachment(owner_id, remaining.id)
+    finally:
+        await engine.dispose()
+
+
+def test_nonpersistent_attachment_is_cleared_after_turn_finish(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(exercise_nonpersistent(postgres_dsn))
+
+
+async def exercise_nonpersistent(dsn: str) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    chat = PostgresChat(sessions, cipher)
+    try:
+        data = b"transient document"
+        parsed = parse_attachment(data, "temp.txt", "text/plain")
+        transient = await chat.create_attachment(
+            owner_id, conversation_id, parsed, data, consent=True, persistence=False
+        )
+        kept = await chat.create_attachment(
+            owner_id, conversation_id, parsed, data, consent=True, persistence=True
+        )
+        await chat.submit(
+            owner_id,
+            uuid4(),
+            "read both",
+            uuid4(),
+            attachment_ids=(transient.id, kept.id),
+        )
+        claim = await chat.claim(owner_id, uuid4())
+        assert claim is not None
+        # Both originals are available while the turn is running.
+        assert len(await chat.attachments_for_turn(claim)) == 2
+        await chat.finish(claim, "chat.completed", reply="done")
+        cleared = await chat.get_attachment(owner_id, transient.id)
+        assert cleared.status == "expired"
+        assert cleared.expired is True
+        assert cleared.has_derived is False
+        with pytest.raises(AttachmentGone):
+            await chat.attachment_content(owner_id, transient.id)
+        remaining = await chat.get_attachment(owner_id, kept.id)
+        assert remaining.status == "attached"
+        assert (await chat.attachment_content(owner_id, kept.id))[0] == data
+    finally:
+        await engine.dispose()
+
+
+def test_routing_chat_reads_durable_attachments_during_temporary_mode(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(exercise_routing(postgres_dsn))
+
+
+async def exercise_routing(dsn: str) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    ephemeral = EphemeralConversationStore()
+    routing = RoutingChat(sessions, cipher, ephemeral)
+    try:
+        parsed = parse_attachment(b"durable data", "durable.txt", "text/plain")
+        durable = await routing.create_attachment(
+            owner_id,
+            conversation_id,
+            parsed,
+            b"durable data",
+            consent=True,
+            persistence=True,
+        )
+        await routing.ephemeral_start(owner_id)
+        temporary_conversation = await routing.active(owner_id)
+        assert temporary_conversation.ephemeral is True
+        temporary = await routing.create_attachment(
+            owner_id,
+            temporary_conversation.id,
+            parsed,
+            b"temporary data",
+            consent=True,
+            persistence=True,
+        )
+        assert temporary.persistence is False
+        # Durable attachments stay readable from history while temporary mode is on.
+        assert (await routing.get_attachment(owner_id, durable.id)).id == durable.id
+        assert (await routing.attachment_content(owner_id, durable.id))[0] == (
+            b"durable data"
+        )
+        assert [
+            item.id
+            for item in await routing.list_attachments(owner_id, conversation_id)
+        ] == [durable.id]
+        # Temporary attachments remain in memory only.
+        assert (await routing.attachment_content(owner_id, temporary.id))[0] == (
+            b"temporary data"
+        )
+        assert [
+            item.id
+            for item in await routing.list_attachments(
+                owner_id, temporary_conversation.id
+            )
+        ] == [temporary.id]
+        await routing.ephemeral_stop(owner_id)
+        with pytest.raises(ChatMissing):
+            await routing.get_attachment(owner_id, temporary.id)
+        assert (await routing.get_attachment(owner_id, durable.id)).id == durable.id
     finally:
         await engine.dispose()

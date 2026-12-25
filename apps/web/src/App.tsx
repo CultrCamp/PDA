@@ -559,6 +559,7 @@ export function App() {
     }
     setAttaching(true);
     setNotice("");
+    let count = attachments.length;
     try {
       for (const file of files) {
         const invalid = validateAttachmentFile(file, attachmentLimits);
@@ -566,11 +567,12 @@ export function App() {
           setNotice(invalid);
           continue;
         }
-        if (!canAttachMore(attachmentLimits, attachments.length)) {
+        if (!canAttachMore(attachmentLimits, count)) {
           setNotice("한 메시지에 첨부할 수 있는 파일 수를 초과했습니다.");
           break;
         }
         const uploaded = await uploadAttachment(file, attachConsent);
+        count += 1;
         setAttachments((previous) => [...previous, uploaded]);
       }
     } catch (error) {

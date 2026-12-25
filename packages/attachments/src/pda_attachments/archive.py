@@ -87,7 +87,7 @@ def _check_entry_type(info: zipfile.ZipInfo) -> None:
         raise AttachmentError("archive_unsafe")
 
 
-def _wanted(kind_mime: str, name: str) -> bool:
+def _is_parsed_entry(kind_mime: str, name: str) -> bool:
     lowered = name.lower()
     if lowered in ("[content_types].xml",):
         return True
@@ -137,7 +137,7 @@ def read_entries(data: bytes, mime: str, limits: AttachmentLimits) -> dict[str, 
                 and info.file_size > info.compress_size * limits.max_compression_ratio
             ):
                 raise AttachmentError("archive_bomb")
-            if _wanted(mime, name):
+            if _is_parsed_entry(mime, name):
                 selected.append(info)
 
         entries: dict[str, bytes] = {}

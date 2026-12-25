@@ -9,7 +9,12 @@ from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta
 from pda_agent_runtime.tool_loop import ToolLoopError
-from pda_attachments import AttachmentContextItem, build_attachment_context
+from pda_attachments import (
+    DEFAULT_LIMITS,
+    AttachmentContextItem,
+    build_attachment_context,
+)
+from pda_attachments.text import clean_text
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import (
@@ -39,11 +44,7 @@ from pda_persistence.parts import (
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
 from pda_providers.llm import LLMProviderError
-from pda_providers.vision import (
-    VisionProvider,
-    VisionProviderError,
-    VisionRequest,
-)
+from pda_providers.vision import VisionProvider, VisionRequest
 from pda_security.service import ToolService
 from pda_security.tools import Principal, ToolError
 from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
@@ -527,7 +528,7 @@ class ChatWorker:
                     request_id=request_id,
                 )
             )
-        except (VisionProviderError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - vision failure must not break chat.
             logger.warning(
                 "attachment_vision_failed trace_id=%s job_id=%s attachment_id=%s code=%s",
                 claim.turn.trace_id,
@@ -536,7 +537,10 @@ class ChatWorker:
                 getattr(exc, "code", "vision_failed"),
             )
             return None, VISION_FAILED_NOTE
-        return result.text, ""
+        text = clean_text(result.text, DEFAULT_LIMITS.max_extracted_chars)
+        if not text.strip():
+            return None, VISION_FAILED_NOTE
+        return text, ""
 
     async def _memory_context(self, claim: Claim) -> str:
         """Recall existing memories only when temporary mode allows it."""

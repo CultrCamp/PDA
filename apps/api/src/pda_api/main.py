@@ -351,7 +351,7 @@ def create_app(
     @app.exception_handler(ChatConflict)
     async def conflict(request: Request, exc: ChatConflict) -> Response:
         code = str(exc) or "idempotency_conflict"
-        message = (
+        message = ATTACHMENT_ERROR_MESSAGES.get(code) or (
             "이미 사용된 요청 ID입니다."
             if code == "idempotency_conflict"
             else "대화 상태가 변경되어 처리할 수 없습니다."

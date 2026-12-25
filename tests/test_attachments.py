@@ -335,6 +335,25 @@ def test_pdf_text_extraction_and_active_content_checks() -> None:
     launch = make_pdf(catalog_extra="/Names << /EmbeddedFiles 6 0 R >>")
     _error("active_content", parse_attachment, launch, "bad.pdf", "application/pdf")
 
+    file_spec = make_pdf(catalog_extra="/Names << /EF 6 0 R >>")
+    _error("active_content", parse_attachment, file_spec, "bad.pdf", "application/pdf")
+    attachment_action = make_pdf(catalog_extra="/Names << /FS 6 0 R >>")
+    _error(
+        "active_content",
+        parse_attachment,
+        attachment_action,
+        "bad.pdf",
+        "application/pdf",
+    )
+    embedded_stream = make_pdf(catalog_extra="/Something << /Type /EmbeddedFile >>")
+    _error(
+        "active_content",
+        parse_attachment,
+        embedded_stream,
+        "bad.pdf",
+        "application/pdf",
+    )
+
 
 def test_pdf_encryption_and_page_limit() -> None:
     from pypdf import PdfWriter

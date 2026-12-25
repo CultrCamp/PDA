@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
-from pda_attachments import UNTRUSTED_ATTACHMENT_NOTICE
+from pda_attachments import DEFAULT_LIMITS, UNTRUSTED_ATTACHMENT_NOTICE
 from pda_memory import (
     MemoryProposal,
     MemoryRole,
@@ -171,7 +171,7 @@ def _worker(
     store: _FakeStore,
     *,
     owner_id: UUID,
-    vision: MockVisionProvider | None = None,
+    vision: Any = None,
     vision_model: str = "",
     memory: Any = None,
     deltas: tuple[str, ...] = ("done",),
@@ -432,6 +432,71 @@ def test_with_attachment_context_only_modifies_latest_user_message() -> None:
         ("assistant", "only"),
         ("user", "block"),
     ]
+
+
+def test_worker_caps_vision_text_and_handles_unexpected_provider_error(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+    attachment = TurnAttachment(
+        id=uuid4(),
+        filename="long.png",
+        kind="image",
+        mime="image/png",
+        size=len(PNG),
+        consent=True,
+        image_bytes=PNG,
+    )
+    limit = DEFAULT_LIMITS.max_extracted_chars
+    vision = MockVisionProvider(model="vision-model", response="x" * (limit + 500))
+    store = _FakeStore(
+        claim=_claim(),
+        history=[("user", "Describe")],
+        attachments=[attachment],
+    )
+    worker, provider = _worker(
+        tmp_path, store, owner_id=owner_id, vision=vision, vision_model="vision-model"
+    )
+    asyncio.run(worker.tick())
+    assert provider.request is not None
+    text = provider.request.messages[-1].text
+    assert "x" * limit in text
+    assert "x" * (limit + 1) not in text
+
+    class _ExplodingVision:
+        async def analyze(self, request: Any) -> Any:
+            del request
+            raise RuntimeError("unexpected provider failure")
+
+    store = _FakeStore(
+        claim=_claim(),
+        history=[("user", "Describe")],
+        attachments=[attachment],
+    )
+    worker, provider = _worker(
+        tmp_path,
+        store,
+        owner_id=owner_id,
+        vision=_ExplodingVision(),
+        vision_model="vision-model",
+    )
+    asyncio.run(worker.tick())
+    assert provider.request is not None
+    assert VISION_FAILED_NOTE in provider.request.messages[-1].text
+    assert store.finished == [("chat.completed", "done", None)]
+
+    empty = MockVisionProvider(model="vision-model", response="   ")
+    store = _FakeStore(
+        claim=_claim(),
+        history=[("user", "Describe")],
+        attachments=[attachment],
+    )
+    worker, provider = _worker(
+        tmp_path, store, owner_id=owner_id, vision=empty, vision_model="vision-model"
+    )
+    asyncio.run(worker.tick())
+    assert provider.request is not None
+    assert VISION_FAILED_NOTE in provider.request.messages[-1].text
 
 
 def test_worker_survives_store_without_attachment_loader(tmp_path: Path) -> None:

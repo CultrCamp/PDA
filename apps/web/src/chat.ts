@@ -321,17 +321,6 @@ export async function deleteAttachment(attachmentId: string): Promise<Attachment
   });
 }
 
-export async function readConversationAttachments(
-  conversationId: string,
-  signal?: AbortSignal,
-): Promise<Attachment[]> {
-  const page = await chatRequest<{ items: Attachment[] }>(
-    `/conversations/${encodeURIComponent(conversationId)}/attachments`,
-    { signal },
-  );
-  return page.items;
-}
-
 export function attachmentContentPath(attachmentId: string): string {
   return `/api/v1/attachments/${encodeURIComponent(attachmentId)}/content`;
 }

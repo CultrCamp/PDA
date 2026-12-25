@@ -10,6 +10,7 @@ from pda_persistence.chat import (
     AttachmentView,
     ChatConflict,
     ChatEvent,
+    ChatMissing,
     ChatRole,
     CleanupResult,
     Conversation,
@@ -151,7 +152,7 @@ class RoutingChat(PostgresChat):
         persistence: bool,
         now: datetime | None = None,
     ) -> AttachmentView:
-        if await self.ephemeral.has_active(owner_id):
+        if await self.ephemeral.is_ephemeral_conversation(owner_id, conversation_id):
             return await self.ephemeral.create_attachment(
                 owner_id,
                 conversation_id,
@@ -174,7 +175,7 @@ class RoutingChat(PostgresChat):
     async def list_attachments(
         self, owner_id: UUID, conversation_id: UUID
     ) -> list[AttachmentView]:
-        if await self.ephemeral.has_active(owner_id):
+        if await self.ephemeral.is_ephemeral_conversation(owner_id, conversation_id):
             return await self.ephemeral.list_attachments(owner_id, conversation_id)
         return await super().list_attachments(owner_id, conversation_id)
 
@@ -182,21 +183,32 @@ class RoutingChat(PostgresChat):
         self, owner_id: UUID, attachment_id: UUID
     ) -> AttachmentView:
         if await self.ephemeral.has_active(owner_id):
-            return await self.ephemeral.get_attachment(owner_id, attachment_id)
+            try:
+                return await self.ephemeral.get_attachment(owner_id, attachment_id)
+            except ChatMissing:
+                pass
         return await super().get_attachment(owner_id, attachment_id)
 
     async def attachment_content(
         self, owner_id: UUID, attachment_id: UUID
     ) -> tuple[bytes, AttachmentView]:
         if await self.ephemeral.has_active(owner_id):
-            return await self.ephemeral.attachment_content(owner_id, attachment_id)
+            try:
+                return await self.ephemeral.attachment_content(owner_id, attachment_id)
+            except ChatMissing:
+                pass
         return await super().attachment_content(owner_id, attachment_id)
 
     async def delete_attachment(
         self, owner_id: UUID, attachment_id: UUID, now: datetime | None = None
     ) -> AttachmentView:
         if await self.ephemeral.has_active(owner_id):
-            return await self.ephemeral.delete_attachment(owner_id, attachment_id, now)
+            try:
+                return await self.ephemeral.delete_attachment(
+                    owner_id, attachment_id, now
+                )
+            except ChatMissing:
+                pass
         return await super().delete_attachment(owner_id, attachment_id, now)
 
     async def attachments_for_turn(

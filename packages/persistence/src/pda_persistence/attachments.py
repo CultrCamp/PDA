@@ -251,6 +251,29 @@ async def expire_message_attachments(
     return await expire_attachments(session, ids, now)
 
 
+async def expire_nonpersistent_attachments(
+    session: AsyncSession, turn_id: UUID, now: datetime
+) -> int:
+    """Clear originals of attachments that were marked non-persistent once the turn ends."""
+    ids = (
+        (
+            await session.execute(
+                select(message_attachment.c.id)
+                .join(message, message.c.id == message_attachment.c.message_id)
+                .where(
+                    message.c.turn_id == turn_id,
+                    message.c.role == "user",
+                    message_attachment.c.persistence.is_(False),
+                    message_attachment.c.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return await expire_attachments(session, ids, now)
+
+
 async def expire_stale_uploads(
     session: AsyncSession, owner_id: UUID, now: datetime
 ) -> int:

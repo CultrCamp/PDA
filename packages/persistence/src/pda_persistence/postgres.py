@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -30,6 +30,7 @@ from pda_persistence.attachments import (
     attach_to_message,
     delete_conversation_attachments,
     expire_message_attachments,
+    expire_nonpersistent_attachments,
     expire_stale_uploads,
     load_message_attachments,
     message_attachment_ids,
@@ -1329,6 +1330,9 @@ class PostgresChat:
                             payload={"part": item.part.model_dump(mode="json")},
                         )
             await self._finish(session, claim.turn, event_type, code=code)
+            await expire_nonpersistent_attachments(
+                session, claim.turn.id, datetime.now(UTC)
+            )
 
     async def _finish(
         self,

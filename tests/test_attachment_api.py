@@ -29,12 +29,28 @@ def png_bytes(width: int = 2, height: int = 2) -> bytes:
     return signature + chunk(b"IHDR", ihdr) + chunk(b"IEND", b"")
 
 
+class _EmptyDurableAttachments:
+    """Durable attachment store double that records calls and reports missing rows."""
+
+    def __init__(self, calls: list[str]) -> None:
+        self._calls = calls
+
+    def __getattr__(self, name: str):
+        async def fail(*args, **kwargs):
+            del args, kwargs
+            self._calls.append(name)
+            raise ChatMissing
+
+        return fail
+
+
 class _EphemeralRouting(RoutingChat):
     """RoutingChat whose durable side is empty: only temporary data exists."""
 
     def __init__(self, ephemeral: EphemeralConversationStore) -> None:
         super().__init__(cast(Any, None), cast(Any, None), ephemeral)
         self.durable_calls: list[str] = []
+        self._attachments = cast(Any, _EmptyDurableAttachments(self.durable_calls))
 
     def _durable(self, name: str):
         self.durable_calls.append(name)
@@ -77,31 +93,6 @@ class _EphemeralRouting(RoutingChat):
         if await self.ephemeral.has_active(owner_id):
             return await super().events(owner_id, after, limit)
         return self._durable("events")
-
-    async def create_attachment(self, *args, **kwargs):
-        if await self.ephemeral.has_active(args[0]):
-            return await super().create_attachment(*args, **kwargs)
-        return self._durable("create")
-
-    async def get_attachment(self, owner_id, attachment_id):
-        if await self.ephemeral.has_active(owner_id):
-            return await super().get_attachment(owner_id, attachment_id)
-        return self._durable("get")
-
-    async def attachment_content(self, owner_id, attachment_id):
-        if await self.ephemeral.has_active(owner_id):
-            return await super().attachment_content(owner_id, attachment_id)
-        return self._durable("content")
-
-    async def delete_attachment(self, owner_id, attachment_id, now=None):
-        if await self.ephemeral.has_active(owner_id):
-            return await super().delete_attachment(owner_id, attachment_id, now)
-        return self._durable("delete")
-
-    async def list_attachments(self, owner_id, conversation_id):
-        if await self.ephemeral.has_active(owner_id):
-            return await super().list_attachments(owner_id, conversation_id)
-        return self._durable("list")
 
 
 def _store() -> tuple[_EphemeralRouting, UUID]:
@@ -333,6 +324,7 @@ def test_turn_submit_links_attachments_idempotency_and_rejects_reuse() -> None:
         )
         assert reuse.status_code == 409
         assert reuse.json()["code"] == "attachment_unavailable"
+        assert reuse.json()["message"] == "사용할 수 없거나 만료된 첨부 파일입니다."
 
         too_many = client.post(
             "/api/v1/turns",

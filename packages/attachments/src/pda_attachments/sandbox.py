@@ -22,10 +22,16 @@ _SRC_ROOT = str(Path(__file__).resolve().parents[1])
 
 
 def _worker_environment() -> dict[str, str]:
-    env = os.environ.copy()
-    current = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = f"{_SRC_ROOT}{os.pathsep}{current}" if current else _SRC_ROOT
-    env["PYTHONIOENCODING"] = "utf-8"
+    """Minimal environment: the parser process never inherits server secrets."""
+    env = {
+        "PYTHONPATH": _SRC_ROOT,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+    }
+    for name in ("SYSTEMROOT", "TEMP", "TMP"):
+        value = os.environ.get(name)
+        if value:
+            env[name] = value
     return env
 
 
