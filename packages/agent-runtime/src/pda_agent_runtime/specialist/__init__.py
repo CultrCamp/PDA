@@ -1,5 +1,11 @@
 """Bounded specialist role execution seams."""
 
+from pda_agent_runtime.specialist.adapters import (
+    EmotionEngineContextSource,
+    EmotionRoleAdapter,
+    MemoryEngineContextSource,
+    MemoryRoleAdapter,
+)
 from pda_agent_runtime.specialist.context import (
     DEFAULT_TOKEN_BUDGET,
     UNTRUSTED_CONTEXT_PREFIX,
@@ -7,6 +13,16 @@ from pda_agent_runtime.specialist.context import (
     EmotionContextSource,
     MemoryContextSource,
     estimate_tokens,
+)
+from pda_agent_runtime.specialist.executor import (
+    DEFAULT_MAX_OUTPUT_RETRIES,
+    SAFE_FALLBACK_TEXT,
+    RoleBackend,
+    RoleExecutionResult,
+    RoleExecutionStatus,
+    RoleExecutor,
+    RoleGateway,
+    SpecialistRequest,
 )
 from pda_agent_runtime.specialist.tools import (
     MAX_TOOL_RESULT_BYTES,
@@ -32,9 +48,11 @@ from pda_agent_runtime.specialist.types import (
 )
 
 __all__ = [
+    "DEFAULT_MAX_OUTPUT_RETRIES",
     "DEFAULT_TOKEN_BUDGET",
     "MAX_TOOL_RESULT_BYTES",
     "READ_ONLY_EFFECTS",
+    "SAFE_FALLBACK_TEXT",
     "TOOL_ERROR_PREFIX",
     "UNTRUSTED_CONTEXT_PREFIX",
     "UNTRUSTED_TOOL_RESULT_PREFIX",
@@ -45,13 +63,23 @@ __all__ = [
     "EmotionContextItem",
     "EmotionContextScope",
     "EmotionContextSource",
+    "EmotionEngineContextSource",
+    "EmotionRoleAdapter",
     "IntakeMetadata",
     "MemoryContextItem",
     "MemoryContextSource",
+    "MemoryEngineContextSource",
+    "MemoryRoleAdapter",
     "MemorySearchScope",
+    "RoleBackend",
+    "RoleExecutionResult",
+    "RoleExecutionStatus",
+    "RoleExecutor",
+    "RoleGateway",
     "RoleToolBridge",
     "RoleToolDenial",
     "RoleToolEntry",
+    "SpecialistRequest",
     "ToolCheckpoint",
     "ToolReceipt",
     "estimate_tokens",
