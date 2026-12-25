@@ -17,7 +17,6 @@ type MailClientErrorCode = Literal[
     "mail_smtp_send_failed",
     "mail_smtp_timeout",
     "mail_message_invalid",
-    "mail_search_invalid",
 ]
 
 
