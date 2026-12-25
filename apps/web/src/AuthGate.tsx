@@ -4,82 +4,27 @@ import { AppearanceSettings } from "./AppearanceSettings";
 import { BootstrapSetup } from "./BootstrapSetup";
 import { CharacterSettings } from "./CharacterSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
-import {
-  AUTH_DENIED_EVENT,
-  isSettingsPath,
-  navigateTo,
-  settingsImplemented,
-  settingsPageTitle,
-} from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
+import { SecuritySettings } from "./SecuritySettings";
 import { ServerSettings } from "./ServerSettings";
+import { SettingsFrame } from "./SettingsFrame";
 import { SettingsHub } from "./SettingsHub";
 import { SetupWizard } from "./SetupWizard";
 import { readBootstrapStatus } from "./setupApi";
 import type { BootstrapStatus, SetupStatus } from "./setupApi";
-import { useAppearance } from "./useAppearance";
+import { command, passkey } from "./authApi";
+import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
 import {
-  AppSidebar,
-  AuthLayout,
-  MobileTabBar,
-  MobileTopBar,
-  ReadySoonView,
-  SettingsSubNav,
-} from "./ui/shell";
-import { Button } from "./ui/primitives";
-import { ChevronRightIcon } from "./ui/icons";
+  isSettingsPath,
+  linkClickHandler,
+  navigateTo,
+  settingsPageTitle,
+} from "./navigation";
+import { useAppearance } from "./useAppearance";
+import { AuthLayout, MobileTopBar, ReadySoonView } from "./ui/shell";
+import { Badge, Button } from "./ui/primitives";
 
 type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
-type Item = { id: string; label?: string; current?: boolean };
-
-export function csrfToken(): string {
-  return document.cookie.split("; ").find((cookie) => cookie.startsWith("__Host-pda-csrf="))?.split("=")[1] ?? "";
-}
-
-class RequestError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-    this.name = "RequestError";
-  }
-}
-
-async function command<T>(action: string, body: unknown = {}): Promise<T> {
-  const response = await fetch(`/api/v1/auth/${action}`, {
-    method: "POST", cache: "no-store", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new RequestError(response.status === 401 ? "인증을 다시 확인해 주세요." : response.status === 429 ? "잠시 기다린 뒤 다시 시도해 주세요." : "요청을 처리할 수 없습니다.", response.status);
-  return response.json() as Promise<T>;
-}
-
-function bytes(value: string): ArrayBuffer {
-  const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-  return Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer;
-}
-
-async function passkey(action: string, body: unknown = {}, label?: string): Promise<void> {
-  if (!window.PublicKeyCredential) throw new Error("이 브라우저에서는 Passkey를 사용할 수 없습니다. 지원 브라우저 또는 복구 코드를 이용해 주세요.");
-  const register = action === "setup-options" || action === "register-options";
-  const options = await command<{ publicKey: Record<string, unknown> }>(action, body);
-  const publicKey = { ...options.publicKey, challenge: bytes(options.publicKey.challenge as string) };
-  const decodeCredentials = (items: unknown) => (items as { id: string; type: string }[] | undefined)?.map((item) => ({ ...item, id: bytes(item.id) }));
-  let credential: PublicKeyCredential | null;
-  if (register) {
-    const user = options.publicKey.user as { id: string; name: string; displayName: string };
-    credential = await navigator.credentials.create({ publicKey: {
-      ...publicKey, user: { ...user, id: bytes(user.id) },
-      excludeCredentials: decodeCredentials(options.publicKey.excludeCredentials),
-    } as PublicKeyCredentialCreationOptions }) as PublicKeyCredential | null;
-  } else {
-    credential = await navigator.credentials.get({ publicKey: {
-      ...publicKey, allowCredentials: decodeCredentials(options.publicKey.allowCredentials),
-    } as PublicKeyCredentialRequestOptions }) as PublicKeyCredential | null;
-  }
-  if (!credential) throw new Error("Passkey 인증이 취소되었습니다.");
-  const completeBody: Record<string, unknown> = { credential: credential.toJSON() };
-  if (register && label) completeBody.label = label;
-  await command("complete", completeBody);
-}
 
 function AuthSteps({ current }: { readonly current: 1 | 2 }) {
   return (
@@ -111,6 +56,13 @@ function RecoverSteps() {
   );
 }
 
+function safeReturnPath(pathname: string): string {
+  if (pathname === "/app" || pathname.startsWith("/app/")) {
+    return pathname;
+  }
+  return "/app";
+}
+
 export function AuthGate({ children }: { children: ReactNode }) {
   useAppearance();
   const [status, setStatus] = useState<Status>();
@@ -121,13 +73,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [token, setToken] = useState("");
   const [passkeyName, setPasskeyName] = useState("");
   const [code, setCode] = useState("");
-  const [codes, setCodes] = useState<string[]>([]);
-  const [sessions, setSessions] = useState<Item[]>([]);
-  const [devices, setDevices] = useState<Item[]>([]);
   const [page, setPage] = useState(location.pathname);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null | undefined>(undefined);
   const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [online, setOnline] = useState(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
   );
@@ -187,24 +136,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     const syncPath = () => setPage(location.pathname);
-    const handleDenied = () => { void refresh(); };
     window.addEventListener("popstate", syncPath);
     window.addEventListener("pda:navigate", syncPath);
-    window.addEventListener(AUTH_DENIED_EVENT, handleDenied);
     return () => {
       window.removeEventListener("popstate", syncPath);
       window.removeEventListener("pda:navigate", syncPath);
-      window.removeEventListener(AUTH_DENIED_EVENT, handleDenied);
     };
-  }, [refresh]);
-  useEffect(() => {
-    if (status && !status.authenticated) { setCodes([]); setSessions([]); setDevices([]); }
-  }, [status?.authenticated]);
-  useEffect(() => {
-    if (page === "/settings/security" && status?.authenticated) {
-      void inspect();
-    }
-  }, [page, status?.authenticated]);
+  }, []);
 
   async function run(work: () => Promise<unknown>) {
     setBusy(true); setError("");
@@ -212,19 +150,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
     catch (failure) { setError(failure instanceof Error ? failure.message : "요청을 처리할 수 없습니다."); }
     finally { await refresh(); setBusy(false); }
   }
-  function navigate(path: string) { navigateTo(path, { replace: true }); setPage(path); setCodes([]); setPasskeyName(""); }
-  async function inspect() {
-    const [sessionList, deviceList] = await Promise.all([
-      command<{ items: Item[] }>("sessions"), command<{ items: Item[] }>("credentials"),
-    ]);
-    setSessions(sessionList.items); setDevices(deviceList.items);
-  }
-  async function reauthThen(work: () => Promise<unknown>) {
-    await passkey("reauth-options");
-    await work();
-  }
-  function runAuthorized(work: () => Promise<unknown>) {
-    void run(() => reauthThen(work));
+  function navigate(path: string) { navigateTo(path, { replace: true }); setPage(path); setPasskeyName(""); }
+  function toggleSidebar() {
+    setSidebarCollapsed((previous) => {
+      const next = !previous;
+      writeSidebarCollapsed(next);
+      return next;
+    });
   }
   function passkeyLabel(): string | undefined {
     const value = passkeyName.trim();
@@ -277,119 +209,50 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  const connectionLabel = online ? "온라인" : "오프라인";
-  const sidebar = (
-    <AppSidebar
-      active={settingsPath ? "settings" : null}
-      collapsed={sidebarCollapsed}
-      onToggleCollapse={() => setSidebarCollapsed((value) => !value)}
-      onNavigate={navigateTo}
-      connectionLabel={connectionLabel}
-      connected={online}
-      onOpenPwa={() => {}}
-    />
-  );
-  const mobileTabs = (
-    <MobileTabBar
-      active={settingsPath || licenses ? "more" : null}
-      onNavigate={navigateTo}
-      connectionLabel={connectionLabel}
-      connected={online}
-    />
-  );
-
-  const securityPanel = (
-    <>
-      <form className="ui-card settings-card" onSubmit={(event) => { event.preventDefault(); runAuthorized(async () => { await passkey("register-options", {}, passkeyLabel()); setPasskeyName(""); await inspect(); }); }}>
-        <h2>Passkey 추가</h2>
-        <label htmlFor="passkey-name">Passkey 이름</label>
-        <input id="passkey-name" value={passkeyName} onChange={(event) => setPasskeyName(event.target.value)} required maxLength={80} placeholder="예: iPhone, 노트북" />
-        <Button type="submit" variant="primary" size="sm" disabled={busy}>Passkey 추가</Button>
-      </form>
-      <div className="ui-card settings-card">
-        <div className="settings-card-head">
-          <h2>등록된 Passkey</h2>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(inspect)}>Passkey·세션 새로고침</Button>
-        </div>
-        <ul className="auth-list">{devices.map((item) => <li key={item.id}><span>{item.label}</span><Button size="sm" variant="ghost" disabled={busy || devices.length < 2} onClick={() => runAuthorized(async () => { await command("revoke-credential", { id: item.id }); try { await inspect(); } catch (failure) { if (!(failure instanceof RequestError && failure.status === 401)) throw failure; } })}>Passkey 삭제</Button></li>)}</ul>
-      </div>
-      <div className="ui-card settings-card">
-        <h2>세션</h2>
-        <ul className="auth-list">{sessions.map((item) => <li key={item.id}><span>{item.current ? "현재 세션" : "다른 세션"}</span><Button size="sm" variant="ghost" disabled={busy} onClick={() => runAuthorized(async () => { if (item.current) { await command("logout"); return; } await command("revoke-session", { id: item.id }); await inspect(); })}>세션 삭제</Button></li>)}</ul>
-      </div>
-      <div className="ui-card settings-card settings-actions-row">
-        <Button size="sm" disabled={busy} onClick={() => runAuthorized(() => command("revoke-all"))}>모든 기기에서 로그아웃</Button>
-        <Button size="sm" disabled={busy} onClick={() => runAuthorized(async () => { setCodes((await command<{ codes: string[] }>("recovery-codes")).codes); })}>복구 코드 새로 발행</Button>
-        <Button size="sm" variant="ghost" onClick={() => navigate("/app")}>돌아가기</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => command("logout"))}>로그아웃</Button>
-      </div>
-      {codes.length > 0 && (
-        <div className="ui-card settings-card">
-          <p>이번에만 표시됩니다. 안전한 별도 장소에 보관하세요. 이전 코드는 무효화되었습니다.</p>
-          <ul>{codes.map((value) => <li key={value}><code>{value}</code></li>)}</ul>
-          <Button size="sm" variant="ghost" onClick={() => setCodes([])}>코드 숨기기</Button>
-        </div>
-      )}
-    </>
-  );
+  const connection = { label: online ? "온라인" : "오프라인", connected: online };
+  const authMode = status?.mode === "disabled" ? "Disabled" : "Enforce";
 
   if (loggedIn && settingsPath) {
     const title = settingsPageTitle(page);
     const isHub = page === "/settings";
-    const meta: Partial<Record<string, string>> = {
-      "/settings/security": status?.mode === "disabled" ? "Disabled" : "Enforce",
-    };
+    const meta: Partial<Record<string, string>> = { "/settings/security": authMode };
     return (
-      <div className="pda-settings-layout" data-route="settings">
-        {sidebar}
-        <main className="settings-main">
-          {isHub ? (
-            <MobileTopBar title="설정" badge={status?.mode === "disabled" ? "인증: Disabled" : "인증: Enforce"} />
+      <SettingsFrame
+        page={page}
+        title={title}
+        meta={meta}
+        connection={connection}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
+        mobileTopBar={
+          isHub ? (
+            <MobileTopBar title="설정" badge={`인증: ${authMode}`} />
           ) : (
-            <MobileTopBar
-              title={title}
-              backHref="/settings"
-              backLabel="설정"
-              onNavigate={navigateTo}
-            />
-          )}
-          <header className="settings-top-bar">
-            <div className="settings-title-group">
-              <span className="settings-title-parent">설정</span>
-              <ChevronRightIcon />
-              <h1>{title}</h1>
-            </div>
-          </header>
-          <div className="settings-body">
-            <SettingsSubNav activePath={page} onNavigate={navigateTo} meta={meta} />
-            <div className="settings-detail-canvas">
-              {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
-              {error && <p role="alert">{error}</p>}
-              {isHub ? (
-                <SettingsHub authMode={status?.mode === "disabled" ? "Disabled" : "Enforce"} online={online} />
-              ) : character ? (
-                <CharacterSettings />
-              ) : appearance ? (
-                <AppearanceSettings />
-              ) : providers ? (
-                <ProviderSettings />
-              ) : integrations ? (
-                <IntegrationsSettings />
-              ) : server ? (
-                <ServerSettings status={setupStatus} onRefresh={refresh} />
-              ) : security ? (
-                securityPanel
-              ) : settingsImplemented(page) ? (
-                <ReadySoonView title={title} />
-              ) : (
-                <ReadySoonView title={title} />
-              )}
-              {busy && <p role="status">인증 요청 처리 중</p>}
-            </div>
-          </div>
-        </main>
-        {mobileTabs}
-      </div>
+            <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
+          )
+        }
+      >
+        {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
+        {error && <p role="alert">{error}</p>}
+        {isHub ? (
+          <SettingsHub authMode={authMode} online={online} />
+        ) : character ? (
+          <CharacterSettings />
+        ) : appearance ? (
+          <AppearanceSettings />
+        ) : providers ? (
+          <ProviderSettings />
+        ) : integrations ? (
+          <IntegrationsSettings />
+        ) : server ? (
+          <ServerSettings status={setupStatus} onRefresh={refresh} />
+        ) : security ? (
+          <SecuritySettings onChanged={refresh} />
+        ) : (
+          <ReadySoonView title={title} />
+        )}
+        {busy && <p role="status">인증 요청 처리 중</p>}
+      </SettingsFrame>
     );
   }
 
@@ -397,7 +260,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return (
       <main className="licenses-page">
         <header className="licenses-top-bar">
-          <a href="/app" className="mobile-back-link" onClick={(event) => { event.preventDefault(); navigateTo("/app"); }}>
+          <a href="/app" className="mobile-back-link" onClick={linkClickHandler("/app")}>
             <span aria-hidden="true">‹</span>
             <span>돌아가기</span>
           </a>
@@ -421,6 +284,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
+  const returnPath = safeReturnPath(page);
+
   return (
     <AuthLayout label={loggedIn ? settingsPageTitle(page) : "소유자 인증"}>
       {unavailable ? (
@@ -434,13 +299,30 @@ export function AuthGate({ children }: { children: ReactNode }) {
       ) : page === "/recover" ? (
         <>
           <RecoverSteps />
-          <h1>접근 복구</h1>
-          <form onSubmit={(event) => { event.preventDefault(); void run(async () => { await command("recover", { code }); setCode(""); await passkey("register-options", {}, passkeyLabel()); navigate("/settings/security"); await inspect(); }); }}>
-            <p>코드는 한 번만 사용할 수 있습니다. 기존 세션을 폐기하고 새 Passkey를 등록합니다.</p>
+          <div className="auth-title-row">
+            <h1>접근 복구</h1>
+            <Badge tone="warning">1회 사용 후 폐기</Badge>
+          </div>
+          <form onSubmit={(event) => { event.preventDefault(); void run(async () => { await command("recover", { code }); setCode(""); await passkey("register-options", {}, passkeyLabel()); navigate("/settings/security"); }); }}>
             <label htmlFor="recovery-code">복구 코드</label>
-            <input id="recovery-code" type="password" autoComplete="off" value={code} onChange={(event) => setCode(event.target.value)} maxLength={128} required />
+            <input
+              id="recovery-code"
+              className="code-input"
+              type="password"
+              autoComplete="off"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              maxLength={128}
+              required
+            />
+            <p className="auth-note">코드는 한 번만 사용할 수 있으며 반복 실패 시 시도가 제한됩니다.</p>
             <label htmlFor="recover-passkey-name">Passkey 이름 (선택)</label>
             <input id="recover-passkey-name" value={passkeyName} onChange={(event) => setPasskeyName(event.target.value)} maxLength={80} placeholder="예: iPhone, 노트북" />
+            <label className="auth-check">
+              <input type="checkbox" checked disabled readOnly />
+              복구 완료 시 기존 다른 기기 세션 모두 종료
+            </label>
+            <p className="auth-note">복구 코드는 즉시 무효화됩니다. 로그인 후 보안 · 인증에서 분실 Passkey 철회와 새 복구 코드 재발급을 진행하세요.</p>
             <Button type="submit" variant="primary" disabled={busy}>접근 복구 후 Passkey 등록</Button>
             <Button type="button" variant="ghost" onClick={() => navigate("/login")}>로그인으로 돌아가기</Button>
           </form>
@@ -463,19 +345,25 @@ export function AuthGate({ children }: { children: ReactNode }) {
           <p>복구 코드는 사용되었습니다. 새 Passkey 등록을 완료해 주세요.</p>
           <label htmlFor="recovery-passkey-name">Passkey 이름 (선택)</label>
           <input id="recovery-passkey-name" value={passkeyName} onChange={(event) => setPasskeyName(event.target.value)} maxLength={80} placeholder="예: iPhone, 노트북" />
-          <Button variant="primary" disabled={busy} onClick={() => void run(async () => { await passkey("register-options", {}, passkeyLabel()); navigate("/settings/security"); await inspect(); })}>복구 Passkey 등록 계속</Button>
+          <Button variant="primary" disabled={busy} onClick={() => void run(async () => { await passkey("register-options", {}, passkeyLabel()); navigate("/settings/security"); })}>복구 Passkey 등록 계속</Button>
         </>
       ) : (
         <>
-          <h1>로그인</h1>
+          <div className="auth-title-row">
+            <h1>로그인</h1>
+            <Badge tone={status.mode === "disabled" ? "warning" : "success"}>
+              {status.mode === "disabled" ? "Disabled" : "Enforce"}
+            </Badge>
+          </div>
           {status.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
           {error && <p role="alert">{error}</p>}
-          <Button variant="primary" disabled={busy} onClick={() => void run(async () => { await passkey("login-options"); navigate("/app"); })}>Passkey로 로그인</Button>
+          <Button variant="primary" disabled={busy} onClick={() => void run(async () => { await passkey("login-options"); navigate(returnPath); })}>Passkey로 로그인</Button>
           <p className="auth-note">등록된 기기·보안 키의 터치 확인으로 로그인합니다.</p>
           <Button variant="ghost" disabled={busy} onClick={() => navigate("/recover")}>복구 코드 사용</Button>
           <p className="auth-note">사전에 연결된 계정만 로그인할 수 있으며 공개 회원가입은 제공하지 않습니다.</p>
+          {returnPath !== "/app" && <p className="auth-note">복귀: {returnPath}</p>}
           <p className="auth-note">
-            <a href="/licenses" onClick={(event) => { event.preventDefault(); navigate("/licenses"); }}>라이선스 · 출처 고지</a>
+            <a href="/licenses" onClick={linkClickHandler("/licenses", navigate)}>라이선스 · 출처 고지</a>
           </p>
         </>
       )}

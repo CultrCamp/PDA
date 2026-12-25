@@ -11,6 +11,7 @@ import type { CharacterDraft } from "./characterDraft";
 import { MemoryPanel } from "./MemoryView";
 import { CharacterSpeechPanel } from "./CharacterSpeechPanel";
 import { SpeechPreviewPanel } from "./SpeechPreviewPanel";
+import { Badge, Button } from "./ui/primitives";
 
 type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[]; voices: string[] };
 type PersonalityTraits = {
@@ -444,7 +445,9 @@ export function CharacterSettings() {
   }
   const editSource = sources.find((source) => source.id === editProviderId);
   const createSource = sources.find((source) => source.id === providerId);
+  const activeCharacter = items.find((item) => item.id === activeId);
   return <div className="character-settings">
+    <div className="settings-grid">
     <section className="provider-section" aria-label="등록된 캐릭터">
       <div className="provider-section-header">
         <h2>캐릭터</h2>
@@ -462,6 +465,39 @@ export function CharacterSettings() {
         </button>
       </li>)}</ul>
       {detail && <span hidden data-character-id={detail.id} data-bundle-version={detail.version} />}
+    </section>
+
+    <section className="provider-section character-active-summary" aria-label="전역 활성 캐릭터">
+      <div className="provider-section-header">
+        <h2>전역 활성 캐릭터</h2>
+        {activeCharacter && <Badge tone="success">전역 동기화</Badge>}
+      </div>
+      {activeCharacter ? (
+        <>
+          <p className="character-active-name">
+            <strong>{activeCharacter.name}</strong>{" "}
+            <span className="provider-meta">v{activeCharacter.version}</span>
+          </p>
+          <p className="provider-meta">성격 말투: {activeCharacter.personality.tone}</p>
+          <p className="provider-meta">Live2D: {modelCredit(activeCharacter.live2d.model_id)}</p>
+          <p className="provider-meta">
+            캐릭터 카드:{" "}
+            {activeCharacter.personality.system_prompt
+              ? activeCharacter.personality.system_prompt.slice(0, 160)
+              : "설정하지 않음"}
+          </p>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={locked}
+            onClick={() => void openEditFor(activeCharacter.id)}
+          >
+            활성 캐릭터 편집
+          </Button>
+        </>
+      ) : (
+        <p className="provider-meta">활성 캐릭터가 없습니다. 캐릭터를 등록하고 활성화해 주세요.</p>
+      )}
     </section>
 
     {createOpen && <div className="provider-modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) closeCreate(); }}>
@@ -573,11 +609,7 @@ export function CharacterSettings() {
       </section>
     </div>}
 
-    <section className="provider-section"><h2>모션 설정</h2><button type="button" className="chip" aria-pressed={reducedMotion} onClick={() => setReducedMotion(!reducedMotion)}>{reducedMotion ? "모션 감소 켜짐" : "모션 감소"}</button><p>OS의 모션 감소 설정을 기본으로 따릅니다.</p></section>
-    <section className="provider-section" aria-label="공통 기억">
-      <h2>공통 기억</h2>
-      <MemoryPanel scope={{ kind: "shared" }} />
-    </section>
+    <section className="provider-section" aria-label="모션 설정"><h2>모션 설정</h2><button type="button" className="chip" aria-pressed={reducedMotion} onClick={() => setReducedMotion(!reducedMotion)}>{reducedMotion ? "모션 감소 켜짐" : "모션 감소"}</button><p className="provider-meta">OS의 모션 감소 설정을 기본으로 따릅니다.</p></section>
     <section className="provider-section" aria-label="표현 설정"><h2>표현 설정</h2>
       <label htmlFor="expression-intensity">표현 강도</label>
       <div className="character-motion-row">
@@ -586,5 +618,10 @@ export function CharacterSettings() {
       </div>
       <p className="provider-meta">대화 맥락에 따른 아바타 표정과 음성 스타일의 강도를 조절합니다.{saving ? " 저장 중…" : expressionError ? " 서버에 저장하지 못했습니다. 로컬 설정을 유지합니다." : ""}</p>
     </section>
+    <section className="provider-section settings-grid-span" aria-label="공통 기억">
+      <h2>공통 기억</h2>
+      <MemoryPanel scope={{ kind: "shared" }} />
+    </section>
+    </div>
   </div>;
 }

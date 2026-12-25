@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useAppearance } from "./useAppearance";
 import {
-  AFFECTION_SCHEME,
   CATPPUCCIN_LICENSE_NOTICE,
   CATPPUCCIN_SCHEME,
   CATPPUCCIN_SOURCE_URL,
@@ -167,7 +166,8 @@ export function AppearanceSettings() {
 
   return (
     <div className="appearance-settings">
-      <section className="ui-card settings-card appearance-section" aria-label="레이아웃">
+      <div className="settings-grid appearance-grid">
+      <section className="ui-card settings-card appearance-section appearance-layout-section" aria-label="레이아웃">
         <h2>레이아웃</h2>
         <fieldset className="appearance-layout-options">
           <legend className="sr-only">레이아웃 팩</legend>
@@ -193,14 +193,15 @@ export function AppearanceSettings() {
         </p>
       </section>
 
-      <section className="ui-card settings-card appearance-section" aria-label="컬러 스킴">
+      <section className="ui-card settings-card appearance-section appearance-skin-section" aria-label="컬러 스킴">
         <h2>내장 · 커스텀 컬러 스킴 ({builtinGroups.length}개 스킴 · {totalBuiltin}개 내장)</h2>
         {builtinGroups.map(([scheme, skins]) => (
           <fieldset key={scheme} className="appearance-skin-options">
             <legend>
               {scheme} ({skins.length})
-              {scheme === CATPPUCCIN_SCHEME && <span className="appearance-scheme-tag">출처·라이선스: Catppuccin · MIT</span>}
-              {scheme === AFFECTION_SCHEME && <span className="appearance-scheme-tag">Penpot PDA 디자인 토큰</span>}
+              {scheme === CATPPUCCIN_SCHEME && (
+                <span className="appearance-scheme-tag">출처·라이선스: Catppuccin · MIT</span>
+              )}
             </legend>
             {skins.map((skin) => (
               <label key={skin.id} className="appearance-skin-option">
@@ -266,13 +267,8 @@ export function AppearanceSettings() {
         </p>
       </section>
 
-      <section className="ui-card settings-card appearance-section" aria-label="커스텀 스킨">
+      <section className="ui-card settings-card appearance-section appearance-custom-section" aria-label="커스텀 스킨">
         <h2>{editingId ? "커스텀 스킨 수정" : "커스텀 스킨 추가"}</h2>
-        <p className="provider-meta">
-          스킴 이름과 팔레트 이름, 밝기 구분, 26색 값을 입력합니다. 정규 이름은{" "}
-          <code>{"{SCHEME_NAME}/{PALETTE_NAME}"}</code> 형식이며 같은 스킴 아래 여러 팔레트를 둘
-          수 있습니다.
-        </p>
         <form className="appearance-custom-form" onSubmit={submitCustomSkin} noValidate>
           <div className="appearance-form-grid">
             <div className="appearance-form-field">
@@ -384,6 +380,7 @@ export function AppearanceSettings() {
         </form>
       </section>
 
+      </div>
       <div className="appearance-actions">
         <Button type="button" variant="ghost" size="sm" onClick={resetAppearance}>
           기본값으로 되돌리기

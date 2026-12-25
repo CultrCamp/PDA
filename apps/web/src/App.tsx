@@ -3,7 +3,6 @@ import type { FormEvent } from "react";
 import type { AvatarMotionState } from "@pda/live2d-adapter";
 import { AvatarStage } from "./AvatarStage";
 import {
-  attachmentContentPath,
   chatRequest,
   ChatRequestError,
   deleteAttachment,
@@ -26,17 +25,11 @@ import type {
   Message,
   WidgetPart,
 } from "./chat";
-import {
-  ATTACHMENT_KIND_LABELS,
-  attachmentAcceptValue,
-  attachmentStatusLabel,
-  canAttachMore,
-  formatAttachmentExpiry,
-  formatAttachmentSize,
-  validateAttachmentFile,
-} from "./attachments.ts";
-import { MessageContent, WidgetScreen } from "./MessageContent";
-import { detectBlockedSlot } from "./slotDiagnostics";
+import { canAttachMore, validateAttachmentFile } from "./attachments.ts";
+import { ChatComposer } from "./ChatComposer";
+import { ChatMessages } from "./ChatMessages";
+import { WidgetScreen } from "./MessageContent";
+import { detectBlockedSlot, gatewayLabelFromSlots } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
@@ -47,15 +40,20 @@ import { idleMotionFromPlan } from "./emotion.ts";
 import { readEmotionState } from "./emotionApi.ts";
 import type { EmotionSnapshot } from "./emotion.ts";
 import { useExpressionIntensity } from "./useExpressionIntensity";
-import { MathText } from "./MathRenderer";
 import {
-  mainNavIdForRoute,
-  mobileTabIdForRoute,
   navigateTo,
+  navForRoute,
   notifyAuthDenied,
   parseAppRoute,
   usePathname,
 } from "./navigation";
+import {
+  readChatMode,
+  readSidebarCollapsed,
+  writeChatMode,
+  writeSidebarCollapsed,
+} from "./devicePrefs";
+import type { ChatMode } from "./devicePrefs";
 import {
   detectInstallSupport,
   readCurrentInstallEnvironment,
@@ -71,60 +69,16 @@ import {
 import type { RealtimeTransport, SpeechEvent, TransportPreference } from "./realtime";
 import { speechChunkAudio, voiceFailedMessage } from "./voice";
 import { VoicePlayer } from "./voicePlayer";
-import { VoiceControls } from "./VoiceControls";
 import { ChatTopBar, AppSidebar, MobileTabBar, ReadySoonView } from "./ui/shell";
-import { Badge, Button, CompanionAvatar } from "./ui/primitives";
-import {
-  ChevronRightIcon,
-  PaperclipIcon,
-  ScreenShareIcon,
-} from "./ui/icons";
+import { Badge, Button } from "./ui/primitives";
+import { ChevronRightIcon } from "./ui/icons";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
-type ChatMode = "normal" | "sfw";
-
-const CHAT_MODE_KEY = "pda:chat-mode";
-const SIDEBAR_COLLAPSED_KEY = "pda:sidebar-collapsed";
-
-function readChatMode(): ChatMode {
-  if (typeof window === "undefined") return "normal";
-  try {
-    return window.localStorage.getItem(CHAT_MODE_KEY) === "sfw" ? "sfw" : "normal";
-  } catch {
-    return "normal";
-  }
-}
-
-function writeChatMode(mode: ChatMode): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(CHAT_MODE_KEY, mode);
-  } catch {
-    // Device-local preference; ignore storage failures.
-  }
-}
-
-function readSidebarCollapsed(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function writeSidebarCollapsed(collapsed: boolean): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "true" : "false");
-  } catch {
-    // Device-local preference; ignore storage failures.
-  }
-}
 
 export function App() {
   const pathname = usePathname();
   const route = parseAppRoute(pathname);
+  const routeNav = navForRoute(route, pathname);
   const knowledgeCharacter = useKnowledgeCharacter(route.kind === "knowledge");
 
   const [conversation, setConversation] = useState<Conversation>();
@@ -158,10 +112,12 @@ export function App() {
   );
   const [backendMode, setBackendMode] = useState<"normal" | "degraded" | "unknown">("unknown");
   const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
+  const [gatewayLabel, setGatewayLabel] = useState<string | null>(null);
   const [emotion, setEmotion] = useState<EmotionSnapshot | null>(null);
   const [voiceAvailable, setVoiceAvailable] = useState(true);
   const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
   const [ephemeralBusy, setEphemeralBusy] = useState(false);
+  const [widgetRailParts, setWidgetRailParts] = useState<WidgetPart[]>([]);
   const { intensity: expressionIntensity } = useExpressionIntensity();
 
   // PWA state
@@ -318,7 +274,7 @@ export function App() {
 
     const handleUnauthorized = (message: string) => {
       streamHandle?.close();
-      trackerRef.current?.reset();
+      trackerRef.current.reset();
       setLastEventSeq(0);
       setConversation(undefined);
       setMessages([]);
@@ -389,11 +345,11 @@ export function App() {
 
     const catchUpEvents = async () => {
       try {
-        const missed = await readEventsSince(trackerRef.current!.lastSeq, controller.signal);
+        const missed = await readEventsSince(trackerRef.current.lastSeq, controller.signal);
         if (controller.signal.aborted || missed.length === 0) return;
         let sawLifecycle = false;
         for (const event of missed) {
-          const result = trackerRef.current!.apply(event);
+          const result = trackerRef.current.apply(event);
           if (!result.applied) continue;
           if (result.terminal) {
             sawLifecycle = true;
@@ -402,9 +358,9 @@ export function App() {
             sawLifecycle = true;
           }
         }
-        setLastEventSeq(trackerRef.current!.lastSeq);
-        setPartials(trackerRef.current!.partials);
-        setPartialWidgets(trackerRef.current!.parts);
+        setLastEventSeq(trackerRef.current.lastSeq);
+        setPartials(trackerRef.current.partials);
+        setPartialWidgets(trackerRef.current.parts);
         if (sawLifecycle) {
           catchUpMessages(false);
           refreshDiagnostics();
@@ -424,6 +380,7 @@ export function App() {
         .then((diag) => {
           if (controller.signal.aborted || !diag) return;
           setBackendMode(diag.mode);
+          setGatewayLabel(gatewayLabelFromSlots(diag.slots));
           const blocked = detectBlockedSlot(diag);
           setSlotBlocked(blocked);
           clearTimeout(diagnosticsTimer);
@@ -449,7 +406,7 @@ export function App() {
 
         streamHandle = connectRealtimeStream({
           preference: transportPreference,
-          getAfterSeq: () => trackerRef.current!.lastSeq,
+          getAfterSeq: () => trackerRef.current.lastSeq,
           onOpen: (transport) => {
             if (controller.signal.aborted) return;
             retryDelay.current = 1000;
@@ -462,11 +419,11 @@ export function App() {
           },
           onEvent: (event) => {
             if (controller.signal.aborted) return;
-            const result = trackerRef.current!.apply(event);
+            const result = trackerRef.current.apply(event);
             if (!result.applied) return;
-            setLastEventSeq(trackerRef.current!.lastSeq);
-            setPartials(trackerRef.current!.partials);
-            setPartialWidgets(trackerRef.current!.parts);
+            setLastEventSeq(trackerRef.current.lastSeq);
+            setPartials(trackerRef.current.partials);
+            setPartialWidgets(trackerRef.current.parts);
             if (result.terminal) {
               setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
             }
@@ -583,11 +540,12 @@ export function App() {
   }
 
   function resetConversationView() {
-    trackerRef.current?.reset();
+    trackerRef.current.reset();
     setLastEventSeq(0);
     setMessages([]);
     setPartials({});
     setPartialWidgets({});
+    setWidgetRailParts([]);
     setAttachments([]);
     setConversation(undefined);
     setAttempt((previous) => previous + 1);
@@ -791,6 +749,17 @@ export function App() {
   const partial = latestTurn && inProgress ? partials[latestTurn.turn_id] : undefined;
   const partialWidgetList =
     latestTurn && inProgress ? partialWidgets[latestTurn.turn_id] : undefined;
+
+  // Sticky widget rail: keep the last rendered widget set until a new payload arrives.
+  useEffect(() => {
+    const source = partialWidgetList ?? reply?.parts;
+    if (!source) return;
+    const widgets = source.filter(
+      (part): part is WidgetPart => part.type === "widget" && part.placement === "screen",
+    );
+    if (widgets.length > 0) setWidgetRailParts(widgets);
+  }, [reply, partialWidgetList]);
+
   const baseAvatarMotion: AvatarMotionState =
     Object.keys(partials).length > 0 || turns.some((turn) => turn.state === "running")
       ? "speaking"
@@ -807,6 +776,7 @@ export function App() {
   const connected = connection === "연결됨";
   const transportLabel = activeTransport === "sse" ? "SSE" : activeTransport === "ws" ? "WS" : null;
   const connectionLabel = connected && transportLabel ? `정상 · ${transportLabel}` : connection;
+  const connectionInfo = { label: connectionLabel, connected };
   const replyStateTag: ReplyStateTag = !connected && connection !== "연결 중"
     ? "disconnected"
     : partial
@@ -847,250 +817,11 @@ export function App() {
   const micCaption = voiceStatus.includes("녹음") ? "마이크 활성" : "마이크 꺼짐";
   const evidenceCount = (reply?.parts ?? []).filter((part) => part.type === "widget").length;
   const speechEnabledEffective = chatMode === "normal" && speechOutput;
-  const attachmentPickerDisabled =
-    !conversation ||
-    sending ||
-    attaching ||
-    !attachConsent ||
-    !canAttachMore(attachmentLimits, attachments.length);
-  const attachmentInputRef = useRef<HTMLInputElement>(null);
 
   function scrollNearEndHandler(currentTarget: HTMLElement) {
     scrollNearEnd.current =
       currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 120;
   }
-
-  const chatMessages = (
-    <>
-      {!latestTurn && (
-        <div className="empty-state">
-          <h2>
-            {authDenied
-              ? "세션 인증이 필요합니다"
-              : loadError
-                ? "대화를 열 수 없어요"
-                : conversation
-                  ? "어떤 이야기를 나눌까요?"
-                  : "대화를 불러오는 중"}
-          </h2>
-          {loadError && (
-            <Button variant="secondary" size="sm" onClick={reconnect}>
-              다시 연결
-            </Button>
-          )}
-        </div>
-      )}
-      {latestTurn && (
-        <div className="chat-message chat-message-user">
-          <span className="chat-message-time">
-            {new Date(latestTurn.created_at).toLocaleTimeString("ko-KR", {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-          </span>
-          <div className="chat-bubble chat-bubble-user">
-            <section className="user-caption" aria-label="내 발화" tabIndex={0}>
-              <MathText text={latestTurn.text} className="user-caption-text" />
-            </section>
-            {latestTurn.attachments && latestTurn.attachments.length > 0 && (
-              <ul className="user-attachments" aria-label="내 첨부">
-                {latestTurn.attachments.map((item) => {
-                  const expiry = formatAttachmentExpiry(item.expires_at);
-                  return (
-                    <li key={item.id} className="attachment-chip">
-                      <span>{item.filename ?? "첨부"}</span>
-                      <span className="attachment-meta">
-                        {ATTACHMENT_KIND_LABELS[item.kind]} · {formatAttachmentSize(item.size)} ·{" "}
-                        {attachmentStatusLabel(item)}
-                        {expiry ? ` · 만료 ${expiry}` : ""}
-                      </span>
-                      {item.status === "attached" && !item.expired && (
-                        <a
-                          className="attachment-download"
-                          href={attachmentContentPath(item.id)}
-                          download
-                        >
-                          내려받기
-                        </a>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </div>
-      )}
-      <div className="chat-message chat-message-assistant">
-        <CompanionAvatar name={conversation?.persona_name ?? "Main"} />
-        <section className="agent-caption" aria-label="에이전트 응답">
-          {inProgress && latestTurn && (
-            <div className="progress">
-              <span>{latestTurn.state === "queued" ? "응답 대기 중" : "응답 작성 중"}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void cancel(latestTurn.turn_id)}
-                disabled={cancelling.includes(latestTurn.turn_id)}
-              >
-                {cancelling.includes(latestTurn.turn_id) ? "중지 요청 중" : "응답 중지"}
-              </Button>
-            </div>
-          )}
-          <div className="chat-bubble chat-bubble-assistant">
-            {reply && (
-              <MessageContent text={reply.text} parts={reply.parts} className="caption-text" />
-            )}
-            {partial && (
-              <MessageContent
-                text={partial}
-                widgetParts={partialWidgetList}
-                className="caption-text partial"
-                partial
-              />
-            )}
-            {latestTurn?.state === "failed" && (
-              <p className="caption-text reply-error">
-                응답을 작성하지 못했습니다. 다시 메시지를 보내 주세요.
-              </p>
-            )}
-            {latestTurn?.state === "cancelled" && (
-              <p className="caption-text reply-state">응답이 중지되었습니다.</p>
-            )}
-          </div>
-          <div ref={end} />
-        </section>
-      </div>
-    </>
-  );
-
-  const chatComposer = (
-    <footer className="chat-composer">
-      {notice && (
-        <p className="notice" role="alert">
-          {notice}
-        </p>
-      )}
-      <form onSubmit={(event) => void send(event)}>
-        <label htmlFor="draft" className="sr-only">
-          메시지
-        </label>
-        <textarea
-          id="draft"
-          rows={1}
-          maxLength={4000}
-          placeholder="메시지를 입력하세요..."
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              (event.ctrlKey || event.metaKey) &&
-              !event.nativeEvent.isComposing
-            ) {
-              event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
-            }
-          }}
-          disabled={!conversation || sending}
-        />
-        {attachments.length > 0 && (
-          <ul className="attachment-list" aria-label="첨부 파일">
-            {attachments.map((item) => (
-              <li key={item.id} className="attachment-chip">
-                <span>{item.filename ?? "첨부"}</span>
-                <span className="attachment-meta">
-                  {ATTACHMENT_KIND_LABELS[item.kind]} · {formatAttachmentSize(item.size)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void removeAttachment(item.id)}
-                  disabled={sending || attaching}
-                  aria-label={`${item.filename ?? "첨부"} 제거`}
-                >
-                  제거
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="composer-toolbar">
-          <div className="composer-caption">
-            <span className="composer-mic-caption">
-              {chatMode === "sfw" ? "SFW · 음성 비활성" : micCaption}
-            </span>
-            <span className="composer-retention-caption"> · 원문 {retentionDays}일 보관</span>
-          </div>
-          <div className="composer-actions">
-            <label className="attachment-consent">
-              <input
-                type="checkbox"
-                checked={attachConsent}
-                disabled={attaching || !conversation}
-                onChange={(event) => setAttachConsent(event.target.checked)}
-              />
-              첨부 동의
-            </label>
-            <input
-              ref={attachmentInputRef}
-              type="file"
-              className="sr-only"
-              multiple
-              accept={attachmentAcceptValue(attachmentLimits)}
-              disabled={attachmentPickerDisabled}
-              onChange={(event) => {
-                void attachFiles(event.target.files);
-                event.target.value = "";
-              }}
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<PaperclipIcon />}
-              disabled={attachmentPickerDisabled}
-              onClick={() => attachmentInputRef.current?.click()}
-            >
-              첨부
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<ScreenShareIcon />}
-              onClick={() => setNotice("화면 공유는 준비 중입니다.")}
-            >
-              화면 공유
-            </Button>
-            <VoiceControls
-              disabled={!online || authDenied || !conversation || chatMode === "sfw"}
-              cancelSignal={voiceCancel}
-              speechEnabled={speechEnabledEffective}
-              onSpeechEnabledChange={changeSpeechOutput}
-              status={voiceStatus}
-              onStatus={setVoiceStatus}
-            />
-            {attaching && (
-              <span className="attachment-meta" role="status">
-                첨부 확인 중
-              </span>
-            )}
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              disabled={!conversation || sending || attaching || !draft.trim()}
-            >
-              {sending ? "보내는 중" : "전송"}
-            </Button>
-          </div>
-        </div>
-      </form>
-    </footer>
-  );
-
-  const activeMainNav =
-    route.kind === "companion" || route.kind === "conversation"
-      ? "chat"
-      : mainNavIdForRoute(route);
 
   return (
     <div className="pda-layout" data-route={route.kind} data-chat-mode={chatMode}>
@@ -1099,12 +830,12 @@ export function App() {
       </a>
 
       <AppSidebar
-        active={activeMainNav}
+        active={routeNav.main}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
         onNavigate={navigateTo}
-        connectionLabel={connectionLabel}
-        connected={connected}
+        connection={connectionInfo}
+        gatewayLabel={gatewayLabel}
         pwaOpen={pwaPanelOpen}
         onOpenPwa={() => setPwaPanelOpen(true)}
       />
@@ -1122,6 +853,8 @@ export function App() {
             notificationId={
               route.kind === "notification" ? route.notificationId : undefined
             }
+            online={online}
+            backendMode={backendMode}
           />
         ) : route.kind === "knowledge" ? (
           knowledgeCharacter?.error ? (
@@ -1234,25 +967,60 @@ export function App() {
                     tabIndex={0}
                     onScroll={({ currentTarget }) => scrollNearEndHandler(currentTarget)}
                   >
-                    {chatMessages}
+                    <ChatMessages
+                      latestTurn={latestTurn}
+                      reply={reply}
+                      partial={partial}
+                      partialWidgetList={partialWidgetList}
+                      inProgress={inProgress}
+                      cancelling={cancelling}
+                      onCancel={(turnId) => void cancel(turnId)}
+                      authDenied={authDenied}
+                      loadError={loadError}
+                      conversation={conversation}
+                      onReconnect={reconnect}
+                    />
+                    <div ref={end} />
                   </section>
                   <aside className="widget-rail" aria-label="위젯">
-                    <WidgetScreen parts={reply?.parts} />
+                    <WidgetScreen parts={widgetRailParts} />
                   </aside>
                 </div>
-                {chatComposer}
+                <ChatComposer
+                  notice={notice}
+                  draft={draft}
+                  onDraftChange={setDraft}
+                  onSubmit={(event) => void send(event)}
+                  conversation={conversation}
+                  sending={sending}
+                  chatMode={chatMode}
+                  micCaption={micCaption}
+                  retentionDays={retentionDays}
+                  attachments={{
+                    items: attachments,
+                    limits: attachmentLimits,
+                    consent: attachConsent,
+                    onConsentChange: setAttachConsent,
+                    attaching,
+                    onFiles: (files) => void attachFiles(files),
+                    onRemove: (attachmentId) => void removeAttachment(attachmentId),
+                  }}
+                  voice={{
+                    disabled: !online || authDenied || !conversation || chatMode === "sfw",
+                    cancelSignal: voiceCancel,
+                    speechEnabled: speechEnabledEffective,
+                    status: voiceStatus,
+                    onStatus: setVoiceStatus,
+                  }}
+                  onScreenShare={() => setNotice("화면 공유는 준비 중입니다.")}
+                />
               </div>
             </div>
           </>
         )}
       </main>
 
-      <MobileTabBar
-        active={mobileTabIdForRoute(route, pathname)}
-        onNavigate={navigateTo}
-        connectionLabel={connectionLabel}
-        connected={connected}
-      />
+      <MobileTabBar active={routeNav.mobile} onNavigate={navigateTo} connection={connectionInfo} />
 
       <PwaStatusPanel
         open={pwaPanelOpen}

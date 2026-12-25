@@ -1,19 +1,17 @@
 import { useEffect, useState } from "react";
+import { resolveCharacterAvatarModel } from "./avatarPreferences";
 import { chatRequest, readDiagnostics } from "./chat";
+import type { Conversation } from "./chat";
 import type { CharacterBundle } from "./characters";
-import { navigateTo, SETTINGS_LICENSE_ITEM, SETTINGS_NAV_GROUPS } from "./navigation";
+import {
+  linkClickHandler,
+  navigateTo,
+  SETTINGS_LICENSE_ITEM,
+  SETTINGS_NAV_GROUPS,
+} from "./navigation";
+import { gatewayLabelFromSlots } from "./slotDiagnostics";
 import { useAppearance } from "./useAppearance";
 import { CompanionAvatar, StatusChip } from "./ui/primitives";
-
-function gatewayLabelFromSlots(
-  slots: Array<{ lifecycle_state: string }> | undefined,
-): string | null {
-  if (!slots || slots.length === 0) return null;
-  const healthy = slots.filter(
-    (slot) => slot.lifecycle_state === "idle" || slot.lifecycle_state === "active",
-  ).length;
-  return `Gateway ${healthy}/${slots.length}`;
-}
 
 export function SettingsHub({
   authMode,
@@ -34,10 +32,20 @@ export function SettingsHub({
 
   useEffect(() => {
     const controller = new AbortController();
-    void chatRequest<CharacterBundle[]>("/characters", { signal: controller.signal }).then(
-      (items) => {
-        if (controller.signal.aborted) return;
-        setCharacter(items[0] ?? null);
+    const loadActiveCharacter = async () => {
+      const active = await chatRequest<Conversation>("/conversations/active", {
+        signal: controller.signal,
+      });
+      if (active.character) return active.character;
+      if (!active.character_id) return null;
+      const characters = await chatRequest<CharacterBundle[]>("/characters", {
+        signal: controller.signal,
+      });
+      return characters.find((item) => item.id === active.character_id) ?? null;
+    };
+    void loadActiveCharacter().then(
+      (item) => {
+        if (!controller.signal.aborted) setCharacter(item);
       },
       () => {},
     );
@@ -51,17 +59,19 @@ export function SettingsHub({
     return () => controller.abort();
   }, []);
 
+  const avatarUrl = character ? resolveCharacterAvatarModel(character).avatarUrl : undefined;
+
   return (
     <div className="settings-hub">
       <section className="ui-card settings-hub-card settings-hub-character" aria-label="활성 캐릭터">
-        <CompanionAvatar name={character?.name ?? "AI"} size={40} />
+        <CompanionAvatar name={character?.name ?? "AI"} src={avatarUrl} size={40} />
         <div className="settings-hub-character-text">
           <strong>{character?.name ?? "활성 캐릭터 없음"}</strong>
-          <span className="settings-hub-meta">
-            {character
-              ? `${character.live2d.model_id} · v${character.version}`
-              : "캐릭터를 등록하면 여기에 표시됩니다."}
-          </span>
+          {character && (
+            <span className="settings-hub-meta">
+              {character.live2d.model_id} · v{character.version}
+            </span>
+          )}
         </div>
         <span className="settings-hub-badge">전역 동기화</span>
       </section>
@@ -92,11 +102,7 @@ export function SettingsHub({
                 <a
                   href={item.href}
                   className="settings-hub-item"
-                  onClick={(event) => {
-                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    navigateTo(item.href);
-                  }}
+                  onClick={linkClickHandler(item.href)}
                 >
                   <span>{item.label}</span>
                   {item.meta && <span className="settings-hub-meta">{item.meta}</span>}
@@ -110,11 +116,7 @@ export function SettingsHub({
       <a
         href={SETTINGS_LICENSE_ITEM.href}
         className="settings-hub-item settings-hub-license"
-        onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          navigateTo(SETTINGS_LICENSE_ITEM.href);
-        }}
+        onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href)}
       >
         <span>{SETTINGS_LICENSE_ITEM.label}</span>
         <span className="settings-hub-meta">{SETTINGS_LICENSE_ITEM.meta}</span>

@@ -74,11 +74,12 @@ export function StatusChip({ state = "normal", className, children }: StatusChip
 
 export interface CompanionAvatarProps {
   readonly name?: string | null;
+  readonly src?: string | null;
   readonly size?: number;
   readonly className?: string;
 }
 
-export function CompanionAvatar({ name, size = 32, className }: CompanionAvatarProps) {
+export function CompanionAvatar({ name, src, size = 32, className }: CompanionAvatarProps) {
   const initial = (name ?? "").trim().slice(0, 1) || "AI";
   return (
     <span
@@ -86,7 +87,7 @@ export function CompanionAvatar({ name, size = 32, className }: CompanionAvatarP
       style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.42)) }}
       aria-hidden="true"
     >
-      {initial}
+      {src ? <img src={src} alt="" className="ui-avatar-image" /> : initial}
     </span>
   );
 }

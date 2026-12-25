@@ -1,9 +1,10 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   MAIN_NAV_ITEMS,
   MOBILE_TAB_ITEMS,
   SETTINGS_LICENSE_ITEM,
   SETTINGS_NAV_GROUPS,
+  linkClickHandler,
 } from "../navigation";
 import type { MainNavId, MobileTabId } from "../navigation";
 import {
@@ -25,63 +26,34 @@ import {
 import { StatusChip } from "./primitives";
 import { speechOutputLabel } from "../speechOutput";
 
-function navIcon(id: MainNavId) {
-  switch (id) {
-    case "chat":
-      return <ChatIcon />;
-    case "history":
-      return <HistoryIcon />;
-    case "inbox":
-      return <InboxIcon />;
-    case "calendar":
-      return <CalendarIcon />;
-    case "tasks":
-      return <TasksIcon />;
-    case "agentic":
-      return <AgenticTasksIcon />;
-    case "server":
-      return <ServerIcon />;
-    case "memory":
-      return <MemoryIcon />;
-    case "knowledge":
-      return <KnowledgeIcon />;
-  }
+export interface ConnectionInfo {
+  readonly label: string;
+  readonly connected: boolean;
 }
 
-function mobileTabIcon(id: MobileTabId) {
-  switch (id) {
-    case "chat":
-      return <ChatIcon />;
-    case "inbox":
-      return <InboxIcon />;
-    case "calendar":
-      return <CalendarIcon />;
-    case "server":
-      return <ServerIcon />;
-    case "more":
-      return <MoreIcon />;
-  }
-}
-
-export function useLinkClick(onNavigate: (href: string) => void) {
-  return (href: string) => (event: MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    onNavigate(href);
-  };
-}
+const NAV_ICONS: Record<MainNavId | MobileTabId | "settings", ReactNode> = {
+  chat: <ChatIcon />,
+  history: <HistoryIcon />,
+  inbox: <InboxIcon />,
+  calendar: <CalendarIcon />,
+  tasks: <TasksIcon />,
+  agentic: <AgenticTasksIcon />,
+  server: <ServerIcon />,
+  memory: <MemoryIcon />,
+  knowledge: <KnowledgeIcon />,
+  more: <MoreIcon />,
+  settings: <SettingsIcon />,
+};
 
 export interface AppSidebarProps {
   readonly active: MainNavId | "settings" | null;
   readonly collapsed: boolean;
   readonly onToggleCollapse: () => void;
   readonly onNavigate: (href: string) => void;
-  readonly connectionLabel: string;
-  readonly connected: boolean;
+  readonly connection: ConnectionInfo;
   readonly gatewayLabel?: string | null;
   readonly pwaOpen?: boolean;
-  readonly onOpenPwa: () => void;
-  readonly badges?: Partial<Record<MainNavId, ReactNode>>;
+  readonly onOpenPwa?: () => void;
 }
 
 export function AppSidebar({
@@ -89,14 +61,11 @@ export function AppSidebar({
   collapsed,
   onToggleCollapse,
   onNavigate,
-  connectionLabel,
-  connected,
+  connection,
   gatewayLabel,
   pwaOpen = false,
   onOpenPwa,
-  badges,
 }: AppSidebarProps) {
-  const link = useLinkClick(onNavigate);
   return (
     <nav className="app-sidebar" aria-label="주 메뉴" data-collapsed={collapsed ? "true" : "false"}>
       <div className="sidebar-collapse-row">
@@ -118,15 +87,12 @@ export function AppSidebar({
               className="nav-item"
               aria-current={active === item.id ? "page" : undefined}
               aria-label={collapsed ? item.label : undefined}
-              onClick={link(item.href)}
+              onClick={linkClickHandler(item.href, onNavigate)}
             >
               <span className="nav-item-main">
-                {navIcon(item.id)}
+                {NAV_ICONS[item.id]}
                 <span className="nav-item-label">{item.label}</span>
               </span>
-              {badges?.[item.id] !== undefined && badges?.[item.id] !== null && (
-                <span className="nav-item-side">{badges[item.id]}</span>
-              )}
             </a>
           </li>
         ))}
@@ -137,31 +103,33 @@ export function AppSidebar({
           className="nav-item"
           aria-current={active === "settings" ? "page" : undefined}
           aria-label={collapsed ? "설정" : undefined}
-          onClick={link("/settings/character")}
+          onClick={linkClickHandler("/settings/character", onNavigate)}
         >
           <span className="nav-item-main">
-            <SettingsIcon />
+            {NAV_ICONS.settings}
             <span className="nav-item-label">설정</span>
           </span>
         </a>
         <div className="sidebar-divider" aria-hidden="true" />
         <div className="sidebar-telemetry">
           {gatewayLabel && <StatusChip state="normal">{gatewayLabel}</StatusChip>}
-          <StatusChip state={connected ? "normal" : "warning"}>
-            <span className="connection" data-connected={connected} role="status">
-              {connectionLabel}
+          <StatusChip state={connection.connected ? "normal" : "warning"}>
+            <span className="connection" data-connected={connection.connected} role="status">
+              {connection.label}
             </span>
           </StatusChip>
-          <button
-            type="button"
-            className="sidebar-pwa-button"
-            aria-label="앱·연결"
-            aria-haspopup="dialog"
-            aria-expanded={pwaOpen}
-            onClick={onOpenPwa}
-          >
-            <MoreIcon />
-          </button>
+          {onOpenPwa && (
+            <button
+              type="button"
+              className="sidebar-pwa-button"
+              aria-label="앱·연결"
+              aria-haspopup="dialog"
+              aria-expanded={pwaOpen}
+              onClick={onOpenPwa}
+            >
+              <MoreIcon />
+            </button>
+          )}
         </div>
       </div>
     </nav>
@@ -171,25 +139,16 @@ export function AppSidebar({
 export interface MobileTabBarProps {
   readonly active: MobileTabId | null;
   readonly onNavigate: (href: string) => void;
-  readonly connectionLabel: string;
-  readonly connected: boolean;
-  readonly alertTabs?: Partial<Record<MobileTabId, boolean>>;
+  readonly connection: ConnectionInfo;
 }
 
-export function MobileTabBar({
-  active,
-  onNavigate,
-  connectionLabel,
-  connected,
-  alertTabs,
-}: MobileTabBarProps) {
-  const link = useLinkClick(onNavigate);
+export function MobileTabBar({ active, onNavigate, connection }: MobileTabBarProps) {
   return (
     <nav className="mobile-tab-bar" aria-label="주 메뉴">
       <div className="mobile-tab-status">
-        <StatusChip state={connected ? "normal" : "warning"}>
-          <span className="connection" data-connected={connected} role="status">
-            {connectionLabel}
+        <StatusChip state={connection.connected ? "normal" : "warning"}>
+          <span className="connection" data-connected={connection.connected} role="status">
+            {connection.label}
           </span>
         </StatusChip>
       </div>
@@ -200,12 +159,9 @@ export function MobileTabBar({
             href={tab.href}
             className="mobile-tab-item"
             aria-current={active === tab.id ? "page" : undefined}
-            onClick={link(tab.href)}
+            onClick={linkClickHandler(tab.href, onNavigate)}
           >
-            <span className="mobile-tab-icon">
-              {mobileTabIcon(tab.id)}
-              {alertTabs?.[tab.id] && <span className="mobile-tab-alert" aria-hidden="true" />}
-            </span>
+            <span className="mobile-tab-icon">{NAV_ICONS[tab.id]}</span>
             <span className="mobile-tab-label">{tab.label}</span>
           </a>
         ))}
@@ -221,7 +177,6 @@ export interface MobileTopBarProps {
   readonly backHref?: string;
   readonly backLabel?: string;
   readonly onNavigate?: (href: string) => void;
-  readonly actions?: ReactNode;
 }
 
 export function MobileTopBar({
@@ -230,20 +185,22 @@ export function MobileTopBar({
   backHref,
   backLabel = "뒤로",
   onNavigate,
-  actions,
 }: MobileTopBarProps) {
-  const link = onNavigate ? useLinkClick(onNavigate) : null;
   return (
     <header className="mobile-top-bar" data-detail={backHref ? "true" : "false"}>
-      {backHref && onNavigate && link && (
-        <a href={backHref} className="mobile-back-link" aria-label={backLabel} onClick={link(backHref)}>
+      {backHref && onNavigate && (
+        <a
+          href={backHref}
+          className="mobile-back-link"
+          aria-label={backLabel}
+          onClick={linkClickHandler(backHref, onNavigate)}
+        >
           <ChevronLeftIcon />
           <span>{backLabel}</span>
         </a>
       )}
       <h1 className="mobile-top-title">{title}</h1>
       {badge && <span className="mobile-top-badge">{badge}</span>}
-      {actions && <div className="mobile-top-actions">{actions}</div>}
     </header>
   );
 }
@@ -336,7 +293,6 @@ export interface SettingsSubNavProps {
 }
 
 export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavProps) {
-  const link = useLinkClick(onNavigate);
   const isActive = (href: string) =>
     activePath === href || activePath.startsWith(`${href}/`) ? "page" : undefined;
   return (
@@ -354,11 +310,13 @@ export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavP
                       href={item.href}
                       className="settings-subnav-item"
                       aria-current={isActive(item.href)}
-                      onClick={link(item.href)}
+                      onClick={linkClickHandler(item.href, onNavigate)}
                     >
                       <span className="settings-subnav-label">{item.label}</span>
                       {resolvedMeta && (
-                        <span className="settings-subnav-meta">{resolvedMeta}</span>
+                        <span className="settings-subnav-meta" aria-hidden="true">
+                          {resolvedMeta}
+                        </span>
                       )}
                     </a>
                   </li>
@@ -372,10 +330,12 @@ export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavP
         href={SETTINGS_LICENSE_ITEM.href}
         className="settings-subnav-item settings-subnav-license"
         aria-current={isActive(SETTINGS_LICENSE_ITEM.href)}
-        onClick={link(SETTINGS_LICENSE_ITEM.href)}
+        onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href, onNavigate)}
       >
         <span className="settings-subnav-label">{SETTINGS_LICENSE_ITEM.label}</span>
-        <span className="settings-subnav-meta">{SETTINGS_LICENSE_ITEM.meta}</span>
+        <span className="settings-subnav-meta" aria-hidden="true">
+          {SETTINGS_LICENSE_ITEM.meta}
+        </span>
       </a>
     </nav>
   );
@@ -392,10 +352,7 @@ export function AuthLayout({
 }) {
   return (
     <main className="auth-page">
-      <section
-        className={`auth-card${wide ? " auth-card-wide" : ""}`}
-        aria-label={label}
-      >
+      <section className={`auth-card${wide ? " auth-card-wide" : ""}`} aria-label={label}>
         {children}
       </section>
     </main>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { MouseEvent } from "react";
 
 const NAV_EVENT = "pda:navigate";
 export const AUTH_DENIED_EVENT = "pda:auth-denied";
@@ -8,6 +9,17 @@ export function navigateTo(path: string, { replace = false } = {}): void {
   if (replace) window.history.replaceState(null, "", path);
   else window.history.pushState(null, "", path);
   window.dispatchEvent(new CustomEvent(NAV_EVENT, { detail: { path } }));
+}
+
+export function linkClickHandler(
+  href: string,
+  onNavigate: (href: string) => void = navigateTo,
+): (event: MouseEvent<HTMLAnchorElement>) => void {
+  return (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onNavigate(href);
+  };
 }
 
 export function notifyAuthDenied(): void {
@@ -130,53 +142,59 @@ export const MOBILE_TAB_ITEMS: readonly MobileTabItem[] = [
   { id: "more", label: "더보기", href: "/settings" },
 ];
 
-export function mainNavIdForRoute(route: AppRoute): MainNavId | null {
-  switch (route.kind) {
-    case "companion":
-    case "conversation":
-      return "chat";
-    case "history":
-      return "history";
-    case "inbox":
-    case "notification":
-      return "inbox";
-    case "memories":
-      return "memory";
-    case "knowledge":
-      return "knowledge";
-    case "ready":
-      if (route.title === "일정") return "calendar";
-      if (route.title === "할 일") return "tasks";
-      if (route.title === "작업") return "agentic";
-      if (route.title === "서버") return "server";
-      return null;
-  }
+export interface RouteNav {
+  readonly main: MainNavId | null;
+  readonly mobile: MobileTabId | null;
 }
 
-export function mobileTabIdForRoute(route: AppRoute, pathname: string): MobileTabId | null {
-  if (pathname.startsWith("/settings") || pathname === "/licenses") return "more";
+export function navForRoute(route: AppRoute, pathname: string): RouteNav {
+  let main: MainNavId | null = null;
+  let mobile: MobileTabId | null = null;
+  if (pathname.startsWith("/settings") || pathname === "/licenses") {
+    mobile = "more";
+  }
   switch (route.kind) {
     case "companion":
     case "conversation":
+      main = "chat";
+      mobile ??= "chat";
+      break;
     case "history":
-      return "chat";
+      main = "history";
+      mobile ??= "chat";
+      break;
     case "inbox":
     case "notification":
-      return "inbox";
+      main = "inbox";
+      mobile ??= "inbox";
+      break;
+    case "memories":
+      main = "memory";
+      break;
+    case "knowledge":
+      main = "knowledge";
+      break;
     case "ready":
-      if (route.title === "일정") return "calendar";
-      if (route.title === "서버") return "server";
-      return null;
-    default:
-      return null;
+      if (route.title === "일정") {
+        main = "calendar";
+        mobile ??= "calendar";
+      } else if (route.title === "할 일") {
+        main = "tasks";
+      } else if (route.title === "작업") {
+        main = "agentic";
+      } else if (route.title === "서버") {
+        main = "server";
+        mobile ??= "server";
+      }
+      break;
   }
+  return { main, mobile };
 }
 
 export interface SettingsNavItem {
   readonly href: string;
   readonly label: string;
   readonly meta?: string;
-  readonly implemented: boolean;
 }
 
 export interface SettingsNavGroup {
@@ -188,35 +206,35 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   {
     title: "컴패니언 & 화면",
     items: [
-      { href: "/settings/character", label: "캐릭터 · 음성", implemented: true },
-      { href: "/settings/appearance", label: "화면 설정", meta: "전역 동기화", implemented: true },
+      { href: "/settings/character", label: "캐릭터 · 음성" },
+      { href: "/settings/appearance", label: "화면 설정", meta: "전역 동기화" },
     ],
   },
   {
     title: "AI & 연동",
     items: [
-      { href: "/settings/providers", label: "AI Provider", implemented: true },
-      { href: "/settings/integrations", label: "연동 · MCP", meta: "번들 3", implemented: true },
-      { href: "/settings/permissions", label: "권한 · 정책", meta: "DENY 잠금", implemented: false },
+      { href: "/settings/providers", label: "AI Provider" },
+      { href: "/settings/integrations", label: "연동 · MCP", meta: "번들 3" },
+      { href: "/settings/permissions", label: "권한 · 정책", meta: "DENY 잠금" },
     ],
   },
   {
     title: "자동화 & 데이터",
     items: [
-      { href: "/settings/monitoring", label: "모니터링", meta: "L2 읽기", implemented: false },
-      { href: "/settings/automation", label: "자동화", meta: "하트비트", implemented: false },
-      { href: "/settings/notifications", label: "알림", implemented: false },
-      { href: "/settings/memory", label: "기억 · 보존", implemented: false },
+      { href: "/settings/monitoring", label: "모니터링", meta: "L2 읽기" },
+      { href: "/settings/automation", label: "자동화", meta: "하트비트" },
+      { href: "/settings/notifications", label: "알림" },
+      { href: "/settings/memory", label: "기억 · 보존" },
     ],
   },
   {
     title: "보안 & 운영",
     items: [
-      { href: "/settings/server", label: "서버 설정", meta: "연결 확인", implemented: true },
-      { href: "/settings/security", label: "보안 · 인증", implemented: true },
-      { href: "/settings/diagnostics", label: "진단 설정", implemented: false },
-      { href: "/settings/operations", label: "운영 · 감사", meta: "로그 · 알림", implemented: false },
-      { href: "/settings/backup", label: "백업 · 비상", meta: "내보내기", implemented: false },
+      { href: "/settings/server", label: "서버 설정", meta: "연결 확인" },
+      { href: "/settings/security", label: "보안 · 인증" },
+      { href: "/settings/diagnostics", label: "진단 설정" },
+      { href: "/settings/operations", label: "운영 · 감사", meta: "로그 · 알림" },
+      { href: "/settings/backup", label: "백업 · 비상", meta: "내보내기" },
     ],
   },
 ];
@@ -225,7 +243,6 @@ export const SETTINGS_LICENSE_ITEM: SettingsNavItem = {
   href: "/licenses",
   label: "라이선스 · 출처 고지",
   meta: "/licenses",
-  implemented: false,
 };
 
 export function isSettingsPath(pathname: string): boolean {
@@ -244,14 +261,3 @@ export function settingsPageTitle(pathname: string): string {
   return "설정";
 }
 
-export function settingsImplemented(pathname: string): boolean {
-  if (pathname === "/settings/character" || pathname.startsWith("/settings/character/")) {
-    return true;
-  }
-  for (const group of SETTINGS_NAV_GROUPS) {
-    for (const item of group.items) {
-      if (item.href === pathname) return item.implemented;
-    }
-  }
-  return false;
-}

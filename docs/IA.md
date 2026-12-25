@@ -1,5 +1,5 @@
 # Information Architecture — AI Companion
-버전 1.9 / 2026-12-25 KST | FR-03/04/06/07/10/11/13/15/17/18/21/23/24/25/26/27/28
+버전 1.10 / 2026-12-26 KST | FR-03/04/06/07/10/11/13/15/17/18/21/23/24/25/26/27/28
 
 캐릭터/CSI 화면은 [SRS](srs/README.md), [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. Live2D·성격·음성 구성을 묶음으로 선택하며 서버 전체 활성 캐릭터 하나를 모든 기기에 표시한다. 이슈 참조는 2026-12-25에 확인했다. 아래 경로는 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
 
@@ -83,7 +83,7 @@
 
 Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 서버 전역 동기화나 다른 기기 전파는 하지 않으며, 저장값이 없거나 알 수 없으면 Normal로 동작한다. SFW 요청에서는 서버가 TTS 합성을 생략한다. SFW는 표현·입력 계층에만 적용하며 대화 이력·기억·감정 상태·활성 캐릭터 선택은 바꾸지 않는다. `Assistant`/`Dashboard`/`Mini`/`Ambient` 모드는 제거한다(ADR-019 추가 승인).
 
-기본 레이아웃에서 PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 주요 화면 하단 네비게이션(접속 상태 포함) 및 더보기. 레이아웃 팩과 컬러 스킴(내장 컬러 스킴, `{SCHEME_NAME}/{PALETTE_NAME}` 커스텀 컬러 스킴)은 설정의 `/appearance`에서 고르며 즉시 적용한다. 컬러 스킴은 의미론적 디자인 토큰 계약을 따르고 필수 토큰과 선택적 파생 토큰 오버라이드로 편집한다(ADR-018, ADR-027). 모션 감소·캐릭터 위치/줌·Normal/SFW 모드는 기기별 저장하지만, 레이아웃 팩·컬러 스킴·활성 캐릭터 선택은 서버 전체에 전역 적용한다(ADR-018). 음성과 표정·동작·립싱크는 같은 검증된 발화 계획과 기능 손실 정보를 사용하고 실제 오디오 재생 클록에 맞춘다. 라이선스·출처 고지 페이지 `/licenses`는 로그인 화면과 설정 메뉴에서 진입하고 인증 없이 표시한다(ADR-028).
+기본 레이아웃 팩 `Affection`에서 PC는 좌측 네비게이션(접속 상태 포함) + 주 패널, 모바일은 주요 화면 하단 네비게이션(접속 상태 포함) 및 더보기. 레이아웃 팩과 컬러 스킴(내장 Catppuccin 4종·`Affection/Dark`, `{SCHEME_NAME}/{PALETTE_NAME}` 커스텀 컬러 스킴)은 설정의 `/settings/appearance`에서 고르며 즉시 적용한다. 컬러 스킴은 의미론적 디자인 토큰 계약을 따르고 32개 `--color-*` 토큰으로 적용한다(ADR-018, ADR-027). 모션 감소·캐릭터 위치/줌·Normal/SFW 모드는 기기별 저장한다. 2026-12-26 사용자 결정으로 레이아웃 팩(`Affection` 단일)·컬러 스킴 선택도 기기 로컬(`localStorage`)에 저장하며 서버 전역 동기화는 포함하지 않는다. 활성 캐릭터 선택은 서버 전체에 전역 적용한다(ADR-018). 음성과 표정·동작·립싱크는 같은 검증된 발화 계획과 기능 손실 정보를 사용하고 실제 오디오 재생 클록에 맞춘다. 라이선스·출처 고지 페이지 `/licenses`는 로그인 화면과 설정 메뉴에서 진입하고 인증 없이 표시한다(ADR-028).
 
 ## 4. 관리 화면 요구사항
 | 기능 | 입력 및 행동 | 검증/피드백 |
@@ -109,7 +109,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 
 - **서버 설정** 초기 설정이 완료되기 전에는 `초기 설정` 탭으로 `/setup`을 이어간다. 초기 설정이 완료되면 운영 중 설정 화면의 `서버 설정` 탭에서 PostgreSQL·Redis 연결 설정만 표시·검증한다. Provider 설정과 설치용 YAML 생성·완료는 `/setup` 초기 설정 화면에서만 제공한다([ADR-026](adrs/ADR-026.md)).
 - **캐릭터** ([#10](https://github.com/CultrCamp/PDA/issues/10), [#11](https://github.com/CultrCamp/PDA/issues/11), [#12](https://github.com/CultrCamp/PDA/issues/12), [#56](https://github.com/CultrCamp/PDA/issues/56), [#87](https://github.com/CultrCamp/PDA/issues/87)) 모델 선택 항목에 모델명·원작자·라이선스를 함께 표시한다. 등록·상세에서 캐릭터 카드와 성격 말투를 따로 편집한다. 카드로 채우는 항목은 성격 말투뿐이다. 음성과 말하기 스타일은 캐릭터 음성 설정에서 직접 선택·입력한다. 성격 이력에서 원문·보정안·적용 버전을 구분하고 복원할 수 있다.
-- **화면 설정** ([#83](https://github.com/CultrCamp/PDA/issues/83), [#85](https://github.com/CultrCamp/PDA/issues/85), [#131](https://github.com/CultrCamp/PDA/issues/131)) PC에서 `default`는 왼쪽 탐색 메뉴, `topbar`는 상단 메뉴와 전체 폭 패널, `split`은 아바타와 대화의 좌우 분할을 제공한다. 모바일은 하단 메뉴를 유지하고 분할 화면을 세로로 배치한다. 알 수 없는 레이아웃은 `default`로 연다. 스킴별로 팔레트를 묶고 내장 프리셋 복사, 필수 토큰 편집, 파생값 확인·개별 및 전체 초기화, 미리보기를 제공한다. 중복·예약 이름과 대비 경고는 해당 입력에 연결한다. 형식 오류는 저장을 막고 사용자 스킴의 대비 경고는 저장 후에도 표시한다. 기존 스킨은 변환 상태를 표시하며 설정에서 출처와 고지를 열 수 있다([#137](https://github.com/CultrCamp/PDA/issues/137), [#139](https://github.com/CultrCamp/PDA/issues/139)).
+- **화면 설정** ([#83](https://github.com/CultrCamp/PDA/issues/83), [#85](https://github.com/CultrCamp/PDA/issues/85), [#131](https://github.com/CultrCamp/PDA/issues/131)) Penpot `PDA` 디자인을 옮긴 `Affection` 레이아웃 팩 하나를 제공한다. PC는 왼쪽 탐색 메뉴와 주 패널, Fold는 중앙 힌지 32px 거터를 비운 2단, 모바일은 하단 5탭과 설정 허브 드릴다운 구조다. 알 수 없는 레이아웃·이전 저장값(`default`/`topbar`/`split`)은 `affection`으로 폴백한다. 내장 컬러 스킴은 Catppuccin 4종과 `Affection/Dark`, 기본값은 `Catppuccin/Latte`다. 스킴별로 팔레트를 묶고 커스텀 컬러 스킴 추가·수정·삭제와 대비 경고를 제공한다. 중복·예약 이름(`Catppuccin`, `Affection`)은 해당 입력에 연결하고 형식 오류는 저장을 막는다. 선택과 커스텀 정의는 기기 로컬(`localStorage`)에 저장한다(2026-12-26 사용자 결정, 서버 전역 동기화 미포함). 설정 화면 라벨은 `캐릭터 · 음성`, `화면 설정`, `AI Provider`, `연동 · MCP`, `권한 · 정책`, `보안 · 인증`, `운영 · 감사`, `백업 · 비상` 등 디자인 명칭을 사용한다.
 - **메일** ([#92](https://github.com/CultrCamp/PDA/issues/92)) 연동 설정에서 계정별 SMTP·IMAP 사용 여부와 활성 상태, 읽기·쓰기 설정을 조회·수정한다. 수신자 허용 목록이 비면 발송할 수 없다고 안내한다. 저장된 비밀번호는 표시하지 않는다.
 - **MCP 연동** ([#182](https://github.com/CultrCamp/PDA/issues/182)) 목록 카드는 제공 방식(번들/사용자), 전송 방식, endpoint 또는 command·args·작업 디렉터리, 인증 방식과 비밀값 저장 여부, 도구 권한 요약, 활성·위젯 capability를 표시한다. 등록 모달과 카드 내 편집 폼에서 비밀값을 직접 입력(write-only)하고 인증 방식을 고른다. OAuth2 Authorization Code 통합은 `OAuth2 인증 시작`으로 인증 URL을 열고 콜백 결과를 설정 화면에 표시한다. 번들 MCP는 활성/비활성만 전환한다. 비활성 통합은 위젯 capability 토글을 잠그고, 도구·위젯 패널은 발견 결과와 자동 반영된 템플릿·가이드라인을 표시한다. 등록 후 발견 실패 시 저장된 통합을 유지하고 오류를 안내한다. 목록 로드 실패는 재시도, 인증 거부는 재시도 차단, 오프라인·갱신 실패는 마지막 목록 유지(stale)로 구분한다.
 - **운영** ([#41](https://github.com/CultrCamp/PDA/issues/41), [#108](https://github.com/CultrCamp/PDA/issues/108)) Provider별 대기 건수와 사용 중인 슬롯 수, 큐 포화로 거부한 요청 수를 구분한다. 비용은 과금 단위·가격표 버전과 함께 표시한다.

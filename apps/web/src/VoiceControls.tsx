@@ -30,7 +30,6 @@ export function VoiceControls({
   disabled: boolean;
   cancelSignal?: number;
   speechEnabled: boolean;
-  onSpeechEnabledChange: (enabled: boolean) => void;
   status: string;
   onStatus: (status: string) => void;
 }) {

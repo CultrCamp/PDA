@@ -1,4 +1,4 @@
-import { csrfToken } from "./AuthGate";
+import { csrfToken } from "./authApi";
 import { IntegrationRequestError, integrationErrorMessage } from "./integrations";
 
 export async function integrationApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {

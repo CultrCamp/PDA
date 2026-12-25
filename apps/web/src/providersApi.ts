@@ -1,4 +1,4 @@
-import { csrfToken } from "./AuthGate";
+import { csrfToken } from "./authApi";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
 export type DecisionProviderCapability = "decision";

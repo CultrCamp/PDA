@@ -20,7 +20,7 @@ test("Affection layout pack applies immediately, persists per device, and falls 
 
   // Affection is the only built-in layout pack and active without any stored record.
   await expect(page.locator("html")).toHaveAttribute("data-layout", "affection");
-  await expect(page.getByRole("radio", { name: /Affection/ })).toBeChecked();
+  await expect(page.getByRole("region", { name: "레이아웃" }).getByRole("radio", { name: /Affection/ })).toBeChecked();
   await expect(page.getByRole("radio", { name: /topbar|split/ })).toHaveCount(0);
 
   // Sidebar navigation and the main panel form the Affection app shell.
@@ -70,7 +70,7 @@ test("Affection layout pack applies immediately, persists per device, and falls 
   await page.getByRole("link", { name: "화면 설정", exact: true }).click();
   await page.getByRole("button", { name: "기본값으로 되돌리기" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-layout", "affection");
-  await expect(page.getByRole("radio", { name: /Affection/ })).toBeChecked();
+  await expect(page.getByRole("region", { name: "레이아웃" }).getByRole("radio", { name: /Affection/ })).toBeChecked();
 
   // A different browser context (device) keeps its own default selection.
   const other = await browser.newContext({

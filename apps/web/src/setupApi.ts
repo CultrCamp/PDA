@@ -1,4 +1,4 @@
-import { csrfToken } from "./AuthGate";
+import { csrfToken } from "./authApi";
 
 export type SetupFieldError = { field: string; code: string; message: string };
 
