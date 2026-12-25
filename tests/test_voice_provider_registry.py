@@ -12,6 +12,7 @@ from pda_api.provider_service import ProviderAPISettings
 from pda_api.voice_providers import (
     invalidate_speech_providers,
     resolve_speech_provider,
+    resolve_speech_target,
     speech_capabilities,
 )
 from pda_persistence.providers import (
@@ -602,6 +603,105 @@ async def _injected():
     owner = uuid4()
     assert await resolve_speech_provider(app, owner, "stt") is app.state.voice_stt
     assert await resolve_speech_provider(app, owner, "tts") is app.state.voice_tts
+    target = await resolve_speech_target(app, owner, "tts")
+    assert target.provider is app.state.voice_tts
+    assert target.adapter_type == "injected"
+    assert target.model == ""
+    assert target.voice is None
+    assert target.character is None
     caps = await speech_capabilities(app, owner)
     assert caps["stt"] == {"available": True, "supports_language": True}
     assert caps["tts"]["voices"] == ["preview"]
+
+
+def test_speech_target_cache_separates_active_and_explicit_characters():
+    asyncio.run(_target_cache_separation())
+
+
+async def _target_cache_separation():
+    from pda_persistence.characters import CharacterBundle
+
+    owner = uuid4()
+    app = FastAPI()
+    store = _store()
+    app.state.providers_store = store
+    app.state.providers_settings = ProviderAPISettings()
+    app.state.providers_transport = httpx2.MockTransport(
+        lambda _request: httpx2.Response(
+            200, content=b"\x00\x00\x01\x00", headers={"Content-Type": "audio/pcm"}
+        )
+    )
+    active_source = await _add(store, owner, "active-tts", "tts", "tts-1")
+    explicit_source = await _add(store, owner, "explicit-tts", "tts", "tts-2")
+    active_id = uuid4()
+    explicit_id = uuid4()
+    active_character = CharacterBundle(
+        id=active_id,
+        name="Active",
+        version=1,
+        persona_id=uuid4(),
+        live2d={
+            "character_id": active_id,
+            "model_id": "iruka",
+            "rig_path": "/models/iruka/rig.json",
+        },
+        personality={"character_id": active_id, "tone": "kind"},
+        voice={
+            "character_id": active_id,
+            "provider_id": active_source.id,
+            "voice": "voice-a",
+            "style": None,
+        },
+    )
+    explicit_character = CharacterBundle(
+        id=explicit_id,
+        name="Explicit",
+        version=2,
+        persona_id=uuid4(),
+        live2d={
+            "character_id": explicit_id,
+            "model_id": "iruka",
+            "rig_path": "/models/iruka/rig.json",
+        },
+        personality={"character_id": explicit_id, "tone": "kind"},
+        voice={
+            "character_id": explicit_id,
+            "provider_id": explicit_source.id,
+            "voice": "voice-b",
+            "style": None,
+        },
+    )
+
+    class CharacterStorage:
+        async def active(self, owner_id):
+            assert owner_id == owner
+            return active_character
+
+    app.state.characters = CharacterStorage()
+
+    active_target = await resolve_speech_target(app, owner, "tts")
+    explicit_target = await resolve_speech_target(
+        app, owner, "tts", character=explicit_character
+    )
+    assert active_target.adapter_type == "openai_compatible"
+    assert active_target.model == "tts-1"
+    assert active_target.voice == "voice-a"
+    assert active_target.character is active_character
+    assert explicit_target.adapter_type == "openai_compatible"
+    assert explicit_target.model == "tts-2"
+    assert explicit_target.voice == "voice-b"
+    assert explicit_target.character is explicit_character
+    assert active_target.provider is not explicit_target.provider
+    assert await resolve_speech_target(app, owner, "tts") is active_target
+    assert (
+        await resolve_speech_target(app, owner, "tts", character=explicit_character)
+        is explicit_target
+    )
+    assert await resolve_speech_provider(app, owner, "tts") is active_target.provider
+    assert (
+        await resolve_speech_provider(app, owner, "tts", character=explicit_character)
+        is explicit_target.provider
+    )
+    cache = app.state._speech_provider_cache
+    assert (owner, "tts", active_id) in cache
+    assert (owner, "tts", explicit_id) in cache

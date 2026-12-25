@@ -11,7 +11,7 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
         ws: true,
-        proxyTimeout: 10000,
+        proxyTimeout: 30000,
       },
     },
   },

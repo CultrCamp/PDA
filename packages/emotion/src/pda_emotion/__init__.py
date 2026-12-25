@@ -1,5 +1,12 @@
 """Deterministic emotion and relationship state model (FR-04/FR-15)."""
 
+from pda_emotion.canonical import (
+    CANONICAL_EMOTION_LABELS,
+    EMOTION_REGISTRY_VERSION,
+    CanonicalEmotion,
+    CanonicalEmotionLabel,
+    canonical_emotion,
+)
 from pda_emotion.engine import (
     DEFAULT_EXPRESSION_INTENSITY,
     EmotionEngine,
@@ -33,12 +40,16 @@ from pda_emotion.role import EmotionRole, TurnEmotionContext
 from pda_emotion.store import EmotionStore, InMemoryEmotionStore
 
 __all__ = [
+    "CANONICAL_EMOTION_LABELS",
     "DEFAULT_EXPRESSION_INTENSITY",
+    "EMOTION_REGISTRY_VERSION",
     "EXPRESSION_IDS",
     "IDLE_STYLES",
     "MOTION_STATES",
     "VOICE_STYLES",
     "ApplyOutcome",
+    "CanonicalEmotion",
+    "CanonicalEmotionLabel",
     "EmotionDelta",
     "EmotionEngine",
     "EmotionEventRecord",
@@ -59,6 +70,7 @@ __all__ = [
     "TurnEmotionContext",
     "apply_emotion",
     "build_snapshot",
+    "canonical_emotion",
     "decay_emotion",
     "expression_plan",
     "validate_hint",

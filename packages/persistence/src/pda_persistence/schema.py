@@ -2506,3 +2506,34 @@ widget_registry = Table(
         name="widget_registry_placement_check",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# 0026_character_speech_profile
+# ---------------------------------------------------------------------------
+
+character_speech_profile = Table(
+    "character_speech_profile",
+    metadata,
+    Column("character_id", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), nullable=False),
+    Column("version", Integer, nullable=False, server_default=text("1")),
+    Column("profile", JSONB, nullable=False),
+    Column(
+        "updated_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    ForeignKeyConstraint(
+        ["character_id", "owner_id"],
+        ["character_bundle.id", "character_bundle.owner_id"],
+        name="character_speech_profile_character_id_owner_id_fkey",
+        ondelete="CASCADE",
+    ),
+    CheckConstraint("version > 0", name="character_speech_profile_version_check"),
+    CheckConstraint(
+        "jsonb_typeof(profile) = 'object' AND profile ? 'schema_version' "
+        "AND profile->>'schema_version' = '1.0'",
+        name="character_speech_profile_profile_check",
+    ),
+)

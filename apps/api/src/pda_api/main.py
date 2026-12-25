@@ -453,6 +453,7 @@ def create_app(
             backup_delay_note=BACKUP_DELAY_NOTE,
         )
 
+    from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.integrations import install_integrations
     from pda_api.mail import install_mail
@@ -461,6 +462,7 @@ def create_app(
     from pda_api.personality import install_personality
 
     install_characters(app, owner)
+    install_character_speech(app, owner)
     install_memories(app, owner)
     install_knowledge(app, owner)
     install_personality(app, owner)

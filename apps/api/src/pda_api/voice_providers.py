@@ -1,5 +1,6 @@
 """Server-only speech source selection; configured models are trusted, audio requests decide support."""
 
+from dataclasses import dataclass
 from time import monotonic
 from typing import Literal, TypedDict
 from uuid import UUID
@@ -22,6 +23,15 @@ class SpeechPreferences(TypedDict):
     voice: str | None
     language: str | None
     style: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SpeechProviderTarget:
+    provider: STTProvider | TTSProvider
+    adapter_type: str
+    model: str
+    voice: str | None
+    character: CharacterBundle | None
 
 
 def _capability_options(item, capability: Literal["stt"]):
@@ -100,9 +110,11 @@ def invalidate_speech_providers(app: FastAPI) -> None:
     )
 
 
-def _cache(
-    app: FastAPI,
-) -> dict[tuple[UUID, str], tuple[float, object, object, STTProvider | TTSProvider]]:
+type _SpeechCacheKey = tuple[UUID, str, UUID | None]
+type _SpeechCacheEntry = tuple[float, object, tuple[object, ...], SpeechProviderTarget]
+
+
+def _cache(app: FastAPI) -> dict[_SpeechCacheKey, _SpeechCacheEntry]:
     cache = getattr(app.state, _CACHE_ATTR, None)
     if cache is None:
         cache = {}
@@ -110,30 +122,47 @@ def _cache(
     return cache
 
 
-async def resolve_speech_provider(
-    app: FastAPI, owner_id: UUID, capability: Literal["stt", "tts"]
-) -> STTProvider | TTSProvider:
+async def resolve_speech_target(
+    app: FastAPI,
+    owner_id: UUID,
+    capability: Literal["stt", "tts"],
+    *,
+    character: CharacterBundle | None = None,
+) -> SpeechProviderTarget:
+    resolved_character = (
+        character if character is not None else await _active_character(app, owner_id)
+    )
+    voice = _effective_voice(resolved_character) if capability == "tts" else None
     injected = getattr(app.state, f"voice_{capability}", None)
     if injected is not None:
-        return injected
+        return SpeechProviderTarget(
+            provider=injected,
+            adapter_type="injected",
+            model="",
+            voice=voice,
+            character=resolved_character,
+        )
     store = getattr(app.state, "providers_store", None)
     if store is None:
         raise SpeechProviderError("not_configured")
-    character = await _active_character(app, owner_id)
-    item = await _selected(app, owner_id, capability, character=character)
+    item = await _selected(app, owner_id, capability, character=resolved_character)
     if item is None:
         raise SpeechProviderError("not_configured")
-    voice = _effective_voice(character) if capability == "tts" else None
+    model = item.capability_models[capability]
     selection = (
         item.id,
         item.updated_at,
-        item.capability_models[capability],
+        item.adapter_type,
+        model,
         voice,
-        character.id if character is not None else None,
-        character.version if character is not None else None,
+        resolved_character.id if resolved_character is not None else None,
+        resolved_character.version if resolved_character is not None else None,
     )
     cache = _cache(app)
-    key = (owner_id, capability)
+    resolved_character_id = (
+        resolved_character.id if resolved_character is not None else None
+    )
+    key = (owner_id, capability, resolved_character_id)
     cached = cache.get(key)
     if (
         cached is not None
@@ -153,7 +182,6 @@ async def resolve_speech_provider(
         connect_timeout_seconds=min(item.timeout_seconds, 10.0),
     )
     transport = getattr(app.state, "providers_transport", None)
-    model = item.capability_models[capability]
     adapter = get_adapter(item.adapter_type)
     if capability not in adapter.supported_capabilities:
         raise SpeechProviderError("not_configured")
@@ -178,14 +206,32 @@ async def resolve_speech_provider(
         )
     except LLMEndpointBlocked:
         raise SpeechProviderError("endpoint_blocked") from None
+    target = SpeechProviderTarget(
+        provider=provider,
+        adapter_type=item.adapter_type,
+        model=model,
+        voice=voice,
+        character=resolved_character,
+    )
     if getattr(app.state, _CACHE_GENERATION_ATTR, 0) == generation:
         cache[key] = (
             monotonic() + SPEECH_PROVIDER_CACHE_TTL_SECONDS,
             store,
             selection,
-            provider,
+            target,
         )
-    return provider
+    return target
+
+
+async def resolve_speech_provider(
+    app: FastAPI,
+    owner_id: UUID,
+    capability: Literal["stt", "tts"],
+    *,
+    character: CharacterBundle | None = None,
+) -> STTProvider | TTSProvider:
+    target = await resolve_speech_target(app, owner_id, capability, character=character)
+    return target.provider
 
 
 async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:

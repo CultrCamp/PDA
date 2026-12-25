@@ -56,6 +56,7 @@ from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
 from pda_persistence.db import create_engine, create_sessionmaker
@@ -385,6 +386,7 @@ def create_server_app(
             app.state.chat = chat_store
             app.state.retention = PostgresRetentionStore(sessions)
             app.state.characters = PostgresCharacters(chat_store)
+            app.state.speech_profiles = PostgresSpeechProfiles(sessions)
             app.state.diagnostics = chat_store
             app.state.emotion = emotion_engine
             app.state.memory = memory_engine
@@ -549,6 +551,7 @@ def create_server_app(
                 app.state.chat = None
                 app.state.retention = None
                 app.state.characters = None
+                app.state.speech_profiles = None
                 app.state.diagnostics = None
                 app.state.emotion = None
                 app.state.memory = None
@@ -762,6 +765,7 @@ def main(argv: list[str] | None = None) -> None:
                     str(ROOT / "packages/persistence/src"),
                     str(ROOT / "packages/providers/src"),
                     str(ROOT / "packages/security/src"),
+                    str(ROOT / "packages/speech/src"),
                 ],
             )
             return

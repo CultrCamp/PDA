@@ -9,6 +9,8 @@ import type { CharacterBundle, CharacterCardFill } from "./characters";
 import { characterDraft, reconcileCharacterDraft } from "./characterDraft";
 import type { CharacterDraft } from "./characterDraft";
 import { MemoryPanel } from "./MemoryView";
+import { CharacterSpeechPanel } from "./CharacterSpeechPanel";
+import { SpeechPreviewPanel } from "./SpeechPreviewPanel";
 
 type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[]; voices: string[] };
 type PersonalityTraits = {
@@ -550,6 +552,8 @@ export function CharacterSettings() {
           <p className="provider-meta">음성과 말하기 스타일은 이 캐릭터에 저장됩니다. 말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.{editSource ? ` 캐시된 보이스 ${editSource.voices.length}개.` : ""}</p>
           <button disabled={locked}>{busy ? "저장 중…" : "음성 설정 저장"}</button>
         </form>
+        <CharacterSpeechPanel key={`speech-${detail.id}`} characterId={detail.id} disabled={locked} />
+        <SpeechPreviewPanel key={`preview-${detail.id}`} characterId={detail.id} disabled={locked} />
         <form className="character-create-form" aria-label="모델 업데이트" onSubmit={(event) => void updateModelSettings(event)}>
           <h3>모델 업데이트</h3>
           <label>업데이트 모델<select aria-label="업데이트 모델" disabled={locked} value={updateModel} onChange={(e) => changeUpdateModel(e.target.value)}>

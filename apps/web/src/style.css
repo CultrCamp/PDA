@@ -1458,3 +1458,223 @@ button:disabled { opacity: 0.55; cursor: default; }
 .widget-frame iframe { display: block; width: 100%; height: 12rem; border: 0; background: transparent; }
 .widget-frame-screen iframe { height: 18rem; }
 .widget-screen { display: grid; gap: .5rem; margin-top: .5rem; }
+
+.speech-profile-panel,
+.speech-preview-panel {
+  display: grid;
+  gap: 0.85rem;
+  max-width: 42rem;
+  min-width: 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.speech-profile-panel h3,
+.speech-preview-panel h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.speech-version {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.speech-fieldset {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.speech-fieldset legend {
+  padding: 0 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.speech-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.6rem;
+  align-items: end;
+}
+
+.speech-grid label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.speech-grid input,
+.speech-grid select {
+  width: 100%;
+  min-width: 0;
+}
+
+.speech-checkbox-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.4rem;
+}
+
+.character-settings .speech-checkbox,
+.speech-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--color-text);
+}
+
+.speech-checkbox input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  flex: none;
+}
+
+.speech-override-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.speech-override-row {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) repeat(2, minmax(5rem, 1fr)) auto;
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.speech-override-row label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.speech-override-row strong {
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.speech-preview-form {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 42rem;
+  min-width: 0;
+}
+
+.speech-preview-form label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+
+.speech-preview-form .speech-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.speech-preview-form input[type="text"],
+.speech-preview-form select {
+  max-width: 100%;
+  padding: 0.6rem;
+}
+
+.speech-preview-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.6rem;
+}
+
+.speech-preview-result {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+}
+
+.speech-preview-result h4 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.speech-preview-result h5 {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.speech-preview-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.speech-preview-controls .provider-meta {
+  margin: 0;
+}
+
+.speech-segment-list,
+.speech-loss-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.speech-segment-type {
+  margin-right: 0.35rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.speech-loss-list [data-outcome="omitted"] {
+  color: var(--color-danger);
+}
+
+.speech-loss-list [data-outcome="approximate"] {
+  color: var(--color-warning);
+}
+
+.speech-preview-fallback {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.65rem;
+  border: 1px solid var(--color-warning-border);
+  border-radius: 0.6rem;
+  background: var(--color-warning-bg);
+}
+
+.speech-preview-fallback p {
+  margin: 0;
+}
+
+.speech-preview-fallback-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 48rem) {
+  .speech-override-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
