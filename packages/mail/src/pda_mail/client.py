@@ -195,8 +195,10 @@ class MailService:
         cc = normalized[to_count : to_count + cc_count]
         bcc = normalized[to_count + cc_count :]
         sender_address = credentials.username
-        if not sender_address or "\r" in sender_address or "\n" in sender_address:
-            raise MailClientError("mail_credentials_missing")
+        if not sender_address or any(
+            ord(char) < 0x20 or ord(char) == 0x7F for char in sender_address
+        ):
+            raise MailClientError("mail_message_invalid")
         message, message_id = build_email_message(
             draft,
             sender_address=sender_address,

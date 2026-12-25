@@ -108,7 +108,7 @@ class MailDraft(BaseModel):
     @field_validator("subject")
     @classmethod
     def _subject(cls, value: str) -> str:
-        if "\r" in value or "\n" in value:
+        if _CONTROL_CHARS.search(value) is not None:
             raise ValueError("invalid_subject")
         return value
 
@@ -169,8 +169,7 @@ class RawMailMessage:
 def _clean_header(value: object, limit: int) -> str:
     if value is None:
         return ""
-    text = str(value)
-    text = text.replace("\r", " ").replace("\n", " ")
+    text = _CONTROL_CHARS.sub(" ", str(value))
     return text[:limit]
 
 
