@@ -137,6 +137,9 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | inbox_consumption | consumer, event_id, processed_at; unique(consumer,event_id) |
 | gateway_request | request_id unique, key_scope_hash, lifecycle_state, remote_id, started/ended, owner_epoch, unknown_status |
 MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구분하며 ON이어도 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
+
+번들 일정 MCP의 일정·할 일(VTODO)·리마인더는 DB 테이블이 아니라 설치 설정 YAML의 `server.mcp_schedule_data_dir`(기본 `./deploy/.smoke-secrets/schedule`) 아래 리소스별 JSON 파일(`<resource>.json`, `version: 1`)에 저장된다. 파일에는 개인 일정 원문이 애플리케이션 암호화 없이 들어가므로 파일 권한·볼륨 보호·백업 정책을 적용한다. 기존 `schedule` 테이블은 스케줄러 작업용이며 번들 일정 MCP 저장소와 구분한다.
+
 ### 2.6 알림 및 감사
 | 테이블 | 필드 |
 |---|---|

@@ -107,6 +107,7 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | No | AEAD key ring path for chat content |
 | `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | No | Key ring path for provider credentials |
 | `provider_slot_root` | `./deploy/.smoke-secrets/provider-slots` | No | Durable single-request slot directory |
+| `mcp_schedule_data_dir` | `./deploy/.smoke-secrets/schedule` | No | Local storage directory for the bundled schedule MCP (writable persistent path) |
 | `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | No | Web Push key pair path |
 | `vapid_subject` | `mailto:owner@example.invalid` | No | VAPID contact subject |
 | `debug` | `false` | No | Reload and debug logging |
@@ -118,6 +119,8 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `ephemeral_ttl_seconds` | `1800` | No | Ephemeral conversation TTL |
 
 Additional `server` fields: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+
+`mcp_schedule_data_dir` is the local directory where the bundled schedule MCP stores events, VTODOs, and reminders as one JSON file per resource (`<resource>.json`). Relative paths resolve from the server working directory, and the directory must be a writable persistent volume. Schedule contents are stored without application encryption, so restrict directory permissions and include the directory in backups.
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 

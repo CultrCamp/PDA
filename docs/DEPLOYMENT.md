@@ -72,8 +72,11 @@ server:
   redis_host: 127.0.0.1
   redis_port: 6379
   redis_db: 0
+  # mcp_schedule_data_dir: ./deploy/.smoke-secrets/schedule
 providers: []
 ```
+
+**번들 일정 MCP 저장 경로:** 선택적 `server.mcp_schedule_data_dir`는 번들 일정 MCP의 로컬 저장 디렉터리입니다. 기본값은 `./deploy/.smoke-secrets/schedule`이며, 서버 작업 디렉터리 기준 상대 경로는 번들 시딩 시 절대 경로로 해석되어 일정 MCP의 `--data-dir` 인수로 전달됩니다. 일정·할 일(VTODO)·리마인더는 리소스별 `<resource>.json` 파일(`version: 1`)에 저장되고, 현재 번들 시딩은 `default` 리소스를 사용합니다. 이 디렉터리는 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 읽기 전용 루트 파일시스템이나 Compose 프로필에서는 쓰기 가능한 볼륨(예: `/state/schedule`)을 마운트하고 경로를 설정합니다. 파일에는 개인 일정 내용이 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다. 값을 바꾸면 다음 기동 또는 초기 설정 완료 시 번들 일정 통합의 인수가 갱신되며 기존 활성·위젯 토글은 유지됩니다. 필드가 없는 기존 YAML은 기본값을 사용합니다.
 
 1. 서버를 지정한 파일로 시작한다. 우선순위는 `--config` 인자 > `PDA_CONFIG_FILE` 환경변수 > 기본값 `deploy/config.yaml`이다.
    ```bash
