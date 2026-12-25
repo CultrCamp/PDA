@@ -33,6 +33,10 @@ def _raw_message(subject: str = "Hello", body: str = "Hello body text") -> bytes
     return message.as_bytes()
 
 
+# NOTE: FakeImapServer and FakeSmtpServer intentionally keep separate server
+# lifecycle boilerplate. They emulate different wire protocols (IMAP4rev1 vs
+# SMTP), so keeping each test double self-contained preserves readable command
+# assertions without introducing a shared abstraction for test-only code.
 class FakeImapServer:
     def __init__(
         self,
