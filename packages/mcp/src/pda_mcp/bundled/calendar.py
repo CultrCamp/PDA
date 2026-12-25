@@ -63,10 +63,6 @@ class CalendarAddDaysResult(CalendarDateFields):
     days: int
 
 
-class CalendarWeekdayResult(CalendarDateFields):
-    pass
-
-
 class CalendarDdayResult(CalendarDateFields):
     base_date: str
     days: int
@@ -176,7 +172,7 @@ class CalendarServer:
                 ),
                 effect=Effect.SERVER_READ,
                 input_model=CalendarWeekdayArguments,
-                output_model=CalendarWeekdayResult,
+                output_model=CalendarDateFields,
             ),
             build_tool_spec(
                 name="calendar.d_day",
@@ -219,9 +215,7 @@ class CalendarServer:
             ).model_dump(mode="json")
         if name == "calendar.weekday":
             args = validate_arguments(CalendarWeekdayArguments, arguments)
-            return CalendarWeekdayResult(
-                **_date_fields(_parse_date(args.date)).model_dump()
-            ).model_dump(mode="json")
+            return _date_fields(_parse_date(args.date)).model_dump(mode="json")
         if name == "calendar.d_day":
             args = validate_arguments(CalendarDdayArguments, arguments)
             target = _parse_date(args.target)
