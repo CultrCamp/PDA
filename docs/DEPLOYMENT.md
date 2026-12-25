@@ -55,7 +55,9 @@ Config schema version, validation, secret refs. Import redacts/excludes secrets 
 
 서버와 워커를 포함한 모든 서비스는 이 YAML만 설정 출처로 사용한다. `.env` 파일과 `PDA_CONFIG_FILE` 외의 환경변수는 읽지 않으며 값을 남기거나 바꿔도 서비스 설정에 영향을 주지 않는다. 환경변수 예외는 설정 파일 위치를 지정하는 `PDA_CONFIG_FILE` 하나뿐이다.
 
-**최초 설치:** 아직 YAML이 없으면 서버는 초기 설정 모드로 기동한다. 서버는 일회용 Setup Token을 표준 출력(STDOUT)에 `setup_token=<token>`으로 출력하고(파일로 저장하지 않음) 기본 origin(`https://localhost:9444`)의 `/setup`에서 초기 설정 화면을 제공한다. 소유자는 Setup Token과 최초 기동 설정(PostgreSQL·Redis의 host/port/database/username/password 등 개별 필드, origin, timezone; DSN/URL 문자열 금지)을 입력하고 연결을 검증한 뒤 저장한다. 서버는 같은 경로의 YAML(`schema_version: 1`, `providers: []`)을 검증·원자적으로 저장하고 자동으로 다시 시작해 마이그레이션과 소유자 등록 단계를 연다. 이어서 소유자 Passkey 등록, 활성 Provider 하나 이상의 마지막 테스트를 마치면 서버가 Provider 설정을 포함한 YAML을 다시 저장하고 초기 설정 완료를 DB(`settings` 테이블)에 기록한다. 완료 전에는 YAML 파일이 있어도 초기 설정이 열려 있다. 소유자가 등록되기 전 재시작할 때마다 새 Setup Token이 STDOUT에 출력된다.
+**최초 설치:** 아직 YAML이 없으면 서버는 초기 설정 모드로 기동한다. 서버는 일회용 Setup Token을 표준 출력(STDOUT)에 `setup_token=<token>`으로 출력하고(파일로 저장하지 않음) 기본 origin(`https://localhost:9444`)의 `/setup`에서 초기 설정 화면을 제공한다. 소유자는 Setup Token과 최초 기동 설정(PostgreSQL·Redis의 host/port/database/username/password 등 개별 필드, origin, timezone; DSN/URL 문자열 금지)을 입력하고 연결을 검증한 뒤 저장한다. 초기 설정의 시간대 기본값은 브라우저가 제공한 시스템 타임존이다. 서버는 같은 경로의 YAML(`schema_version: 1`, `providers: []`)을 검증·원자적으로 저장하고 자동으로 다시 시작해 마이그레이션과 소유자 등록 단계를 연다. 이어서 소유자 Passkey 등록, 활성 Provider 하나 이상의 마지막 테스트를 마치면 서버가 Provider 설정을 포함한 YAML을 다시 저장하고 초기 설정 완료를 DB(`settings` 테이블)에 기록한다. 완료 전에는 YAML 파일이 있어도 초기 설정이 열려 있다. 소유자가 등록되기 전 재시작할 때마다 새 Setup Token이 STDOUT에 출력된다.
+
+**시간대 변경:** 초기 설정이 완료된 뒤에는 운영 중 `서버 설정`에서 서버 전역 IANA 타임존을 바꿀 수 있다. 변경은 설치용 YAML의 `server.timezone`과 DB `settings`(`scope=server`, `key=timezone`)에 함께 저장하고 서버를 재시작하지 않고 적용한다. 서버 기동 시 YAML의 `server.timezone`을 기준으로 DB 설정을 맞추며, 이 값은 화면 표시·날짜 경계·번들 MCP·알림 방해 금지 시간 등 서비스의 모든 시간 계산에 적용된다([ADR-033](adrs/ADR-033.md)).
 
 최소 YAML 예시:
 

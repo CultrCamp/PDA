@@ -1,6 +1,6 @@
 # Data Model and Event Contracts
 v1.2 / 2026-12-24 KST | 설계 명세(실제 DDL은 구현 시 작성)
-시간은 UTC timestamptz, UI에서 사용자 timezone(기본 시스템 설정) 표시. ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
+시간은 UTC timestamptz로 저장하고, 서버 전역 IANA 타임존 설정(초기 기본값은 브라우저 시스템 타임존)으로 달력 날짜·자정 경계·현지 시각을 계산·표시한다([ADR-033](adrs/ADR-033.md)). ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
 
 영속 계층은 [ADR-023](adrs/ADR-023.md)에 따라 SQLAlchemy 2.x asyncio ORM/Core(`postgresql+asyncpg`)로 구현한다. 테이블·제약·인덱스·뷰는 SQLAlchemy 메타데이터의 단일 모델로 정의하고, 스키마 이력과 DDL은 비동기 Alembic 마이그레이션으로 관리한다. 애플리케이션 코드의 raw SQL(prepared statement 포함)은 금지하며, 불가피한 경우에만 사용자 승인과 ADR 기록을 통해 예외로 둔다. SQLite 기반 비상·슬롯 저장소는 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)와 별도 마이그레이션을 사용한다.
 
@@ -56,7 +56,7 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | recovery_code | owner_id, salted_hash, expires_at, used_at, generation |
 | device | owner_id, label, device_type, last_seen, revoked_at |
 | setup_token | token_hash, expires_at, consumed_at; only setup_pending state |
-| settings | scope,key,value/schema_version, updated_by, version; unique(scope,key) |
+| settings | scope,key,value/schema_version, updated_by, version; unique(scope,key). 서버 전역 IANA 타임존은 scope=`server`, key=`timezone` 행에 저장하고 설치용 YAML `server.timezone`과 함께 유지한다 |
 | provider | provider_key unique per owner, adapter_type(openai_compatible·typecast·rest_decisions_v1·typesafe_systemone_v1 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision/decision), capability_models(jsonb schema_version; models, settings, queue, decision), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
 | secret_ref | logical secret identifier, key_version, encrypted blob or external ref, rotated_at; not exposed in DTO |
 | usage_policy | provider_id, metric/unit, window, mode(unlimited/soft/hard), nullable threshold, on_limit, version |
