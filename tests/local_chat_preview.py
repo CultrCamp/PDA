@@ -173,9 +173,7 @@ class PreviewChat:
         )
         return items[after : after + limit]
 
-    async def conversation(
-        self, owner_id: UUID, conversation_id: UUID
-    ) -> Conversation:
+    async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         if owner_id != self.owner_id:
             raise ChatMissing
         if conversation_id == self._conversation.id:

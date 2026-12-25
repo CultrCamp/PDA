@@ -103,7 +103,9 @@ def test_expression_hints_are_validated_against_allowed_mapping() -> None:
         ),
         reason="hint",
     )
-    plan = asyncio.run(engine.apply(persona_id, uuid4(), valid, now=now)).snapshot.expression
+    plan = asyncio.run(
+        engine.apply(persona_id, uuid4(), valid, now=now)
+    ).snapshot.expression
     assert plan.expression == "amused"
     assert plan.motion == "listening"
     assert plan.gaze.x == 0.0 and plan.gaze.y == 0.35
@@ -221,7 +223,9 @@ def test_neutral_calibration_uses_same_validation_without_resetting_state() -> N
     ]
 
 
-def test_single_active_engine_owner_fences_workers_and_restores_state_after_restart() -> None:
+def test_single_active_engine_owner_fences_workers_and_restores_state_after_restart() -> (
+    None
+):
     now = datetime(2026, 12, 22, tzinfo=UTC)
     clock = [now]
     store = InMemoryEmotionStore(clock=lambda: clock[0])
@@ -230,9 +234,7 @@ def test_single_active_engine_owner_fences_workers_and_restores_state_after_rest
     second_engine = EmotionEngine(store, instance_id=uuid4(), clock=lambda: clock[0])
 
     proposal = EmotionProposal(delta=EmotionDelta(valence=0.2), reason="event")
-    first = asyncio.run(
-        first_engine.apply(persona_id, uuid4(), proposal, now=clock[0])
-    )
+    first = asyncio.run(first_engine.apply(persona_id, uuid4(), proposal, now=clock[0]))
     assert first.applied is True
     assert first.snapshot.emotion.valence == 0.2
 

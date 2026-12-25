@@ -106,9 +106,7 @@ def validate_hint(hint: ExpressionHint | None) -> ExpressionHint | None:
     return normalized
 
 
-def _derive_expression(
-    emotion: EmotionState, relationship: RelationshipState
-) -> str:
+def _derive_expression(emotion: EmotionState, relationship: RelationshipState) -> str:
     valence = emotion.valence
     arousal = emotion.arousal
     dominance = emotion.dominance
@@ -184,12 +182,10 @@ def expression_plan(
     if expression == "neutral":
         intensity = 0.0
     else:
-        intensity = min(limits.max_expression_intensity, _intensity(emotion, relationship))
-    motion = (
-        validated.motion
-        if validated and validated.motion is not None
-        else "idle"
-    )
+        intensity = min(
+            limits.max_expression_intensity, _intensity(emotion, relationship)
+        )
+    motion = validated.motion if validated and validated.motion is not None else "idle"
     gaze_preset = (
         validated.gaze if validated and validated.gaze is not None else "center"
     )
@@ -272,7 +268,8 @@ def apply_emotion(
     window = previous.window
     if (
         window.started_at is None
-        or (now - window.started_at).total_seconds() >= limits.relationship_window_seconds
+        or (now - window.started_at).total_seconds()
+        >= limits.relationship_window_seconds
         or (now - window.started_at).total_seconds() < 0
     ):
         window = RelationshipWindow(started_at=now)
@@ -283,9 +280,7 @@ def apply_emotion(
         requested = _finite(getattr(delta, name))
         step = limits.relationship_max_step[name]
         bounded = clamp(requested, -step, step)
-        accumulated = (
-            affection_delta if name == "affection" else familiarity_delta
-        )
+        accumulated = affection_delta if name == "affection" else familiarity_delta
         remaining = max(0.0, limits.relationship_window_max[name] - accumulated)
         applied = clamp(bounded, -remaining, remaining)
         low, high = _DOMAINS[name]

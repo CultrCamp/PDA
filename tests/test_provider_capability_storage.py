@@ -103,12 +103,16 @@ async def _seed_provider(sessions, owner_id, capability, capability_models) -> U
 async def _read_provider(sessions, provider_id):
     async with sessions() as session:
         row = (
-            await session.execute(
-                select(provider.c.capability, provider.c.capability_models).where(
-                    provider.c.id == provider_id
+            (
+                await session.execute(
+                    select(provider.c.capability, provider.c.capability_models).where(
+                        provider.c.id == provider_id
+                    )
                 )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
     return row
 
 

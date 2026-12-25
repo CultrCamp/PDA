@@ -70,15 +70,19 @@ async def exercise(dsn: str) -> None:
 
         async with sessions() as session:
             raw = (
-                await session.execute(
-                    select(
-                        mail_account.c.smtp_username_cipher,
-                        mail_account.c.smtp_password_cipher,
-                        mail_account.c.imap_username_cipher,
-                        mail_account.c.imap_password_cipher,
-                    ).where(mail_account.c.id == created.id)
+                (
+                    await session.execute(
+                        select(
+                            mail_account.c.smtp_username_cipher,
+                            mail_account.c.smtp_password_cipher,
+                            mail_account.c.imap_username_cipher,
+                            mail_account.c.imap_password_cipher,
+                        ).where(mail_account.c.id == created.id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         assert raw is not None
         for column in (
             "smtp_username_cipher",

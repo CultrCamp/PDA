@@ -802,9 +802,7 @@ def test_cancel_during_admission_waits_for_receipt_and_cancels_that_turn(tmp_pat
 
     class DelayedSubmit(PreviewChat):
         async def submit(self, owner_id, key, text, trace_id, **kwargs):
-            receipt = await super().submit(
-                owner_id, key, text, trace_id, **kwargs
-            )
+            receipt = await super().submit(owner_id, key, text, trace_id, **kwargs)
             committed.set()
             await asyncio.sleep(0.2)
             return receipt

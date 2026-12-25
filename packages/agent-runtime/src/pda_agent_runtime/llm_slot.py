@@ -302,10 +302,14 @@ class _LockedSlot:
             engine = await self._runner._engine_for_loop()
             async with engine.connect() as connection:
                 row = (
-                    await connection.execute(
-                        slot_table.select().where(slot_table.c.singleton == 1)
+                    (
+                        await connection.execute(
+                            slot_table.select().where(slot_table.c.singleton == 1)
+                        )
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
             if row is None:
                 raise LLMSlotUnavailable("The durable LLM slot record is missing")
             lifecycle = row["lifecycle_state"]
@@ -332,9 +336,7 @@ async def _migrate_v1_to_v2(connection: AsyncConnection) -> None:
         text("ALTER TABLE slot ADD COLUMN owner_epoch INTEGER NOT NULL DEFAULT 0")
     )
     await connection.execute(
-        text(
-            "ALTER TABLE slot ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'idle'"
-        )
+        text("ALTER TABLE slot ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'idle'")
     )
     await connection.execute(text("ALTER TABLE slot ADD COLUMN unknown_reason TEXT"))
     await connection.execute(text("ALTER TABLE slot ADD COLUMN started_at TEXT"))
@@ -412,7 +414,9 @@ class LLMSlotStore:
     async def _schema_version(self) -> int:
         engine = await self._engine._engine_for_loop()
         async with engine.connect() as connection:
-            return int((await connection.execute(text("PRAGMA user_version"))).scalar_one())
+            return int(
+                (await connection.execute(text("PRAGMA user_version"))).scalar_one()
+            )
 
     async def _migrate_v1(self) -> None:
         engine = await self._engine._engine_for_loop()

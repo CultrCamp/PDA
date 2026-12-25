@@ -263,9 +263,7 @@ class MainAgent:
             parser = ReplyStreamParser()
             assembler = ToolCallAssembler()
 
-            async def on_text(
-                text: str, parser: ReplyStreamParser = parser
-            ) -> bool:
+            async def on_text(text: str, parser: ReplyStreamParser = parser) -> bool:
                 return await publish_parser_deltas(parser.feed(text))
 
             def on_tool_delta(

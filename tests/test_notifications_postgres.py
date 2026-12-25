@@ -140,13 +140,17 @@ async def exercise(dsn: str) -> None:
         )
         async with sessions() as session:
             raw = (
-                await session.execute(
-                    select(
-                        push_subscription.c.endpoint_cipher,
-                        push_subscription.c.key_cipher,
-                    ).where(push_subscription.c.id == sub.id)
+                (
+                    await session.execute(
+                        select(
+                            push_subscription.c.endpoint_cipher,
+                            push_subscription.c.key_cipher,
+                        ).where(push_subscription.c.id == sub.id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         assert raw is not None
         assert endpoint_one.encode() not in bytes(raw["endpoint_cipher"])
         assert b"p256dh-value" not in bytes(raw["key_cipher"])

@@ -152,15 +152,19 @@ class PostgresPersonalityStore:
         self, session: AsyncSession, persona_id: UUID, now: datetime
     ) -> None:
         traits = (
-            await session.execute(
-                select(
-                    persona_traits.c.tone,
-                    persona_traits.c.base_system_prompt_cipher,
-                    persona_traits.c.base_system_prompt_key_version,
-                    persona_traits.c.version,
-                ).where(persona_traits.c.persona_id == persona_id)
+            (
+                await session.execute(
+                    select(
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                        persona_traits.c.version,
+                    ).where(persona_traits.c.persona_id == persona_id)
+                )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if traits is None:
             raise PersonalityConflict("persona_missing")
         await session.execute(
@@ -203,12 +207,16 @@ class PostgresPersonalityStore:
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_state(session, persona_id, now)
             row = (
-                await session.execute(
-                    select(personality_state).where(
-                        personality_state.c.persona_id == persona_id
+                (
+                    await session.execute(
+                        select(personality_state).where(
+                            personality_state.c.persona_id == persona_id
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert row is not None
             return self._state_from_row(row)
 
@@ -233,13 +241,17 @@ class PostgresPersonalityStore:
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_state(session, persona_id, now)
             rows = (
-                await session.execute(
-                    select(personality_version)
-                    .where(personality_version.c.persona_id == persona_id)
-                    .order_by(personality_version.c.version.desc())
-                    .limit(bounded)
+                (
+                    await session.execute(
+                        select(personality_version)
+                        .where(personality_version.c.persona_id == persona_id)
+                        .order_by(personality_version.c.version.desc())
+                        .limit(bounded)
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._version_from_row(row) for row in rows]
 
     async def version(
@@ -250,13 +262,17 @@ class PostgresPersonalityStore:
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_state(session, persona_id, now)
             row = (
-                await session.execute(
-                    select(personality_version).where(
-                        personality_version.c.persona_id == persona_id,
-                        personality_version.c.version == version,
+                (
+                    await session.execute(
+                        select(personality_version).where(
+                            personality_version.c.persona_id == persona_id,
+                            personality_version.c.version == version,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             return None if row is None else self._version_from_row(row)
 
     async def update(
@@ -274,12 +290,16 @@ class PostgresPersonalityStore:
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_state(session, persona_id, now)
             row = (
-                await session.execute(
-                    select(personality_state)
-                    .where(personality_state.c.persona_id == persona_id)
-                    .with_for_update()
+                (
+                    await session.execute(
+                        select(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .with_for_update()
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert row is not None
             current = self._state_from_row(row)
             if current.version != expected_version:
@@ -305,22 +325,26 @@ class PostgresPersonalityStore:
                 )
             )
             updated = (
-                await session.execute(
-                    update(personality_state)
-                    .where(personality_state.c.persona_id == persona_id)
-                    .values(
-                        version=new_version,
-                        tone_tags=list(traits.tone_tags),
-                        tastes=list(traits.tastes),
-                        habits=list(traits.habits),
-                        relationship_warmth=traits.relationship.warmth,
-                        relationship_playfulness=traits.relationship.playfulness,
-                        relationship_formality=traits.relationship.formality,
-                        updated_at=now,
+                (
+                    await session.execute(
+                        update(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .values(
+                            version=new_version,
+                            tone_tags=list(traits.tone_tags),
+                            tastes=list(traits.tastes),
+                            habits=list(traits.habits),
+                            relationship_warmth=traits.relationship.warmth,
+                            relationship_playfulness=traits.relationship.playfulness,
+                            relationship_formality=traits.relationship.formality,
+                            updated_at=now,
+                        )
+                        .returning(personality_state)
                     )
-                    .returning(personality_state)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert updated is not None
             return self._state_from_row(updated)
 
@@ -341,12 +365,16 @@ class PostgresPersonalityStore:
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_state(session, persona_id, now)
             row = (
-                await session.execute(
-                    select(personality_state)
-                    .where(personality_state.c.persona_id == persona_id)
-                    .with_for_update()
+                (
+                    await session.execute(
+                        select(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .with_for_update()
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert row is not None
             current = self._state_from_row(row)
             duplicate = await session.scalar(
@@ -382,30 +410,34 @@ class PostgresPersonalityStore:
                 )
             )
             updated = (
-                await session.execute(
-                    update(personality_state)
-                    .where(personality_state.c.persona_id == persona_id)
-                    .values(
-                        version=new_version,
-                        tone_tags=list(traits.tone_tags),
-                        tastes=list(traits.tastes),
-                        habits=list(traits.habits),
-                        relationship_warmth=traits.relationship.warmth,
-                        relationship_playfulness=traits.relationship.playfulness,
-                        relationship_formality=traits.relationship.formality,
-                        window_started_at=window_started_at,
-                        window_warmth_delta=float(window_delta.get("warmth", 0.0)),
-                        window_playfulness_delta=float(
-                            window_delta.get("playfulness", 0.0)
-                        ),
-                        window_formality_delta=float(
-                            window_delta.get("formality", 0.0)
-                        ),
-                        updated_at=now,
+                (
+                    await session.execute(
+                        update(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .values(
+                            version=new_version,
+                            tone_tags=list(traits.tone_tags),
+                            tastes=list(traits.tastes),
+                            habits=list(traits.habits),
+                            relationship_warmth=traits.relationship.warmth,
+                            relationship_playfulness=traits.relationship.playfulness,
+                            relationship_formality=traits.relationship.formality,
+                            window_started_at=window_started_at,
+                            window_warmth_delta=float(window_delta.get("warmth", 0.0)),
+                            window_playfulness_delta=float(
+                                window_delta.get("playfulness", 0.0)
+                            ),
+                            window_formality_delta=float(
+                                window_delta.get("formality", 0.0)
+                            ),
+                            updated_at=now,
+                        )
+                        .returning(personality_state)
                     )
-                    .returning(personality_state)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert updated is not None
             return self._state_from_row(updated), True
 
@@ -444,13 +476,17 @@ class PostgresPersonalityStore:
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_base(session, persona_id, now)
             rows = (
-                await session.execute(
-                    select(personality_base_version)
-                    .where(personality_base_version.c.persona_id == persona_id)
-                    .order_by(personality_base_version.c.version.desc())
-                    .limit(bounded)
+                (
+                    await session.execute(
+                        select(personality_base_version)
+                        .where(personality_base_version.c.persona_id == persona_id)
+                        .order_by(personality_base_version.c.version.desc())
+                        .limit(bounded)
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._base_from_row(row) for row in rows]
 
     async def _write_base(
@@ -470,12 +506,16 @@ class PostgresPersonalityStore:
     ) -> BasePersonalityVersion:
         await self._ensure_base(session, persona_id, now)
         traits = (
-            await session.execute(
-                select(persona_traits.c.tone, persona_traits.c.version)
-                .where(persona_traits.c.persona_id == persona_id)
-                .with_for_update()
+            (
+                await session.execute(
+                    select(persona_traits.c.tone, persona_traits.c.version)
+                    .where(persona_traits.c.persona_id == persona_id)
+                    .with_for_update()
+                )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if traits is None:
             raise PersonalityConflict("persona_missing")
         parent_version = int(traits["version"])
@@ -487,13 +527,17 @@ class PostgresPersonalityStore:
             .values(tone=tone, version=new_version)
         )
         saved = (
-            await session.execute(
-                select(
-                    persona_traits.c.base_system_prompt_cipher,
-                    persona_traits.c.base_system_prompt_key_version,
-                ).where(persona_traits.c.persona_id == persona_id)
+            (
+                await session.execute(
+                    select(
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    ).where(persona_traits.c.persona_id == persona_id)
+                )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         assert saved is not None
         await session.execute(
             personality_base_version.insert().values(
@@ -502,9 +546,7 @@ class PostgresPersonalityStore:
                 parent_version=parent_version,
                 tone=tone,
                 system_prompt_cipher=saved["base_system_prompt_cipher"],
-                system_prompt_key_version=saved[
-                    "base_system_prompt_key_version"
-                ],
+                system_prompt_key_version=saved["base_system_prompt_key_version"],
                 editor=editor,
                 reason=reason,
                 created_at=now,
@@ -601,13 +643,17 @@ class PostgresPersonalityStore:
             )
             await self._ensure_base(session, persona_id, now)
             target = (
-                await session.execute(
-                    select(personality_base_version).where(
-                        personality_base_version.c.persona_id == persona_id,
-                        personality_base_version.c.version == target_version,
+                (
+                    await session.execute(
+                        select(personality_base_version).where(
+                            personality_base_version.c.persona_id == persona_id,
+                            personality_base_version.c.version == target_version,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if target is None:
                 raise PersonalityConflict("personality_version_missing")
             await session.execute(
@@ -706,38 +752,46 @@ class PostgresPersonalityStore:
         async with self._connection() as session, session.begin():
             await self._persona(session, owner_id, character_id)
             inserted = (
-                await session.execute(
-                    insert(personality_calibration)
-                    .values(
-                        id=calibration_id,
-                        owner_id=owner_id,
-                        character_id=character_id,
-                        idempotency_key=idempotency_key,
-                        request_hash=request_hash,
-                        status="running",
-                        expected_version=request.expected_version,
-                        input_tone=request.tone,
-                        input_system_prompt_cipher=input_cipher,
-                        input_system_prompt_key_version=input_key,
-                        created_at=now,
+                (
+                    await session.execute(
+                        insert(personality_calibration)
+                        .values(
+                            id=calibration_id,
+                            owner_id=owner_id,
+                            character_id=character_id,
+                            idempotency_key=idempotency_key,
+                            request_hash=request_hash,
+                            status="running",
+                            expected_version=request.expected_version,
+                            input_tone=request.tone,
+                            input_system_prompt_cipher=input_cipher,
+                            input_system_prompt_key_version=input_key,
+                            created_at=now,
+                        )
+                        .on_conflict_do_nothing(
+                            index_elements=["owner_id", "idempotency_key"]
+                        )
+                        .returning(personality_calibration)
                     )
-                    .on_conflict_do_nothing(
-                        index_elements=["owner_id", "idempotency_key"]
-                    )
-                    .returning(personality_calibration)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if inserted is not None:
                 return self._calibration_from_row(inserted), True
             existing = (
-                await session.execute(
-                    select(personality_calibration).where(
-                        personality_calibration.c.owner_id == owner_id,
-                        personality_calibration.c.idempotency_key
-                        == idempotency_key,
+                (
+                    await session.execute(
+                        select(personality_calibration).where(
+                            personality_calibration.c.owner_id == owner_id,
+                            personality_calibration.c.idempotency_key
+                            == idempotency_key,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert existing is not None
             if existing["request_hash"] != request_hash:
                 raise PersonalityConflict("calibration_request_conflict")
@@ -765,23 +819,27 @@ class PostgresPersonalityStore:
             )
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    update(personality_calibration)
-                    .where(personality_calibration.c.id == calibration_id)
-                    .values(
-                        status=status,
-                        proposed_tone=proposed_tone,
-                        proposed_system_prompt_cipher=proposed_cipher,
-                        proposed_system_prompt_key_version=proposed_key,
-                        applied_character_version=applied_character_version,
-                        applied_base_version=applied_base_version,
-                        emotion_event_id=emotion_event_id,
-                        error_code=error_code,
-                        completed_at=now,
+                (
+                    await session.execute(
+                        update(personality_calibration)
+                        .where(personality_calibration.c.id == calibration_id)
+                        .values(
+                            status=status,
+                            proposed_tone=proposed_tone,
+                            proposed_system_prompt_cipher=proposed_cipher,
+                            proposed_system_prompt_key_version=proposed_key,
+                            applied_character_version=applied_character_version,
+                            applied_base_version=applied_base_version,
+                            emotion_event_id=emotion_event_id,
+                            error_code=error_code,
+                            completed_at=now,
+                        )
+                        .returning(personality_calibration)
                     )
-                    .returning(personality_calibration)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise PersonalityConflict("calibration_missing")
             return self._calibration_from_row(row)
@@ -793,17 +851,21 @@ class PostgresPersonalityStore:
         async with self._connection() as session:
             await self._persona(session, owner_id, character_id)
             rows = (
-                await session.execute(
-                    select(personality_calibration)
-                    .where(
-                        personality_calibration.c.owner_id == owner_id,
-                        personality_calibration.c.character_id == character_id,
+                (
+                    await session.execute(
+                        select(personality_calibration)
+                        .where(
+                            personality_calibration.c.owner_id == owner_id,
+                            personality_calibration.c.character_id == character_id,
+                        )
+                        .order_by(
+                            personality_calibration.c.created_at.desc(),
+                            personality_calibration.c.id.desc(),
+                        )
+                        .limit(bounded)
                     )
-                    .order_by(
-                        personality_calibration.c.created_at.desc(),
-                        personality_calibration.c.id.desc(),
-                    )
-                    .limit(bounded)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._calibration_from_row(row) for row in rows]

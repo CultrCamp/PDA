@@ -64,8 +64,9 @@ async def open_chat(
         except SQLAlchemyError, OSError, TimeoutError:
             raise RuntimeError("Unsupported primary chat schema") from None
         async with redis:
-            yield PostgresChat(create_sessionmaker(engine), cipher), Wakeup(
-                redis, settings.owner_id
+            yield (
+                PostgresChat(create_sessionmaker(engine), cipher),
+                Wakeup(redis, settings.owner_id),
             )
     finally:
         await engine.dispose()

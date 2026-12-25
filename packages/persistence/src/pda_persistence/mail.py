@@ -130,24 +130,32 @@ class PostgresMailStore:
     async def list_accounts(self, owner_id: UUID) -> list[MailAccount]:
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(mail_account)
-                    .where(mail_account.c.owner_id == owner_id)
-                    .order_by(mail_account.c.created_at, mail_account.c.id)
+                (
+                    await session.execute(
+                        select(mail_account)
+                        .where(mail_account.c.owner_id == owner_id)
+                        .order_by(mail_account.c.created_at, mail_account.c.id)
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._account_from_row(row) for row in rows]
 
     async def get_account(self, owner_id: UUID, account_id: UUID) -> MailAccount:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(mail_account).where(
-                        mail_account.c.id == account_id,
-                        mail_account.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(mail_account).where(
+                            mail_account.c.id == account_id,
+                            mail_account.c.owner_id == owner_id,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise MailMissing
         return self._account_from_row(row)
@@ -166,36 +174,40 @@ class PostgresMailStore:
         async with self._connection() as session, session.begin():
             try:
                 row = (
-                    await session.execute(
-                        mail_account.insert()
-                        .values(
-                            id=account_id,
-                            owner_id=owner_id,
-                            label=record.label,
-                            mode=record.mode,
-                            enabled=record.enabled,
-                            access_read=record.access.read,
-                            access_write=record.access.write,
-                            smtp_host=record.smtp.host,
-                            smtp_port=record.smtp.port,
-                            smtp_tls=record.smtp.tls,
-                            smtp_username_cipher=smtp_cipher,
-                            smtp_username_key_version=smtp_version,
-                            smtp_password_cipher=smtp_cipher,
-                            smtp_password_key_version=smtp_version,
-                            imap_host=record.imap.host,
-                            imap_port=record.imap.port,
-                            imap_tls=record.imap.tls,
-                            imap_username_cipher=imap_cipher,
-                            imap_username_key_version=imap_version,
-                            imap_password_cipher=imap_cipher,
-                            imap_password_key_version=imap_version,
-                            created_at=now,
-                            updated_at=now,
+                    (
+                        await session.execute(
+                            mail_account.insert()
+                            .values(
+                                id=account_id,
+                                owner_id=owner_id,
+                                label=record.label,
+                                mode=record.mode,
+                                enabled=record.enabled,
+                                access_read=record.access.read,
+                                access_write=record.access.write,
+                                smtp_host=record.smtp.host,
+                                smtp_port=record.smtp.port,
+                                smtp_tls=record.smtp.tls,
+                                smtp_username_cipher=smtp_cipher,
+                                smtp_username_key_version=smtp_version,
+                                smtp_password_cipher=smtp_cipher,
+                                smtp_password_key_version=smtp_version,
+                                imap_host=record.imap.host,
+                                imap_port=record.imap.port,
+                                imap_tls=record.imap.tls,
+                                imap_username_cipher=imap_cipher,
+                                imap_username_key_version=imap_version,
+                                imap_password_cipher=imap_cipher,
+                                imap_password_key_version=imap_version,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                            .returning(mail_account)
                         )
-                        .returning(mail_account)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
             except SQLAlchemyError as exc:
                 if is_unique_violation(exc):
                     raise MailConflict("mail_account_label_conflict") from None
@@ -227,15 +239,19 @@ class PostgresMailStore:
     ) -> MailAccount:
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    select(mail_account)
-                    .where(
-                        mail_account.c.id == account_id,
-                        mail_account.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(mail_account)
+                        .where(
+                            mail_account.c.id == account_id,
+                            mail_account.c.owner_id == owner_id,
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise MailMissing
             current = self._account_from_row(row)
@@ -268,69 +284,73 @@ class PostgresMailStore:
             now = datetime.now(UTC)
             try:
                 updated = (
-                    await session.execute(
-                        update(mail_account)
-                        .where(
-                            mail_account.c.id == account_id,
-                            mail_account.c.owner_id == owner_id,
+                    (
+                        await session.execute(
+                            update(mail_account)
+                            .where(
+                                mail_account.c.id == account_id,
+                                mail_account.c.owner_id == owner_id,
+                            )
+                            .values(
+                                label=(
+                                    record.label
+                                    if record.label is not None
+                                    else current.label
+                                ),
+                                mode=new_mode,
+                                enabled=(
+                                    record.enabled
+                                    if record.enabled is not None
+                                    else current.enabled
+                                ),
+                                access_read=(
+                                    record.access.read
+                                    if record.access is not None
+                                    else current.access.read
+                                ),
+                                access_write=(
+                                    record.access.write
+                                    if record.access is not None
+                                    else current.access.write
+                                ),
+                                smtp_host=smtp_host,
+                                smtp_port=(
+                                    record.smtp.port
+                                    if record.smtp.port is not None
+                                    else current.smtp.port
+                                ),
+                                smtp_tls=(
+                                    record.smtp.tls
+                                    if record.smtp.tls is not None
+                                    else current.smtp.tls
+                                ),
+                                smtp_username_cipher=smtp_username_cipher,
+                                smtp_username_key_version=smtp_username_version,
+                                smtp_password_cipher=smtp_username_cipher,
+                                smtp_password_key_version=smtp_username_version,
+                                imap_host=imap_host,
+                                imap_port=(
+                                    record.imap.port
+                                    if record.imap.port is not None
+                                    else current.imap.port
+                                ),
+                                imap_tls=(
+                                    record.imap.tls
+                                    if record.imap.tls is not None
+                                    else current.imap.tls
+                                ),
+                                imap_username_cipher=imap_username_cipher,
+                                imap_username_key_version=imap_username_version,
+                                imap_password_cipher=imap_username_cipher,
+                                imap_password_key_version=imap_username_version,
+                                updated_at=now,
+                            )
+                            .returning(mail_account)
                         )
-                        .values(
-                            label=(
-                                record.label
-                                if record.label is not None
-                                else current.label
-                            ),
-                            mode=new_mode,
-                            enabled=(
-                                record.enabled
-                                if record.enabled is not None
-                                else current.enabled
-                            ),
-                            access_read=(
-                                record.access.read
-                                if record.access is not None
-                                else current.access.read
-                            ),
-                            access_write=(
-                                record.access.write
-                                if record.access is not None
-                                else current.access.write
-                            ),
-                            smtp_host=smtp_host,
-                            smtp_port=(
-                                record.smtp.port
-                                if record.smtp.port is not None
-                                else current.smtp.port
-                            ),
-                            smtp_tls=(
-                                record.smtp.tls
-                                if record.smtp.tls is not None
-                                else current.smtp.tls
-                            ),
-                            smtp_username_cipher=smtp_username_cipher,
-                            smtp_username_key_version=smtp_username_version,
-                            smtp_password_cipher=smtp_username_cipher,
-                            smtp_password_key_version=smtp_username_version,
-                            imap_host=imap_host,
-                            imap_port=(
-                                record.imap.port
-                                if record.imap.port is not None
-                                else current.imap.port
-                            ),
-                            imap_tls=(
-                                record.imap.tls
-                                if record.imap.tls is not None
-                                else current.imap.tls
-                            ),
-                            imap_username_cipher=imap_username_cipher,
-                            imap_username_key_version=imap_username_version,
-                            imap_password_cipher=imap_username_cipher,
-                            imap_password_key_version=imap_username_version,
-                            updated_at=now,
-                        )
-                        .returning(mail_account)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
             except SQLAlchemyError as exc:
                 if is_unique_violation(exc):
                     raise MailConflict("mail_account_label_conflict") from None
@@ -354,13 +374,17 @@ class PostgresMailStore:
     ) -> MailAccountSecrets:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(mail_account).where(
-                        mail_account.c.id == account_id,
-                        mail_account.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(mail_account).where(
+                            mail_account.c.id == account_id,
+                            mail_account.c.owner_id == owner_id,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             raise MailMissing
         return MailAccountSecrets(
@@ -383,12 +407,16 @@ class PostgresMailStore:
     async def list_allowlist(self, owner_id: UUID) -> list[str]:
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(mail_recipient_allowlist.c.address)
-                    .where(mail_recipient_allowlist.c.owner_id == owner_id)
-                    .order_by(mail_recipient_allowlist.c.address)
+                (
+                    await session.execute(
+                        select(mail_recipient_allowlist.c.address)
+                        .where(mail_recipient_allowlist.c.owner_id == owner_id)
+                        .order_by(mail_recipient_allowlist.c.address)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
         return [str(address) for address in rows]
 
     async def add_allowlist(self, owner_id: UUID, address: str) -> list[str]:
@@ -400,9 +428,7 @@ class PostgresMailStore:
                     address=address,
                     created_at=datetime.now(UTC),
                 )
-                .on_conflict_do_nothing(
-                    index_elements=["owner_id", "address"]
-                )
+                .on_conflict_do_nothing(index_elements=["owner_id", "address"])
             )
         return await self.list_allowlist(owner_id)
 

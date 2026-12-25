@@ -681,9 +681,7 @@ def test_router_preserves_tool_request_and_streams_tool_call_deltas(
                     yield event
 
         provider_id = uuid4()
-        provider = RecordingProvider(
-            model="route-model", deltas=(), tool_calls=calls
-        )
+        provider = RecordingProvider(model="route-model", deltas=(), tool_calls=calls)
         gateway = LLMGateway(
             provider,
             slot_store=LLMSlotStore.initialize(

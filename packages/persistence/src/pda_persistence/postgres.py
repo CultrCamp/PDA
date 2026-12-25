@@ -269,61 +269,63 @@ class PostgresChat:
         ):
             raise ChatUnavailable from None
 
-    async def _conversation_from_row(
-        self, session: AsyncSession, row
-    ) -> Conversation:
+    async def _conversation_from_row(self, session: AsyncSession, row) -> Conversation:
         data = dict(row)
         preview: str | None = None
         preview_row = (
-            await session.execute(
-                select(
-                    message.c.id,
-                    message.c.content_cipher,
-                    message.c.key_version,
+            (
+                await session.execute(
+                    select(
+                        message.c.id,
+                        message.c.content_cipher,
+                        message.c.key_version,
+                    )
+                    .where(
+                        message.c.conversation_id == row["id"],
+                        message.c.role == "user",
+                    )
+                    .order_by(message.c.sequence.desc())
+                    .limit(1)
                 )
-                .where(
-                    message.c.conversation_id == row["id"],
-                    message.c.role == "user",
-                )
-                .order_by(message.c.sequence.desc())
-                .limit(1)
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if preview_row is not None and preview_row["content_cipher"] is not None:
             preview = self._read_text(preview_row, preview_row["id"])[:120]
         data["preview"] = preview
         character_id = await session.scalar(
-            select(conversation.c.character_id).where(
-                conversation.c.id == row["id"]
-            )
+            select(conversation.c.character_id).where(conversation.c.id == row["id"])
         )
         if character_id is not None:
             from pda_persistence.characters import bundle_from_row
             from pda_persistence.schema import character_bundle
 
             bundle = (
-                await session.execute(
-                    select(
-                        character_bundle,
-                        persona.c.core_version,
-                        persona_traits.c.tone,
-                        persona_traits.c.base_system_prompt_cipher,
-                        persona_traits.c.base_system_prompt_key_version,
+                (
+                    await session.execute(
+                        select(
+                            character_bundle,
+                            persona.c.core_version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                        )
+                        .join(persona, persona.c.id == character_bundle.c.persona_id)
+                        .join(
+                            persona_traits,
+                            persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .where(character_bundle.c.id == character_id)
                     )
-                    .join(persona, persona.c.id == character_bundle.c.persona_id)
-                    .join(
-                        persona_traits,
-                        persona_traits.c.persona_id == persona.c.id,
-                    )
-                    .where(character_bundle.c.id == character_id)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if bundle is not None:
                 value = bundle_from_row(
                     dict(bundle),
-                    system_prompt=self.personality_base(
-                        bundle, bundle["persona_id"]
-                    ),
+                    system_prompt=self.personality_base(bundle, bundle["persona_id"]),
                 )
                 data.update(
                     character_id=character_id,
@@ -335,14 +337,17 @@ class PostgresChat:
 
     async def _active(self, session: AsyncSession, owner_id: UUID) -> Conversation:
         row = (
-            await session.execute(
-                _conversation_select()
-                .where(
-                    conversation.c.owner_id == owner_id,
-                    conversation.c.active.is_(True),
+            (
+                await session.execute(
+                    _conversation_select().where(
+                        conversation.c.owner_id == owner_id,
+                        conversation.c.active.is_(True),
+                    )
                 )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if row is None:
             raise ChatMissing
         return await self._conversation_from_row(session, row)
@@ -356,18 +361,22 @@ class PostgresChat:
     ) -> list[Conversation]:
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    _conversation_select()
-                    .where(conversation.c.owner_id == owner_id)
-                    .order_by(
-                        conversation.c.active.desc(),
-                        conversation.c.created_at.desc(),
-                        conversation.c.created_at.desc(),
+                (
+                    await session.execute(
+                        _conversation_select()
+                        .where(conversation.c.owner_id == owner_id)
+                        .order_by(
+                            conversation.c.active.desc(),
+                            conversation.c.created_at.desc(),
+                            conversation.c.created_at.desc(),
+                        )
+                        .offset(after)
+                        .limit(limit)
                     )
-                    .offset(after)
-                    .limit(limit)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             return [await self._conversation_from_row(session, row) for row in rows]
 
     async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
@@ -378,37 +387,41 @@ class PostgresChat:
         """Persona/character snapshot of the active conversation for temporary mode."""
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(
-                        conversation.c.persona_id,
-                        persona.c.name.label("persona_name"),
-                        persona.c.core_version,
-                        persona_traits.c.tone,
-                        persona_traits.c.base_system_prompt_cipher,
-                        persona_traits.c.base_system_prompt_key_version,
-                        conversation.c.character_id,
-                        personality_state.c.tone_tags,
-                        personality_state.c.tastes,
-                        personality_state.c.habits,
-                        personality_state.c.relationship_warmth,
-                        personality_state.c.relationship_playfulness,
-                        personality_state.c.relationship_formality,
-                    )
-                    .join(persona, persona.c.id == conversation.c.persona_id)
-                    .join(
-                        persona_traits,
-                        persona_traits.c.persona_id == persona.c.id,
-                    )
-                    .outerjoin(
-                        personality_state,
-                        personality_state.c.persona_id == persona.c.id,
-                    )
-                    .where(
-                        conversation.c.owner_id == owner_id,
-                        conversation.c.active.is_(True),
+                (
+                    await session.execute(
+                        select(
+                            conversation.c.persona_id,
+                            persona.c.name.label("persona_name"),
+                            persona.c.core_version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                            conversation.c.character_id,
+                            personality_state.c.tone_tags,
+                            personality_state.c.tastes,
+                            personality_state.c.habits,
+                            personality_state.c.relationship_warmth,
+                            personality_state.c.relationship_playfulness,
+                            personality_state.c.relationship_formality,
+                        )
+                        .join(persona, persona.c.id == conversation.c.persona_id)
+                        .join(
+                            persona_traits,
+                            persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .outerjoin(
+                            personality_state,
+                            personality_state.c.persona_id == persona.c.id,
+                        )
+                        .where(
+                            conversation.c.owner_id == owner_id,
+                            conversation.c.active.is_(True),
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise ChatMissing
             snapshot = ActiveSnapshot(
@@ -425,22 +438,28 @@ class PostgresChat:
                 from pda_persistence.schema import character_bundle
 
                 bundle = (
-                    await session.execute(
-                        select(
-                            character_bundle,
-                            persona.c.core_version,
-                            persona_traits.c.tone,
-                            persona_traits.c.base_system_prompt_cipher,
-                            persona_traits.c.base_system_prompt_key_version,
+                    (
+                        await session.execute(
+                            select(
+                                character_bundle,
+                                persona.c.core_version,
+                                persona_traits.c.tone,
+                                persona_traits.c.base_system_prompt_cipher,
+                                persona_traits.c.base_system_prompt_key_version,
+                            )
+                            .join(
+                                persona, persona.c.id == character_bundle.c.persona_id
+                            )
+                            .join(
+                                persona_traits,
+                                persona_traits.c.persona_id == persona.c.id,
+                            )
+                            .where(character_bundle.c.id == row["character_id"])
                         )
-                        .join(persona, persona.c.id == character_bundle.c.persona_id)
-                        .join(
-                            persona_traits,
-                            persona_traits.c.persona_id == persona.c.id,
-                        )
-                        .where(character_bundle.c.id == row["character_id"])
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if bundle is not None:
                     value = bundle_from_row(
                         dict(bundle),
@@ -531,19 +550,22 @@ class PostgresChat:
     async def worker_health(self) -> WorkerHealth:
         async with self._connection() as session:
             row = (
-                await session.execute(
-                    select(
-                        worker_heartbeat.c.status,
-                        func.extract(
-                            "epoch",
-                            func.clock_timestamp()
-                            - worker_heartbeat.c.observed_at,
-                        )
-                        .cast(Float)
-                        .label("heartbeat_age_seconds"),
-                    ).where(worker_heartbeat.c.role == "agent")
+                (
+                    await session.execute(
+                        select(
+                            worker_heartbeat.c.status,
+                            func.extract(
+                                "epoch",
+                                func.clock_timestamp() - worker_heartbeat.c.observed_at,
+                            )
+                            .cast(Float)
+                            .label("heartbeat_age_seconds"),
+                        ).where(worker_heartbeat.c.role == "agent")
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
         if row is None:
             return WorkerHealth(status=None, heartbeat_age_seconds=None)
         return WorkerHealth.model_validate(dict(row))
@@ -670,16 +692,20 @@ class PostgresChat:
         async with self._connection() as session:
             active = await self._active(session, owner_id)
             rows = (
-                await session.execute(
-                    select(chat_outbox)
-                    .where(
-                        chat_outbox.c.conversation_id == active.id,
-                        chat_outbox.c.seq > after,
+                (
+                    await session.execute(
+                        select(chat_outbox)
+                        .where(
+                            chat_outbox.c.conversation_id == active.id,
+                            chat_outbox.c.seq > after,
+                        )
+                        .order_by(chat_outbox.c.seq)
+                        .limit(limit)
                     )
-                    .order_by(chat_outbox.c.seq)
-                    .limit(limit)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             return [
                 CHAT_EVENT.validate_python(
                     {
@@ -896,22 +922,26 @@ class PostgresChat:
         if not message_ids:
             return {}
         rows = (
-            await session.execute(
-                select(
-                    message_part,
-                    widget_instance.c.widget_id,
-                    widget_instance.c.template_hash,
-                    widget_instance.c.render_mode,
-                    widget_instance.c.placement,
+            (
+                await session.execute(
+                    select(
+                        message_part,
+                        widget_instance.c.widget_id,
+                        widget_instance.c.template_hash,
+                        widget_instance.c.render_mode,
+                        widget_instance.c.placement,
+                    )
+                    .outerjoin(
+                        widget_instance,
+                        widget_instance.c.message_part_id == message_part.c.id,
+                    )
+                    .where(message_part.c.message_id.in_(message_ids))
+                    .order_by(message_part.c.message_id, message_part.c.position)
                 )
-                .outerjoin(
-                    widget_instance,
-                    widget_instance.c.message_part_id == message_part.c.id,
-                )
-                .where(message_part.c.message_id.in_(message_ids))
-                .order_by(message_part.c.message_id, message_part.c.position)
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         grouped: dict[UUID, list[MessagePart]] = {}
         for row in rows:
             if row["part_type"] == "text":
@@ -943,9 +973,7 @@ class PostgresChat:
             )
         return {key: tuple(value) for key, value in grouped.items()}
 
-    async def _next_message(
-        self, session: AsyncSession, conversation_id: UUID
-    ) -> int:
+    async def _next_message(self, session: AsyncSession, conversation_id: UUID) -> int:
         value = await session.scalar(
             update(conversation)
             .where(conversation.c.id == conversation_id)
@@ -975,26 +1003,30 @@ class PostgresChat:
                 .with_for_update()
             )
             prior = (
-                await session.execute(
-                    select(
-                        chat_job,
-                        message.c.id.label("message_id"),
-                        message.c.content_cipher,
-                        message.c.key_version,
-                    )
-                    .join(
-                        message,
-                        and_(
-                            message.c.turn_id == chat_job.c.id,
-                            message.c.role == "user",
-                        ),
-                    )
-                    .where(
-                        chat_job.c.conversation_id == active.id,
-                        chat_job.c.idempotency_key == key,
+                (
+                    await session.execute(
+                        select(
+                            chat_job,
+                            message.c.id.label("message_id"),
+                            message.c.content_cipher,
+                            message.c.key_version,
+                        )
+                        .join(
+                            message,
+                            and_(
+                                message.c.turn_id == chat_job.c.id,
+                                message.c.role == "user",
+                            ),
+                        )
+                        .where(
+                            chat_job.c.conversation_id == active.id,
+                            chat_job.c.idempotency_key == key,
+                        )
                     )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if prior is not None:
                 if self._read_text(prior, prior["message_id"]) != text:
                     raise ChatConflict
@@ -1019,19 +1051,23 @@ class PostgresChat:
 
             sequence = await self._next_message(session, active.id)
             row = (
-                await session.execute(
-                    chat_job.insert()
-                    .values(
-                        id=uuid4(),
-                        conversation_id=active.id,
-                        input_sequence=sequence,
-                        idempotency_key=key,
-                        trace_id=trace_id,
-                        state="queued",
+                (
+                    await session.execute(
+                        chat_job.insert()
+                        .values(
+                            id=uuid4(),
+                            conversation_id=active.id,
+                            input_sequence=sequence,
+                            idempotency_key=key,
+                            trace_id=trace_id,
+                            state="queued",
+                        )
+                        .returning(chat_job)
                     )
-                    .returning(chat_job)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             assert row is not None
             turn = Turn.model_validate(dict(row))
             message_id = await self._message(
@@ -1051,15 +1087,19 @@ class PostgresChat:
         async with self._connection() as session, session.begin():
             active = await self._active(session, owner_id)
             row = (
-                await session.execute(
-                    select(chat_job)
-                    .where(
-                        chat_job.c.id == turn_id,
-                        chat_job.c.conversation_id == active.id,
+                (
+                    await session.execute(
+                        select(chat_job)
+                        .where(
+                            chat_job.c.id == turn_id,
+                            chat_job.c.conversation_id == active.id,
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise ChatMissing
             turn = Turn.model_validate(dict(row))
@@ -1067,16 +1107,20 @@ class PostgresChat:
                 return await self._finish(session, turn, "chat.cancelled")
             if turn.state == "running" and not row["cancel_requested"]:
                 row = (
-                    await session.execute(
-                        update(chat_job)
-                        .where(chat_job.c.id == turn_id)
-                        .values(
-                            cancel_requested=True,
-                            version=chat_job.c.version + 1,
+                    (
+                        await session.execute(
+                            update(chat_job)
+                            .where(chat_job.c.id == turn_id)
+                            .values(
+                                cancel_requested=True,
+                                version=chat_job.c.version + 1,
+                            )
+                            .returning(chat_job)
                         )
-                        .returning(chat_job)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 assert row is not None
                 return Turn.model_validate(dict(row))
             return turn
@@ -1101,20 +1145,24 @@ class PostgresChat:
         async with self._connection() as session, session.begin():
             active = await self._active(session, owner_id)
             running = (
-                await session.execute(
-                    select(
-                        chat_job,
-                        (chat_job.c.lease_until < func.clock_timestamp()).label(
-                            "expired"
-                        ),
+                (
+                    await session.execute(
+                        select(
+                            chat_job,
+                            (chat_job.c.lease_until < func.clock_timestamp()).label(
+                                "expired"
+                            ),
+                        )
+                        .where(
+                            chat_job.c.conversation_id == active.id,
+                            chat_job.c.state == "running",
+                        )
+                        .with_for_update()
                     )
-                    .where(
-                        chat_job.c.conversation_id == active.id,
-                        chat_job.c.state == "running",
-                    )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if running is not None:
                 if not running["expired"]:
                     return None
@@ -1127,61 +1175,68 @@ class PostgresChat:
                 # Release the conversation row before claiming any other job.
                 return None
             row = (
-                await session.execute(
-                    select(
-                        chat_job,
-                        persona.c.core_version,
-                        persona_traits.c.tone,
-                        persona_traits.c.base_system_prompt_cipher,
-                        persona_traits.c.base_system_prompt_key_version,
-                        conversation.c.persona_id,
-                        conversation.c.character_id,
-                        personality_state.c.tone_tags,
-                        personality_state.c.tastes,
-                        personality_state.c.habits,
-                        personality_state.c.relationship_warmth,
-                        personality_state.c.relationship_playfulness,
-                        personality_state.c.relationship_formality,
+                (
+                    await session.execute(
+                        select(
+                            chat_job,
+                            persona.c.core_version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                            conversation.c.persona_id,
+                            conversation.c.character_id,
+                            personality_state.c.tone_tags,
+                            personality_state.c.tastes,
+                            personality_state.c.habits,
+                            personality_state.c.relationship_warmth,
+                            personality_state.c.relationship_playfulness,
+                            personality_state.c.relationship_formality,
+                        )
+                        .join(
+                            conversation,
+                            conversation.c.id == chat_job.c.conversation_id,
+                        )
+                        .join(persona, persona.c.id == conversation.c.persona_id)
+                        .join(
+                            persona_traits,
+                            persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .outerjoin(
+                            personality_state,
+                            personality_state.c.persona_id == persona.c.id,
+                        )
+                        .where(
+                            chat_job.c.conversation_id == active.id,
+                            chat_job.c.state == "queued",
+                        )
+                        .order_by(chat_job.c.input_sequence)
+                        .limit(1)
+                        .with_for_update(of=chat_job)
                     )
-                    .join(
-                        conversation,
-                        conversation.c.id == chat_job.c.conversation_id,
-                    )
-                    .join(persona, persona.c.id == conversation.c.persona_id)
-                    .join(
-                        persona_traits,
-                        persona_traits.c.persona_id == persona.c.id,
-                    )
-                    .outerjoin(
-                        personality_state,
-                        personality_state.c.persona_id == persona.c.id,
-                    )
-                    .where(
-                        chat_job.c.conversation_id == active.id,
-                        chat_job.c.state == "queued",
-                    )
-                    .order_by(chat_job.c.input_sequence)
-                    .limit(1)
-                    .with_for_update(of=chat_job)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 return None
             updated = (
-                await session.execute(
-                    update(chat_job)
-                    .where(chat_job.c.id == row["id"])
-                    .values(
-                        state="running",
-                        checkpoint="provider_started",
-                        lease_owner=worker_id,
-                        lease_until=func.clock_timestamp()
-                        + make_interval(secs=8),
-                        version=chat_job.c.version + 1,
+                (
+                    await session.execute(
+                        update(chat_job)
+                        .where(chat_job.c.id == row["id"])
+                        .values(
+                            state="running",
+                            checkpoint="provider_started",
+                            lease_owner=worker_id,
+                            lease_until=func.clock_timestamp() + make_interval(secs=8),
+                            version=chat_job.c.version + 1,
+                        )
+                        .returning(chat_job)
                     )
-                    .returning(chat_job)
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             request_id = uuid4()
             await session.execute(
                 chat_attempt.insert().values(
@@ -1208,30 +1263,33 @@ class PostgresChat:
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(message)
-                    .join(chat_job, chat_job.c.id == message.c.turn_id)
-                    .where(
-                        message.c.conversation_id == claim.turn.conversation_id,
-                        message.c.content_cipher.is_not(None),
-                        or_(
-                            message.c.turn_id == claim.turn.id,
-                            and_(
-                                chat_job.c.input_sequence < claim.input_sequence,
-                                chat_job.c.state == "succeeded",
+                (
+                    await session.execute(
+                        select(message)
+                        .join(chat_job, chat_job.c.id == message.c.turn_id)
+                        .where(
+                            message.c.conversation_id == claim.turn.conversation_id,
+                            message.c.content_cipher.is_not(None),
+                            or_(
+                                message.c.turn_id == claim.turn.id,
+                                and_(
+                                    chat_job.c.input_sequence < claim.input_sequence,
+                                    chat_job.c.state == "succeeded",
+                                ),
                             ),
-                        ),
+                        )
+                        .order_by(
+                            chat_job.c.input_sequence.desc(),
+                            message.c.sequence.desc(),
+                        )
+                        .limit(20)
                     )
-                    .order_by(
-                        chat_job.c.input_sequence.desc(),
-                        message.c.sequence.desc(),
-                    )
-                    .limit(20)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             return [
-                (row["role"], self._read_text(row, row["id"]))
-                for row in reversed(rows)
+                (row["role"], self._read_text(row, row["id"])) for row in reversed(rows)
             ]
 
     async def _lease(self, session: AsyncSession, claim: Claim) -> bool:
@@ -1263,10 +1321,7 @@ class PostgresChat:
                         chat_job.c.state == "running",
                         chat_job.c.lease_until > func.clock_timestamp(),
                     )
-                    .values(
-                        lease_until=func.clock_timestamp()
-                        + make_interval(secs=8)
-                    )
+                    .values(lease_until=func.clock_timestamp() + make_interval(secs=8))
                     .returning(chat_job.c.cancel_requested)
                 )
             ).first()
@@ -1305,9 +1360,7 @@ class PostgresChat:
             if cancelled and event_type == "chat.completed":
                 event_type, reply, parts = "chat.cancelled", None, ()
             if reply is not None:
-                sequence = await self._next_message(
-                    session, claim.turn.conversation_id
-                )
+                sequence = await self._next_message(session, claim.turn.conversation_id)
                 message_id = await self._message(
                     session,
                     claim.turn,
@@ -1348,20 +1401,24 @@ class PostgresChat:
             "chat.cancelled": "cancelled",
         }[event_type]
         row = (
-            await session.execute(
-                update(chat_job)
-                .where(chat_job.c.id == turn.id)
-                .values(
-                    state=state,
-                    checkpoint="terminal",
-                    lease_owner=None,
-                    lease_until=None,
-                    version=chat_job.c.version + 1,
-                    error_code=code,
+            (
+                await session.execute(
+                    update(chat_job)
+                    .where(chat_job.c.id == turn.id)
+                    .values(
+                        state=state,
+                        checkpoint="terminal",
+                        lease_owner=None,
+                        lease_until=None,
+                        version=chat_job.c.version + 1,
+                        error_code=code,
+                    )
+                    .returning(chat_job)
                 )
-                .returning(chat_job)
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         await session.execute(
             update(chat_attempt)
             .where(chat_attempt.c.job_id == turn.id)
@@ -1391,20 +1448,22 @@ class PostgresChat:
         self, session: AsyncSession, owner_id: UUID, conversation_id: UUID
     ) -> Conversation:
         row = (
-            await session.execute(
-                _conversation_select().where(
-                    conversation.c.owner_id == owner_id,
-                    conversation.c.id == conversation_id,
+            (
+                await session.execute(
+                    _conversation_select().where(
+                        conversation.c.owner_id == owner_id,
+                        conversation.c.id == conversation_id,
+                    )
                 )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if row is None:
             raise ChatMissing
         return await self._conversation_from_row(session, row)
 
-    async def _pending_jobs(
-        self, session: AsyncSession, conversation_id: UUID
-    ) -> int:
+    async def _pending_jobs(self, session: AsyncSession, conversation_id: UUID) -> int:
         return int(
             await session.scalar(
                 select(func.count())
@@ -1423,15 +1482,19 @@ class PostgresChat:
         """Archive a conversation. Archiving the active one starts a fresh active one."""
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    select(conversation)
-                    .where(
-                        conversation.c.id == conversation_id,
-                        conversation.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(conversation)
+                        .where(
+                            conversation.c.id == conversation_id,
+                            conversation.c.owner_id == owner_id,
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise ChatMissing
             if row["active"]:
@@ -1468,15 +1531,19 @@ class PostgresChat:
         """Manually delete a conversation original and propagate its tombstone."""
         async with self._connection() as session, session.begin():
             row = (
-                await session.execute(
-                    select(conversation)
-                    .where(
-                        conversation.c.id == conversation_id,
-                        conversation.c.owner_id == owner_id,
+                (
+                    await session.execute(
+                        select(conversation)
+                        .where(
+                            conversation.c.id == conversation_id,
+                            conversation.c.owner_id == owner_id,
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row is None:
                 raise ChatMissing
             if await self._pending_jobs(session, conversation_id) > 0:
@@ -1577,8 +1644,7 @@ class PostgresChat:
                     message.c.expired_at.is_(None),
                 )
                 .values(
-                    expires_at=message.c.created_at
-                    + make_interval(days=retention_days)
+                    expires_at=message.c.created_at + make_interval(days=retention_days)
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -1589,13 +1655,17 @@ class PostgresChat:
         """Expire originals past TTL, mark provenance, prune outbox text, archive stale conversations."""
         async with self._connection() as session, session.begin():
             policy = (
-                await session.execute(
-                    select(
-                        retention_policy.c.retention_days,
-                        retention_policy.c.archive_days,
-                    ).where(retention_policy.c.owner_id == owner_id)
+                (
+                    await session.execute(
+                        select(
+                            retention_policy.c.retention_days,
+                            retention_policy.c.archive_days,
+                        ).where(retention_policy.c.owner_id == owner_id)
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             retention_days = (
                 int(policy["retention_days"])
                 if policy is not None
@@ -1641,9 +1711,7 @@ class PostgresChat:
                     update(memory_source)
                     .where(
                         or_(
-                            memory_source.c.message_id.in_(
-                                [row.id for row in expired]
-                            ),
+                            memory_source.c.message_id.in_([row.id for row in expired]),
                             memory_source.c.turn_id.in_(
                                 [row.turn_id for row in expired]
                             ),
@@ -1706,28 +1774,32 @@ class PostgresChat:
                 archived_count = len(archived)
                 # Auto-archive a stale active conversation and start a fresh one.
                 stale_active = (
-                    await session.execute(
-                        select(
-                            conversation.c.id,
-                            conversation.c.persona_id,
-                            conversation.c.character_id,
-                        )
-                        .where(
-                            conversation.c.owner_id == owner_id,
-                            conversation.c.active.is_(True),
-                            func.coalesce(
-                                select(func.max(message.c.created_at))
-                                .where(
-                                    message.c.conversation_id == conversation.c.id
-                                )
-                                .scalar_subquery(),
-                                conversation.c.created_at,
+                    (
+                        await session.execute(
+                            select(
+                                conversation.c.id,
+                                conversation.c.persona_id,
+                                conversation.c.character_id,
                             )
-                            <= cutoff_archive,
+                            .where(
+                                conversation.c.owner_id == owner_id,
+                                conversation.c.active.is_(True),
+                                func.coalesce(
+                                    select(func.max(message.c.created_at))
+                                    .where(
+                                        message.c.conversation_id == conversation.c.id
+                                    )
+                                    .scalar_subquery(),
+                                    conversation.c.created_at,
+                                )
+                                <= cutoff_archive,
+                            )
+                            .with_for_update(of=conversation)
                         )
-                        .with_for_update(of=conversation)
                     )
-                ).mappings().first()
+                    .mappings()
+                    .first()
+                )
                 if (
                     stale_active is not None
                     and await self._pending_jobs(session, stale_active["id"]) == 0

@@ -130,7 +130,11 @@ class InMemoryEmotionStore:
             lease_until = self._owner_lease_until.get(persona_id)
             epoch = self._owner_epochs.get(persona_id, 0)
             lease_expired = lease_until is None or now >= lease_until
-            if current_instance is not None and current_instance != instance_id and not lease_expired:
+            if (
+                current_instance is not None
+                and current_instance != instance_id
+                and not lease_expired
+            ):
                 return ApplyOutcome(
                     applied=False,
                     reason="not_owner",
@@ -169,9 +173,7 @@ class InMemoryEmotionStore:
             return ApplyOutcome(
                 applied=True,
                 reason="applied",
-                snapshot=build_snapshot(
-                    persona_id, transition.stored, limits, now=now
-                ),
+                snapshot=build_snapshot(persona_id, transition.stored, limits, now=now),
             )
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:

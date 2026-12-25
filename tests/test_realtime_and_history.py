@@ -223,9 +223,7 @@ class _InMemoryHistoryChat:
         )
         return owned[after : after + limit]
 
-    async def conversation(
-        self, owner_id: UUID, conversation_id: UUID
-    ) -> Conversation:
+    async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         entry = self._conversations.get(conversation_id)
         if entry is None or entry[0] != owner_id:
             raise ChatMissing
@@ -258,9 +256,7 @@ class _InMemoryHistoryChat:
                 else await self.active(owner_id)
             )
             items = [
-                msg
-                for msg in self._messages.get(target.id, [])
-                if msg.sequence > after
+                msg for msg in self._messages.get(target.id, []) if msg.sequence > after
             ]
         if query:
             needle = query.lower()
@@ -288,9 +284,7 @@ class _InMemoryHistoryChat:
     async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn:
         raise NotImplementedError
 
-    async def events(
-        self, owner_id: UUID, after: int, limit: int
-    ) -> list[ChatEvent]:
+    async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:
         if owner_id not in self._events:
             raise ChatMissing
         return [e for e in self._events[owner_id] if e.seq > after][:limit]
@@ -402,9 +396,7 @@ def test_history_list_reopen_search_date_filter_and_owner_isolation() -> None:
         assert str(chat.other_conv.id) not in ids
 
         # Cursor paging on global history messages (scope=all).
-        hist_p1 = client.get(
-            "/api/v1/messages", params={"scope": "all", "limit": 2}
-        )
+        hist_p1 = client.get("/api/v1/messages", params={"scope": "all", "limit": 2})
         assert hist_p1.status_code == 200
         assert hist_p1.json()["next_cursor"] == 2
         hist_p2 = client.get(
@@ -425,7 +417,9 @@ def test_history_list_reopen_search_date_filter_and_owner_isolation() -> None:
         )
         assert reopen_messages.status_code == 200
         assert len(reopen_messages.json()["items"]) == 2
-        assert reopen_messages.json()["items"][0]["text"] == "어제 서버 점검 일정 알려줘"
+        assert (
+            reopen_messages.json()["items"][0]["text"] == "어제 서버 점검 일정 알려줘"
+        )
 
         # Another owner's conversation is isolated (404).
         assert (
@@ -483,8 +477,7 @@ def test_event_streams_are_strictly_scoped_per_owner() -> None:
         assert setup(client, token, Authenticator()).status_code == 200
         rest_events = client.get("/api/v1/events", params={"after": 0}).json()["items"]
         assert all(
-            "타인 이벤트" not in str(event.get("payload", {}))
-            for event in rest_events
+            "타인 이벤트" not in str(event.get("payload", {})) for event in rest_events
         )
         with client.websocket_connect(
             "wss://testserver/api/v1/events/ws?after=0",
@@ -492,8 +485,7 @@ def test_event_streams_are_strictly_scoped_per_owner() -> None:
         ) as socket:
             received = [socket.receive_json() for _ in range(3)]
             assert all(
-                "타인 이벤트" not in str(event.get("payload", {}))
-                for event in received
+                "타인 이벤트" not in str(event.get("payload", {})) for event in received
             )
             assert socket.receive_json() == {"type": "keepalive"}
     assert chat.other_owner_id != chat.owner_id

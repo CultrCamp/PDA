@@ -64,12 +64,10 @@ class PostgresEmotionStore:
         try:
             async with session_scope(self._sessions) as session:
                 yield session
-        except (SQLAlchemyError, OSError, TimeoutError, ValueError):
+        except SQLAlchemyError, OSError, TimeoutError, ValueError:
             raise EmotionUnavailable from None
 
-    async def _persona_for_owner(
-        self, session: AsyncSession, owner_id: UUID
-    ) -> UUID:
+    async def _persona_for_owner(self, session: AsyncSession, owner_id: UUID) -> UUID:
         persona_id = await session.scalar(
             select(conversation.c.persona_id)
             .where(conversation.c.owner_id == owner_id, conversation.c.active.is_(True))
@@ -111,29 +109,33 @@ class PostgresEmotionStore:
         self, session: AsyncSession, persona_id: UUID, now: datetime
     ) -> StoredEmotion:
         row = (
-            await session.execute(
-                select(
-                    emotion_state.c.valence,
-                    emotion_state.c.arousal,
-                    emotion_state.c.dominance,
-                    emotion_state.c.energy,
-                    emotion_state.c.expression_hint,
-                    emotion_state.c.last_event_at,
-                    emotion_state.c.version.label("emotion_version"),
-                    relationship_state.c.affection,
-                    relationship_state.c.familiarity,
-                    relationship_state.c.window_started_at,
-                    relationship_state.c.window_affection_delta,
-                    relationship_state.c.window_familiarity_delta,
-                    relationship_state.c.version.label("relationship_version"),
+            (
+                await session.execute(
+                    select(
+                        emotion_state.c.valence,
+                        emotion_state.c.arousal,
+                        emotion_state.c.dominance,
+                        emotion_state.c.energy,
+                        emotion_state.c.expression_hint,
+                        emotion_state.c.last_event_at,
+                        emotion_state.c.version.label("emotion_version"),
+                        relationship_state.c.affection,
+                        relationship_state.c.familiarity,
+                        relationship_state.c.window_started_at,
+                        relationship_state.c.window_affection_delta,
+                        relationship_state.c.window_familiarity_delta,
+                        relationship_state.c.version.label("relationship_version"),
+                    )
+                    .join(
+                        relationship_state,
+                        relationship_state.c.persona_id == emotion_state.c.persona_id,
+                    )
+                    .where(emotion_state.c.persona_id == persona_id)
                 )
-                .join(
-                    relationship_state,
-                    relationship_state.c.persona_id == emotion_state.c.persona_id,
-                )
-                .where(emotion_state.c.persona_id == persona_id)
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         return self._stored_from_row(row, now)
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:
@@ -155,26 +157,30 @@ class PostgresEmotionStore:
         bounded = max(1, min(limit, 200))
         async with self._connection() as session:
             rows = (
-                await session.execute(
-                    select(
-                        emotion_event.c.event_id,
-                        emotion_event.c.persona_id,
-                        emotion_event.c.source,
-                        emotion_event.c.context_ref,
-                        emotion_event.c.validated_delta,
-                        emotion_event.c.expression,
-                        emotion_event.c.reason,
-                        emotion_event.c.occurred_at,
-                        emotion_event.c.owner_epoch,
+                (
+                    await session.execute(
+                        select(
+                            emotion_event.c.event_id,
+                            emotion_event.c.persona_id,
+                            emotion_event.c.source,
+                            emotion_event.c.context_ref,
+                            emotion_event.c.validated_delta,
+                            emotion_event.c.expression,
+                            emotion_event.c.reason,
+                            emotion_event.c.occurred_at,
+                            emotion_event.c.owner_epoch,
+                        )
+                        .where(emotion_event.c.persona_id == persona_id)
+                        .order_by(
+                            emotion_event.c.occurred_at.desc(),
+                            emotion_event.c.event_id.desc(),
+                        )
+                        .limit(bounded)
                     )
-                    .where(emotion_event.c.persona_id == persona_id)
-                    .order_by(
-                        emotion_event.c.occurred_at.desc(),
-                        emotion_event.c.event_id.desc(),
-                    )
-                    .limit(bounded)
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         return [self._event_from_row(row) for row in rows]
 
     async def history_for_owner(
@@ -241,16 +247,20 @@ class PostgresEmotionStore:
             )
 
             owner = (
-                await session.execute(
-                    select(
-                        emotion_engine_owner.c.instance_id,
-                        emotion_engine_owner.c.owner_epoch,
-                        emotion_engine_owner.c.lease_until,
+                (
+                    await session.execute(
+                        select(
+                            emotion_engine_owner.c.instance_id,
+                            emotion_engine_owner.c.owner_epoch,
+                            emotion_engine_owner.c.lease_until,
+                        )
+                        .where(emotion_engine_owner.c.singleton.is_(True))
+                        .with_for_update()
                     )
-                    .where(emotion_engine_owner.c.singleton.is_(True))
-                    .with_for_update()
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if owner is None:
                 epoch = 1
                 await session.execute(
@@ -258,8 +268,7 @@ class PostgresEmotionStore:
                         singleton=True,
                         instance_id=instance_id,
                         owner_epoch=epoch,
-                        lease_until=now
-                        + timedelta(seconds=limits.owner_lease_seconds),
+                        lease_until=now + timedelta(seconds=limits.owner_lease_seconds),
                         updated_at=now,
                     )
                 )
@@ -280,8 +289,7 @@ class PostgresEmotionStore:
                     .values(
                         instance_id=instance_id,
                         owner_epoch=epoch,
-                        lease_until=now
-                        + timedelta(seconds=limits.owner_lease_seconds),
+                        lease_until=now + timedelta(seconds=limits.owner_lease_seconds),
                         updated_at=now,
                     )
                 )
