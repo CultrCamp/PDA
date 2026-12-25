@@ -1,5 +1,16 @@
 """Mail account settings, recipient allowlist, and usage policy (ADR-021)."""
 
+from pda_mail.client import MailService
+from pda_mail.errors import MailClientError, MailClientErrorCode
+from pda_mail.messages import (
+    MailAttachment,
+    MailDraft,
+    MailMessage,
+    MailMessageSummary,
+    MailSearchQuery,
+    MailSendResult,
+    RawMailMessage,
+)
 from pda_mail.model import (
     MailAccess,
     MailAccount,
@@ -25,9 +36,22 @@ from pda_mail.policy import (
     MailUsage,
     RecipientWhitelist,
 )
+from pda_mail.redaction import REDACTED, redact_address, redact_text
 from pda_mail.service import MailAccountService
+from pda_mail.transport import (
+    AioimaplibMailReader,
+    AiosmtplibMailSender,
+    ImapEndpoint,
+    MailReader,
+    MailSender,
+    SmtpEndpoint,
+)
 
 __all__ = [
+    "REDACTED",
+    "AioimaplibMailReader",
+    "AiosmtplibMailSender",
+    "ImapEndpoint",
     "MailAccess",
     "MailAccessPolicy",
     "MailAccount",
@@ -37,17 +61,32 @@ __all__ = [
     "MailAccountSettings",
     "MailAccountUpdate",
     "MailAccountView",
+    "MailAttachment",
+    "MailClientError",
+    "MailClientErrorCode",
     "MailConflict",
+    "MailDraft",
     "MailEndpoint",
     "MailEndpointCreate",
     "MailEndpointUpdate",
+    "MailMessage",
+    "MailMessageSummary",
     "MailMissing",
     "MailOperation",
     "MailPolicyDenied",
     "MailPolicyError",
+    "MailReader",
     "MailRepository",
+    "MailSearchQuery",
+    "MailSendResult",
+    "MailSender",
+    "MailService",
     "MailUnavailable",
     "MailUsage",
+    "RawMailMessage",
     "RecipientWhitelist",
+    "SmtpEndpoint",
     "normalize_recipient",
+    "redact_address",
+    "redact_text",
 ]
