@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import date
 from uuid import UUID
@@ -46,6 +47,18 @@ def _dependencies(ctx: Context) -> MailMCPDependencies:
     return deps
 
 
+async def _mail_call[T](awaitable: Awaitable[T]) -> T:
+    """Map library/storage failures to safe tool error codes."""
+    try:
+        return await awaitable
+    except MailClientError as exc:
+        raise ToolError(exc.code) from None
+    except MailMissing:
+        raise ToolError("mail_account_access_denied") from None
+    except MailUnavailable:
+        raise ToolError("mail_storage_unavailable") from None
+
+
 async def _authorize(
     deps: MailMCPDependencies, account_id: UUID, operation: MailOperation
 ) -> None:
@@ -84,10 +97,7 @@ def build_mail_server(lifespan: Lifespan) -> FastMCP:
         Credentials are never returned.
         """
         deps = _dependencies(ctx)
-        try:
-            accounts = await deps.accounts.list_accounts(deps.owner_id)
-        except MailUnavailable:
-            raise ToolError("mail_storage_unavailable") from None
+        accounts = await _mail_call(deps.accounts.list_accounts(deps.owner_id))
         return MailAccountsResult(
             accounts=[
                 MailAccountSummary(
@@ -129,16 +139,11 @@ def build_mail_server(lifespan: Lifespan) -> FastMCP:
         except ValidationError:
             raise ToolError("invalid_arguments") from None
         await _authorize(deps, account_id, MailOperation.SEARCH)
-        try:
-            summaries = await deps.mail.search(
+        summaries = await _mail_call(
+            deps.mail.search(
                 deps.owner_id, account_id, search_query, mark_read=mark_read
             )
-        except MailClientError as exc:
-            raise ToolError(exc.code) from None
-        except MailMissing:
-            raise ToolError("mail_account_access_denied") from None
-        except MailUnavailable:
-            raise ToolError("mail_storage_unavailable") from None
+        )
         return fit_search_result(
             MailSearchResult(
                 account_id=account_id,
@@ -168,16 +173,9 @@ def build_mail_server(lifespan: Lifespan) -> FastMCP:
         except ValueError:
             raise ToolError("invalid_arguments") from None
         await _authorize(deps, account_id, MailOperation.FETCH)
-        try:
-            message = await deps.mail.fetch(
-                deps.owner_id, account_id, folder, uid, mark_read=mark_read
-            )
-        except MailClientError as exc:
-            raise ToolError(exc.code) from None
-        except MailMissing:
-            raise ToolError("mail_account_access_denied") from None
-        except MailUnavailable:
-            raise ToolError("mail_storage_unavailable") from None
+        message = await _mail_call(
+            deps.mail.fetch(deps.owner_id, account_id, folder, uid, mark_read=mark_read)
+        )
         return fit_get_result(
             MailGetResult(account_id=account_id, folder=folder, message=message),
             deps.max_result_bytes,
