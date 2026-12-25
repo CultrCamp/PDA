@@ -1102,12 +1102,12 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
     asyncio.run(exercise())
 
 
-def test_chat_logging_is_disabled_when_env_unset(
+def test_chat_logging_is_disabled_by_default_and_ignores_env(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.delenv("PDA_CHAT_LOGGING", raising=False)
+    monkeypatch.setenv("PDA_CHAT_LOGGING", "1")
     claim = _running_claim()
     store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
     owner = uuid4()
@@ -1131,12 +1131,12 @@ def test_chat_logging_is_disabled_when_env_unset(
     assert "chat_response" not in caplog.text
 
 
-def test_chat_logging_logs_raw_request_and_response_when_env_set(
+def test_chat_logging_logs_raw_request_and_response_when_enabled(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setenv("PDA_CHAT_LOGGING", "1")
+    monkeypatch.delenv("PDA_CHAT_LOGGING", raising=False)
     claim = _running_claim()
     store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
     owner = uuid4()
@@ -1153,6 +1153,7 @@ def test_chat_logging_logs_raw_request_and_response_when_env_set(
             "mock-text",
         ),
         owner,
+        chat_logging=True,
     )
     with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
         assert asyncio.run(worker.tick()) is True

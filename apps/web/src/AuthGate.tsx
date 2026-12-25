@@ -4,6 +4,8 @@ import { AppearanceSettings } from "./AppearanceSettings";
 import { CharacterSettings } from "./CharacterSettings";
 import { AUTH_DENIED_EVENT, navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
+import { SetupWizard } from "./SetupWizard";
+import type { SetupStatus } from "./setupApi";
 import { useAppearance } from "./useAppearance";
 
 type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
@@ -62,6 +64,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<Item[]>([]);
   const [devices, setDevices] = useState<Item[]>([]);
   const [page, setPage] = useState(location.pathname);
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null | undefined>(undefined);
 
   const refresh = useCallback(async () => {
     try {
@@ -69,8 +72,20 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // Existing isolated chat fixtures do not install the authentication module.
       if (response.status === 404) { setLegacy(true); return; }
       if (!response.ok) throw new Error("인증 서비스에 연결할 수 없습니다.");
-      setStatus(await response.json() as Status);
+      const next = await response.json() as Status;
+      setStatus(next);
       setUnavailable(false);
+      const signedIn = next.authenticated || (next.mode === "disabled" && !next.setup_pending);
+      if (signedIn) {
+        try {
+          const setupResponse = await fetch("/api/v1/setup/status", { cache: "no-store" });
+          setSetupStatus(setupResponse.ok ? await setupResponse.json() as SetupStatus : null);
+        } catch {
+          setSetupStatus(null);
+        }
+      } else {
+        setSetupStatus(undefined);
+      }
     } catch (failure) {
       setUnavailable(true);
       const isNetworkFailure = !navigator.onLine || failure instanceof TypeError;
@@ -143,9 +158,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
   const security = page === "/settings/security";
   const providers = page === "/settings/providers";
+  const setup = page === "/setup";
   const inSettings = security || providers || character || appearance;
-  const wide = providers || appearance;
-  if (loggedIn && !inSettings && !unavailable) return <div className="app-shell">
+  const wide = providers || appearance || setup;
+  if (loggedIn && !inSettings && !setup && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
     {children}
     <button type="button" className="settings-overlay" onClick={() => { navigate("/settings/security"); void run(inspect); }}>설정</button>
@@ -153,11 +169,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
   return <main className="auth-page">
     <section
       className={`auth-card${wide ? " auth-card-wide" : ""}`}
-      aria-label={providers && loggedIn ? "Provider 설정" : appearance && loggedIn ? "화면 설정" : character && loggedIn ? "캐릭터 설정" : "소유자 인증"}
+      aria-label={setup && loggedIn ? "초기 설정" : providers && loggedIn ? "Provider 설정" : appearance && loggedIn ? "화면 설정" : character && loggedIn ? "캐릭터 설정" : "소유자 인증"}
     >
-      <h1>{providers && loggedIn ? "Provider 설정" : appearance && loggedIn ? "화면 설정" : character && loggedIn ? "캐릭터 설정" : security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
-      {inSettings && loggedIn && !unavailable && (
+      <h1>{setup && loggedIn ? "초기 설정" : providers && loggedIn ? "Provider 설정" : appearance && loggedIn ? "화면 설정" : character && loggedIn ? "캐릭터 설정" : security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
+      {(inSettings || setup) && loggedIn && !unavailable && (
         <nav className="settings-tabs" aria-label="설정 메뉴">
+          {setupStatus && !setupStatus.completed && (
+            <button
+              type="button"
+              className="chip"
+              aria-pressed={setup}
+              onClick={() => navigate("/setup")}
+            >
+              초기 설정
+            </button>
+          )}
           <button
             type="button"
             className="chip"
@@ -194,7 +220,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
       )}
       {status?.warning && <p role="alert">{status.warning}</p>}
       {error && <p role="alert">{error}</p>}
-      {unavailable ? <button onClick={() => void run(refresh)} disabled={busy}>다시 연결</button> : !status ? <p role="status">인증 상태 확인 중</p> : providers && loggedIn ? <>
+      {unavailable ? <button onClick={() => void run(refresh)} disabled={busy}>다시 연결</button> : !status ? <p role="status">인증 상태 확인 중</p> : setup && loggedIn ? <>
+        <SetupWizard status={setupStatus} onRefresh={refresh} />
+      </> : providers && loggedIn ? <>
         <ProviderSettings />
         <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
       </> : appearance && loggedIn ? <>
@@ -217,7 +245,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         {codes.length > 0 && <div><p>이번에만 표시됩니다. 안전한 별도 장소에 보관하세요. 이전 코드는 무효화되었습니다.</p><ul>{codes.map((value) => <li key={value}><code>{value}</code></li>)}</ul><button onClick={() => setCodes([])}>코드 숨기기</button></div>}
         <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
         <button disabled={busy} onClick={() => void run(() => command("logout"))}>로그아웃</button>
-      </> : status.setup_pending ? <form onSubmit={(event) => { event.preventDefault(); void run(async () => { await passkey("setup-options", { token }); setToken(""); navigate("/settings/security"); await inspect(); }); }}>
+      </> : status.setup_pending ? <form onSubmit={(event) => { event.preventDefault(); void run(async () => { await passkey("setup-options", { token }); setToken(""); navigate("/setup"); }); }}>
         <p>운영자가 안전하게 전달한 일회용 Setup Token을 입력하세요.</p>
         <label htmlFor="setup-token">Setup Token</label>
         <input id="setup-token" type="password" autoComplete="off" value={token} onChange={(event) => setToken(event.target.value)} required maxLength={128} />

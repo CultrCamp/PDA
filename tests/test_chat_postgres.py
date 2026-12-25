@@ -184,7 +184,7 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(Path("tests/chat_fixture.py").resolve()),
-            env={**os.environ, "PDA_SMOKE_CONFIG": str(settings_path)},
+            env={**os.environ, "PDA_CONFIG_FILE": str(settings_path)},
         )
         try:
             await wait_for_event(pc, abandoned, "chat.delta")

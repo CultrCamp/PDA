@@ -196,14 +196,17 @@ def fixture_app(
 
 
 def read_settings() -> ChatSettings:
-    return ChatSettings.read(Path(os.environ["PDA_SMOKE_CONFIG"]))
+    return ChatSettings.read(Path(os.environ["PDA_CONFIG_FILE"]))
 
 
 def compose_app() -> FastAPI:
+    settings = read_settings()
+    if settings.owner_ref is None or settings.origin is None:
+        raise RuntimeError("chat fixture config requires owner_ref and origin")
     app = fixture_app(
-        read_settings(),
-        Path(os.environ["PDA_SMOKE_OWNER_REF"]).read_text().strip(),
-        os.environ["PDA_SMOKE_ORIGIN"],
+        settings,
+        settings.owner_ref.read_text().strip(),
+        settings.origin,
     )
     web = Path("/app/web")
     if web.is_dir():

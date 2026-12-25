@@ -29,7 +29,7 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   await page.goto('/setup');
   await page.getByLabel('Setup Token', { exact: true }).fill('synthetic-browser-setup-token-not-a-real-secret-123456');
   await page.getByRole('button', { name: '소유자 Passkey 등록' }).click();
-  await expect(page.getByRole('heading', { name: '보안 설정' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '초기 설정' })).toBeVisible();
   await page.addInitScript(() => {
     const stats = { started: 0, connectedToDestination: 0, ended: 0 };
     (window as unknown as { __voiceAudio: typeof stats }).__voiceAudio = stats;

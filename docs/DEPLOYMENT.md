@@ -49,6 +49,26 @@ ARM64/AMD64 images, platform-compatible dependency pin. RPi5/DietPi, Ubuntu serv
 7. Verify worker health, migrations, metrics, backup freshness, access paths, actual severe alert mock. Latency/RPO targets set after measurement.
 Config schema version, validation, secret refs. Import redacts/excludes secrets by default, preview diff and explicit application. Character package export excludes memories/experience, identity private data and credentials; include only redistributable assets or references/required asset lists. Duplicate settings into a new character ID without copying experience. Validate the complete target bundle before atomically switching; failed validation/loading keeps the old bundle. Normal setting edits apply from the next utterance with fixed versions; switching stops previous output. Restore encrypted personal-data backups only through authenticated admin procedure/host operator, separate from character package import.
 
+### 설치용 YAML 기동 (ADR-026, #120/#121/#122)
+
+초기 설정 마법사가 생성하는 설치용 YAML(`deploy/config.yaml`, 저장소에서는 `.gitignore` 대상)은 `schema_version: 1`과 `server`, `providers` 항목을 담는다. 서버 연결 비밀번호와 Provider API 키가 평문으로 들어가므로 서버 배포 볼륨에 `0600` 권한으로 보관하고 Git·로그·브라우저에 노출하지 않는다. 마법사는 `.env`를 읽거나 쓰지 않으며 캐릭터·음성 설정, 기억·경험·개인 데이터를 포함하지 않는다.
+
+서버와 워커를 포함한 모든 서비스는 이 YAML만 설정 출처로 사용한다. `.env` 파일과 `PDA_CONFIG_FILE` 외의 환경변수는 읽지 않으며 값을 남기거나 바꿔도 서비스 설정에 영향을 주지 않는다. 환경변수 예외는 설정 파일 위치를 지정하는 `PDA_CONFIG_FILE` 하나뿐이다.
+
+**최초 설치:** 아직 YAML이 없으면 `schema_version: 1`, 최소 `server` 항목(`postgres_dsn`, `origin`, `timezone` 등)과 `providers: []`로 구성한 부트스트랩 YAML을 배포 볼륨에 둔다. 이 파일로 서버를 시작하면 소유자 미등록 시 설정 토큰이 발급된다. 마법사에서 소유자 Passkey 등록, 서버 연결 검증, 활성 Provider 하나 이상의 마지막 테스트를 마치면 서버가 같은 경로의 YAML을 검증·원자적으로 저장하고 초기 설정 완료를 DB(`settings` 테이블)에 기록한다. 완료 전에는 YAML 파일이 있어도 초기 설정이 열려 있다.
+
+1. 서버를 지정한 파일로 시작한다. 우선순위는 `--config` 인자 > `PDA_CONFIG_FILE` 환경변수 > 기본값 `deploy/config.yaml`이다.
+   ```bash
+   uv run --locked python -m pda_api.server --config deploy/config.yaml
+   PDA_CONFIG_FILE=/path/to/config.yaml uv run --locked python -m pda_api.server
+   ```
+2. 시작 시 스키마 버전과 필수 항목(`server.postgres_dsn`, canonical HTTPS `origin`, IANA `timezone`, Provider 필수 값)을 검증한다. 소유자가 이미 등록되어 있으면 YAML의 `providers` 항목을 `provider_key` 기준으로 생성·갱신해 런타임 Provider 저장소에 적용한다. Provider 비밀값은 응답·화면·로그에 표시하지 않는다.
+3. 검증 실패는 성공으로 기동하지 않고 0이 아닌 종료 코드와 원인 코드를 남긴다: `config_missing`(파일 없음), `config_corrupt`(YAML 손상), `unsupported_schema_version`(지원하지 않는 `schema_version`), `invalid_config`(필수 항목·값 오류), `provider_apply_failed`(Provider 적용 실패).
+
+**전환(기존 `.env` 기동에서 YAML 기동으로):** 전환 전에 현재 설정(특히 `postgres_dsn`, `origin`, `timezone`, key ring 경로, Provider 목록)을 확인해 YAML로 준비하거나 마법사로 생성한다. 서버를 멈추고 위 명령으로 재기동한 뒤 소유자 Passkey 로그인, Provider 설정, 합성 Provider 대화를 검증한다. DB 스키마와 데이터 변환은 없으며 기존 `.env` 파일은 남아 있어도 무시된다.
+
+**롤백:** 서버를 멈추고 직전에 백업한 YAML(또는 이전 버전 설정 파일)을 `--config`/`PDA_CONFIG_FILE`/기본 경로로 지정해 다시 기동한다. DB 스키마 변경이나 데이터 변환은 없다. 재기동 시 YAML의 Provider 값이 저장소의 기존 Provider 항목을 덮어쓰므로, 롤백 전 UI에서 수정한 Provider 설정을 유지하려면 대상 YAML 값을 먼저 갱신한다.
+
 ## 4. Illustrative configuration
 ```yaml
 schema_version: 1
@@ -102,7 +122,7 @@ providers:
         api_key_ref: secret://tts/qwen-reference
         region: null # select from verified account-specific support
         endpoint: null # no inferred endpoint or cross-service credential reuse
-# Search & Weather are configured as MCP integrations; Firebase/Push notifications via server .env.
+# Search & Weather are configured as MCP integrations; Firebase/Push notifications via server configuration YAML.
 characters:
   active_character_id: example-character-id
   bundles:
@@ -130,9 +150,9 @@ notifications:
   channels: [webpush]
   backup_channels: [] # optional SMTP, webhook, MQTT
   quiet_hours: {enabled: false}
-  # Web Push VAPID (RFC 8292): server .env
-  # PDA_VAPID_KEYS_REF=./deploy/.smoke-secrets/vapid-keys.json (0600, git-excluded; auto-created)
-  # PDA_VAPID_SUBJECT=mailto:owner@example.invalid (mailto: or https: only)
+  # Web Push VAPID (RFC 8292): server.vapid_keys_ref / server.vapid_subject in the install YAML
+  # vapid_keys_ref: ./deploy/.smoke-secrets/vapid-keys.json (0600, git-excluded; auto-created)
+  # vapid_subject: mailto:owner@example.invalid (mailto: or https: only)
 watchdog:
   enabled: false # enable in Distributed profile
   heartbeat_interval_seconds: 60
@@ -195,3 +215,10 @@ Health endpoints: liveness process alive, readiness needed dependencies/mode ava
 Before implementing schema changes, map existing persona/avatar/voice and memory scope from the actual implementation branch. Use compatible expansion/backfill/caller migration/contraction as needed; do not infer ambiguous ownership or silently share/copy/delete experience. Normal DB and emergency schema/config versions require separate migration/rollback checks. No migration is run by this documentation change.
 
 Release verification includes NFR-11/12: Korean/mixed-language character improvement in the user's blind listening, a second real engine with the same IR/profile and explicit losses, pilot-confirmed latency thresholds, global character switch/resync and memory isolation, cancellation/failure without old audio/expression or duplicate replay. Mock CI, real provider listening and real-device/ARM64 verification are separate evidence; absent live evidence remains pending. Existing voice-path tickets are reused rather than claimed completed by CSI planning.
+
+## 10. 설정 참조 점검 (#122)
+
+- 서비스 런타임 코드(`apps/api`, `apps/worker`, `packages/*`)는 `.env`를 읽지 않으며, 설정 파일 위치를 지정하는 `PDA_CONFIG_FILE` 외의 환경변수로 설정·비밀값을 조회하거나 덮어쓰지 않는다. 서버는 `--config`/`PDA_CONFIG_FILE`/기본 `deploy/config.yaml`의 YAML만 읽고, Provider 설정은 YAML에서 적용한다.
+- `PDA_CHAT_LOGGING`과 `PDA_AUTH_CONFIG` 환경변수 경로는 제거했다. 채팅 로그 설정은 YAML `server.chat_logging`, 인증 프로세스 설정 파일은 `--config` 인자로 전달한다.
+- 남은 참조는 다음으로 한정한다: 테스트 하네스(Playwright/preview 포트·옵션), 테스트 픽스처(`tests/auth_preview.py`, `tests/chat_fixture.py`의 설정 파일 위치 `PDA_CONFIG_FILE`), 자식 프로세스 실행을 위한 OS 환경(`PATH`, `SystemRoot` 등 `packages/mcp`), 과거 핸드오프·ADR 작업 기록 문서.
+- 배포 예제 `deploy/chat-smoke.compose.yml`과 `deploy/wslc_chat_smoke.py`는 `PDA_CONFIG_FILE`로 설정 파일 위치만 지정한다.
