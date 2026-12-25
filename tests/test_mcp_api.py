@@ -28,7 +28,7 @@ def _app() -> tuple[TestClient, UUID]:
     app = create_app(authorize=authorize, origin=ORIGIN)
     manager = MCPManager(
         InMemoryIntegrationStore(),
-        http_allowlist=frozenset({HTTP_HOST}),
+        http_allowlist=frozenset({HTTP_HOST, "auth.example.test"}),
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
     )
@@ -149,6 +149,7 @@ def test_http_auth_secret_is_write_only_and_validated() -> None:
         body = created.json()
         assert body["auth_type"] == "bearer"
         assert body["secret_ref"] == f"secret://mcp/{body['id']}"
+        assert body["has_secret"] is True
         assert secret not in created.text
         listed = client.get("/api/v1/integrations")
         assert secret not in listed.text
@@ -197,6 +198,49 @@ def test_http_auth_secret_is_write_only_and_validated() -> None:
         )
         assert oauth.status_code == 422
         assert oauth.json()["code"] == "endpoint_not_allowed"
+
+
+def test_oauth2_authorization_code_start_and_invalid_callback() -> None:
+    client, _owner = _app()
+    with client:
+        created = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="oauth-code",
+                auth_type="oauth2",
+                oauth2_flow="authorization_code",
+                oauth2_authorization_url="https://auth.example.test/authorize",
+                oauth2_token_url="https://auth.example.test/token",
+                oauth2_client_id="client-id",
+                enabled=False,
+            ),
+            headers=_headers(client),
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert body["oauth2_flow"] == "authorization_code"
+        assert body["oauth2_authorization_url"] == "https://auth.example.test/authorize"
+        assert body["has_secret"] is False
+
+        started = client.post(
+            f"/api/v1/integrations/{body['id']}/oauth/authorize",
+            headers=_headers(client),
+        )
+        assert started.status_code == 200
+        authorization = started.json()
+        assert "response_type=code" in authorization["authorization_url"]
+        assert "code_challenge_method=S256" in authorization["authorization_url"]
+        assert authorization["redirect_uri"].endswith(
+            "/api/v1/integrations/oauth/callback"
+        )
+
+        callback = client.get(
+            "/api/v1/integrations/oauth/callback?code=x&state=bad",
+            follow_redirects=False,
+        )
+        assert callback.status_code == 303
+        assert "oauth=error" in callback.headers["location"]
+        assert "oauth_state_invalid" in callback.headers["location"]
 
 
 def test_stdio_cwd_must_be_allowlisted() -> None:

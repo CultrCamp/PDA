@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -208,6 +209,40 @@ def test_http_transport_oauth2_client_credentials_sends_bearer_token() -> None:
         assert b"client_secret=client-secret" in token_request.content
         assert b"scope=mcp.read" in token_request.content
         assert tool_request.headers["authorization"] == "Bearer oauth-access-token"
+
+    asyncio.run(exercise())
+
+
+def test_http_transport_oauth2_authorization_code_uses_stored_access_token() -> None:
+    async def exercise() -> None:
+        seen: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            seen.append(request)
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_flow="authorization_code",
+        )
+        secret = json.dumps({"access_token": "stored-token", "expires_at": 9999999999})
+        transport = StreamableHttpTransport(
+            integration,
+            secret=secret,
+            transport=httpx2.MockTransport(handler),
+            timeout=5.0,
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+        assert seen[0].headers["authorization"] == "Bearer stored-token"
+
+        missing = StreamableHttpTransport(
+            integration,
+            secret=None,
+            transport=httpx2.MockTransport(handler),
+            timeout=5.0,
+        )
+        with pytest.raises(TransportUnavailable, match="oauth_not_authorized"):
+            await missing.call_tool("status", {})
 
     asyncio.run(exercise())
 

@@ -1,9 +1,12 @@
 import { useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { emptyAuthForm, MCPServerAuthFields } from "./MCPServerAuthFields";
-import type { MCPServerAuthForm } from "./MCPServerAuthFields";
-import { parseArgsInput } from "./integrations";
-import type { IntegrationCreatePayload, IntegrationKind } from "./integrations";
+import { MCPServerAuthFields } from "./MCPServerAuthFields";
+import { authPayloadFromForm, emptyAuthForm, parseArgsInput } from "./integrations";
+import type {
+  IntegrationCreatePayload,
+  IntegrationKind,
+  MCPServerAuthForm,
+} from "./integrations";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 
 type IntegrationCreateDialogProps = {
@@ -40,22 +43,15 @@ export function IntegrationCreateDialog({
       label: label.trim(),
       kind,
       args: kind === "mcp_stdio" ? parseArgsInput(argsText) : [],
-      auth_type: kind === "mcp_http" ? auth.authType : "none",
-      secret: kind === "mcp_http" && auth.authType !== "none" ? secret.trim() : null,
+      ...authPayloadFromForm(auth, kind),
+      secret:
+        kind === "mcp_http" && auth.authType !== "none"
+          ? secret.trim() || null
+          : null,
       enabled,
       widget_enabled: widgetEnabled,
     };
-    if (kind === "mcp_http") {
-      payload.endpoint = endpoint.trim();
-      if (auth.authType === "header") payload.auth_header = auth.authHeader.trim();
-      if (auth.authType === "query") payload.auth_query_param = auth.authQueryParam.trim();
-      if (auth.authType === "oauth2") {
-        payload.oauth2_token_url = auth.oauth2TokenUrl.trim();
-        payload.oauth2_client_id = auth.oauth2ClientId.trim();
-        const scope = auth.oauth2Scope.trim();
-        if (scope) payload.oauth2_scope = scope;
-      }
-    }
+    if (kind === "mcp_http") payload.endpoint = endpoint.trim();
     if (kind === "mcp_stdio") {
       payload.command = command.trim();
       const workingDirectory = cwd.trim();
@@ -63,6 +59,10 @@ export function IntegrationCreateDialog({
     }
     await onCreate(payload);
   }
+
+  const secretRequired =
+    auth.authType !== "none" &&
+    !(auth.authType === "oauth2" && auth.oauth2Flow === "authorization_code");
 
   return (
     <div
@@ -137,7 +137,7 @@ export function IntegrationCreateDialog({
                 secret={secret}
                 onSecretChange={setSecret}
                 secretLabel="비밀값 (토큰·비밀번호)"
-                secretRequired
+                secretRequired={secretRequired}
                 secretPlaceholder="서버 암호화 저장 (저장 후 표시되지 않음)"
               />
             </>

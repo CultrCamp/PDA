@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+import httpx2
 import pytest
 
 from pda_mcp.manager import MCPManager
@@ -13,11 +16,14 @@ from pda_mcp.model import (
     IntegrationKind,
     IntegrationMissing,
     IntegrationSource,
+    IntegrationTransportDenied,
     IntegrationUpdate,
     MCPServerUnavailable,
     TransportKind,
 )
+from pda_mcp.oauth import pkce_challenge
 from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.transports import MockMCPTransport
 
 HTTP_HOST = "mcp.example.test"
 
@@ -174,6 +180,7 @@ def test_stdio_cwd_and_http_auth_secrets_are_validated() -> None:
             owner, _http(auth_type="bearer", secret="token-value")
         )
         assert http.secret_ref == f"secret://mcp/{http.id}"
+        assert http.has_secret is True
         assert "token-value" not in http.model_dump_json()
         assert await manager.repository.get_secret(owner, http.id) == "token-value"
         with pytest.raises(ValueError, match="secret_required"):
@@ -191,6 +198,136 @@ def test_stdio_cwd_and_http_auth_secrets_are_validated() -> None:
             )
         await manager.remove(owner, http.id)
         assert await manager.repository.get_secret(owner, http.id) is None
+
+    asyncio.run(exercise())
+
+
+def test_oauth2_authorization_code_flow_starts_completes_and_refreshes() -> None:
+    async def exercise() -> None:
+        token_requests: list[dict[str, list[str]]] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            form = parse_qs(request.content.decode())
+            token_requests.append(form)
+            if form.get("grant_type") == ["refresh_token"]:
+                return httpx2.Response(
+                    200,
+                    json={
+                        "access_token": "access-2",
+                        "refresh_token": "refresh-2",
+                        "expires_in": 3600,
+                    },
+                )
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "access-1",
+                    "refresh_token": "refresh-1",
+                    "expires_in": 3600,
+                },
+            )
+
+        store = InMemoryIntegrationStore()
+        captured: list[str | None] = []
+
+        def transport_factory(integration, secret):
+            captured.append(secret)
+            return MockMCPTransport(tools=[{"name": "status"}])
+
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({"mcp.example.test", "auth.example.test"}),
+            transport_factory=transport_factory,
+            oauth_http_transport=httpx2.MockTransport(handler),
+        )
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            _http(
+                "oauth",
+                auth_type="oauth2",
+                oauth2_flow="authorization_code",
+                oauth2_authorization_url="https://auth.example.test/authorize",
+                oauth2_token_url="https://auth.example.test/token",
+                oauth2_client_id="client-id",
+                oauth2_scope="mcp.read",
+                secret="client-secret",
+                enabled=False,
+            ),
+        )
+        assert created.has_secret is True
+        assert created.oauth2_flow.value == "authorization_code"
+
+        redirect_uri = "https://app.example.test/api/v1/integrations/oauth/callback"
+        authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
+        query = parse_qs(urlsplit(authorization_url).query)
+        assert query["response_type"] == ["code"]
+        assert query["client_id"] == ["client-id"]
+        assert query["redirect_uri"] == [redirect_uri]
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["scope"] == ["mcp.read"]
+        state = query["state"][0]
+        verifier_challenge = query["code_challenge"][0]
+        assert verifier_challenge
+
+        with pytest.raises(IntegrationTransportDenied, match="oauth_state_invalid"):
+            await manager.complete_oauth(owner, "unknown-state", "code-1")
+
+        completed = await manager.complete_oauth(owner, state, "code-1")
+        assert completed.has_secret is True
+        first_request = token_requests[0]
+        assert first_request["grant_type"] == ["authorization_code"]
+        assert first_request["code"] == ["code-1"]
+        assert first_request["redirect_uri"] == [redirect_uri]
+        assert pkce_challenge(first_request["code_verifier"][0]) == verifier_challenge
+        assert first_request["client_secret"] == ["client-secret"]
+        blob = json.loads(await store.get_secret(owner, created.id) or "{}")
+        assert blob["access_token"] == "access-1"
+        assert blob["refresh_token"] == "refresh-1"
+        assert blob["client_secret"] == "client-secret"
+
+        # Expired access token is refreshed and persisted before the transport is built.
+        blob["expires_at"] = 0
+        await store.set_secret(owner, created.id, json.dumps(blob))
+        refreshed_integration = await manager.get(owner, created.id)
+        await manager.discover(refreshed_integration, {})
+        assert token_requests[-1]["grant_type"] == ["refresh_token"]
+        assert token_requests[-1]["refresh_token"] == ["refresh-1"]
+        refreshed_blob = json.loads(await store.get_secret(owner, created.id) or "{}")
+        assert refreshed_blob["access_token"] == "access-2"
+        assert refreshed_blob["refresh_token"] == "refresh-2"
+        assert json.loads(captured[-1] or "{}")["access_token"] == "access-2"
+
+    asyncio.run(exercise())
+
+
+def test_secret_rotation_rolls_back_when_integration_update_fails() -> None:
+    class FailingUpdateStore(InMemoryIntegrationStore):
+        fail_update = False
+
+        async def update_integration(self, integration):
+            if self.fail_update:
+                raise RuntimeError("update_failed")
+            return await super().update_integration(integration)
+
+    async def exercise() -> None:
+        store = FailingUpdateStore()
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+        )
+        owner = uuid4()
+        created = await manager.register(
+            owner, _http(auth_type="bearer", secret="old-secret")
+        )
+        store.fail_update = True
+        with pytest.raises(RuntimeError, match="update_failed"):
+            await manager.update(
+                owner, created.id, IntegrationUpdate(secret="new-secret")
+            )
+        assert await store.get_secret(owner, created.id) == "old-secret"
+        current = await manager.get(owner, created.id)
+        assert current.secret_ref == created.secret_ref
 
     asyncio.run(exercise())
 

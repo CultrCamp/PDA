@@ -5,8 +5,11 @@ import {
   KIND_LABELS,
   POST_CREATE_FAILURE_CODES,
   IntegrationRequestError,
+  authFormFromIntegration,
+  authPayloadFromForm,
   authSummary,
   classifyLoadFailure,
+  emptyAuthForm,
   effectLabel,
   formatArgsInput,
   integrationErrorMessage,
@@ -28,9 +31,12 @@ function integration(overrides: Partial<IntegrationItem> = {}): IntegrationItem 
     args: [],
     cwd: null,
     secret_ref: null,
+    has_secret: false,
     auth_type: "none",
     auth_header: null,
     auth_query_param: null,
+    oauth2_flow: "client_credentials",
+    oauth2_authorization_url: null,
     oauth2_token_url: null,
     oauth2_client_id: null,
     oauth2_scope: null,
@@ -118,6 +124,65 @@ test("authSummary shows the selected auth mode details", () => {
     authSummary(integration({ auth_type: "oauth2", oauth2_client_id: "client-id" })),
     "OAuth2 (Client Credentials) · client-id",
   );
+  assert.equal(
+    authSummary(
+      integration({
+        auth_type: "oauth2",
+        oauth2_flow: "authorization_code",
+        oauth2_client_id: "client-id",
+      }),
+    ),
+    "OAuth2 (Authorization Code (PKCE)) · client-id",
+  );
+});
+
+test("authPayloadFromForm maps auth fields and omits irrelevant ones", () => {
+  assert.deepEqual(authPayloadFromForm(emptyAuthForm(), "mcp_stdio"), {
+    auth_type: "none",
+  });
+  const header = emptyAuthForm("header");
+  header.authHeader = " X-API-Key ";
+  header.oauth2ClientId = "ignored";
+  assert.deepEqual(authPayloadFromForm(header, "mcp_http"), {
+    auth_type: "header",
+    auth_header: "X-API-Key",
+  });
+  const oauth = emptyAuthForm("oauth2");
+  oauth.oauth2Flow = "authorization_code";
+  oauth.oauth2AuthorizationUrl = " https://auth.example.test/authorize ";
+  oauth.oauth2TokenUrl = " https://auth.example.test/token ";
+  oauth.oauth2ClientId = " client-id ";
+  oauth.oauth2Scope = " mcp.read ";
+  assert.deepEqual(authPayloadFromForm(oauth, "mcp_http"), {
+    auth_type: "oauth2",
+    oauth2_flow: "authorization_code",
+    oauth2_authorization_url: "https://auth.example.test/authorize",
+    oauth2_token_url: "https://auth.example.test/token",
+    oauth2_client_id: "client-id",
+    oauth2_scope: "mcp.read",
+  });
+});
+
+test("authFormFromIntegration round-trips OAuth2 flow settings", () => {
+  const item = integration({
+    auth_type: "oauth2",
+    oauth2_flow: "authorization_code",
+    oauth2_authorization_url: "https://auth.example.test/authorize",
+    oauth2_token_url: "https://auth.example.test/token",
+    oauth2_client_id: "client-id",
+    oauth2_scope: "mcp.read",
+  });
+  const form = authFormFromIntegration(item);
+  assert.equal(form.oauth2Flow, "authorization_code");
+  assert.equal(form.oauth2AuthorizationUrl, "https://auth.example.test/authorize");
+  assert.deepEqual(authPayloadFromForm(form, "mcp_http"), {
+    auth_type: "oauth2",
+    oauth2_flow: "authorization_code",
+    oauth2_authorization_url: "https://auth.example.test/authorize",
+    oauth2_token_url: "https://auth.example.test/token",
+    oauth2_client_id: "client-id",
+    oauth2_scope: "mcp.read",
+  });
 });
 
 test("classifyLoadFailure distinguishes denied, degraded, stale and error", () => {

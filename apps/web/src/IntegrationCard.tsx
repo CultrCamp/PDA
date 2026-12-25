@@ -1,17 +1,11 @@
 import { useState } from "react";
-import type { FormEvent, ReactNode } from "react";
-import {
-  authFormFromIntegration,
-  emptyAuthForm,
-  MCPServerAuthFields,
-} from "./MCPServerAuthFields";
-import type { MCPServerAuthForm } from "./MCPServerAuthFields";
+import type { ReactNode } from "react";
+import { IntegrationEditForm } from "./IntegrationEditForm";
 import {
   KIND_LABELS,
   authSummary,
   effectLabel,
-  formatArgsInput,
-  parseArgsInput,
+  failureMessage,
   summarizeToolEffects,
   transportSummary,
 } from "./integrations";
@@ -19,8 +13,10 @@ import type {
   IntegrationItem,
   IntegrationToolItem,
   IntegrationUpdatePatch,
+  OAuthAuthorization,
   WidgetSpecItem,
 } from "./integrations";
+import { integrationApiFetch } from "./integrationsApi";
 import { useIntegrationResource } from "./useIntegrationResource";
 
 type IntegrationCardProps = {
@@ -57,16 +53,8 @@ function ResourcePanel({ label, title, statusText, loading, error, children }: R
 export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationCardProps) {
   const bundled = item.source === "bundled";
   const [editing, setEditing] = useState(false);
-  const [editLabel, setEditLabel] = useState(item.label);
-  const [editEndpoint, setEditEndpoint] = useState(item.endpoint ?? "");
-  const [editCommand, setEditCommand] = useState(item.command ?? "");
-  const [editArgs, setEditArgs] = useState(formatArgsInput(item.args));
-  const [editCwd, setEditCwd] = useState(item.cwd ?? "");
-  const [editAuth, setEditAuth] = useState<MCPServerAuthForm>(() => emptyAuthForm());
-  const [editSecret, setEditSecret] = useState("");
-  const [editClearSecret, setEditClearSecret] = useState(false);
-  const [editEnabled, setEditEnabled] = useState(item.enabled);
-  const [editWidgetEnabled, setEditWidgetEnabled] = useState(item.widget_enabled);
+  const [oauthBusy, setOAuthBusy] = useState(false);
+  const [oauthError, setOAuthError] = useState("");
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
   const [pendingWidgetEnabled, setPendingWidgetEnabled] = useState<boolean | null>(null);
   const enabledChecked = pendingEnabled ?? item.enabled;
@@ -107,57 +95,27 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
     }
   }
 
-  function openEdit() {
-    setEditLabel(item.label);
-    setEditEndpoint(item.endpoint ?? "");
-    setEditCommand(item.command ?? "");
-    setEditArgs(formatArgsInput(item.args));
-    setEditCwd(item.cwd ?? "");
-    setEditAuth(authFormFromIntegration(item));
-    setEditSecret("");
-    setEditClearSecret(false);
-    setEditEnabled(item.enabled);
-    setEditWidgetEnabled(item.widget_enabled);
-    setEditing(true);
-  }
-
-  async function saveEdit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const patch: IntegrationUpdatePatch = {
-      label: editLabel.trim(),
-      enabled: editEnabled,
-      widget_enabled: editWidgetEnabled,
-    };
-    if (item.kind === "mcp_http") {
-      patch.endpoint = editEndpoint.trim();
-      patch.auth_type = editAuth.authType;
-      if (editAuth.authType === "header") patch.auth_header = editAuth.authHeader.trim();
-      if (editAuth.authType === "query") patch.auth_query_param = editAuth.authQueryParam.trim();
-      if (editAuth.authType === "oauth2") {
-        patch.oauth2_token_url = editAuth.oauth2TokenUrl.trim();
-        patch.oauth2_client_id = editAuth.oauth2ClientId.trim();
-        patch.oauth2_scope = editAuth.oauth2Scope.trim();
-      }
-      const secret = editSecret.trim();
-      if (secret) patch.secret = secret;
-      else if (editClearSecret) patch.clear_secret = true;
-    }
-    if (item.kind === "mcp_stdio") {
-      patch.command = editCommand.trim();
-      patch.args = parseArgsInput(editArgs);
-      const cwd = editCwd.trim();
-      if (cwd) patch.cwd = cwd;
-    }
+  async function startOAuth() {
+    setOAuthBusy(true);
+    setOAuthError("");
     try {
-      await onUpdate(item.id, patch);
-      setEditing(false);
-    } catch {
-      // 상위에서 오류를 표시한다.
+      const result = await integrationApiFetch<OAuthAuthorization>(
+        `/${item.id}/oauth/authorize`,
+        { method: "POST" },
+      );
+      window.location.assign(result.authorization_url);
+    } catch (failure) {
+      setOAuthError(failureMessage(failure, "OAuth2 인증을 시작할 수 없습니다."));
+      setOAuthBusy(false);
     }
   }
 
   const tools = toolsResource.items;
   const widgets = widgetsResource.items;
+  const oauthAuthorizationCode =
+    item.kind === "mcp_http" &&
+    item.auth_type === "oauth2" &&
+    item.oauth2_flow === "authorization_code";
 
   return (
     <li
@@ -186,8 +144,11 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       {item.kind === "mcp_http" && item.auth_type === "oauth2" && item.oauth2_token_url && (
         <p className="provider-meta">OAuth2 토큰 URL: {item.oauth2_token_url}</p>
       )}
+      {oauthAuthorizationCode && item.oauth2_authorization_url && (
+        <p className="provider-meta">OAuth2 인증 URL: {item.oauth2_authorization_url}</p>
+      )}
       <p className="provider-meta">
-        비밀값: {item.secret_ref ? "저장됨 (write-only)" : "미설정"}
+        비밀값: {item.has_secret ? "저장됨 (write-only)" : "미설정"}
       </p>
       {tools !== null && !toolsResource.error && (
         <p className="provider-meta">권한: {summarizeToolEffects(tools)}</p>
@@ -197,6 +158,7 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
           번들 MCP는 기본 제공됩니다. 활성 상태만 전환할 수 있습니다.
         </p>
       )}
+      {oauthError && <p className="notice" role="alert">{oauthError}</p>}
 
       <div className="provider-actions">
         <label className="integration-toggle">
@@ -222,6 +184,11 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
             위젯 capability
           </label>
         )}
+        {!bundled && oauthAuthorizationCode && (
+          <button type="button" disabled={busy || oauthBusy} onClick={() => void startOAuth()}>
+            {oauthBusy ? "인증 시작 중" : "OAuth2 인증 시작"}
+          </button>
+        )}
         <button type="button" disabled={busy} onClick={toolsResource.toggle}>
           {toolsResource.open ? "도구 숨기기" : "도구 보기"}
         </button>
@@ -234,7 +201,7 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
           <button
             type="button"
             disabled={busy}
-            onClick={() => (editing ? setEditing(false) : openEdit())}
+            onClick={() => setEditing((current) => !current)}
           >
             {editing ? "편집 닫기" : "편집"}
           </button>
@@ -324,102 +291,14 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       )}
 
       {editing && (
-        <form className="provider-edit-form" onSubmit={(event) => void saveEdit(event)}>
-          <div className="provider-form-row">
-            <label htmlFor={`integration-edit-label-${item.id}`}>이름</label>
-            <input
-              id={`integration-edit-label-${item.id}`}
-              value={editLabel}
-              onChange={(event) => setEditLabel(event.target.value)}
-              required
-              maxLength={64}
-            />
-          </div>
-          {item.kind === "mcp_http" && (
-            <>
-              <div className="provider-form-row">
-                <label htmlFor={`integration-edit-endpoint-${item.id}`}>Endpoint URL</label>
-                <input
-                  id={`integration-edit-endpoint-${item.id}`}
-                  type="url"
-                  value={editEndpoint}
-                  onChange={(event) => setEditEndpoint(event.target.value)}
-                  required
-                  maxLength={2048}
-                />
-              </div>
-              <MCPServerAuthFields
-                idPrefix={`integration-edit-${item.id}`}
-                value={editAuth}
-                onChange={setEditAuth}
-                secret={editSecret}
-                onSecretChange={setEditSecret}
-                secretLabel="새 비밀값 (비워두면 기존 유지)"
-                secretRequired={false}
-                secretPlaceholder="키 회전 시에만 입력"
-                hasStoredSecret={item.secret_ref !== null}
-                clearSecret={editClearSecret}
-                onClearSecretChange={setEditClearSecret}
-              />
-            </>
-          )}
-          {item.kind === "mcp_stdio" && (
-            <>
-              <div className="provider-form-row">
-                <label htmlFor={`integration-edit-command-${item.id}`}>실행 명령</label>
-                <input
-                  id={`integration-edit-command-${item.id}`}
-                  value={editCommand}
-                  onChange={(event) => setEditCommand(event.target.value)}
-                  required
-                  maxLength={255}
-                />
-              </div>
-              <div className="provider-form-row">
-                <label htmlFor={`integration-edit-args-${item.id}`}>인수 (한 줄에 하나)</label>
-                <textarea
-                  id={`integration-edit-args-${item.id}`}
-                  value={editArgs}
-                  onChange={(event) => setEditArgs(event.target.value)}
-                  rows={3}
-                />
-              </div>
-              <div className="provider-form-row">
-                <label htmlFor={`integration-edit-cwd-${item.id}`}>
-                  작업 디렉터리 (비워두면 기존 유지)
-                </label>
-                <input
-                  id={`integration-edit-cwd-${item.id}`}
-                  value={editCwd}
-                  onChange={(event) => setEditCwd(event.target.value)}
-                  placeholder="/srv/mcp"
-                  maxLength={1024}
-                />
-              </div>
-            </>
-          )}
-          <div className="provider-checkboxes">
-            <label>
-              <input
-                type="checkbox"
-                checked={editEnabled}
-                onChange={(event) => setEditEnabled(event.target.checked)}
-              />
-              활성
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={editWidgetEnabled}
-                onChange={(event) => setEditWidgetEnabled(event.target.checked)}
-              />
-              위젯 capability
-            </label>
-          </div>
-          <div className="provider-actions">
-            <button type="submit" disabled={busy}>변경 저장</button>
-          </div>
-        </form>
+        <IntegrationEditForm
+          item={item}
+          busy={busy}
+          onSave={async (patch) => {
+            await onUpdate(item.id, patch);
+            setEditing(false);
+          }}
+        />
       )}
     </li>
   );

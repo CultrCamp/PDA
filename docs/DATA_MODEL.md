@@ -120,7 +120,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 ### 2.5 도구·작업
 | 테이블 | 필드 |
 |---|---|
-| integration | kind(mcp_stdio/mcp_http/native), source(bundled/user), cwd, auth_type(none/bearer/oauth2/header/query), auth_header, auth_query_param, oauth2_token_url, oauth2_client_id, oauth2_scope, enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 비밀값은 secret_ref 테이블에 write-only 암호화 저장(ADR-030). 데이터소스별 독립 MCP, 단일 MCP 관리자. 번들 MCP(시계·달력·일정)는 source=bundled로 기본 등록 |
+| integration | kind(mcp_stdio/mcp_http/native), source(bundled/user), cwd, auth_type(none/bearer/oauth2/header/query), auth_header, auth_query_param, oauth2_flow(client_credentials/authorization_code), oauth2_authorization_url, oauth2_token_url, oauth2_client_id, oauth2_scope, enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 비밀값·OAuth2 토큰은 secret_ref 테이블에 write-only 암호화 저장(ADR-030). 데이터소스별 독립 MCP, 단일 MCP 관리자. 번들 MCP(시계·달력·일정)는 source=bundled로 기본 등록 |
 | mail_account | owner_id, label, mode(smtp_imap/smtp/imap), enabled, access_read, access_write, smtp/imap host·port·tls, username_cipher, password_cipher, created_at/updated_at |
 | mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |

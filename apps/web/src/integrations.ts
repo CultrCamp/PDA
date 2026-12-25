@@ -1,6 +1,7 @@
 export type IntegrationKind = "mcp_stdio" | "mcp_http" | "native";
 export type IntegrationSource = "user" | "bundled";
 export type MCPServerAuthType = "none" | "bearer" | "oauth2" | "header" | "query";
+export type OAuth2Flow = "client_credentials" | "authorization_code";
 
 export type IntegrationItem = {
   id: string;
@@ -13,9 +14,12 @@ export type IntegrationItem = {
   args: string[];
   cwd: string | null;
   secret_ref: string | null;
+  has_secret: boolean;
   auth_type: MCPServerAuthType;
   auth_header: string | null;
   auth_query_param: string | null;
+  oauth2_flow: OAuth2Flow;
+  oauth2_authorization_url: string | null;
   oauth2_token_url: string | null;
   oauth2_client_id: string | null;
   oauth2_scope: string | null;
@@ -37,6 +41,8 @@ export type IntegrationCreatePayload = {
   auth_type: MCPServerAuthType;
   auth_header?: string;
   auth_query_param?: string;
+  oauth2_flow?: OAuth2Flow;
+  oauth2_authorization_url?: string;
   oauth2_token_url?: string;
   oauth2_client_id?: string;
   oauth2_scope?: string;
@@ -54,6 +60,8 @@ export type IntegrationUpdatePatch = {
   auth_type?: MCPServerAuthType;
   auth_header?: string;
   auth_query_param?: string;
+  oauth2_flow?: OAuth2Flow;
+  oauth2_authorization_url?: string;
   oauth2_token_url?: string;
   oauth2_client_id?: string;
   oauth2_scope?: string;
@@ -61,6 +69,33 @@ export type IntegrationUpdatePatch = {
   clear_secret?: boolean;
   enabled?: boolean;
   widget_enabled?: boolean;
+};
+
+export type MCPServerAuthForm = {
+  authType: MCPServerAuthType;
+  authHeader: string;
+  authQueryParam: string;
+  oauth2Flow: OAuth2Flow;
+  oauth2AuthorizationUrl: string;
+  oauth2TokenUrl: string;
+  oauth2ClientId: string;
+  oauth2Scope: string;
+};
+
+export type MCPServerAuthPayload = {
+  auth_type: MCPServerAuthType;
+  auth_header?: string;
+  auth_query_param?: string;
+  oauth2_flow?: OAuth2Flow;
+  oauth2_authorization_url?: string;
+  oauth2_token_url?: string;
+  oauth2_client_id?: string;
+  oauth2_scope?: string;
+};
+
+export type OAuthAuthorization = {
+  authorization_url: string;
+  redirect_uri: string;
 };
 
 export type IntegrationToolItem = {
@@ -101,7 +136,12 @@ export const AUTH_TYPE_LABELS: Record<MCPServerAuthType, string> = {
   bearer: "Bearer 토큰",
   header: "사용자 Header",
   query: "쿼리 파라미터",
-  oauth2: "OAuth2 (Client Credentials)",
+  oauth2: "OAuth2",
+};
+
+export const OAUTH2_FLOW_LABELS: Record<OAuth2Flow, string> = {
+  client_credentials: "Client Credentials",
+  authorization_code: "Authorization Code (PKCE)",
 };
 
 export const EFFECT_LABELS: Record<string, string> = {
@@ -142,7 +182,14 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   auth_query_param_required: "인증 쿼리 파라미터 이름을 확인해 주세요.",
   oauth2_token_url_required: "OAuth2 토큰 URL을 입력해 주세요.",
   oauth2_token_url_invalid: "OAuth2 토큰 URL은 HTTPS여야 합니다.",
+  oauth2_authorization_url_required: "OAuth2 인증 URL을 입력해 주세요.",
+  oauth2_authorization_url_invalid: "OAuth2 인증 URL은 HTTPS여야 합니다.",
   oauth2_client_id_required: "OAuth2 Client ID를 입력해 주세요.",
+  oauth_not_configured: "OAuth2 Authorization Code 설정이 완료되지 않았습니다.",
+  oauth_state_invalid: "OAuth2 인증 상태가 유효하지 않거나 만료되었습니다.",
+  oauth_exchange_failed: "OAuth2 토큰 교환에 실패했습니다.",
+  oauth_not_authorized: "OAuth2 인증이 필요합니다. 연동 화면에서 인증을 시작해 주세요.",
+  oauth_token_refresh_failed: "OAuth2 토큰을 갱신하지 못했습니다. 다시 인증해 주세요.",
   integration_disabled: "비활성화된 MCP 통합입니다.",
   secret_missing: "MCP 인증 비밀이 저장되지 않았습니다. 비밀값을 다시 입력해 주세요.",
   discovery_failed: "MCP 서버에서 도구 목록을 가져오지 못했습니다.",
@@ -228,9 +275,57 @@ export function authSummary(item: IntegrationItem): string {
     return item.auth_query_param ? `${base} (${item.auth_query_param})` : base;
   }
   if (item.auth_type === "oauth2") {
-    return item.oauth2_client_id ? `${base} · ${item.oauth2_client_id}` : base;
+    const flow = OAUTH2_FLOW_LABELS[item.oauth2_flow] ?? item.oauth2_flow;
+    const withFlow = `${base} (${flow})`;
+    return item.oauth2_client_id ? `${withFlow} · ${item.oauth2_client_id}` : withFlow;
   }
   return base;
+}
+
+export function emptyAuthForm(authType: MCPServerAuthType = "none"): MCPServerAuthForm {
+  return {
+    authType,
+    authHeader: "",
+    authQueryParam: "",
+    oauth2Flow: "client_credentials",
+    oauth2AuthorizationUrl: "",
+    oauth2TokenUrl: "",
+    oauth2ClientId: "",
+    oauth2Scope: "",
+  };
+}
+
+export function authFormFromIntegration(item: IntegrationItem): MCPServerAuthForm {
+  return {
+    authType: item.auth_type,
+    authHeader: item.auth_header ?? "",
+    authQueryParam: item.auth_query_param ?? "",
+    oauth2Flow: item.oauth2_flow,
+    oauth2AuthorizationUrl: item.oauth2_authorization_url ?? "",
+    oauth2TokenUrl: item.oauth2_token_url ?? "",
+    oauth2ClientId: item.oauth2_client_id ?? "",
+    oauth2Scope: item.oauth2_scope ?? "",
+  };
+}
+
+export function authPayloadFromForm(
+  form: MCPServerAuthForm,
+  kind: IntegrationKind,
+): MCPServerAuthPayload {
+  if (kind !== "mcp_http") return { auth_type: "none" };
+  const payload: MCPServerAuthPayload = { auth_type: form.authType };
+  if (form.authType === "header") payload.auth_header = form.authHeader.trim();
+  if (form.authType === "query") payload.auth_query_param = form.authQueryParam.trim();
+  if (form.authType === "oauth2") {
+    payload.oauth2_flow = form.oauth2Flow;
+    payload.oauth2_token_url = form.oauth2TokenUrl.trim();
+    payload.oauth2_client_id = form.oauth2ClientId.trim();
+    payload.oauth2_scope = form.oauth2Scope.trim();
+    if (form.oauth2Flow === "authorization_code") {
+      payload.oauth2_authorization_url = form.oauth2AuthorizationUrl.trim();
+    }
+  }
+  return payload;
 }
 
 export function parseArgsInput(text: string): string[] {

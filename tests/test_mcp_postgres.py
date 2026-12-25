@@ -46,7 +46,7 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                 store,
                 command_allowlist=frozenset({"python"}),
                 cwd_allowlist=frozenset({"/srv/mcp"}),
-                http_allowlist=frozenset({"mcp.example.test"}),
+                http_allowlist=frozenset({"mcp.example.test", "auth.example.test"}),
             )
 
             async def discover(integration, config):
@@ -98,6 +98,27 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                 ),
             )
             assert (await manager.get(owner_a, local.id)).cwd == "/srv/mcp"
+            oauth = await manager.register(
+                owner_a,
+                IntegrationCreate(
+                    label="oauth",
+                    kind=IntegrationKind.MCP_HTTP,
+                    endpoint="https://mcp.example.test/mcp",
+                    auth_type="oauth2",
+                    oauth2_flow="authorization_code",
+                    oauth2_authorization_url="https://auth.example.test/authorize",
+                    oauth2_token_url="https://auth.example.test/token",
+                    oauth2_client_id="client-id",
+                    enabled=False,
+                ),
+            )
+            stored_oauth = await manager.get(owner_a, oauth.id)
+            assert stored_oauth.oauth2_flow.value == "authorization_code"
+            assert (
+                stored_oauth.oauth2_authorization_url
+                == "https://auth.example.test/authorize"
+            )
+            assert stored_oauth.has_secret is False
             assert [t.name for t in await manager.list_tools(owner_a, created.id)] == [
                 "status"
             ]
@@ -119,6 +140,7 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             ]
             await manager.remove(owner_a, created.id)
             await manager.remove(owner_a, local.id)
+            await manager.remove(owner_a, oauth.id)
             assert await manager.list_integrations(owner_a) == []
             assert await store.get_secret(owner_a, created.id) is None
         finally:

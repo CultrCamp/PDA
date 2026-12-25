@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
+import httpx2
+
 from pda_mcp.model import (
     Integration,
     IntegrationCreate,
@@ -21,8 +23,22 @@ from pda_mcp.model import (
     IntegrationUpdate,
     MCPServerAuthType,
     MCPServerUnavailable,
+    OAuth2Flow,
     WidgetSpec,
     validate_mcp_auth,
+)
+from pda_mcp.oauth import (
+    PendingOAuthStore,
+    build_authorization_url,
+    client_secret_from_blob,
+    exchange_authorization_code,
+    merge_tokens,
+    needs_refresh,
+    parse_secret_blob,
+    pkce_challenge,
+    refresh_authorization_code_token,
+    refresh_token_from_blob,
+    serialize_secret_blob,
 )
 from pda_mcp.templates import validate_widget_spec
 from pda_mcp.transports import MCPTransport, TransportUnavailable
@@ -62,6 +78,8 @@ class MCPManager:
         http_allowlist: frozenset[str] = frozenset(),
         transport_factory: TransportFactory | None = None,
         max_concurrency: int = 4,
+        oauth_http_transport: httpx2.AsyncBaseTransport | None = None,
+        oauth_timeout_seconds: float = 10.0,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be positive")
@@ -74,6 +92,9 @@ class MCPManager:
         self.cwd_allowlist = cwd_allowlist
         self.http_allowlist = http_allowlist
         self.transport_factory = transport_factory
+        self._oauth_http_transport = oauth_http_transport
+        self._oauth_timeout_seconds = oauth_timeout_seconds
+        self._oauth_states = PendingOAuthStore()
 
     async def _transport(self, integration: Integration) -> MCPTransport | None:
         self._check_transport(
@@ -87,10 +108,49 @@ class MCPManager:
         if self.transport_factory is None:
             return None
         secret = await self.repository.get_secret(integration.owner_id, integration.id)
+        if (
+            integration.kind is IntegrationKind.MCP_HTTP
+            and integration.auth_type is MCPServerAuthType.OAUTH2
+            and integration.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
+        ):
+            secret = await self._refresh_oauth_secret(integration, secret)
         value = self.transport_factory(integration, secret)
         if inspect.isawaitable(value):
             return await value
         return value
+
+    async def _refresh_oauth_secret(
+        self, integration: Integration, secret: str | None
+    ) -> str | None:
+        blob = parse_secret_blob(secret)
+        if not needs_refresh(blob):
+            return secret
+        refresh_token = refresh_token_from_blob(blob)
+        if not refresh_token:
+            return secret
+        try:
+            tokens = await refresh_authorization_code_token(
+                integration,
+                refresh_token=refresh_token,
+                client_secret=client_secret_from_blob(blob),
+                transport=self._oauth_http_transport,
+                timeout=self._oauth_timeout_seconds,
+            )
+        except Exception as exc:
+            raise MCPServerUnavailable("oauth_token_refresh_failed") from exc
+        new_secret = serialize_secret_blob(merge_tokens(blob, tokens))
+        await self.repository.set_secret(
+            integration.owner_id, integration.id, new_secret
+        )
+        if integration.secret_ref is None:
+            updated = integration.model_copy(
+                update={
+                    "secret_ref": f"secret://mcp/{integration.id}",
+                    "updated_at": _utc_now(),
+                }
+            )
+            await self.repository.update_integration(updated)
+        return new_secret
 
     async def discover(
         self, integration: Integration, config: object
@@ -201,7 +261,17 @@ class MCPManager:
         now = _utc_now()
         integration_id = uuid4()
         secret = data.secret.strip() if data.secret else None
-        secret_ref = f"secret://mcp/{integration_id}" if secret else None
+        if (
+            data.auth_type is MCPServerAuthType.OAUTH2
+            and data.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
+        ):
+            blob: dict[str, object] = {}
+            if secret:
+                blob["client_secret"] = secret
+            secret_value = serialize_secret_blob(blob) if blob else None
+        else:
+            secret_value = secret
+        secret_ref = f"secret://mcp/{integration_id}" if secret_value else None
         integration = Integration(
             id=integration_id,
             owner_id=owner_id,
@@ -216,6 +286,8 @@ class MCPManager:
             auth_type=data.auth_type,
             auth_header=data.auth_header,
             auth_query_param=data.auth_query_param,
+            oauth2_flow=data.oauth2_flow,
+            oauth2_authorization_url=data.oauth2_authorization_url,
             oauth2_token_url=data.oauth2_token_url,
             oauth2_client_id=data.oauth2_client_id,
             oauth2_scope=data.oauth2_scope,
@@ -226,9 +298,9 @@ class MCPManager:
             updated_at=now,
         )
         created = await self.repository.create_integration(integration)
-        if secret:
+        if secret_value:
             try:
-                await self.repository.set_secret(owner_id, created.id, secret)
+                await self.repository.set_secret(owner_id, created.id, secret_value)
             except Exception:
                 await self.repository.delete_integration(owner_id, created.id)
                 raise
@@ -241,6 +313,56 @@ class MCPManager:
 
     async def list_integrations(self, owner_id: UUID) -> list[Integration]:
         return await self.repository.list_integrations(owner_id)
+
+    def _resolve_secret_update(
+        self,
+        current: Integration,
+        updated: Integration,
+        new_secret: str | None,
+        clear_secret: bool,
+        previous_secret: str | None,
+    ) -> tuple[bool, str | None]:
+        """Return (write_secret, value). value=None deletes the stored secret."""
+        if new_secret is not None:
+            if (
+                updated.auth_type is MCPServerAuthType.OAUTH2
+                and updated.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
+            ):
+                return True, serialize_secret_blob({"client_secret": new_secret})
+            return True, new_secret
+        if clear_secret:
+            return True, None
+        current_oauth_code = (
+            current.auth_type is MCPServerAuthType.OAUTH2
+            and current.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
+        )
+        updated_oauth_code = (
+            updated.auth_type is MCPServerAuthType.OAUTH2
+            and updated.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
+        )
+        if updated_oauth_code:
+            if current_oauth_code:
+                return False, None
+            if previous_secret:
+                return True, serialize_secret_blob({"client_secret": previous_secret})
+            return False, None
+        if (
+            updated.auth_type is MCPServerAuthType.OAUTH2
+            and updated.oauth2_flow is OAuth2Flow.CLIENT_CREDENTIALS
+        ):
+            if current_oauth_code:
+                client_secret = client_secret_from_blob(
+                    parse_secret_blob(previous_secret)
+                )
+                return True, client_secret
+            return False, None
+        if current_oauth_code and updated.auth_type in {
+            MCPServerAuthType.BEARER,
+            MCPServerAuthType.HEADER,
+            MCPServerAuthType.QUERY,
+        }:
+            raise IntegrationTransportDenied("secret_required")
+        return False, None
 
     async def update(
         self, owner_id: UUID, integration_id: UUID, patch: IntegrationUpdate
@@ -256,21 +378,33 @@ class MCPManager:
         )
         if not updates and secret is None and not clear_secret:
             return current
+        previous_secret = await self.repository.get_secret(owner_id, integration_id)
         changes: dict[str, object] = dict(updates)
-        if secret is not None:
-            changes["secret_ref"] = f"secret://mcp/{current.id}"
-        elif clear_secret:
-            changes["secret_ref"] = None
         changes["updated_at"] = _utc_now()
         updated = current.model_copy(update=changes)
+        should_write_secret, new_secret_value = self._resolve_secret_update(
+            current, updated, secret, clear_secret, previous_secret
+        )
+        if should_write_secret:
+            updated = updated.model_copy(
+                update={
+                    "secret_ref": (
+                        f"secret://mcp/{current.id}"
+                        if new_secret_value is not None
+                        else None
+                    )
+                }
+            )
         try:
             validate_mcp_auth(
                 updated.auth_type,
                 auth_header=updated.auth_header,
                 auth_query_param=updated.auth_query_param,
+                oauth2_flow=updated.oauth2_flow,
+                oauth2_authorization_url=updated.oauth2_authorization_url,
                 oauth2_token_url=updated.oauth2_token_url,
                 oauth2_client_id=updated.oauth2_client_id,
-                has_secret=updated.secret_ref is not None,
+                has_secret=updated.has_secret,
             )
         except ValueError as exc:
             raise IntegrationTransportDenied(str(exc)) from exc
@@ -282,6 +416,8 @@ class MCPManager:
             "auth_type",
             "auth_header",
             "auth_query_param",
+            "oauth2_flow",
+            "oauth2_authorization_url",
             "oauth2_token_url",
             "oauth2_client_id",
         }
@@ -294,11 +430,24 @@ class MCPManager:
                 updated.auth_type,
                 updated.oauth2_token_url,
             )
-        stored = await self.repository.update_integration(updated)
-        if secret is not None:
-            await self.repository.set_secret(owner_id, integration_id, secret)
-        elif clear_secret:
-            await self.repository.delete_secret(owner_id, integration_id)
+        if should_write_secret:
+            if new_secret_value is not None:
+                await self.repository.set_secret(
+                    owner_id, integration_id, new_secret_value
+                )
+            else:
+                await self.repository.delete_secret(owner_id, integration_id)
+        try:
+            stored = await self.repository.update_integration(updated)
+        except Exception:
+            if should_write_secret:
+                if previous_secret is not None:
+                    await self.repository.set_secret(
+                        owner_id, integration_id, previous_secret
+                    )
+                else:
+                    await self.repository.delete_secret(owner_id, integration_id)
+            raise
         if stored.enabled:
             await self._refresh(stored)
         return stored
@@ -307,6 +456,81 @@ class MCPManager:
         await self.repository.get_integration(owner_id, integration_id)
         await self.repository.delete_integration(owner_id, integration_id)
         await self.repository.delete_secret(owner_id, integration_id)
+
+    async def start_oauth(
+        self, owner_id: UUID, integration_id: UUID, redirect_uri: str
+    ) -> str:
+        integration = await self.repository.get_integration(owner_id, integration_id)
+        if (
+            integration.kind is not IntegrationKind.MCP_HTTP
+            or integration.auth_type is not MCPServerAuthType.OAUTH2
+            or integration.oauth2_flow is not OAuth2Flow.AUTHORIZATION_CODE
+        ):
+            raise IntegrationTransportDenied("oauth_not_configured")
+        self._check_transport(
+            integration.kind,
+            integration.endpoint,
+            integration.command,
+            integration.cwd,
+            integration.auth_type,
+            integration.oauth2_token_url,
+        )
+        state, verifier = self._oauth_states.create(
+            owner_id, integration_id, redirect_uri
+        )
+        try:
+            return build_authorization_url(
+                integration,
+                redirect_uri=redirect_uri,
+                state=state,
+                code_challenge=pkce_challenge(verifier),
+            )
+        except ValueError as exc:
+            raise IntegrationTransportDenied(str(exc)) from exc
+
+    async def complete_oauth(
+        self, owner_id: UUID, state: str, code: str
+    ) -> Integration:
+        pending = self._oauth_states.consume(state)
+        if pending is None or pending.owner_id != owner_id:
+            raise IntegrationTransportDenied("oauth_state_invalid")
+        integration = await self.repository.get_integration(
+            owner_id, pending.integration_id
+        )
+        if (
+            integration.kind is not IntegrationKind.MCP_HTTP
+            or integration.auth_type is not MCPServerAuthType.OAUTH2
+            or integration.oauth2_flow is not OAuth2Flow.AUTHORIZATION_CODE
+        ):
+            raise IntegrationTransportDenied("oauth_not_configured")
+        secret = await self.repository.get_secret(owner_id, integration.id)
+        blob = parse_secret_blob(secret)
+        try:
+            tokens = await exchange_authorization_code(
+                integration,
+                code=code,
+                redirect_uri=pending.redirect_uri,
+                code_verifier=pending.verifier,
+                client_secret=client_secret_from_blob(blob),
+                transport=self._oauth_http_transport,
+                timeout=self._oauth_timeout_seconds,
+            )
+        except Exception as exc:
+            raise IntegrationTransportDenied("oauth_exchange_failed") from exc
+        merged = merge_tokens(blob, tokens)
+        await self.repository.set_secret(
+            owner_id, integration.id, serialize_secret_blob(merged)
+        )
+        updated = integration.model_copy(
+            update={
+                "secret_ref": f"secret://mcp/{integration.id}",
+                "updated_at": _utc_now(),
+            }
+        )
+        stored = await self.repository.update_integration(updated)
+        if stored.enabled:
+            await self._refresh(stored)
+        return stored
 
     async def connect(self, owner_id: UUID, integration_id: UUID) -> Integration:
         integration = await self.repository.get_integration(owner_id, integration_id)

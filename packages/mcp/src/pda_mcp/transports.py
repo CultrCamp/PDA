@@ -18,7 +18,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx2
 
-from pda_mcp.model import Integration, IntegrationKind, MCPServerAuthType
+from pda_mcp.model import (
+    Integration,
+    IntegrationKind,
+    MCPServerAuthType,
+    OAuth2Flow,
+)
 
 _OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str], tuple[str, float]] = {}
 
@@ -106,6 +111,7 @@ class StreamableHttpTransport:
         self._auth_type = integration.auth_type
         self._auth_header = integration.auth_header
         self._auth_query_param = integration.auth_query_param
+        self._oauth2_flow = integration.oauth2_flow
         self._oauth2_token_url = integration.oauth2_token_url
         self._oauth2_client_id = integration.oauth2_client_id
         self._oauth2_scope = integration.oauth2_scope
@@ -126,6 +132,15 @@ class StreamableHttpTransport:
         _OAUTH2_TOKEN_CACHE.pop(self._oauth2_cache_key(), None)
 
     async def _oauth2_access_token(self) -> str:
+        if self._oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE:
+            try:
+                blob = json.loads(self._secret or "")
+            except ValueError:
+                blob = {}
+            token = blob.get("access_token") if isinstance(blob, dict) else None
+            if not isinstance(token, str) or not token:
+                raise TransportUnavailable("oauth_not_authorized")
+            return token
         if not self._secret:
             raise TransportUnavailable("secret_missing")
         if not self._oauth2_token_url or not self._oauth2_client_id:
@@ -177,6 +192,9 @@ class StreamableHttpTransport:
         headers: dict[str, str] = {"Accept": "application/json"}
         if self._auth_type is MCPServerAuthType.NONE:
             return self.endpoint, headers
+        if self._auth_type is MCPServerAuthType.OAUTH2:
+            headers["Authorization"] = f"Bearer {await self._oauth2_access_token()}"
+            return self.endpoint, headers
         if not self._secret:
             raise TransportUnavailable("secret_missing")
         if self._auth_type is MCPServerAuthType.BEARER:
@@ -190,8 +208,6 @@ class StreamableHttpTransport:
                 raise TransportUnavailable("auth_query_param_required")
             url = _with_query_param(self.endpoint, self._auth_query_param, self._secret)
             return url, headers
-        elif self._auth_type is MCPServerAuthType.OAUTH2:
-            headers["Authorization"] = f"Bearer {await self._oauth2_access_token()}"
         return self.endpoint, headers
 
     async def _send(
@@ -215,6 +231,7 @@ class StreamableHttpTransport:
             if (
                 response.status_code == 401
                 and self._auth_type is MCPServerAuthType.OAUTH2
+                and self._oauth2_flow is OAuth2Flow.CLIENT_CREDENTIALS
             ):
                 self._clear_oauth2_cache()
                 url, headers = await self._request_target()

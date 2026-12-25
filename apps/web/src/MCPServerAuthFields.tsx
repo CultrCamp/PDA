@@ -1,36 +1,5 @@
-import { AUTH_TYPE_LABELS } from "./integrations";
-import type { IntegrationItem, MCPServerAuthType } from "./integrations";
-
-export type MCPServerAuthForm = {
-  authType: MCPServerAuthType;
-  authHeader: string;
-  authQueryParam: string;
-  oauth2TokenUrl: string;
-  oauth2ClientId: string;
-  oauth2Scope: string;
-};
-
-export function emptyAuthForm(authType: MCPServerAuthType = "none"): MCPServerAuthForm {
-  return {
-    authType,
-    authHeader: "",
-    authQueryParam: "",
-    oauth2TokenUrl: "",
-    oauth2ClientId: "",
-    oauth2Scope: "",
-  };
-}
-
-export function authFormFromIntegration(item: IntegrationItem): MCPServerAuthForm {
-  return {
-    authType: item.auth_type,
-    authHeader: item.auth_header ?? "",
-    authQueryParam: item.auth_query_param ?? "",
-    oauth2TokenUrl: item.oauth2_token_url ?? "",
-    oauth2ClientId: item.oauth2_client_id ?? "",
-    oauth2Scope: item.oauth2_scope ?? "",
-  };
-}
+import { AUTH_TYPE_LABELS, OAUTH2_FLOW_LABELS } from "./integrations";
+import type { MCPServerAuthForm, MCPServerAuthType, OAuth2Flow } from "./integrations";
 
 type MCPServerAuthFieldsProps = {
   idPrefix: string;
@@ -47,6 +16,7 @@ type MCPServerAuthFieldsProps = {
 };
 
 const AUTH_OPTIONS: MCPServerAuthType[] = ["none", "bearer", "header", "query", "oauth2"];
+const FLOW_OPTIONS: OAuth2Flow[] = ["client_credentials", "authorization_code"];
 
 export function MCPServerAuthFields({
   idPrefix,
@@ -112,6 +82,34 @@ export function MCPServerAuthFields({
       {value.authType === "oauth2" && (
         <>
           <div className="provider-form-row">
+            <label htmlFor={`${idPrefix}-oauth2-flow`}>OAuth2 흐름</label>
+            <select
+              id={`${idPrefix}-oauth2-flow`}
+              value={value.oauth2Flow}
+              onChange={(event) => patch({ oauth2Flow: event.target.value as OAuth2Flow })}
+            >
+              {FLOW_OPTIONS.map((flow) => (
+                <option key={flow} value={flow}>
+                  {OAUTH2_FLOW_LABELS[flow]}
+                </option>
+              ))}
+            </select>
+          </div>
+          {value.oauth2Flow === "authorization_code" && (
+            <div className="provider-form-row">
+              <label htmlFor={`${idPrefix}-oauth2-authorization-url`}>OAuth2 인증 URL</label>
+              <input
+                id={`${idPrefix}-oauth2-authorization-url`}
+                type="url"
+                value={value.oauth2AuthorizationUrl}
+                onChange={(event) => patch({ oauth2AuthorizationUrl: event.target.value })}
+                placeholder="https://auth.example.test/oauth/authorize"
+                required
+                maxLength={2048}
+              />
+            </div>
+          )}
+          <div className="provider-form-row">
             <label htmlFor={`${idPrefix}-oauth2-token-url`}>OAuth2 토큰 URL</label>
             <input
               id={`${idPrefix}-oauth2-token-url`}
@@ -171,8 +169,9 @@ export function MCPServerAuthFields({
         </label>
       )}
       <p className="provider-meta">
-        비밀값은 서버에 암호화 저장되며 저장 후 다시 표시하지 않습니다. OAuth2는 Client Credentials
-        방식으로 토큰을 발급받아 Bearer로 전송합니다.
+        비밀값은 서버에 암호화 저장되며 저장 후 다시 표시하지 않습니다. OAuth2 Client
+        Credentials는 토큰을 즉시 발급받고, Authorization Code는 연동 화면에서 인증을 시작해
+        토큰을 저장합니다.
       </p>
     </fieldset>
   );

@@ -854,6 +854,14 @@
    "integration"
   ],
   [
+   "integration_oauth2_flow_check",
+   "integration"
+  ],
+  [
+   "integration_oauth2_flow_not_null",
+   "integration"
+  ],
+  [
    "integration_owner_id_fkey",
    "integration"
   ],
@@ -5419,9 +5427,21 @@
   ],
   [
    "integration",
+   "oauth2_authorization_url",
+   "text",
+   "YES"
+  ],
+  [
+   "integration",
    "oauth2_client_id",
    "text",
    "YES"
+  ],
+  [
+   "integration",
+   "oauth2_flow",
+   "text",
+   "NO"
   ],
   [
    "integration",
@@ -8598,5 +8618,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "644437ad0716915d2c91502bf7396af1b9845ff2471faf6acc50c110d6a31854"
+ "definitions_digest": "9913190a50b1144ac78f5ad8fa5bf9d48120c80dc6d2df0a453b4a2ecf506422"
 }

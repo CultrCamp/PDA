@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { IntegrationCard } from "./IntegrationCard";
 import { IntegrationCreateDialog } from "./IntegrationCreateDialog";
 import {
+  INTEGRATION_ERROR_LABELS,
   POST_CREATE_FAILURE_CODES,
   IntegrationRequestError,
   classifyLoadFailure,
@@ -49,6 +50,22 @@ export function IntegrationsSettings() {
   }, []);
 
   useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oauth = params.get("oauth");
+    if (!oauth) return;
+    if (oauth === "success") {
+      setNotice("OAuth2 인증을 완료했습니다. 도구를 다시 발견합니다.");
+    } else {
+      const reason = params.get("reason") ?? "";
+      setError(
+        INTEGRATION_ERROR_LABELS[reason] ?? "OAuth2 인증을 완료하지 못했습니다.",
+      );
+    }
+    window.history.replaceState(null, "", window.location.pathname);
     void refresh();
   }, [refresh]);
 

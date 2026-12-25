@@ -27,6 +27,10 @@ test("owner manages MCP integrations with write-only secrets, auth modes, discov
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("이름", { exact: true }).fill("monitoring");
   await dialog.getByLabel("Endpoint URL").fill("https://mcp.example.test/mcp");
+  await dialog.getByLabel("인증 방식").selectOption("oauth2");
+  await dialog.getByLabel("OAuth2 흐름").selectOption("authorization_code");
+  await expect(dialog.getByLabel("OAuth2 인증 URL")).toBeVisible();
+  await expect(dialog.getByLabel("OAuth2 토큰 URL")).toBeVisible();
   await dialog.getByLabel("인증 방식").selectOption("bearer");
   await dialog.getByLabel("비밀값 (토큰·비밀번호)").fill(secretValue);
   await dialog.getByRole("button", { name: "MCP 등록", exact: true }).click();

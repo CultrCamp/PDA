@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    computed_field,
     field_validator,
     model_validator,
 )
@@ -69,25 +70,34 @@ class MCPServerAuthType(StrEnum):
     QUERY = "query"
 
 
+class OAuth2Flow(StrEnum):
+    CLIENT_CREDENTIALS = "client_credentials"
+    AUTHORIZATION_CODE = "authorization_code"
+
+
 def validate_mcp_auth(
     auth_type: MCPServerAuthType,
     *,
     auth_header: str | None,
     auth_query_param: str | None,
+    oauth2_flow: OAuth2Flow = OAuth2Flow.CLIENT_CREDENTIALS,
+    oauth2_authorization_url: str | None = None,
     oauth2_token_url: str | None,
     oauth2_client_id: str | None,
     has_secret: bool,
 ) -> None:
     if auth_type is MCPServerAuthType.NONE:
         return
-    if not has_secret:
-        raise ValueError("secret_required")
     if auth_type is MCPServerAuthType.HEADER:
         if not auth_header or not _HEADER_NAME_PATTERN.match(auth_header):
             raise ValueError("auth_header_required")
+        if not has_secret:
+            raise ValueError("secret_required")
     elif auth_type is MCPServerAuthType.QUERY:
         if not auth_query_param or not _QUERY_PARAM_PATTERN.match(auth_query_param):
             raise ValueError("auth_query_param_required")
+        if not has_secret:
+            raise ValueError("secret_required")
     elif auth_type is MCPServerAuthType.OAUTH2:
         if not oauth2_token_url:
             raise ValueError("oauth2_token_url_required")
@@ -96,6 +106,16 @@ def validate_mcp_auth(
             raise ValueError("oauth2_token_url_invalid")
         if not oauth2_client_id or not oauth2_client_id.strip():
             raise ValueError("oauth2_client_id_required")
+        if oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE:
+            if not oauth2_authorization_url:
+                raise ValueError("oauth2_authorization_url_required")
+            auth_parts = urlsplit(oauth2_authorization_url)
+            if auth_parts.scheme != "https" or not auth_parts.hostname:
+                raise ValueError("oauth2_authorization_url_invalid")
+        elif not has_secret:
+            raise ValueError("secret_required")
+    elif not has_secret:
+        raise ValueError("secret_required")
 
 
 class WidgetMode(StrEnum):
@@ -118,6 +138,8 @@ class IntegrationCreate(Model):
     auth_type: MCPServerAuthType = MCPServerAuthType.NONE
     auth_header: str | None = Field(default=None, max_length=128)
     auth_query_param: str | None = Field(default=None, max_length=128)
+    oauth2_flow: OAuth2Flow = OAuth2Flow.CLIENT_CREDENTIALS
+    oauth2_authorization_url: str | None = Field(default=None, max_length=2048)
     oauth2_token_url: str | None = Field(default=None, max_length=2048)
     oauth2_client_id: str | None = Field(default=None, max_length=255)
     oauth2_scope: str | None = Field(default=None, max_length=512)
@@ -154,6 +176,8 @@ class IntegrationCreate(Model):
                 self.auth_type,
                 auth_header=self.auth_header,
                 auth_query_param=self.auth_query_param,
+                oauth2_flow=self.oauth2_flow,
+                oauth2_authorization_url=self.oauth2_authorization_url,
                 oauth2_token_url=self.oauth2_token_url,
                 oauth2_client_id=self.oauth2_client_id,
                 has_secret=bool(self.secret and self.secret.strip()),
@@ -172,6 +196,8 @@ class IntegrationUpdate(Model):
     auth_type: MCPServerAuthType | None = None
     auth_header: str | None = Field(default=None, max_length=128)
     auth_query_param: str | None = Field(default=None, max_length=128)
+    oauth2_flow: OAuth2Flow | None = None
+    oauth2_authorization_url: str | None = Field(default=None, max_length=2048)
     oauth2_token_url: str | None = Field(default=None, max_length=2048)
     oauth2_client_id: str | None = Field(default=None, max_length=255)
     oauth2_scope: str | None = Field(default=None, max_length=512)
@@ -197,6 +223,8 @@ class Integration(Model):
     auth_type: MCPServerAuthType = MCPServerAuthType.NONE
     auth_header: str | None = None
     auth_query_param: str | None = None
+    oauth2_flow: OAuth2Flow = OAuth2Flow.CLIENT_CREDENTIALS
+    oauth2_authorization_url: str | None = None
     oauth2_token_url: str | None = None
     oauth2_client_id: str | None = None
     oauth2_scope: str | None = None
@@ -206,6 +234,13 @@ class Integration(Model):
     server_fingerprint: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def has_secret(self) -> bool:
+        return self.secret_ref is not None and self.secret_ref.startswith(
+            "secret://mcp/"
+        )
 
     @property
     def transport(self) -> TransportKind:
@@ -362,6 +397,7 @@ __all__ = [
     "IntegrationUpdate",
     "MCPServerAuthType",
     "MCPServerUnavailable",
+    "OAuth2Flow",
     "ToolSpec",
     "TransportKind",
     "WidgetId",
