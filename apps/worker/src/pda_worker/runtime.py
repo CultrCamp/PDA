@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
@@ -25,6 +27,7 @@ from pda_agent_runtime.provider_router import (
     UsageRecorder,
     compute_key_scope_hash,
 )
+from pda_agent_runtime.specialist.executor import RoleExecutor
 from pda_emotion import EmotionEngine
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import WidgetEngine
@@ -45,8 +48,15 @@ from pda_providers.vision import (
     VisionProvider,
     VisionProviderError,
 )
+from pda_scheduler import Priority, PriorityJobScheduler
 from pda_security.service import ToolService
 from pda_worker.chat import ChatWorker
+from pda_worker.reconciler import SlotReconciler
+from pda_worker.specialist import (
+    AgentRunRecorder,
+    SpecialistExecutor,
+    SpecialistWorker,
+)
 
 
 class ProviderRuntimeConfig(BaseModel):
@@ -546,3 +556,168 @@ class DynamicProviderChatWorker:
             chat_logging=self._chat_logging,
         )
         return await worker.tick()
+
+
+class DynamicAgentWorker:
+    """Resolve one shared LLM bundle per tick and run chat plus specialist jobs."""
+
+    def __init__(
+        self,
+        chat_store: PostgresChat,
+        provider_store: ProviderRepository,
+        *,
+        slot_root: Path,
+        connect_timeout_seconds: float = 10.0,
+        include_stream_usage: bool = True,
+        transport: httpx2.AsyncBaseTransport | None = None,
+        emotion: EmotionEngine | None = None,
+        memory: MemoryEngine | None = None,
+        personality: PersonalityEngine | None = None,
+        widget_engine: WidgetEngine | None = None,
+        tool_service: ToolService | None = None,
+        mcp_manager: MCPManager | None = None,
+        principal_mode: Literal["enforce", "disabled"] = "enforce",
+        chat_logging: bool = False,
+        scheduler: PriorityJobScheduler | None = None,
+        bundle_builder: Callable[..., Awaitable[LLMBundle]] | None = None,
+        specialist_factory: Callable[[LLMBundle], SpecialistExecutor] | None = None,
+        agent_runs: AgentRunRecorder | None = None,
+        specialist_worker_id: str | None = None,
+    ) -> None:
+        self._chat_store = chat_store
+        self._provider_store = provider_store
+        self._slot_root = slot_root
+        self._connect_timeout_seconds = connect_timeout_seconds
+        self._include_stream_usage = include_stream_usage
+        self._transport = transport
+        self._emotion = emotion
+        self._memory = memory
+        self._personality = personality
+        self._widget_engine = widget_engine
+        self._tool_service = tool_service
+        self._mcp_manager = mcp_manager
+        self._principal_mode = principal_mode
+        self._chat_logging = chat_logging
+        self._scheduler = scheduler
+        self._bundle_builder = bundle_builder
+        self._specialist_factory = specialist_factory
+        self._agent_runs = agent_runs
+        self._specialist_worker_id = specialist_worker_id or f"specialist-{uuid4()}"
+        self._bundle: LLMBundle | None = None
+
+    @property
+    def bundle(self) -> LLMBundle | None:
+        return self._bundle
+
+    def set_scheduler(self, scheduler: PriorityJobScheduler | None) -> None:
+        self._scheduler = scheduler
+
+    async def aclose(self) -> None:
+        if self._bundle is not None:
+            await self._bundle.aclose()
+            self._bundle = None
+
+    async def _resolve_bundle(self, owner_id: UUID) -> LLMBundle:
+        builder = self._bundle_builder or build_llm_bundle_from_provider_store
+        bundle = await builder(
+            self._provider_store,
+            owner_id,
+            slot_root=self._slot_root,
+            transport=self._transport,
+            initialize_missing_slots=True,
+            connect_timeout_seconds=self._connect_timeout_seconds,
+            include_stream_usage=self._include_stream_usage,
+        )
+        if self._bundle is not None and self._bundle.signature == bundle.signature:
+            await bundle.aclose()
+            return self._bundle
+        if self._bundle is not None:
+            await self._bundle.aclose()
+        self._bundle = bundle
+        return bundle
+
+    async def _fail_unconfigured(self, owner_id: UUID) -> bool:
+        worker_id = uuid4()
+        async with self._chat_store.worker_lock() as acquired:
+            if not acquired:
+                return False
+            await self._chat_store.record_worker_heartbeat(worker_id, "ready")
+            claim = await self._chat_store.claim(owner_id, worker_id)
+            if claim is None:
+                return False
+            await self._chat_store.finish(
+                claim, "chat.failed", code="provider_unconfigured"
+            )
+            logging.getLogger(__name__).warning(
+                "chat_failed code=provider_unconfigured trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return True
+
+    async def tick_owner(self, owner_id: UUID) -> bool:
+        try:
+            bundle = await self._resolve_bundle(owner_id)
+        except ValueError:
+            return await self._fail_unconfigured(owner_id)
+
+        if self._scheduler is not None:
+            try:
+                await asyncio.to_thread(
+                    SlotReconciler(self._scheduler, bundle.slot_stores).reconcile
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("slot_reconcile_failed")
+
+        vision = await build_vision_from_provider_store(
+            self._provider_store,
+            owner_id,
+            transport=self._transport,
+            connect_timeout_seconds=self._connect_timeout_seconds,
+        )
+        chat_worker = ChatWorker(
+            self._chat_store,
+            MainAgent(bundle.router, bundle.model),
+            owner_id,
+            emotion=self._emotion,
+            memory=self._memory,
+            personality=self._personality,
+            widget_engine=self._widget_engine,
+            tool_service=self._tool_service,
+            mcp_manager=self._mcp_manager,
+            vision=vision[0] if vision is not None else None,
+            vision_model=vision[1] if vision is not None else "",
+            principal_mode=self._principal_mode,
+            chat_logging=self._chat_logging,
+        )
+        specialist_worker: SpecialistWorker | None = None
+        if self._scheduler is not None:
+            executor: SpecialistExecutor = (
+                self._specialist_factory(bundle)
+                if self._specialist_factory is not None
+                else RoleExecutor(bundle.router, bundle.model)
+            )
+            specialist_worker = SpecialistWorker(
+                self._scheduler,
+                owner_id,
+                executor,
+                worker_id=self._specialist_worker_id,
+                runs=self._agent_runs,
+                clock=getattr(self._scheduler, "_clock", None),
+            )
+
+        processed = False
+        if specialist_worker is not None:
+            while True:
+                priority = await asyncio.to_thread(specialist_worker.next_priority)
+                if priority != Priority.P0:
+                    break
+                if not await specialist_worker.tick():
+                    break
+                processed = True
+
+        if await chat_worker.tick() or (
+            specialist_worker is not None and await specialist_worker.tick()
+        ):
+            processed = True
+        return processed
