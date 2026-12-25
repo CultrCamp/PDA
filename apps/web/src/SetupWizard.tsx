@@ -12,6 +12,7 @@ import {
   SetupRequestError,
 } from "./setupApi";
 import type { SetupFieldError, SetupStatus } from "./setupApi";
+import { Button } from "./ui/primitives";
 
 type Props = {
   status: SetupStatus | null | undefined;
@@ -28,9 +29,9 @@ export function SetupWizard({ status, onRefresh }: Props) {
         <p className="notice" role="alert">
           초기 설정 상태를 확인할 수 없습니다.
         </p>
-        <button type="button" onClick={() => void onRefresh()}>
+        <Button type="button" size="sm" hug onClick={() => void onRefresh()}>
           다시 확인
-        </button>
+        </Button>
       </div>
     );
   }
@@ -41,9 +42,9 @@ export function SetupWizard({ status, onRefresh }: Props) {
           초기 설정이 완료되었습니다. 설치용 설정 파일({status.config_file})을 서버 배포
           볼륨에 저장했습니다. 파일 내용과 비밀값은 표시하지 않습니다.
         </p>
-        <button type="button" onClick={() => navigateTo("/app")}>
+        <Button type="button" size="sm" hug onClick={() => navigateTo("/app")}>
           다음
-        </button>
+        </Button>
       </div>
     );
   }
@@ -142,16 +143,19 @@ function SetupWizardBody({
             {completeError}
           </p>
         )}
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
+          hug
           disabled={completeDisabled}
           onClick={() => void handleComplete()}
         >
           설치용 YAML 생성
-        </button>
-        <button type="button" onClick={() => navigateTo("/app")}>
+        </Button>
+        <Button type="button" size="sm" hug onClick={() => navigateTo("/app")}>
           다음
-        </button>
+        </Button>
       </section>
     </div>
   );

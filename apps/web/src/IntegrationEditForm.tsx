@@ -12,6 +12,7 @@ import type {
   IntegrationUpdatePatch,
   MCPServerAuthForm,
 } from "./integrations";
+import { Button } from "./ui/primitives";
 
 type IntegrationEditFormProps = {
   item: IntegrationItem;
@@ -152,7 +153,7 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
         </label>
       </div>
       <div className="provider-actions">
-        <button type="submit" disabled={busy}>변경 저장</button>
+        <Button type="submit" variant="primary" size="sm" disabled={busy}>변경 저장</Button>
       </div>
     </form>
   );

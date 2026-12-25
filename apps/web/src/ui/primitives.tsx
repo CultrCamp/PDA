@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 
 // Atomic design components mirroring the Penpot `PDA` Components page
 // (Button, Badge, StatusChip, CompanionAvatar). All colors consume the
@@ -7,10 +7,12 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 export type ButtonVariant = "primary" | "secondary" | "ghost";
 export type ButtonSize = "sm" | "md";
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends ComponentPropsWithRef<"button"> {
   readonly variant?: ButtonVariant;
   readonly size?: ButtonSize;
   readonly icon?: ReactNode;
+  /** Align to the start of a column flex container instead of stretching (Hug). */
+  readonly hug?: boolean;
 }
 
 export function Button({
@@ -20,12 +22,19 @@ export function Button({
   className,
   children,
   type = "button",
+  hug = false,
   ...rest
 }: ButtonProps) {
   return (
     <button
       type={type}
-      className={["ui-button", `ui-button-${variant}`, `ui-button-${size}`, className]
+      className={[
+        "ui-button",
+        `ui-button-${variant}`,
+        `ui-button-${size}`,
+        hug ? "ui-button-hug" : undefined,
+        className,
+      ]
         .filter(Boolean)
         .join(" ")}
       {...rest}

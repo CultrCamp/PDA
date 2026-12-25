@@ -1,0 +1,21 @@
+[project]
+name = "pda-mail-mcp"
+version = "0.1.0"
+requires-python = ">=3.15,<3.16"
+dependencies = [
+    "fastmcp>=4.2.11,<5",
+    "pydantic>=2.13,<3",
+    "pda-mail",
+    "pda-persistence",
+]
+
+[project.scripts]
+pda-mail-mcp = "pda_mail_mcp.__main__:main"
+
+[tool.uv.sources]
+pda-mail = { workspace = true }
+pda-persistence = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"

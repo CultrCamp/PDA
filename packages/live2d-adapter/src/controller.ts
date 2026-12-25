@@ -17,6 +17,7 @@ import type {
 } from "banana-live2d-player";
 import { clamp, resolveLipSync, sampleMotionState } from "./motion.ts";
 import type { ResolvedLipSync } from "./motion.ts";
+import { mergeRenderOptions } from "./framing.ts";
 import { assertPermittedModelSource } from "./policy.ts";
 import { AvatarAdapterError } from "./types.ts";
 import type {
@@ -77,10 +78,11 @@ function defaultRendererFactory(canvas: HTMLCanvasElement | null): AvatarRendere
       webglRenderer.updatePartState(partStates);
     },
     render(params, options) {
-      const renderOpts =
-        options.timeSec !== undefined
-          ? { ...baseRenderOptions, timeSec: options.timeSec }
-          : baseRenderOptions;
+      const renderOpts = mergeRenderOptions(
+        baseRenderOptions,
+        options.viewport,
+        options.timeSec,
+      );
       webglRenderer.render(params as ParamValues, renderOpts);
     },
     dispose() {
@@ -120,6 +122,7 @@ export function createLive2DAvatarController(
 ): Live2DAvatarController {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const rendererFactory = options.rendererFactory ?? defaultRendererFactory;
+  const resolveViewport = options.resolveViewport;
   const autoPlay = options.autoPlay ?? true;
 
   let renderer: AvatarRendererPort | null = null;
@@ -480,8 +483,13 @@ export function createLive2DAvatarController(
       : physics.update(dt, working, basePhysicsConfig, basePhysicsConfig.autoBlink);
     latestParams = { ...solved };
     const frameTimeSec = reduced ? 0 : nowSec;
+    const viewport = resolveViewport?.(canvas);
+    const frameOptions = {
+      ...(frameTimeSec !== undefined ? { timeSec: frameTimeSec } : {}),
+      ...(viewport !== undefined ? { viewport } : {}),
+    };
     try {
-      renderer.render(solved, frameTimeSec !== undefined ? { timeSec: frameTimeSec } : {});
+      renderer.render(solved, frameOptions);
     } catch (error) {
       fail(
         "RENDER_FAILED",

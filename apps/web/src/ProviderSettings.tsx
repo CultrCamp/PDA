@@ -5,7 +5,7 @@ import { ProviderCard } from "./ProviderCard";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import { integrationApiFetch } from "./integrationsApi";
 import type { IntegrationItem } from "./integrations";
-import { Badge } from "./ui/primitives";
+import { Badge, Button } from "./ui/primitives";
 import {
   ALL_AI_CAPABILITIES,
   CAPABILITY_LABELS,
@@ -420,15 +420,16 @@ export function ProviderSettings({
           >
             <div className="provider-modal-header">
               <h2 id="provider-create-title">새 Provider 등록</h2>
-              <button
+              <Button
                 ref={createCloseButtonRef}
                 type="button"
+                size="sm"
                 className="chip"
                 onClick={closeCreate}
                 aria-label="새 Provider 등록 닫기"
               >
                 닫기
-              </button>
+              </Button>
             </div>
             {error && <p className="notice" role="alert">{error}</p>}
             <form onSubmit={(event) => void handleCreate(event)} className="provider-form">
@@ -700,9 +701,9 @@ export function ProviderSettings({
               </label>
             </div>
           )}
-          <button type="submit" disabled={busyId !== null}>
+          <Button type="submit" variant="primary" size="sm" hug disabled={busyId !== null}>
             {busyId === "create" ? "저장 중" : "Provider 저장"}
-          </button>
+          </Button>
         </form>
           </section>
         </div>
@@ -711,8 +712,10 @@ export function ProviderSettings({
       <section aria-label="등록된 AI 소스 목록" className="provider-section">
         <div className="provider-section-header">
           <h2>등록된 AI 소스</h2>
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
             className="provider-add-button"
             onClick={() => {
               setError("");
@@ -723,7 +726,7 @@ export function ProviderSettings({
             title="새 Provider 등록"
           >
             +
-          </button>
+          </Button>
         </div>
         {loading ? (
           <p role="status">Provider 목록을 불러오는 중</p>

@@ -16,6 +16,7 @@ import type {
   IntegrationUpdatePatch,
 } from "./integrations";
 import { integrationApiFetch } from "./integrationsApi";
+import { Button } from "./ui/primitives";
 
 type LoadFailure = { kind: IntegrationLoadState; message: string };
 
@@ -201,9 +202,9 @@ export function IntegrationsSettings() {
               : loadFailure.message}
           </span>
           {loadFailure.kind !== "denied" && (
-            <button type="button" className="chip chip-sm" onClick={() => void refresh()}>
+            <Button type="button" size="sm" className="chip chip-sm" onClick={() => void refresh()}>
               다시 시도
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -227,8 +228,10 @@ export function IntegrationsSettings() {
       <section aria-label="등록된 MCP 통합 목록" className="provider-section">
         <div className="provider-section-header">
           <h2>등록된 MCP 통합</h2>
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
             className="provider-add-button"
             onClick={() => {
               setError("");
@@ -239,7 +242,7 @@ export function IntegrationsSettings() {
             title="새 MCP 등록"
           >
             +
-          </button>
+          </Button>
         </div>
         {loading ? (
           <p role="status">MCP 통합 목록을 불러오는 중입니다.</p>
