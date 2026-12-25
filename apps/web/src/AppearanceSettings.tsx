@@ -22,7 +22,7 @@ import { Badge, Button } from "./ui/primitives";
 const LAYOUT_OPTIONS: Record<LayoutId, { label: string; description: string }> = {
   affection: {
     label: "Affection",
-    description: "Penpot PDA 디자인 기반 레이아웃 팩",
+    description: "Personal Digital Affection 공식 레이아웃",
   },
 };
 
