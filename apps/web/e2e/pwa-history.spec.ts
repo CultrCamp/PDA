@@ -110,6 +110,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
     page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
   ).toBeVisible();
   await expect(page.locator("main.companion")).toHaveAttribute("data-reply-state", "final");
+  await expect(page.getByLabel("메시지", { exact: true })).toHaveValue("");
 
   // Offline toggle: verify stale & disconnected state banner & offline static shell reload.
   await context.setOffline(true);
@@ -142,9 +143,10 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await page.getByRole("button", { name: "응답 중지", exact: true }).click();
   await expect(page.getByText("응답이 중지되었습니다.", { exact: true })).toBeVisible();
   await expect(page.locator("main.companion")).toHaveAttribute("data-reply-state", "cancelled");
-  await expect(page.getByLabel("메시지", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("메시지", { exact: true })).toHaveValue("/slow");
   await expect(sendButton).not.toHaveAttribute("aria-busy", "true");
   await expect(sendButton.locator(".spinner")).toHaveCount(0);
+  await expect(sendButton).toBeEnabled();
   await expect(page.locator(".app-header")).toHaveCount(0);
   await expect(page.locator(".reply-state-pill")).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toHaveText("정상 · SSE");
@@ -227,7 +229,12 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
         mode: "degraded",
         database: "ok",
         redis_wakeup: "unavailable",
-        worker: { status: "blocked", ready: false, heartbeat_age_seconds: 25 },
+        worker: {
+          status: "blocked",
+          ready: false,
+          readiness_state: "stale",
+          heartbeat_age_seconds: 25,
+        },
       }),
     }),
   );

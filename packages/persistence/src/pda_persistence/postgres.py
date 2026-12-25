@@ -1,4 +1,6 @@
 import json
+import logging
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -158,11 +160,15 @@ def _conversation_select():
     )
 
 
+logger = logging.getLogger(__name__)
+
+
 class PostgresChat:
     def __init__(self, session_factory, cipher: ChatCipher) -> None:
         self._sessions = session_factory
         self._cipher = cipher
         self._attachments = PostgresAttachmentStore(session_factory, cipher)
+        self._last_lock_warning: float | None = None
 
     async def create_attachment(
         self,
@@ -1134,6 +1140,14 @@ class PostgresChat:
             # transaction keeps the connection idle while the lock is held so
             # other pool connections are not blocked behind an open snapshot.
             await session.commit()
+            if not acquired:
+                now = time.monotonic()
+                if (
+                    self._last_lock_warning is None
+                    or now - self._last_lock_warning >= 60.0
+                ):
+                    self._last_lock_warning = now
+                    logger.warning("chat_worker_lock_unavailable lock=8162291")
             try:
                 yield bool(acquired)
             finally:

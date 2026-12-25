@@ -29,7 +29,7 @@ import type {
 import { canAttachMore, validateAttachmentFile } from "./attachments.ts";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
-import { isTurnFinished } from "./chatTurn.ts";
+import { turnOutcome } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
 import {
   describeDegradedDiagnostics,
@@ -153,6 +153,7 @@ export function App() {
   const retryDelay = useRef(1000);
   const diagnosticsIssueRef = useRef<string | null>(null);
   const catchUpRef = useRef<(fullSync: boolean) => void>(() => {});
+  const conversationEpochRef = useRef(0);
 
   useEffect(() => {
     setChatMode(readChatMode());
@@ -256,6 +257,7 @@ export function App() {
       setLoadError(true);
       setAuthDenied(true);
       setConnection("인증 필요");
+      conversationEpochRef.current += 1;
       setAwaitingTurnId(null);
       diagnosticsIssueRef.current = null;
       setNotice(message);
@@ -376,7 +378,15 @@ export function App() {
             diagnosticsTimer = setTimeout(refreshDiagnostics, 4000);
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof ChatRequestError && error.status === 503) {
+            const unavailableKey = "diagnostics:unavailable";
+            if (diagnosticsIssueRef.current !== unavailableKey) {
+              diagnosticsIssueRef.current = unavailableKey;
+              console.warn("[pda] server diagnostics unavailable (503)");
+            }
+          }
           // Diagnostics endpoint is optional in isolated fixtures.
         });
     };
@@ -530,6 +540,8 @@ export function App() {
 
   function resetConversationView() {
     trackerRef.current.reset();
+    conversationEpochRef.current += 1;
+    pending.current = null;
     setLastEventSeq(0);
     setMessages([]);
     setPartials({});
@@ -655,6 +667,7 @@ export function App() {
       ? pending.current!
       : { text, key: crypto.randomUUID(), attachmentIds };
     pending.current = submission;
+    const epoch = conversationEpochRef.current;
     setSending(true);
     setNotice("");
     try {
@@ -668,11 +681,12 @@ export function App() {
         }),
       });
       pending.current = null;
+      if (epoch !== conversationEpochRef.current) return;
       scrollNearEnd.current = true;
       catchUpRef.current(false);
       if (turn.state === "queued" || turn.state === "running") {
         setAwaitingTurnId(turn.id);
-      } else {
+      } else if (turn.state === "succeeded") {
         setDraft("");
         setAttachments([]);
         setAttachConsent(false);
@@ -688,20 +702,23 @@ export function App() {
     }
   }
 
-  // Keep the submitted message until the reply arrives, then clear the composer.
+  // Keep the submitted message until the reply arrives; failed/cancelled turns stay editable.
   useEffect(() => {
     if (!awaitingTurnId) return;
     const tracked = trackerRef.current.states[awaitingTurnId];
-    const finished =
-      tracked === "succeeded" ||
-      tracked === "failed" ||
-      tracked === "cancelled" ||
-      isTurnFinished(messages, awaitingTurnId);
-    if (!finished) return;
+    const trackedOutcome =
+      tracked === "succeeded" || tracked === "failed" || tracked === "cancelled"
+        ? tracked
+        : "pending";
+    const outcome =
+      trackedOutcome !== "pending" ? trackedOutcome : turnOutcome(messages, awaitingTurnId);
+    if (outcome === "pending") return;
     setAwaitingTurnId(null);
-    setDraft("");
-    setAttachments([]);
-    setAttachConsent(false);
+    if (outcome === "succeeded") {
+      setDraft("");
+      setAttachments([]);
+      setAttachConsent(false);
+    }
   }, [awaitingTurnId, messages, lastEventSeq]);
 
   async function cancel(turn: string) {

@@ -96,6 +96,7 @@ class Readiness(BaseModel):
 class WorkerDiagnostics(BaseModel):
     status: WorkerStatus | None
     ready: bool
+    readiness_state: WorkerReadiness
     heartbeat_age_seconds: float | None
 
 
@@ -265,6 +266,11 @@ def _log_readiness_transition(
     app.state.readiness_log_key = key
     if mode == "normal":
         logger.info("server_ready mode=normal worker=%s", worker_state)
+        return
+    if mode == "unavailable":
+        logger.warning(
+            "server_unavailable mode=unavailable worker_state=%s", worker_state
+        )
         return
     logger.warning(
         "server_degraded mode=%s worker_state=%s worker_status=%s "
@@ -595,6 +601,7 @@ def create_app(
             worker=WorkerDiagnostics(
                 status=health.status,
                 ready=health.ready,
+                readiness_state=health.readiness_state,
                 heartbeat_age_seconds=health.heartbeat_age_seconds,
             ),
             jobs=JobCounts(**counts),

@@ -238,10 +238,13 @@ def test_readiness_logs_degraded_reason_once_and_recovery(
             WorkerHealth(status="ready", heartbeat_age_seconds=1.0)
         )
         recovered = client.get("/health/ready")
+        test_app.state.diagnostics = _FakeDiagnostics(None)
+        unavailable = client.get("/health/ready")
 
     assert first.status_code == 503
     assert second.status_code == 503
     assert recovered.status_code == 200
+    assert unavailable.status_code == 503
     degraded = [
         record.getMessage()
         for record in caplog.records
@@ -252,6 +255,7 @@ def test_readiness_logs_degraded_reason_once_and_recovery(
     assert "worker_status=ready" in degraded[0]
     assert "heartbeat_age_seconds=16.0" in degraded[0]
     assert any("server_ready" in record.getMessage() for record in caplog.records)
+    assert any("server_unavailable" in record.getMessage() for record in caplog.records)
 
 
 def test_authenticated_diagnostics_and_low_cardinality_metrics() -> None:
@@ -280,6 +284,7 @@ def test_authenticated_diagnostics_and_low_cardinality_metrics() -> None:
         "worker": {
             "status": "ready",
             "ready": True,
+            "readiness_state": "ready",
             "heartbeat_age_seconds": 2.5,
         },
         "jobs": {

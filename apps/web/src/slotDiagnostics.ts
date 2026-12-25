@@ -13,6 +13,7 @@ export type OpsDiagnostics = {
   worker: {
     status: "ready" | "blocked" | null;
     ready: boolean;
+    readiness_state: "ready" | "blocked" | "stale" | "missing";
     heartbeat_age_seconds: number | null;
   };
   slots?: SlotDiagnostic[];
@@ -40,13 +41,17 @@ export function describeDegradedDiagnostics(
   const messages: string[] = [];
   const { worker } = diagnostics;
   const age = worker.heartbeat_age_seconds;
-  if (worker.status === null || age === null) {
+  if (worker.readiness_state === "missing") {
     categories.push("worker:missing");
     messages.push("worker heartbeat missing");
-  } else if (!(age >= 0 && age < 15)) {
+  } else if (worker.readiness_state === "stale") {
     categories.push("worker:stale");
-    messages.push(`worker heartbeat stale (${age.toFixed(1)}s)`);
-  } else if (worker.status === "blocked") {
+    messages.push(
+      age === null
+        ? "worker heartbeat stale"
+        : `worker heartbeat stale (${age.toFixed(1)}s)`,
+    );
+  } else if (worker.readiness_state === "blocked") {
     categories.push("worker:blocked");
     messages.push("worker blocked");
   } else if (diagnostics.mode === "degraded") {

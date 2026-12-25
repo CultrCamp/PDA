@@ -13,7 +13,7 @@ import {
 import { localDateToUtcBoundary } from "../src/dateRange.ts";
 import { renderServiceWorker } from "../sw-plugin.ts";
 import { describeDegradedDiagnostics, detectBlockedSlot } from "../src/slotDiagnostics.ts";
-import { isTurnFinished } from "../src/chatTurn.ts";
+import { isTurnFinished, turnOutcome } from "../src/chatTurn.ts";
 import type { ChatEvent, Message } from "../src/chat.ts";
 import type { OpsDiagnostics } from "../src/slotDiagnostics.ts";
 
@@ -260,14 +260,24 @@ test("describeDegradedDiagnostics reports concrete degraded causes with stable k
     mode: "normal",
     database: "ok",
     redis_wakeup: "ok",
-    worker: { status: "ready", ready: true, heartbeat_age_seconds: 1 },
+    worker: {
+      status: "ready",
+      ready: true,
+      readiness_state: "ready",
+      heartbeat_age_seconds: 1,
+    },
   };
   assert.equal(describeDegradedDiagnostics(ready), null);
 
   const stale = describeDegradedDiagnostics({
     ...ready,
     mode: "degraded",
-    worker: { status: "ready", ready: false, heartbeat_age_seconds: 16.4 },
+    worker: {
+      status: "ready",
+      ready: false,
+      readiness_state: "stale",
+      heartbeat_age_seconds: 16.4,
+    },
   });
   assert.ok(stale);
   assert.equal(stale.key, "worker:stale");
@@ -276,7 +286,12 @@ test("describeDegradedDiagnostics reports concrete degraded causes with stable k
   const missing = describeDegradedDiagnostics({
     ...ready,
     mode: "degraded",
-    worker: { status: null, ready: false, heartbeat_age_seconds: null },
+    worker: {
+      status: null,
+      ready: false,
+      readiness_state: "missing",
+      heartbeat_age_seconds: null,
+    },
   });
   assert.equal(missing?.key, "worker:missing");
 
@@ -284,7 +299,12 @@ test("describeDegradedDiagnostics reports concrete degraded causes with stable k
     ...ready,
     mode: "degraded",
     redis_wakeup: "unavailable",
-    worker: { status: "blocked", ready: false, heartbeat_age_seconds: 1 },
+    worker: {
+      status: "blocked",
+      ready: false,
+      readiness_state: "blocked",
+      heartbeat_age_seconds: 1,
+    },
     slots: [
       {
         provider_id: "p1",
@@ -326,6 +346,10 @@ test("isTurnFinished waits for the reply or a terminal turn state", () => {
     ),
     true,
   );
+  assert.equal(turnOutcome([userMessage("queued")], "t1"), "pending");
+  assert.equal(turnOutcome([userMessage("succeeded")], "t1"), "succeeded");
+  assert.equal(turnOutcome([userMessage("failed")], "t1"), "failed");
+  assert.equal(turnOutcome([userMessage("cancelled")], "t1"), "cancelled");
 });
 
 test("diagnostics detection surfaces unknown LLM slots and blocked workers without requiring slots", () => {
@@ -333,13 +357,23 @@ test("diagnostics detection surfaces unknown LLM slots and blocked workers witho
     mode: "normal",
     database: "ok",
     redis_wakeup: "ok",
-    worker: { status: "ready", ready: true, heartbeat_age_seconds: 1 },
+    worker: {
+      status: "ready",
+      ready: true,
+      readiness_state: "ready",
+      heartbeat_age_seconds: 1,
+    },
   };
   assert.equal(detectBlockedSlot(base), null);
   assert.deepEqual(
     detectBlockedSlot({
       ...base,
-      worker: { status: "blocked", ready: false, heartbeat_age_seconds: 1 },
+      worker: {
+        status: "blocked",
+        ready: false,
+        readiness_state: "blocked",
+        heartbeat_age_seconds: 1,
+      },
     }),
     { providerId: null, unknownReason: null },
   );
