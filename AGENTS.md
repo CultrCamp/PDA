@@ -14,6 +14,7 @@ AI Companion 구현 에이전트 지침 | v1.3 / 2026-12-25
 
 `docs/agents/general/`은 Git 서브모듈이다.
 신규 clone 또는 Git Worktree에서는 서브모듈이 초기화되어 있다고 가정하지 않는다.
+Git Worktree에서 `.git` 포인터가 샌드박스 외부 원본 저장소를 가리켜 샌드박스 내 `git` 명령이 실패하면, 샌드박스 우회 권한으로 `git status --short`와 서브모듈 초기화를 실행해 복구한다. 샌드박스 오류를 이유로 `docs/agents/general/*.md` 읽기를 건너뛰지 않는다. 초기화는 `docs/agents/general/README.md`와 작업 해당 지침(브랜치·커밋·PR 작업 시 `docs/agents/general/git_workflow.md` 포함)을 실제로 읽었을 때만 완료된다.
 
 서브모듈 초기화 시 저장소에 기록된 커밋을 사용한다.
 임의로 최신 upstream 버전으로 갱신하거나 서브모듈 참조 커밋을 변경하지 않는다. 기존 사용자 변경을 덮어쓰지 않는다.
@@ -27,7 +28,12 @@ AI Companion 구현 에이전트 지침 | v1.3 / 2026-12-25
 
 `docs/agents/` 지침과 이 문서가 충돌하면 임의로 판단하지 말고 사용자에게 확인한다.
 
-특히 사용자의 명시적인 요청 없이 main으로 향하는 PR 생성은 절대적으로 금지한다.
+### 0.0.1. Git · 브랜치 · PR 안전 게이트 (필수)
+
+- **기본 PR 타깃 고정 (`--base develop`)**: 기능·설계·버그 수정·문서 작업의 통합 브랜치는 `develop`이다([Git 작업 절차](docs/agents/general/git_workflow.md)). GitHub 저장소 기본 브랜치가 `main`이므로 `--base`를 생략하면 `main`으로 열린다. PR 생성 시 반드시 `gh pr create --base develop`처럼 `--base develop`을 명시한다.
+- **일반 요청의 해석 제한**: `"PR 만들어"`, `"PR 올려"` 같은 일반 지시는 `--base develop` PR 생성을 뜻한다. 사용자가 요청문에 `main`을 직접 적지 않은 지시를 `main` 행 PR 승인으로 해석하지 않는다. 특히 사용자의 명시적인 요청 없이 `main`으로 향하는 PR 생성은 절대적으로 금지한다.
+- **임의 리베이스 · 이력 재작성 · 미지시 행동 금지**: 사용자가 명시적으로 지시하지 않은 `git rebase`, `git commit --amend`, `git reset`, `git push --force`(`--force-with-lease` 포함) 등 히스토리 변경과 요청하지 않은 파일·설정의 임의 추가를 절대 수행하지 않는다. 브랜치 동기화가 필요해 보여도 임의로 리베이스하지 않고 사용자에게 먼저 확인한다.
+- **Git · 원격 상태 실측 검증**: 원격·로컬 브랜치 존재 여부(PR 병합 후 원격 브랜치 자동 삭제 포함), 분기 기준 커밋, PR 상태를 단정하거나 보고하기 전에 반드시 `git status --short`, `git branch -a`, `git log --decorate`, `gh pr list`의 실제 출력을 확인한다. 확인하지 않은 상태를 추측해 사실처럼 말하지 않는다.
 
 ## 0.1. 개발 도구 및 MCP 활용 정책 (필수)
 

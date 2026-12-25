@@ -6,6 +6,7 @@
 
 | 화면 | Desktop (`1440×900`) | Fold (`1024×768`) | Mobile (`390×844`) | 비고 |
 |---|---|---|---|---|
+| 진입 · 인증 · 공개 (`/setup`, `/login`, `/recover`, `/licenses`) | 완료 (반응형 단일) | 반응형 공유 | 반응형 공유 | Penpot `Auth & Public` 페이지 · [auth-public.md](specs/auth-public.md) |
 | 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 `Companion` 레이아웃 ([ADR-019](../adrs/ADR-019.md)) |
 | 설정 — 캐릭터 · 음성 (`/settings/character`) | 완료 | 완료 | 완료 | 하위 모달·생성/이력·음성 평가 미디자인 |
 | 설정 — 화면 설정 (`/settings/appearance`) | 완료 | 미완료 | 미완료 | 커스텀 스킴 모달·파생 토큰 초기화 상세 미디자인 |
@@ -17,16 +18,16 @@
 
 ## 1. 완전히 미디자인된 화면 (신규 디자인 필요)
 
-### 1.1 진입 · 인증 · 정적 공개 화면 (4개)
+### 1.1 진입 · 인증 · 정적 공개 화면 (4개 — 반응형 단일 시안 완료, [auth-public.md](specs/auth-public.md))
 
-- [ ] **`/setup` — 최초 설치 마법사** ([ADR-026](../adrs/ADR-026.md), [FR-24/25/26](../srs/FR-24-25-26.md))
+- [x] **`/setup` — 최초 설치 마법사** ([ADR-026](../adrs/ADR-026.md), [FR-24/25/26](../srs/FR-24-25-26.md))
   - 1단계(초기 설정 모드, YAML 없음): STDOUT Setup Token 입력, PostgreSQL·Redis 개별 연결 필드(`host`/`port`/`database`/`username`/`password`, DSN 금지), 서버 주소(`origin`), 검색 가능한 시간대(`timezone`) 드롭다운, YAML 저장·자동 재기동 안내
   - 2단계(소유자 등록 · Provider 설정): 일회용 Setup Token으로 Passkey 등록 → 인증 세션에서 서버 연결 확인·Provider 등록 및 연결 테스트 → 최종 YAML 저장 완료/실패 재시도
-- [ ] **`/login` — 로그인** ([FR-12/26/27](../srs/FR-12-26-27.md), [ADR-028](../adrs/ADR-028.md))
+- [x] **`/login` — 로그인** ([FR-12/26/27](../srs/FR-12-26-27.md), [ADR-028](../adrs/ADR-028.md))
   - Passkey 로그인, 허용된 OIDC IdP 선택 및 콜백 오류 안내, `/recover` 복구 링크, `/licenses` 정적 진입 링크
-- [ ] **`/recover` — 접근 복구** ([FR-12/26/27](../srs/FR-12-26-27.md), [IA.md](../IA.md))
+- [x] **`/recover` — 접근 복구** ([FR-12/26/27](../srs/FR-12-26-27.md), [IA.md](../IA.md))
   - 일회성 복구 코드 입력 및 새 인증 수단 복구 흐름
-- [ ] **`/licenses` — 라이선스 · 출처 고지** ([ADR-028](../adrs/ADR-028.md), [FR-13](../srs/FR-13.md))
+- [x] **`/licenses` — 라이선스 · 출처 고지** ([ADR-028](../adrs/ADR-028.md), [FR-13](../srs/FR-13.md))
   - 인증 불필요 정적 공개 페이지, 분류별 고지(프로젝트 AGPL-3.0 + 소스 제공 안내, 웹/서버 런타임 라이브러리, 내장 컬러 스킴 5종/16프리셋, 번들 캐릭터 자산 3종, 업스트림·벤더), 라이선스 전문 펼치기, 외부 `https` 출처 링크, 고지 기준일
 
 ### 1.2 일반 사용 화면 `/app/*` (8개 도메인 · 12개 라우트)
