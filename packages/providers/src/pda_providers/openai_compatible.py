@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import AsyncGenerator
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from uuid import UUID
 
@@ -68,14 +71,32 @@ def _parse_error_code(body: bytes) -> str | None:
     return None
 
 
-def _classify_http_error(status_code: int, body: bytes) -> LLMProviderError:
+def _retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            deadline = parsedate_to_datetime(value)
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=UTC)
+            return max(0.0, (deadline - datetime.now(UTC)).total_seconds())
+        except TypeError, ValueError, OverflowError:
+            return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _classify_http_error(
+    status_code: int, body: bytes, *, retry_after: float | None = None
+) -> LLMProviderError:
     error_code = _parse_error_code(body)
     if status_code in (401, 403):
         return LLMAuthenticationError("Provider rejected credentials")
     if status_code == 404 or (status_code == 400 and error_code == "model_not_found"):
         return UnsupportedLLMModel("Model is unavailable for text streaming")
     if status_code == 429:
-        return LLMRateLimited("Provider rate limit exceeded")
+        return LLMRateLimited("Provider rate limit exceeded", retry_after=retry_after)
     if status_code in (408, 504):
         return LLMTimeout("Provider request timed out")
     return LLMProviderError(f"Provider returned HTTP {status_code}")
@@ -319,7 +340,11 @@ class OpenAICompatibleLLMProvider:
             raise LLMProviderError("Provider models discovery failed") from exc
 
         if response.status_code != 200:
-            raise _classify_http_error(response.status_code, response.content)
+            raise _classify_http_error(
+                response.status_code,
+                response.content,
+                retry_after=_retry_after(response.headers.get("Retry-After")),
+            )
 
         try:
             payload = response.json()
@@ -412,7 +437,13 @@ class OpenAICompatibleLLMProvider:
                         state.response = response
                         if response.status_code != 200:
                             raw_error = await response.aread()
-                            raise _classify_http_error(response.status_code, raw_error)
+                            raise _classify_http_error(
+                                response.status_code,
+                                raw_error,
+                                retry_after=_retry_after(
+                                    response.headers.get("Retry-After")
+                                ),
+                            )
 
                         async for line in response.aiter_lines():
                             if state.cancelled:

@@ -734,8 +734,9 @@ def test_router_preserves_tool_request_and_streams_tool_call_deltas(
 class _RateLimitedProvider:
     """Fails the first N attempts with a pre-execution rate limit."""
 
-    def __init__(self, failures: int) -> None:
+    def __init__(self, failures: int, *, retry_after: float | None = None) -> None:
         self._failures = failures
+        self._retry_after = retry_after
         self.calls = 0
 
     async def capabilities(self) -> LLMCapabilities:
@@ -744,7 +745,9 @@ class _RateLimitedProvider:
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
         self.calls += 1
         if self.calls <= self._failures:
-            raise LLMRateLimited("Provider rate limit exceeded")
+            raise LLMRateLimited(
+                "Provider rate limit exceeded", retry_after=self._retry_after
+            )
         yield LLMTextDelta(request.request_id, "recovered")
         yield LLMCompleted(request.request_id)
 
@@ -846,6 +849,91 @@ def test_router_fails_after_rate_limit_retries_are_exhausted(tmp_path: Path) -> 
             "rate_limited",
             "rate_limited",
         ]
+        assert slot_store.state().lifecycle_state == "idle"
+
+    asyncio.run(run())
+
+
+def test_router_uses_retry_after_for_rate_limit_delay(tmp_path: Path) -> None:
+    async def run() -> None:
+        provider_id = uuid4()
+        sleeps: list[float] = []
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        provider = _RateLimitedProvider(1, retry_after=0.25)
+        slot_store = LLMSlotStore.initialize(
+            tmp_path / "slot", subscription_id=provider_id
+        )
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
+        router = PolicyLLMRouter(
+            [
+                ProviderRoute(
+                    provider_id=provider_id,
+                    provider_key="primary",
+                    model="m1",
+                    key_scope_hash=compute_key_scope_hash(
+                        "https://a.example.test/v1", "k1"
+                    ),
+                    gateway=gateway,
+                    policy=UsagePolicy(),
+                )
+            ],
+            allow_fallback=False,
+            rate_limit_retry_delays=(1.0, 2.0),
+            sleep=fake_sleep,
+        )
+
+        events = [event async for event in router.stream(_make_request("m1"))]
+
+        assert provider.calls == 2
+        assert sleeps == [0.25]
+        assert [type(event).__name__ for event in events] == [
+            "LLMTextDelta",
+            "LLMCompleted",
+        ]
+
+    asyncio.run(run())
+
+
+def test_router_does_not_retry_when_retry_after_exceeds_bound(tmp_path: Path) -> None:
+    async def run() -> None:
+        provider_id = uuid4()
+        sleeps: list[float] = []
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        provider = _RateLimitedProvider(1, retry_after=30.0)
+        slot_store = LLMSlotStore.initialize(
+            tmp_path / "slot", subscription_id=provider_id
+        )
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=2)
+        router = PolicyLLMRouter(
+            [
+                ProviderRoute(
+                    provider_id=provider_id,
+                    provider_key="primary",
+                    model="m1",
+                    key_scope_hash=compute_key_scope_hash(
+                        "https://a.example.test/v1", "k1"
+                    ),
+                    gateway=gateway,
+                    policy=UsagePolicy(),
+                )
+            ],
+            allow_fallback=False,
+            rate_limit_retry_delays=(1.0, 2.0),
+            sleep=fake_sleep,
+        )
+
+        with pytest.raises(LLMRateLimited):
+            async for _ in router.stream(_make_request("m1")):
+                pass
+
+        assert provider.calls == 1
+        assert sleeps == []
         assert slot_store.state().lifecycle_state == "idle"
 
     asyncio.run(run())

@@ -42,6 +42,7 @@ type Sleeper = Callable[[float], Awaitable[object]]
 # Rate-limited requests are rejected before provider execution, so the single
 # LLM slot is released and a short bounded retry is safe (ADR-003).
 RATE_LIMIT_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0)
+RATE_LIMIT_RETRY_MAX_DELAY = 10.0
 type UsageOutcome = Literal[
     "succeeded",
     "rate_limited",
@@ -256,6 +257,53 @@ class PolicyLLMRouter:
         if inspect.isawaitable(result):
             await result
 
+    async def _record_attempt(
+        self,
+        route: ProviderRoute,
+        request_id: UUID,
+        model: str,
+        *,
+        outcome: UsageOutcome,
+        error_code: str | None,
+        started: float,
+        ttft_ms: int | None,
+        soft_limit_warning: bool,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        measured: bool = True,
+    ) -> None:
+        await self._record(
+            _make_usage_record(
+                route,
+                request_id,
+                model,
+                outcome=outcome,
+                error_code=error_code,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                measured=measured,
+                started_monotonic=started,
+                ttft_ms=ttft_ms,
+                soft_limit_warning=soft_limit_warning,
+            )
+        )
+
+    def _rate_limit_retry_delay(
+        self, exc: LLMRateLimited, retry_index: int
+    ) -> float | None:
+        if exc.retry_after is not None:
+            return (
+                exc.retry_after
+                if exc.retry_after <= RATE_LIMIT_RETRY_MAX_DELAY
+                else None
+            )
+        delay = self._rate_limit_retry_delays[retry_index]
+        if delay <= 0:
+            return 0.0
+        return delay + random.uniform(0.0, delay * 0.2)
+
     async def _check_policy(self, route: ProviderRoute) -> bool:
         """Return True if soft-limit warning applies; raise LLMQuotaExceeded on hard block."""
         policy = route.policy
@@ -295,21 +343,15 @@ class PolicyLLMRouter:
             try:
                 soft_warning = await self._check_policy(route)
             except LLMQuotaExceeded as exc:
-                await self._record(
-                    _make_usage_record(
-                        route,
-                        request.request_id,
-                        routed_request.model,
-                        outcome="quota_blocked",
-                        error_code="quota_exceeded",
-                        prompt_tokens=0,
-                        completion_tokens=0,
-                        total_tokens=0,
-                        measured=True,
-                        started_monotonic=time.monotonic(),
-                        ttft_ms=None,
-                        soft_limit_warning=False,
-                    )
+                await self._record_attempt(
+                    route,
+                    request.request_id,
+                    routed_request.model,
+                    outcome="quota_blocked",
+                    error_code="quota_exceeded",
+                    started=time.monotonic(),
+                    ttft_ms=None,
+                    soft_limit_warning=False,
                 )
                 last_error = exc
                 if index + 1 < len(candidates):
@@ -357,21 +399,19 @@ class PolicyLLMRouter:
                                     c_tok = _estimate_tokens("".join(received_chunks))
                                     t_tok = p_tok + c_tok
                                     measured = False
-                                await self._record(
-                                    _make_usage_record(
-                                        route,
-                                        request.request_id,
-                                        routed_request.model,
-                                        outcome="succeeded",
-                                        error_code=None,
-                                        prompt_tokens=p_tok,
-                                        completion_tokens=c_tok,
-                                        total_tokens=t_tok,
-                                        measured=measured,
-                                        started_monotonic=started,
-                                        ttft_ms=ttft_ms,
-                                        soft_limit_warning=soft_warning,
-                                    )
+                                await self._record_attempt(
+                                    route,
+                                    request.request_id,
+                                    routed_request.model,
+                                    outcome="succeeded",
+                                    error_code=None,
+                                    started=started,
+                                    ttft_ms=ttft_ms,
+                                    soft_limit_warning=soft_warning,
+                                    prompt_tokens=p_tok,
+                                    completion_tokens=c_tok,
+                                    total_tokens=t_tok,
+                                    measured=measured,
                                 )
                                 yield event
                                 return
@@ -380,31 +420,26 @@ class PolicyLLMRouter:
                     raise
                 except LLMRateLimited as exc:
                     outcome, err_code = _classify_route_error(exc)
-                    await self._record(
-                        _make_usage_record(
-                            route,
-                            request.request_id,
-                            routed_request.model,
-                            outcome=outcome,
-                            error_code=err_code,
-                            prompt_tokens=0,
-                            completion_tokens=0,
-                            total_tokens=0,
-                            measured=True,
-                            started_monotonic=started,
-                            ttft_ms=ttft_ms,
-                            soft_limit_warning=soft_warning,
-                        )
+                    await self._record_attempt(
+                        route,
+                        request.request_id,
+                        routed_request.model,
+                        outcome=outcome,
+                        error_code=err_code,
+                        started=started,
+                        ttft_ms=ttft_ms,
+                        soft_limit_warning=soft_warning,
                     )
                     last_error = exc
                     if received_chunks:
                         raise
                     if retry_index < len(self._rate_limit_retry_delays):
-                        delay = self._rate_limit_retry_delays[retry_index]
-                        retry_index += 1
-                        if delay > 0:
-                            await self._sleep(delay + random.uniform(0.0, delay * 0.2))
-                        continue
+                        delay = self._rate_limit_retry_delay(exc, retry_index)
+                        if delay is not None:
+                            retry_index += 1
+                            if delay > 0:
+                                await self._sleep(delay)
+                            continue
                     if index + 1 < len(candidates):
                         break
                     raise
@@ -414,21 +449,15 @@ class PolicyLLMRouter:
                     LLMEndpointBlocked,
                 ) as exc:
                     outcome, err_code = _classify_route_error(exc)
-                    await self._record(
-                        _make_usage_record(
-                            route,
-                            request.request_id,
-                            routed_request.model,
-                            outcome=outcome,
-                            error_code=err_code,
-                            prompt_tokens=0,
-                            completion_tokens=0,
-                            total_tokens=0,
-                            measured=True,
-                            started_monotonic=started,
-                            ttft_ms=ttft_ms,
-                            soft_limit_warning=soft_warning,
-                        )
+                    await self._record_attempt(
+                        route,
+                        request.request_id,
+                        routed_request.model,
+                        outcome=outcome,
+                        error_code=err_code,
+                        started=started,
+                        ttft_ms=ttft_ms,
+                        soft_limit_warning=soft_warning,
                     )
                     last_error = exc
                     if not received_chunks and index + 1 < len(candidates):
@@ -438,21 +467,19 @@ class PolicyLLMRouter:
                     outcome, err_code = _classify_route_error(exc)
                     c_est = _estimate_tokens("".join(received_chunks))
                     p_used = prompt_est if received_chunks else 0
-                    await self._record(
-                        _make_usage_record(
-                            route,
-                            request.request_id,
-                            routed_request.model,
-                            outcome=outcome,
-                            error_code=err_code,
-                            prompt_tokens=p_used,
-                            completion_tokens=c_est,
-                            total_tokens=(p_used + c_est) if received_chunks else 0,
-                            measured=False,
-                            started_monotonic=started,
-                            ttft_ms=ttft_ms,
-                            soft_limit_warning=soft_warning,
-                        )
+                    await self._record_attempt(
+                        route,
+                        request.request_id,
+                        routed_request.model,
+                        outcome=outcome,
+                        error_code=err_code,
+                        started=started,
+                        ttft_ms=ttft_ms,
+                        soft_limit_warning=soft_warning,
+                        prompt_tokens=p_used,
+                        completion_tokens=c_est,
+                        total_tokens=(p_used + c_est) if received_chunks else 0,
+                        measured=False,
                     )
                     raise
                 finally:

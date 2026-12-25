@@ -526,7 +526,7 @@ def test_cancel_drain_still_applies_timeout_and_holds_unknown_slot(
 
     assert asyncio.run(worker.tick()) is True
 
-    assert store.finished == [("chat.failed", None, "reply_failed")]
+    assert store.finished == [("chat.failed", None, "timeout")]
     assert provider.cancel_calls == []
     state = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
     assert state.lifecycle_state == "unknown"
@@ -541,7 +541,7 @@ def test_cancel_drain_still_applies_timeout_and_holds_unknown_slot(
         provider=_UnconfirmedCancelStreamingProvider(("다음 응답",)),
     )
     assert asyncio.run(blocked_worker.tick()) is False
-    assert store.finished == [("chat.failed", None, "reply_failed")]
+    assert store.finished == [("chat.failed", None, "timeout")]
 
 
 def test_worker_records_ready_heartbeat_before_claiming(tmp_path: Path) -> None:
@@ -625,7 +625,7 @@ def test_worker_failure_log_redacts_user_message_text(
     with caplog.at_level(logging.WARNING):
         assert asyncio.run(worker.tick()) is True
 
-    assert store.finished == [("chat.failed", None, "reply_failed")]
+    assert store.finished == [("chat.failed", None, "rate_limited")]
     assert any(str(turn.trace_id) in record.message for record in caplog.records)
     assert all(secret_text not in record.message for record in caplog.records)
     assert all("sk-secret-12345" not in record.message for record in caplog.records)
@@ -716,7 +716,7 @@ def test_failed_reply_logs_and_fails_closed_when_finish_loses_lease(
 
     assert store.finished == []
     assert any(
-        f"chat_failed code=reply_failed trace_id={turn.trace_id}" in record.message
+        f"chat_failed code=rate_limited trace_id={turn.trace_id}" in record.message
         for record in caplog.records
     )
 
