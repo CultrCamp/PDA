@@ -297,7 +297,7 @@ export async function readDiagnostics(signal: AbortSignal): Promise<OpsDiagnosti
   try {
     return await chatRequest<OpsDiagnostics>("/ops/diagnostics", { signal });
   } catch (error) {
-    if (error instanceof ChatRequestError && (error.status === 404 || error.status === 503)) {
+    if (error instanceof ChatRequestError && error.status === 404) {
       return null;
     }
     throw error;

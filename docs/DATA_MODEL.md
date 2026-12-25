@@ -1,6 +1,6 @@
 # Data Model and Event Contracts
 v1.2 / 2026-12-24 KST | 설계 명세(실제 DDL은 구현 시 작성)
-시간은 UTC timestamptz, UI에서 사용자 timezone(기본 시스템 설정) 표시. ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
+시간은 UTC timestamptz로 저장하고, 서버 전역 IANA 타임존 설정(초기 기본값은 브라우저 시스템 타임존)으로 달력 날짜·자정 경계·현지 시각을 계산·표시한다([ADR-033](adrs/ADR-033.md)). ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
 
 영속 계층은 [ADR-023](adrs/ADR-023.md)에 따라 SQLAlchemy 2.x asyncio ORM/Core(`postgresql+asyncpg`)로 구현한다. 테이블·제약·인덱스·뷰는 SQLAlchemy 메타데이터의 단일 모델로 정의하고, 스키마 이력과 DDL은 비동기 Alembic 마이그레이션으로 관리한다. 애플리케이션 코드의 raw SQL(prepared statement 포함)은 금지하며, 불가피한 경우에만 사용자 승인과 ADR 기록을 통해 예외로 둔다. SQLite 기반 비상·슬롯 저장소는 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)와 별도 마이그레이션을 사용한다.
 
@@ -73,14 +73,14 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | auth_audit | id, event, outcome, trace_id, occurred_at, actor_id, session_id, target_id, status_code, error_code, device_id(nullable), credential_id(nullable), key_id(nullable), assurance_level(nullable), reason(nullable); append-only |
 | auth_revocation | id(bigserial), entity_type, entity_id, revoked_at, reason, actor, trace_id; append-only 폐기 원장 |
 | auth_meta | singleton, schema_version, revocation_high_water, restore_guard_at |
-| settings | scope,key,value/schema_version, updated_by, version; unique(scope,key) |
-
-인증 저장소는 [ADR-034](adrs/ADR-034.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
+| settings | scope,key,value/schema_version, updated_by, version; unique(scope,key). 서버 전역 IANA 타임존은 scope=`server`, key=`timezone` 행에 저장하고 설치용 YAML `server.timezone`과 함께 유지한다 |
 | provider | provider_key unique per owner, adapter_type(openai_compatible·typecast·rest_decisions_v1·typesafe_systemone_v1 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision/decision), capability_models(jsonb schema_version; models, settings, queue, decision), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
 | secret_ref | logical secret identifier, key_version, encrypted blob or external ref, rotated_at; not exposed in DTO |
 | usage_policy | provider_id, metric/unit, window, mode(unlimited/soft/hard), nullable threshold, on_limit, version |
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
 | provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
+
+인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |

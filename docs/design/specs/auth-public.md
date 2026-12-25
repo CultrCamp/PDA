@@ -16,7 +16,7 @@
 
 - **Step 1 (`setup-step1.png`, 초기 설정 모드 · YAML 없음)**: 설치용 YAML(`deploy/config.yaml`)이 없을 때 서버가 DB 의존성 없이 초기 설정 모드로 기동해 제공하는 첫 단계다(`ADR-026`, `FR-24/25/26`).
   - 서버 표준 출력(STDOUT)에 출력된 일회용 `setup_token` 입력(파일 미저장, 재기동 시 재발급).
-  - Canonical HTTPS `origin`과 **검색 가능한 드롭다운** `timezone` 입력.
+  - Canonical HTTPS `origin`과 **검색 가능한 드롭다운** `timezone` 입력(기본값은 브라우저 시스템 타임존).
   - PostgreSQL(`host`/`port`/`database`/`username`/`password`) 및 Redis(`host`/`port`/`db`/`password(선택)`)를 **개별 필드로 입력**(DSN/URL 문자열 금지).
   - `연결 검증` 통과 후 `YAML 저장 후 재기동` 시 `schema_version: 1`, `providers: []` 설치용 YAML을 원자적으로 기록하고 자동 재기동한다(`.env` 미사용).
 - **Step 2 (`setup-step2.png`, 소유자 Passkey 등록 · Provider 테스트 및 설치 완료)**: 자동 재기동·마이그레이션 이후 이어지는 두 번째 단계다.

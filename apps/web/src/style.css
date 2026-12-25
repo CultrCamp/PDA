@@ -104,6 +104,12 @@ code, kbd, pre, samp { font-family: "D2Coding", ui-monospace, SFMono-Regular, Me
 .ui-button-secondary { background: var(--color-surface); border-color: var(--color-border-strong); color: var(--color-text); }
 .ui-button-ghost { background: var(--color-surface); border-color: var(--color-border); color: var(--color-text-muted); }
 .ui-button:disabled { opacity: 0.55; cursor: default; }
+.ui-button .spinner {
+  width: 12px; height: 12px; flex: none;
+  border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%;
+  animation: ui-spin 0.7s linear infinite;
+}
+@keyframes ui-spin { to { transform: rotate(360deg); } }
 .ui-badge {
   display: inline-flex; align-items: center; justify-content: center;
   border-radius: 999px; padding: 4px 8px;

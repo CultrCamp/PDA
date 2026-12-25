@@ -1,6 +1,6 @@
 # 미디자인 화면 목록 (Design TODO)
 
-기준일: 2026-12-25 | 근거: [IA.md](../IA.md), [SRS.md](../SRS.md), [ADR 목록](../adrs/README.md)(ADR-001~032), [chat.md](specs/chat.md), [setting.md](specs/setting.md), Penpot `PDA` 파일
+기준일: 2026-12-26 | 근거: [IA.md](../IA.md), [SRS.md](../SRS.md), [ADR 목록](../adrs/README.md)(ADR-001~033), [chat.md](specs/chat.md), [setting.md](specs/setting.md), [서버 타임존 설정 스펙](../server-timezone-spec.md), Penpot `PDA` 파일
 
 ## 현재 디자인 완료 현황 (Penpot `PDA`)
 
@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | 진입 · 인증 · 공개 (`/setup`, `/login`, `/recover`, `/licenses`) | 완료 (반응형 단일) | 반응형 공유 | 반응형 공유 | Penpot `Auth & Public` 페이지 · [auth-public.md](specs/auth-public.md) |
 | 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 Companion 레이아웃 · Normal/SFW ([ADR-019](../adrs/ADR-019.md)) |
-| 대화 이력 (`/app/history`) | 완료 | 완료 | 완료 | 검색·캐릭터·현지 날짜 필터, 원래 캐릭터·출처·TTL, 삭제·복구 상태 계약 · [history.md](specs/history.md) |
+| 대화 이력 (`/app/history`) | 완료 | 완료 | 완료 | 검색·캐릭터·서버 타임존 날짜 필터, 원래 캐릭터·출처·TTL, 삭제·복구 상태 계약 · [history.md](specs/history.md) |
 | 인박스 · 알림 상세 (`/app/inbox`, `/app/inbox/notifications/:id`) | 완료 | 완료 | 완료 | 등급·읽음·확인 필터, 미확인 CRITICAL 강조·재통지, 전달 이력, 일회성 승인 응답, 딥링크·상태 계약 · [inbox.md](specs/inbox.md) |
 | 설정 — 캐릭터 · 음성 (`/settings/character`) | 완료 | 완료 | 완료 | 하위 모달·생성/이력·음성 평가 미디자인 |
 | 설정 — 화면 설정 (`/settings/appearance`) | 완료 | 미완료 | 미완료 | 커스텀 스킴 모달·파생 토큰 초기화 상세 미디자인 |
@@ -23,7 +23,7 @@
 ### 1.1 진입 · 인증 · 정적 공개 화면 (4개 — 반응형 단일 시안 완료, [auth-public.md](specs/auth-public.md))
 
 - [x] **`/setup` — 최초 설치 마법사** ([ADR-026](../adrs/ADR-026.md), [FR-24/25/26](../srs/FR-24-25-26.md))
-  - 1단계(초기 설정 모드, YAML 없음): STDOUT Setup Token 입력, PostgreSQL·Redis 개별 연결 필드(`host`/`port`/`database`/`username`/`password`, DSN 금지), 서버 주소(`origin`), 검색 가능한 시간대(`timezone`) 드롭다운, YAML 저장·자동 재기동 안내
+  - 1단계(초기 설정 모드, YAML 없음): STDOUT Setup Token 입력, PostgreSQL·Redis 개별 연결 필드(`host`/`port`/`database`/`username`/`password`, DSN 금지), 서버 주소(`origin`), 검색 가능한 시간대(`timezone`) 드롭다운(기본값은 브라우저 시스템 타임존), YAML 저장·자동 재기동 안내
   - 2단계(소유자 등록 · Provider 설정): 일회용 Setup Token으로 Passkey 등록 → 인증 세션에서 서버 연결 확인·Provider 등록 및 연결 테스트 → 최종 YAML 저장 완료/실패 재시도
 - [x] **`/login` — 로그인** ([FR-12/26/27](../srs/FR-12-26-27.md), [ADR-028](../adrs/ADR-028.md))
   - Passkey 로그인, 허용된 OIDC IdP 선택 및 콜백 오류 안내, `/recover` 복구 링크, `/licenses` 정적 진입 링크
@@ -37,7 +37,7 @@
 > 일정·할 일·서버/인시던트는 MCP 위젯 엔진([ADR-015](../adrs/ADR-015.md)/[ADR-016](../adrs/ADR-016.md))으로 표시하되, 전용 화면 셸·필터·상세·비동기 상태 시안이 필요합니다. 인박스는 [inbox.md](specs/inbox.md)에서 완료했다.
 
 - [x] **`/app/history` — 대화 이력** ([IA.md](../IA.md), [FR-10](../srs/FR-10.md), [FR-13](../srs/FR-13.md), [history.md](specs/history.md))
-  - 검색·캐릭터·현지 날짜 기간 필터, 이전 대화 재열기/삭제, 원래 캐릭터·출처·원문 TTL 표시, 임시 대화 제외 안내
+  - 검색·캐릭터·서버 타임존 날짜 기간 필터, 이전 대화 재열기/삭제, 원래 캐릭터·출처·원문 TTL 표시, 임시 대화 제외 안내
   - Desktop/Fold/Mobile 시안 완료(Penpot `PDA` · [history.md](specs/history.md)). 삭제 확인 모달과 비동기·미연결·복구 상태의 별도 정적 시안은 후속 범위
 - [x] **`/app/inbox` · `/app/inbox/notifications/:id` — 인박스 및 알림 상세** ([IA.md](../IA.md), [FR-18](../srs/FR-18.md), [FR-28](../srs/FR-28.md), [inbox.md](specs/inbox.md))
   - 등급(`CRITICAL`/`HIGH`/`NORMAL`/`LOW`/`SILENT`)·읽음·확인 필터, 미확인 `CRITICAL` 강조·재통지, 기발송 전달 이력, 딥링크 상세, 자율 작업 일회성 승인 응답
@@ -47,7 +47,7 @@
 - [ ] **`/app/tasks` — 할 일** ([IA.md](../IA.md), [FR-02](../srs/FR-02.md), [FR-13](../srs/FR-13.md))
   - 목록, 완료 토글, 마감, 우선순위, 수정/삭제, 연동 출처 및 오류 상태
 - [ ] **`/app/agentic-tasks` · `/app/agentic-tasks/:id` — 자율 작업 목록 및 상세·타임라인** ([ADR-029](../adrs/ADR-029.md), [FR-28](../srs/FR-28.md))
-  - 목록: 상태(실행/대기/일시정지/실패/예산 소진/승인 대기), 사용자 시간대 다음 트리거 시각, 마지막 실행, 폼 생성 및 내장/사용자 템플릿 선택
+  - 목록: 상태(실행/대기/일시정지/실패/예산 소진/승인 대기), 서버 타임존 다음 트리거 시각, 마지막 실행, 폼 생성 및 내장/사용자 템플릿 선택
   - 상세: 정의·권한 편집(진행 중 버전 vs 다음 실행 버전 구분), 영속 작업 공간(진행 메모·발견·다음 단계·참조), 실행 타임라인(단계·도구 호출·auto-permission 판정과 이유·마일스톤·실행별/일일 예산), 일시정지/재개/취소/완료 후 재오픈, 일회성 승인 응답
 - [ ] **`/app/infra` · `/app/infra/targets/:id` · `/app/infra/incidents/:id` — 서버 · 대상 상세 · 인시던트 상세** ([IA.md](../IA.md), [FR-01](../srs/FR-01.md), [FR-07](../srs/FR-07.md))
   - 대상 목록·건강 상태(정상/주의/장애/알 수 없음·마지막 수집 시각)·최신 지표·의존성(L2 읽기 전용)
@@ -72,8 +72,8 @@
   - 기기별 Push 구독 관리, 등급별 전달 채널(Firebase/Push/SMTP/Webhook/MQTT)과 대체 경로, 테스트 발송, 영구 실패 비활성 구독 안내, 민감 내용 옵션
 - [ ] **`/settings/memory` — 기억 · 보존 설정** ([IA.md](../IA.md), [FR-10](../srs/FR-10.md), [FR-19/20](../srs/FR-19-20.md))
   - 공유/캐릭터 범위, 원문·작업공간·이력 TTL, 임시 모드 recall, 보존·재색인, 내보내기/삭제(원문·추출 기억·설정 패키지·개인 백업 범위 분리)
-- [ ] **`/settings/server` — 서버 설정** ([ADR-026](../adrs/ADR-026.md), [IA.md](../IA.md))
-  - 운영 중 PostgreSQL·Redis 연결 설정만 표시·검증(개별 필드), 초기 설정 완료 전 `초기 설정` 탭으로 `/setup` 이어가기, Provider 설정·설치용 YAML 생성은 `/setup`에서만 제공
+- [ ] **`/settings/server` — 서버 설정** ([ADR-026](../adrs/ADR-026.md), [ADR-033](../adrs/ADR-033.md), [IA.md](../IA.md), [서버 타임존 설정 스펙](../server-timezone-spec.md))
+  - 운영 중 PostgreSQL·Redis 연결 설정 표시·검증(개별 필드)과 서버 전역 IANA 타임존 표시·변경(즉시 적용, YAML·DB 함께 저장), 초기 설정 완료 전 `초기 설정` 탭으로 `/setup` 이어가기, Provider 설정·설치용 YAML 생성은 `/setup`에서만 제공
 - [ ] **`/settings/diagnostics` — 진단 설정** ([ADR-032](../adrs/ADR-032.md), [FR-13](../srs/FR-13.md))
   - 캡처 켜기·끄기, 보존 기간, 저장량 요약, 캡처 전체 삭제, 임시 대화 미캡처 안내, 스트림 목록(대화·작업 실행), 단계별 구성 요소 조회, 원본·가림 JSON 내보내기, 캡처 없음·잘림·저장소 불가 상태
 - [ ] **`/settings/security` — 보안 · 인증 설정** ([IA.md](../IA.md), [FR-12/26/27](../srs/FR-12-26-27.md), [SECURITY.md](../SECURITY.md))
@@ -123,6 +123,6 @@
   - [ADR-019](../adrs/ADR-019.md)의 디자인 기준을 Figma에서 Penpot `PDA` 파일로 대체함.
   - Penpot `AppSidebar` 메뉴를 최신 [IA.md](../IA.md) 기준(`대화 → 대화 이력 → 인박스 → 일정 → 할 일 → 작업 → 서버 → 기억 → 지식`, 하단 `설정`)으로 갱신하고, `SettingsSubNav`의 `화면 설정`(`전역 동기화`)·`연동 · MCP`(`번들 3`) 메타를 최신 문서에 맞춤.
   - Penpot Fold·Mobile 설정 화면을 업데이트된 Desktop 설정 화면 기준(장황한 ADR·설명 배지/문구 제거, `자동으로 말투 채우기` 통일)으로 동기화함.
-  - `/app/history` Desktop·Fold·Mobile 시안과 [history.md](specs/history.md) 명세를 추가함(검색·원래 캐릭터·현지 날짜 필터, 원래 캐릭터·출처·원문 TTL, 삭제·복구·미연결 상태 계약).
+  - `/app/history` Desktop·Fold·Mobile 시안과 [history.md](specs/history.md) 명세를 추가함(검색·원래 캐릭터·서버 타임존 날짜 필터, 원래 캐릭터·출처·원문 TTL, 삭제·복구·미연결 상태 계약).
   - `/app/inbox` · `/app/inbox/notifications/:id` Desktop·Fold·Mobile 시안과 [inbox.md](specs/inbox.md) 명세를 추가함(등급·읽음·확인 필터, 미확인 CRITICAL 강조·재통지, 기발송 전달 이력, 딥링크 인증 복귀, 자율 작업 일회성 승인 응답·멱등 재개, 상태 계약).
   - [setting.md](specs/setting.md)의 운영 설정 경로를 `/settings/operations`로 통일하고, 설정 경로 목록을 IA의 16개 경로(서버 설정·진단 설정 포함)에 맞춤.

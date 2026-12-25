@@ -26,8 +26,8 @@ authentication:
 최초 Setup Token은 암호학적 난수, 해시 저장/만료/일회용, 동시 검증 원자적. TLS, operator가 전달; token URL/log 노출 방지. Passkey 등록·재인증에서 RP ID는 canonical HTTPS hostname, origin 정확히 비교, user presence/verification 확인. Passkey 로그인은 user presence만 확인하고 user verification을 요구하지 않는다(ADR-006). 다만 Windows Hello·동기화 Passkey 같은 플랫폼 인증기의 기기 잠금은 플랫폼 정책을 따른다. challenge replay/expiry 검증. 단일 사용자만 생성 후 setup route disabled. Passkey 등록/삭제, OIDC 연결 변경, 복구코드 발행, 보안 정책 변경은 인증 상태 재확인. 복구코드는 난수·해시·일회성, rate limit. DB에 credential public key/counter/flags, device label; private key는 장치.
 서버 세션 opaque id 해시 저장, idle/absolute expiry/회전/취소, 쿠키 Secure, HttpOnly, 적절한 SameSite, CSRF 검증 및 SPA API origin 제한. WS handshake도 세션/Origin 검증하며 종료/취소 시 연결 폐기. 설정 변경·가입 없음; 등록된 기기 목록, 모든 세션 폐기. 사용자 공급 OIDC claim 자체로 admin 권한 자동 상승 금지.
 
-### 2.2.1 지속적 디바이스 바인딩 세션 인증 (ADR-033~035, 2026-12-26 제안)
-인증 아키텍처는 Passkey 기반 Opaque Stateful Session을 유지하면서 [ADR-033](adrs/ADR-033.md), [ADR-034](adrs/ADR-034.md), [ADR-035](adrs/ADR-035.md)의 지속적 디바이스 바인딩 세션으로 전환한다. 상세 설계·상태 전이·시퀀스·위협 모델·통제 매트릭스는 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 둔다. 이 절은 제안이며 구현 완료를 뜻하지 않는다.
+### 2.2.1 지속적 디바이스 바인딩 세션 인증 (ADR-035~037, 2026-12-26 제안)
+인증 아키텍처는 Passkey 기반 Opaque Stateful Session을 유지하면서 [ADR-035](adrs/ADR-035.md), [ADR-036](adrs/ADR-036.md), [ADR-037](adrs/ADR-037.md)의 지속적 디바이스 바인딩 세션으로 전환한다. 상세 설계·상태 전이·시퀀스·위협 모델·통제 매트릭스는 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 둔다. 이 절은 제안이며 구현 완료를 뜻하지 않는다.
 
 - **도메인 분리**: Owner, WebAuthn Credential, Device, Device Key, Session, Challenge, Recovery를 독립 객체로 관리한다. Credential은 디바이스 식별자·소유 증명이 아니며, 디바이스 신뢰는 UP/UV와 동등하지 않다. 동기화 Passkey(BE=1)와 디바이스 귀속 Passkey(BE=0)를 구분하고 BE/BS 상태를 저장·표시한다.
 - **명시적 디바이스 신뢰**: 신규 디바이스는 Passkey 로그인만으로 신뢰하지 않는다. 최근 WebAuthn UV와 Device Key 소유 증명으로 등록하고 새 Device-bound 세션을 발급하며 기존 세션을 폐기한다. 신뢰 상태는 `pending`·`trusted`·`expired`·`revoked`이며 신뢰 만료는 자동 연장하지 않는다. IP·User-Agent·Fingerprint는 소유 증명이 아니다.
