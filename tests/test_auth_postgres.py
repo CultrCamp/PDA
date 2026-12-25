@@ -19,13 +19,13 @@ from test_auth import ORIGIN, Authenticator
 
 
 def test_postgres_setup_and_recovery_are_atomic_across_connections(
-    tmp_path, postgres_dsn: str
+    tmp_path, postgres_dsn: str, capsys: pytest.CaptureFixture[str]
 ):
     dsn = postgres_dsn
-    asyncio.run(exercise(dsn, tmp_path))
+    asyncio.run(exercise(dsn, tmp_path, capsys))
 
 
-async def exercise(dsn, directory):
+async def exercise(dsn, directory, capsys: pytest.CaptureFixture[str]):
     url = dsn
     # Upgrade to an earlier revision, then continue to head.
     engine = create_engine(url, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
@@ -58,17 +58,22 @@ async def exercise(dsn, directory):
         config.write_text(
             ProcessSettings(origin=ORIGIN, postgres_ref=reference).model_dump_json()
         )
-        output = directory / "token.local"
-        await bootstrap(config, output)
-        token = output.read_text()
+        await bootstrap(config)
+        printed = capsys.readouterr().out
+        token = next(
+            (
+                line.split("=", 1)[1]
+                for line in printed.splitlines()
+                if line.startswith("setup_token=")
+            ),
+            None,
+        )
+        assert token is not None
         assert len(token) >= 40
-        with pytest.raises(FileExistsError):
-            await bootstrap(config, output)
-        assert output.read_text() == token
-        rejected = directory / "rejected.local"
+        assert not (directory / "token.local").exists()
         with pytest.raises(ValueError):
-            await bootstrap(config, rejected)
-        assert not rejected.exists()
+            await bootstrap(config)
+        assert "setup_token=" not in capsys.readouterr().out
         transport = httpx2.ASGITransport(app=app)
         async with (
             httpx2.AsyncClient(transport=transport, base_url=ORIGIN) as first,

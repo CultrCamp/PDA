@@ -1,0 +1,346 @@
+import logging
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from connection_fields import postgres_input, redis_input
+from pda_api.bootstrap_setup import create_bootstrap_setup_app
+from pda_api.server import ROOT, create_server_app
+from pda_persistence.install_config import load_install_config
+from test_auth import Authenticator
+from test_auth import setup as register_owner
+from test_server_boot import _headers, _read_setup_token, _SyntheticProvider
+
+ORIGIN = "https://testserver"
+SECRET = "sk-bootstrap-provider-secret-never-exposed"
+
+
+def _app(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    on_saved: Callable[[], None] | None = None,
+) -> tuple[FastAPI, Path, str]:
+    config_path = tmp_path / "config.yaml"
+    app = create_bootstrap_setup_app(
+        config_path=config_path,
+        dist_path=tmp_path / "dist",
+        models_path=tmp_path / "models",
+        on_saved=on_saved,
+    )
+    return app, config_path, _read_setup_token(capsys)
+
+
+def _input(postgres_dsn: str, redis_url: str | None) -> dict[str, object]:
+    return {
+        "origin": ORIGIN,
+        "timezone": "Asia/Seoul",
+        "postgres": postgres_input(postgres_dsn),
+        "redis": redis_input(redis_url),
+    }
+
+
+def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    assert len(token) >= 40
+    assert not (tmp_path / "setup-token.txt").exists()
+    body = _input(postgres_dsn, fake_redis_url)
+    with (
+        caplog.at_level(logging.DEBUG),
+        TestClient(app, base_url="https://localhost:9444") as client,
+    ):
+        status = client.get("/api/v1/setup/bootstrap/status")
+        assert status.status_code == 200
+        payload = status.json()
+        assert payload["required"] is True
+        assert payload["schema_version"] == 1
+        assert payload["config_file"] == "config.yaml"
+        assert payload["defaults"] == {
+            "origin": "https://localhost:9444",
+            "timezone": "Asia/Seoul",
+            "auth_mode": "enforce",
+        }
+        assert token not in status.text
+
+        missing = client.post("/api/v1/setup/bootstrap/validate", json=body)
+        assert missing.status_code == 401
+        assert missing.json()["code"] == "setup_token_invalid"
+        wrong = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            json=body,
+            headers={"X-Setup-Token": "wrong-token"},
+        )
+        assert wrong.status_code == 401
+
+        invalid = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"X-Setup-Token": token},
+            json={
+                "origin": "http://insecure.example.test",
+                "timezone": "Mars/Phobos",
+                "postgres": {
+                    "host": "bad host",
+                    "port": 70000,
+                    "database": "app",
+                    "username": "user",
+                    "password": "secret",
+                },
+                "redis": {
+                    "host": "redis.example.test",
+                    "port": 0,
+                    "database": -1,
+                },
+            },
+        )
+        assert invalid.status_code == 200
+        assert invalid.json()["valid"] is False
+        assert {item["field"] for item in invalid.json()["errors"]} == {
+            "origin",
+            "timezone",
+            "postgres.host",
+            "postgres.port",
+            "redis.port",
+            "redis.database",
+        }
+        assert "secret" not in invalid.text
+
+        dsn_rejected = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"X-Setup-Token": token},
+            json={
+                "origin": ORIGIN,
+                "timezone": "Asia/Seoul",
+                "postgres_dsn": "postgresql://user:secret@db.example.test/app",
+                "redis_url": "redis://redis.example.test:6379/0",
+            },
+        )
+        assert dsn_rejected.status_code == 422
+        assert "secret" not in dsn_rejected.text
+
+        unreachable = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"X-Setup-Token": token},
+            json=_input("postgresql://user:secret@127.0.0.1:1/app", None),
+        )
+        assert unreachable.status_code == 200
+        assert unreachable.json()["valid"] is False
+        assert unreachable.json()["errors"][0]["code"] == "postgres_unreachable"
+        assert unreachable.json()["errors"][0]["field"] == "postgres"
+        assert "secret" not in unreachable.text
+
+        valid = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert valid.json() == {"valid": True, "errors": []}
+        assert postgres_dsn not in valid.text
+        assert fake_redis_url not in valid.text
+        assert not config_path.exists()
+        assert postgres_dsn not in caplog.text
+        assert fake_redis_url not in caplog.text
+
+
+def test_bootstrap_complete_writes_install_yaml_without_secrets(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    saved: list[bool] = []
+    app, config_path, token = _app(
+        tmp_path, capsys, on_saved=lambda: saved.append(True)
+    )
+    body = _input(postgres_dsn, fake_redis_url)
+    with (
+        caplog.at_level(logging.DEBUG),
+        TestClient(app, base_url="https://localhost:9444") as client,
+    ):
+        unauthorized = client.post("/api/v1/setup/bootstrap/complete", json=body)
+        assert unauthorized.status_code == 401
+        assert not config_path.exists()
+
+        unreachable = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=_input("postgresql://user:secret@127.0.0.1:1/app", None),
+        )
+        assert unreachable.status_code == 422
+        assert unreachable.json()["code"] == "invalid_server_config"
+        assert not config_path.exists()
+        assert saved == []
+
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert completed.status_code == 200
+        assert completed.json() == {
+            "saved": True,
+            "schema_version": 1,
+            "restarting": True,
+        }
+        assert saved == [True]
+        assert SECRET not in completed.text
+        assert postgres_dsn not in completed.text
+        assert fake_redis_url not in completed.text
+
+        install = load_install_config(config_path)
+        assert install.schema_version == 1
+        assert install.server.origin == ORIGIN
+        assert install.server.timezone == "Asia/Seoul"
+        assert install.server.postgres_dsn == postgres_dsn
+        assert install.server.redis_host == "127.0.0.1"
+        assert install.server.redis_db == 0
+        assert install.providers == ()
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert set(raw) == {"schema_version", "server", "providers"}
+        assert raw["server"]["postgres_host"] == "127.0.0.1"
+        assert raw["server"]["postgres_database"] == "postgres"
+        assert raw["server"]["postgres_username"] == "postgres"
+        assert raw["server"]["redis_host"] == "127.0.0.1"
+        assert "postgres_dsn" not in raw["server"]
+        assert "redis_url" not in raw["server"]
+        if os.name == "posix":
+            assert config_path.stat().st_mode & 0o777 == 0o600
+
+        again = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert again.status_code == 409
+        assert again.json()["code"] == "setup_already_configured"
+        assert client.get("/api/v1/setup/bootstrap/status").json()["required"] is False
+        assert postgres_dsn not in caplog.text
+        assert fake_redis_url not in caplog.text
+
+
+def test_bootstrap_complete_write_failure_cleans_up_and_retries(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    with TestClient(app, base_url="https://localhost:9444") as client:
+
+        def fail_replace(_source, _target):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        failed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert failed.status_code == 500
+        assert failed.json()["code"] == "install_config_write_failed"
+        assert not config_path.exists()
+        assert list(config_path.parent.glob(f".{config_path.name}.*")) == []
+
+        monkeypatch.undo()
+        retried = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert retried.status_code == 200
+        assert retried.json()["restarting"] is False
+        assert load_install_config(config_path).server.postgres_dsn == postgres_dsn
+
+
+def test_bootstrap_flow_boots_full_server_and_completes_without_resending_server_config(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert completed.status_code == 200
+
+    monkeypatch.chdir(tmp_path)
+    install = load_install_config(config_path)
+    with _SyntheticProvider(SECRET) as provider:
+        server_app = create_server_app(
+            install.server,
+            migrations_dir=ROOT / "migrations",
+            config_path=config_path,
+            boot_providers=install.providers,
+        )
+        with TestClient(server_app, base_url=ORIGIN) as client:
+            setup_token = _read_setup_token(capsys)
+            assert setup_token != token
+            device = Authenticator()
+            assert register_owner(client, setup_token, device).status_code == 200
+
+            status = client.get("/api/v1/setup/status")
+            assert status.status_code == 200
+            assert status.json()["completed"] is False
+            assert status.json()["server"]["origin"] == ORIGIN
+            assert status.json()["server"]["postgres"]["host"] == "127.0.0.1"
+            assert status.json()["server"]["postgres"]["database"] == "postgres"
+            assert status.json()["server"]["redis"]["host"] == "127.0.0.1"
+            assert status.json()["server"]["redis"]["port"] > 0
+            assert postgres_dsn not in status.text
+            assert fake_redis_url not in status.text
+
+            endpoint = f"http://127.0.0.1:{provider.port}/v1"
+            created = client.post(
+                "/api/v1/providers",
+                headers=_headers(client),
+                json={
+                    "provider_key": "synthetic",
+                    "endpoint": endpoint,
+                    "capabilities": ["llm"],
+                    "capability_models": {"llm": "synthetic-chat"},
+                    "api_key": SECRET,
+                },
+            )
+            assert created.status_code == 201
+            provider_id = created.json()["id"]
+            tested = client.post(
+                f"/api/v1/providers/{provider_id}/test",
+                headers=_headers(client),
+            )
+            assert tested.json()["status"] == "ok"
+
+            done = client.post("/api/v1/setup/complete", headers=_headers(client))
+            assert done.status_code == 200
+            assert done.json() == {"completed": True, "schema_version": 1}
+            assert SECRET not in done.text
+            assert postgres_dsn not in done.text
+
+            final = load_install_config(config_path)
+            assert final.server.postgres_dsn == postgres_dsn
+            assert final.server.redis_host == "127.0.0.1"
+            assert final.server.origin == ORIGIN
+            assert [item.provider_key for item in final.providers] == ["synthetic"]
+            assert final.providers[0].api_key == SECRET
+            raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            assert "postgres_dsn" not in raw["server"]
+            assert "redis_url" not in raw["server"]
+            assert raw["server"]["postgres_host"] == "127.0.0.1"

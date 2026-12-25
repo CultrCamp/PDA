@@ -9,7 +9,7 @@ Run from repo root unless noted. All Python commands use `uv run --locked`.
 - `cd apps/web && npm ci`
 
 ## Dev server (real API server, not a mock)
-- `./dev.ps1` (Windows PowerShell) — builds `apps/web`, then `uv run --locked python -m pda_api.server` (uses `deploy/config.yaml`; pass `--config <path>` to override)
+- `./dev.ps1` (Windows PowerShell) — builds `apps/web`, then `uv run --locked python -m pda_api.server` (uses `deploy/config.yaml`; pass `--config <path>` to override; if the YAML is missing, the server starts in `/setup` mode and writes it after DB/Redis settings are entered)
 - `./dev.sh` (bash equivalent)
 - API module entry: `python -m pda_api.server --config deploy/config.yaml` (only `PDA_CONFIG_FILE` env var is allowed for config file location)
 

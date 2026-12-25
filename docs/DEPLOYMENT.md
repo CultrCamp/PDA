@@ -55,21 +55,40 @@ Config schema version, validation, secret refs. Import redacts/excludes secrets 
 
 서버와 워커를 포함한 모든 서비스는 이 YAML만 설정 출처로 사용한다. `.env` 파일과 `PDA_CONFIG_FILE` 외의 환경변수는 읽지 않으며 값을 남기거나 바꿔도 서비스 설정에 영향을 주지 않는다. 환경변수 예외는 설정 파일 위치를 지정하는 `PDA_CONFIG_FILE` 하나뿐이다.
 
-**최초 설치:** 아직 YAML이 없으면 `schema_version: 1`, 최소 `server` 항목(`postgres_dsn`, `origin`, `timezone` 등)과 `providers: []`로 구성한 부트스트랩 YAML을 배포 볼륨에 둔다. 이 파일로 서버를 시작하면 소유자 미등록 시 설정 토큰이 발급된다. 마법사에서 소유자 Passkey 등록, 서버 연결 검증, 활성 Provider 하나 이상의 마지막 테스트를 마치면 서버가 같은 경로의 YAML을 검증·원자적으로 저장하고 초기 설정 완료를 DB(`settings` 테이블)에 기록한다. 완료 전에는 YAML 파일이 있어도 초기 설정이 열려 있다.
+**최초 설치:** 아직 YAML이 없으면 서버는 초기 설정 모드로 기동한다. 서버는 일회용 Setup Token을 표준 출력(STDOUT)에 `setup_token=<token>`으로 출력하고(파일로 저장하지 않음) 기본 origin(`https://localhost:9444`)의 `/setup`에서 초기 설정 화면을 제공한다. 소유자는 Setup Token과 최초 기동 설정(PostgreSQL·Redis의 host/port/database/username/password 등 개별 필드, origin, timezone; DSN/URL 문자열 금지)을 입력하고 연결을 검증한 뒤 저장한다. 서버는 같은 경로의 YAML(`schema_version: 1`, `providers: []`)을 검증·원자적으로 저장하고 자동으로 다시 시작해 마이그레이션과 소유자 등록 단계를 연다. 이어서 소유자 Passkey 등록, 활성 Provider 하나 이상의 마지막 테스트를 마치면 서버가 Provider 설정을 포함한 YAML을 다시 저장하고 초기 설정 완료를 DB(`settings` 테이블)에 기록한다. 완료 전에는 YAML 파일이 있어도 초기 설정이 열려 있다. 소유자가 등록되기 전 재시작할 때마다 새 Setup Token이 STDOUT에 출력된다.
+
+최소 YAML 예시:
+
+```yaml
+schema_version: 1
+server:
+  origin: https://localhost:9444
+  timezone: Asia/Seoul
+  postgres_host: 127.0.0.1
+  postgres_port: 5432
+  postgres_database: pda
+  postgres_username: owner
+  postgres_password: change-me
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  redis_db: 0
+providers: []
+```
 
 1. 서버를 지정한 파일로 시작한다. 우선순위는 `--config` 인자 > `PDA_CONFIG_FILE` 환경변수 > 기본값 `deploy/config.yaml`이다.
    ```bash
    uv run --locked python -m pda_api.server --config deploy/config.yaml
    PDA_CONFIG_FILE=/path/to/config.yaml uv run --locked python -m pda_api.server
    ```
-2. 시작 시 스키마 버전과 필수 항목(`server.postgres_dsn`, canonical HTTPS `origin`, IANA `timezone`, Provider 필수 값)을 검증한다. 소유자가 이미 등록되어 있으면 YAML의 `providers` 항목을 `provider_key` 기준으로 생성·갱신해 런타임 Provider 저장소에 적용한다. Provider 비밀값은 응답·화면·로그에 표시하지 않는다.
-3. 검증 실패는 성공으로 기동하지 않고 0이 아닌 종료 코드와 원인 코드를 남긴다: `config_missing`(파일 없음), `config_corrupt`(YAML 손상), `unsupported_schema_version`(지원하지 않는 `schema_version`), `invalid_config`(필수 항목·값 오류), `provider_apply_failed`(Provider 적용 실패).
+2. YAML이 없으면 초기 설정 모드로 기동해 `/setup`에서 서버 연결 정보(PostgreSQL·Redis 개별 필드, origin, timezone)를 입력받는다. YAML이 있으면 시작 시 스키마 버전과 필수 항목(`server.postgres_host`, `server.postgres_database`, `server.postgres_username`, canonical HTTPS `origin`, IANA `timezone`, Provider 필수 값)을 검증한다. 소유자가 이미 등록되어 있으면 YAML의 `providers` 항목을 `provider_key` 기준으로 생성·갱신해 런타임 Provider 저장소에 적용한다. Provider 비밀값은 응답·화면·로그에 표시하지 않는다.
+3. YAML이 있으나 검증에 실패하면 성공으로 기동하지 않고 0이 아닌 종료 코드와 원인 코드를 남긴다: `config_corrupt`(YAML 손상), `unsupported_schema_version`(지원하지 않는 `schema_version`), `invalid_config`(필수 항목·값 오류), `provider_apply_failed`(Provider 적용 실패). 파일이 없는 경우는 오류로 종료하지 않고 초기 설정 모드로 기동한다.
 
-**전환(기존 `.env` 기동에서 YAML 기동으로):** 전환 전에 현재 설정(특히 `postgres_dsn`, `origin`, `timezone`, key ring 경로, Provider 목록)을 확인해 YAML로 준비하거나 마법사로 생성한다. 서버를 멈추고 위 명령으로 재기동한 뒤 소유자 Passkey 로그인, Provider 설정, 합성 Provider 대화를 검증한다. DB 스키마와 데이터 변환은 없으며 기존 `.env` 파일은 남아 있어도 무시된다.
+**전환(기존 `.env` 기동에서 YAML 기동으로):** 전환 전에 현재 설정(특히 PostgreSQL·Redis 연결 필드, `origin`, `timezone`, key ring 경로, Provider 목록)을 확인해 YAML로 준비하거나 마법사로 생성한다. 기존 YAML에 `postgres_dsn`/`redis_url` 문자열이 있으면 `postgres_host` 등 개별 필드로 바꿔야 한다. 서버를 멈추고 위 명령으로 재기동한 뒤 소유자 Passkey 로그인, Provider 설정, 합성 Provider 대화를 검증한다. DB 스키마와 데이터 변환은 없으며 기존 `.env` 파일은 남아 있어도 무시된다.
 
 **롤백:** 서버를 멈추고 직전에 백업한 YAML(또는 이전 버전 설정 파일)을 `--config`/`PDA_CONFIG_FILE`/기본 경로로 지정해 다시 기동한다. DB 스키마 변경이나 데이터 변환은 없다. 재기동 시 YAML의 Provider 값이 저장소의 기존 Provider 항목을 덮어쓰므로, 롤백 전 UI에서 수정한 Provider 설정을 유지하려면 대상 YAML 값을 먼저 갱신한다.
 
 ## 4. Illustrative configuration
+아래 예시는 장기 목표 구성 예시이며 현재 실행 가능한 설치용 YAML 스키마가 아니다. 현재 스키마(`schema_version`, `server`, `providers`)와 기동 방법은 위 §3과 README를 따른다.
 ```yaml
 schema_version: 1
 deployment:

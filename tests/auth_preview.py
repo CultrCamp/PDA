@@ -242,7 +242,10 @@ def preview():
             config_path=Path(setup_dir.name) / "config.yaml",
             server=ServerEnvConfig.model_validate(
                 {
-                    "postgres_dsn": "postgresql://preview@localhost:5432/preview",
+                    "postgres_host": "localhost",
+                    "postgres_port": 5432,
+                    "postgres_database": "preview",
+                    "postgres_username": "preview",
                     "origin": ORIGIN,
                     "timezone": "Asia/Seoul",
                 }

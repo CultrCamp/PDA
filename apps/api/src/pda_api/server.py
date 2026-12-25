@@ -21,8 +21,6 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -30,6 +28,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pda_api.auth import AuthSettings, install_auth
+from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.character_card import CharacterCardService
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
@@ -41,7 +40,9 @@ from pda_api.provider_service import (
 )
 from pda_api.providers import install_providers
 from pda_api.setup import SetupSettings, install_setup
+from pda_api.setup_token import announce_setup_token
 from pda_api.source_tools import source_runtime
+from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_mail.service import MailAccountService
@@ -60,6 +61,7 @@ from pda_persistence.chat import ChatUnavailable, Conversation
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
+    DEFAULT_ORIGIN,
     ServerEnvConfig,
     build_redis_client,
     ensure_key_ring,
@@ -191,94 +193,18 @@ class _DynamicWakeup:
         await Wakeup(self._redis, owner_id, key_prefix=self._key_prefix).wait()
 
 
-def _write_setup_token(output: Path, token: str) -> None:
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        output.unlink()
-    fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            fd = -1
-            handle.write(token)
-            handle.flush()
-            os.fsync(handle.fileno())
-    finally:
-        if fd >= 0:
-            os.close(fd)
-
-
-def install_pwa_static_routes(
-    app: FastAPI,
-    *,
-    dist_path: Path,
-    models_path: Path,
-    public_fallback_dir: Path | None = None,
-) -> None:
-    """Mount static shell assets, PWA manifest/icons, and no-store Service Worker."""
-    if (dist_path / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=dist_path / "assets"))
-    icons_dir = dist_path / "icons"
-    if not icons_dir.is_dir() and public_fallback_dir is not None:
-        icons_dir = public_fallback_dir / "icons"
-    if icons_dir.is_dir():
-        app.mount("/icons", StaticFiles(directory=icons_dir))
-    if models_path.is_dir():
-        app.mount("/models", StaticFiles(directory=models_path))
-
-    def resolve_static(filename: str) -> Path:
-        candidate = dist_path / filename
-        if not candidate.is_file() and public_fallback_dir is not None:
-            candidate = public_fallback_dir / filename
-        if not candidate.is_file():
-            from starlette.exceptions import HTTPException
-
-            raise HTTPException(404)
-        return candidate
-
-    @app.get("/manifest.webmanifest")
-    async def webmanifest():
-        return FileResponse(
-            resolve_static("manifest.webmanifest"),
-            media_type="application/manifest+json; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
-        )
-
-    @app.get("/sw.js")
-    async def service_worker():
-        return FileResponse(
-            resolve_static("sw.js"),
-            media_type="application/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-store", "Service-Worker-Allowed": "/"},
-        )
-
-    if (dist_path / "index.html").is_file():
-
-        @app.get("/{path:path}")
-        async def shell(path: str):
-            if path.startswith(("api/", "health/")):
-                from starlette.exceptions import HTTPException
-
-                raise HTTPException(404)
-            return FileResponse(
-                dist_path / "index.html",
-                headers={"Cache-Control": "no-cache"},
-            )
-
-
 def create_server_app(
     config: ServerEnvConfig,
     *,
     migrations_dir: Path | None = None,
     web_dist_dir: Path | None = None,
     web_models_dir: Path | None = None,
-    setup_token_output: Path | None = None,
     config_path: Path | None = None,
     boot_providers: tuple[InstallProviderConfig, ...] | None = None,
 ) -> FastAPI:
     migrations_path = migrations_dir or (ROOT / "migrations")
     dist_path = web_dist_dir or (ROOT / "apps/web/dist")
     models_path = web_models_dir or (ROOT / "apps/web/public/models")
-    token_path = setup_token_output or (ROOT / "deploy/.smoke-secrets/setup-token.txt")
     resolved_config_path = config_path or resolve_config_path()
 
     auth_settings = AuthSettings(
@@ -482,9 +408,9 @@ def create_server_app(
                 ).scalar_one_or_none()
             if owner_exists is None:
                 token = secrets.token_urlsafe(32)
-                await app.state.auth.bootstrap(token, time.time() + 1800)
-                _write_setup_token(token_path, token)
-                logger.warning("owner_setup_pending token_written_to=%s", token_path)
+                await app.state.auth.issue_setup_token(token, time.time() + 1800)
+                announce_setup_token(token)
+                logger.warning("owner_setup_pending token=stdout")
             else:
                 if boot_providers:
                     provider_service = ProviderService(
@@ -717,11 +643,24 @@ def _configure_logging(*, debug: bool) -> None:
     logging.getLogger().setLevel(logging.DEBUG if debug else logging.INFO)
 
 
-def load_boot_install_config(path: Path) -> InstallConfig:
-    """Load and validate the install YAML, reporting identifiable startup errors."""
+LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
+
+
+def _listen_address(origin: str) -> tuple[str, int]:
+    parsed = urlsplit(origin)
+    port = parsed.port or 443
+    host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
+    return host, port
+
+
+def load_boot_install_config(path: Path) -> InstallConfig | None:
+    """Load the install YAML; a missing file starts the first-boot setup app."""
     try:
         return load_install_config(path)
     except InstallConfigError as exc:
+        if exc.code == "config_missing":
+            logger.warning("install_config_missing file=%s setup=required", path.name)
+            return None
         logger.error(
             "install_config_error code=%s file=%s fields=%s",
             exc.code,
@@ -735,12 +674,48 @@ def create_server_app_from_config() -> FastAPI:
     """Import-string factory used by uvicorn reload mode."""
     yaml_path = resolve_config_path()
     install = load_boot_install_config(yaml_path)
+    if install is None:
+        return create_bootstrap_setup_app(config_path=yaml_path)
     _configure_logging(debug=install.server.debug)
     return create_server_app(
         install.server,
         config_path=yaml_path,
         boot_providers=install.providers,
     )
+
+
+def _run_bootstrap_setup(yaml_path: Path, key_path: Path, cert_path: Path) -> bool:
+    """Serve the first-boot setup app; return True after the install YAML is saved."""
+    saved = False
+    server_holder: dict[str, uvicorn.Server] = {}
+
+    def on_saved() -> None:
+        nonlocal saved
+        saved = True
+        server = server_holder.get("server")
+        if server is not None:
+            asyncio.get_running_loop().call_later(
+                0.25, setattr, server, "should_exit", True
+            )
+
+    app = create_bootstrap_setup_app(
+        config_path=yaml_path,
+        on_saved=on_saved,
+    )
+    host, port = _listen_address(DEFAULT_ORIGIN)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            ssl_keyfile=str(key_path),
+            ssl_certfile=str(cert_path),
+            access_log=False,
+        )
+    )
+    server_holder["server"] = server
+    server.run()
+    return saved
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -754,54 +729,56 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
     yaml_path = resolve_config_path(args.config)
-    install = load_boot_install_config(yaml_path)
-    config = install.server
-    debug = config.debug
-    _configure_logging(debug=debug)
-    parsed = urlsplit(config.origin)
-    port = parsed.port or 443
-    host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
-    key_path, cert_path = _ensure_localhost_cert(
-        ROOT / "deploy/.smoke-secrets/local-tls"
-    )
-    if debug:
-        os.environ[CONFIG_FILE_ENV] = str(yaml_path)
+    key_path, cert_path = _ensure_localhost_cert(LOCAL_TLS_DIR)
+    while True:
+        install = load_boot_install_config(yaml_path)
+        if install is None:
+            if not _run_bootstrap_setup(yaml_path, key_path, cert_path):
+                return
+            continue
+        config = install.server
+        debug = config.debug
+        _configure_logging(debug=debug)
+        host, port = _listen_address(config.origin)
+        if debug:
+            os.environ[CONFIG_FILE_ENV] = str(yaml_path)
+            uvicorn.run(
+                "pda_api.server:create_server_app_from_config",
+                factory=True,
+                host=host,
+                port=port,
+                ssl_keyfile=str(key_path),
+                ssl_certfile=str(cert_path),
+                access_log=True,
+                log_level="debug",
+                reload=True,
+                reload_dirs=[
+                    str(ROOT / "apps/api/src"),
+                    str(ROOT / "apps/worker/src"),
+                    str(ROOT / "packages/agent-runtime/src"),
+                    str(ROOT / "packages/emotion/src"),
+                    str(ROOT / "packages/memory/src"),
+                    str(ROOT / "packages/notifications/src"),
+                    str(ROOT / "packages/persistence/src"),
+                    str(ROOT / "packages/providers/src"),
+                    str(ROOT / "packages/security/src"),
+                ],
+            )
+            return
+        app = create_server_app(
+            config,
+            config_path=yaml_path,
+            boot_providers=install.providers,
+        )
         uvicorn.run(
-            "pda_api.server:create_server_app_from_config",
-            factory=True,
+            app,
             host=host,
             port=port,
             ssl_keyfile=str(key_path),
             ssl_certfile=str(cert_path),
-            access_log=True,
-            log_level="debug",
-            reload=True,
-            reload_dirs=[
-                str(ROOT / "apps/api/src"),
-                str(ROOT / "apps/worker/src"),
-                str(ROOT / "packages/agent-runtime/src"),
-                str(ROOT / "packages/emotion/src"),
-                str(ROOT / "packages/memory/src"),
-                str(ROOT / "packages/notifications/src"),
-                str(ROOT / "packages/persistence/src"),
-                str(ROOT / "packages/providers/src"),
-                str(ROOT / "packages/security/src"),
-            ],
+            access_log=False,
         )
         return
-    app = create_server_app(
-        config,
-        config_path=yaml_path,
-        boot_providers=install.providers,
-    )
-    uvicorn.run(
-        app,
-        host=host,
-        port=port,
-        ssl_keyfile=str(key_path),
-        ssl_certfile=str(cert_path),
-        access_log=False,
-    )
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from connection_fields import postgres_fields, postgres_input, redis_fields, redis_input
 from pda_api.server import (
     ROOT,
     create_server_app,
@@ -160,8 +161,8 @@ def _server_config(
 ) -> ServerEnvConfig:
     return ServerEnvConfig.model_validate(
         {
-            "postgres_dsn": postgres_dsn,
-            "redis_url": redis_url,
+            **postgres_fields(postgres_dsn),
+            **redis_fields(redis_url),
             "origin": ORIGIN,
             "timezone": "Asia/Seoul",
             "chat_keys_ref": tmp_path / "chat-keys.json",
@@ -171,6 +172,23 @@ def _server_config(
             "llm_connect_timeout_seconds": 5.0,
         }
     )
+
+
+def _setup_input(postgres_dsn: str, redis_url: str | None) -> dict[str, object]:
+    return {
+        "origin": ORIGIN,
+        "timezone": "Asia/Seoul",
+        "postgres": postgres_input(postgres_dsn),
+        "redis": redis_input(redis_url),
+    }
+
+
+def _read_setup_token(capsys: pytest.CaptureFixture[str]) -> str:
+    out = capsys.readouterr().out
+    for line in out.splitlines():
+        if line.startswith("setup_token="):
+            return line.split("=", 1)[1]
+    raise AssertionError(f"setup token was not printed to stdout: {out!r}")
 
 
 def _headers(client: TestClient) -> dict[str, str]:
@@ -197,7 +215,6 @@ def test_load_boot_install_config_reports_identifiable_errors(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     cases = {
-        "missing.yaml": (None, "config_missing"),
         "corrupt.yaml": ("server: [unterminated", "config_corrupt"),
         "version.yaml": (
             yaml.safe_dump({"schema_version": 99, "server": {}}),
@@ -208,7 +225,9 @@ def test_load_boot_install_config_reports_identifiable_errors(
                 {
                     "schema_version": 1,
                     "server": {
-                        "postgres_dsn": "postgresql://db.test/pda",
+                        "postgres_host": "db.test",
+                        "postgres_database": "pda",
+                        "postgres_username": "owner",
                         "origin": "http://insecure.test",
                     },
                 }
@@ -218,8 +237,7 @@ def test_load_boot_install_config_reports_identifiable_errors(
     }
     for name, (content, expected_code) in cases.items():
         path = tmp_path / name
-        if content is not None:
-            path.write_text(content, encoding="utf-8")
+        path.write_text(content, encoding="utf-8")
         caplog.clear()
         with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as error:
             load_boot_install_config(path)
@@ -228,14 +246,41 @@ def test_load_boot_install_config_reports_identifiable_errors(
         assert SECRET not in caplog.text
 
 
+def test_load_boot_install_config_returns_none_for_missing_file(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "missing.yaml"
+    with caplog.at_level(logging.WARNING):
+        assert load_boot_install_config(path) is None
+    assert "install_config_missing" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_create_server_app_from_config_returns_bootstrap_app_when_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    monkeypatch.setenv("PDA_CONFIG_FILE", str(config_path))
+    app = create_server_app_from_config()
+    assert len(_read_setup_token(capsys)) >= 40
+    assert not list(tmp_path.iterdir())
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        status = client.get("/api/v1/setup/bootstrap/status")
+        assert status.status_code == 200
+        assert status.json()["required"] is True
+        assert status.json()["config_file"] == "config.yaml"
+
+
 def test_generated_yaml_reboots_server_applies_providers_and_chats(
     tmp_path: Path,
     postgres_dsn: str,
     fake_redis_url: str,
     caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = tmp_path / "config.yaml"
-    token_path = tmp_path / "setup-token.txt"
     config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
 
     with _SyntheticProvider(SECRET) as provider:
@@ -243,11 +288,10 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
         app = create_server_app(
             config,
             migrations_dir=ROOT / "migrations",
-            setup_token_output=token_path,
             config_path=config_path,
         )
         with TestClient(app, base_url=ORIGIN) as client:
-            device = _register_owner(client, token_path.read_text().strip())
+            device = _register_owner(client, _read_setup_token(capsys))
             created = client.post(
                 "/api/v1/providers",
                 headers=_headers(client),
@@ -269,12 +313,7 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
             completed = client.post(
                 "/api/v1/setup/complete",
                 headers=_headers(client),
-                json={
-                    "origin": ORIGIN,
-                    "timezone": "Asia/Seoul",
-                    "postgres_dsn": postgres_dsn,
-                    "redis_url": fake_redis_url,
-                },
+                json=_setup_input(postgres_dsn, fake_redis_url),
             )
             assert completed.status_code == 200
             deleted = client.delete(
@@ -291,7 +330,6 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
         restarted = create_server_app(
             install.server,
             migrations_dir=ROOT / "migrations",
-            setup_token_output=tmp_path / "token2.txt",
             config_path=config_path,
             boot_providers=install.providers,
         )
@@ -353,18 +391,17 @@ def test_boot_rejects_invalid_provider_settings_with_identifiable_error(
     postgres_dsn: str,
     fake_redis_url: str,
     caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = tmp_path / "config.yaml"
-    token_path = tmp_path / "setup-token.txt"
     config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
     app = create_server_app(
         config,
         migrations_dir=ROOT / "migrations",
-        setup_token_output=token_path,
         config_path=config_path,
     )
     with TestClient(app, base_url=ORIGIN) as client:
-        _register_owner(client, token_path.read_text().strip())
+        _register_owner(client, _read_setup_token(capsys))
 
     invalid_provider = InstallProviderConfig(
         provider_key="blocked",
@@ -373,7 +410,6 @@ def test_boot_rejects_invalid_provider_settings_with_identifiable_error(
     restarted = create_server_app(
         config,
         migrations_dir=ROOT / "migrations",
-        setup_token_output=tmp_path / "token2.txt",
         config_path=config_path,
         boot_providers=(invalid_provider,),
     )
@@ -391,19 +427,18 @@ def test_bootstrap_config_file_keeps_setup_open_until_completed(
     tmp_path: Path,
     postgres_dsn: str,
     fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = tmp_path / "config.yaml"
-    token_path = tmp_path / "setup-token.txt"
     config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
     write_install_config(config_path, InstallConfig(server=config, providers=()))
     app = create_server_app(
         config,
         migrations_dir=ROOT / "migrations",
-        setup_token_output=token_path,
         config_path=config_path,
     )
     with TestClient(app, base_url=ORIGIN) as client:
-        _register_owner(client, token_path.read_text().strip())
+        _register_owner(client, _read_setup_token(capsys))
         status = client.get("/api/v1/setup/status")
         assert status.status_code == 200
         assert status.json()["completed"] is False
@@ -416,7 +451,10 @@ def test_env_vars_and_dotenv_do_not_affect_config_and_pda_config_file_selects_ya
     config_path = tmp_path / "selected.yaml"
     server = ServerEnvConfig.model_validate(
         {
-            "postgres_dsn": "postgresql://owner@db.example.test:5432/pda",
+            "postgres_host": "db.example.test",
+            "postgres_port": 5432,
+            "postgres_database": "pda",
+            "postgres_username": "owner",
             "origin": "https://companion.example.test",
             "timezone": "Europe/Berlin",
             "auth_mode": "enforce",
@@ -442,6 +480,7 @@ def test_env_vars_and_dotenv_do_not_affect_config_and_pda_config_file_selects_ya
 
     assert resolve_config_path() == config_path
     loaded = load_boot_install_config(config_path)
+    assert loaded is not None
     assert loaded.server.postgres_dsn == server.postgres_dsn
     assert loaded.server.origin == server.origin
     assert loaded.server.timezone == server.timezone

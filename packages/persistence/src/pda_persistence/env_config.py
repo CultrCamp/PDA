@@ -7,21 +7,26 @@ import os
 import secrets
 from base64 import b64encode
 from pathlib import Path
-from typing import Literal
-from urllib.parse import urlsplit
+from typing import Annotated, Literal
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     PositiveFloat,
     PositiveInt,
+    StringConstraints,
     field_validator,
     model_validator,
 )
 from redis.asyncio import Redis
 
 from pda_persistence.settings import ChatCipher
+
+DEFAULT_ORIGIN = "https://localhost:9444"
+DEFAULT_TIMEZONE = "Asia/Seoul"
 
 
 def validate_canonical_origin(value: str) -> str:
@@ -44,20 +49,15 @@ def validate_canonical_origin(value: str) -> str:
     return value
 
 
-def validate_postgres_dsn(value: str) -> str:
-    dsn = value.strip()
-    if not dsn:
-        raise ValueError("postgres_dsn is required")
-    if any(char.isspace() for char in dsn):
-        raise ValueError("postgres_dsn must not contain whitespace")
-    parsed = urlsplit(dsn)
-    if parsed.scheme not in ("postgresql", "postgres") or not parsed.hostname:
-        raise ValueError("postgres_dsn must be a PostgreSQL URL")
-    try:
-        _ = parsed.port
-    except ValueError:
-        raise ValueError("postgres_dsn must be a PostgreSQL URL") from None
-    return dsn
+def validate_connection_host(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("host is required")
+    if any(char.isspace() for char in cleaned) or any(
+        char in cleaned for char in "/@?#"
+    ):
+        raise ValueError("host is invalid")
+    return cleaned
 
 
 def validate_timezone(value: str) -> str:
@@ -68,45 +68,44 @@ def validate_timezone(value: str) -> str:
     return value
 
 
-def validate_redis_url(value: str | None) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    parsed = urlsplit(cleaned)
-    try:
-        _ = parsed.port
-    except ValueError:
-        raise ValueError("redis_url must be a redis:// URL") from None
-    database = parsed.path.lstrip("/")
-    if (
-        parsed.scheme not in ("redis", "rediss")
-        or not parsed.hostname
-        or parsed.query
-        or parsed.fragment
-        or (database and not database.isdigit())
-    ):
-        raise ValueError("redis_url must be a redis:// URL")
-    return cleaned
-
-
 class ServerEnvConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
-    postgres_dsn: str
-    redis_url: str | None = None
-    redis_host: str | None = None
-    redis_port: PositiveInt = 6379
-    redis_username: str | None = None
-    redis_password: str | None = None
-    redis_db: int = 0
+    postgres_host: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+    ]
+    postgres_port: Annotated[int, Field(ge=1, le=65535)] = 5432
+    postgres_database: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+    ]
+    postgres_username: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+    ]
+    postgres_password: Annotated[str, Field(max_length=1024)] | None = None
+    postgres_sslmode: (
+        Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
+        | None
+    ) = None
+
+    redis_host: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+        ]
+        | None
+    ) = None
+    redis_port: Annotated[int, Field(ge=1, le=65535)] = 6379
+    redis_username: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)] | None
+    ) = None
+    redis_password: Annotated[str, Field(max_length=1024)] | None = None
+    redis_db: Annotated[int, Field(ge=0, le=65535)] = 0
+    redis_tls: bool = False
     redis_key_prefix: str = ""
     redis_channel_prefix: str = ""
 
-    origin: str = "https://localhost:9444"
+    origin: str = DEFAULT_ORIGIN
     auth_mode: Literal["enforce", "disabled"] = "enforce"
-    timezone: str = "Asia/Seoul"
+    timezone: str = DEFAULT_TIMEZONE
     auth_idle_seconds: PositiveInt = 1800
     auth_absolute_seconds: PositiveInt = 86400
     auth_challenge_seconds: PositiveInt = 120
@@ -141,40 +140,59 @@ class ServerEnvConfig(BaseModel):
     chat_logging: bool = False
     debug: bool = False
 
+    @property
+    def postgres_dsn(self) -> str:
+        """Build the internal PostgreSQL URL from the individual connection fields."""
+        auth = quote(self.postgres_username, safe="")
+        if self.postgres_password:
+            auth = f"{auth}:{quote(self.postgres_password, safe='')}"
+        host = self.postgres_host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        dsn = (
+            f"postgresql://{auth}@{host}:{self.postgres_port}/"
+            f"{quote(self.postgres_database, safe='')}"
+        )
+        if self.postgres_sslmode:
+            dsn = f"{dsn}?sslmode={self.postgres_sslmode}"
+        return dsn
+
     @field_validator("origin")
     @classmethod
     def _validate_origin(cls, value: str) -> str:
         return validate_canonical_origin(value)
-
-    @field_validator("postgres_dsn")
-    @classmethod
-    def _validate_postgres(cls, value: str) -> str:
-        return validate_postgres_dsn(value)
 
     @field_validator("timezone")
     @classmethod
     def _validate_timezone(cls, value: str) -> str:
         return validate_timezone(value)
 
-    @field_validator("redis_url")
+    @field_validator("postgres_host", "redis_host")
     @classmethod
-    def _validate_redis(cls, value: str | None) -> str | None:
-        return validate_redis_url(value)
+    def _validate_host(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_connection_host(value)
+
+    @field_validator("postgres_password", "redis_password", "redis_username")
+    @classmethod
+    def _empty_to_none(cls, value: str | None) -> str | None:
+        return value or None
 
     @model_validator(mode="after")
     def _validate(self) -> ServerEnvConfig:
-        if self.redis_db < 0:
-            raise ValueError("REDIS_DB must be >= 0")
+        if self.redis_host is None and (
+            self.redis_username is not None
+            or self.redis_password is not None
+            or self.redis_tls
+        ):
+            raise ValueError(
+                "redis_username, redis_password and redis_tls require redis_host"
+            )
         return self
 
 
 def build_redis_client(config: ServerEnvConfig) -> Redis | None:
-    if config.redis_url:
-        return Redis.from_url(
-            config.redis_url,
-            socket_connect_timeout=2,
-            socket_timeout=2,
-        )
     if config.redis_host:
         return Redis(
             host=config.redis_host,
@@ -182,6 +200,7 @@ def build_redis_client(config: ServerEnvConfig) -> Redis | None:
             username=config.redis_username,
             password=config.redis_password,
             db=config.redis_db,
+            ssl=config.redis_tls,
             socket_connect_timeout=2,
             socket_timeout=2,
         )

@@ -5,17 +5,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    StringConstraints,
-    ValidationError,
-)
+from pydantic import BaseModel, ConfigDict, ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -65,21 +59,35 @@ class SetupFieldError(BaseModel):
     message: str
 
 
+class PostgresConnectionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host: str
+    port: int = 5432
+    database: str
+    username: str
+    password: str | None = None
+    sslmode: str | None = None
+
+
+class RedisConnectionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host: str
+    port: int = 6379
+    database: int = 0
+    username: str | None = None
+    password: str | None = None
+    tls: bool = False
+
+
 class ServerConnectionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    origin: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
-    ]
-    timezone: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
-    ]
-    postgres_dsn: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)
-    ]
-    redis_url: (
-        Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)] | None
-    ) = None
+    origin: str
+    timezone: str
+    postgres: PostgresConnectionInput
+    redis: RedisConnectionInput | None = None
 
 
 class PostgresPrefill(BaseModel):
@@ -90,6 +98,7 @@ class PostgresPrefill(BaseModel):
     database: str
     username: str
     has_password: bool
+    sslmode: str | None
 
 
 class RedisPrefill(BaseModel):
@@ -98,7 +107,9 @@ class RedisPrefill(BaseModel):
     host: str
     port: int
     database: int
+    username: str | None
     has_password: bool
+    tls: bool
 
 
 class ServerPrefill(BaseModel):
@@ -145,11 +156,48 @@ class SetupSettings:
 _FIELD_MESSAGES = {
     "origin": ("invalid_origin", "HTTPS로 시작하는 정식 서버 주소를 입력해 주세요."),
     "timezone": ("invalid_timezone", "유효한 IANA 시간대를 입력해 주세요."),
-    "postgres_dsn": (
-        "invalid_postgres_dsn",
-        "PostgreSQL 연결 문자열을 확인해 주세요.",
+    "postgres": ("invalid_postgres_config", "PostgreSQL 연결 정보를 확인해 주세요."),
+    "postgres.host": ("invalid_postgres_host", "PostgreSQL 호스트를 확인해 주세요."),
+    "postgres.port": ("invalid_postgres_port", "PostgreSQL 포트를 확인해 주세요."),
+    "postgres.database": (
+        "invalid_postgres_database",
+        "PostgreSQL 데이터베이스 이름을 확인해 주세요.",
     ),
-    "redis_url": ("invalid_redis_url", "Redis 연결 문자열을 확인해 주세요."),
+    "postgres.username": (
+        "invalid_postgres_username",
+        "PostgreSQL 사용자 이름을 확인해 주세요.",
+    ),
+    "postgres.password": (
+        "invalid_postgres_password",
+        "PostgreSQL 비밀번호를 확인해 주세요.",
+    ),
+    "postgres.sslmode": (
+        "invalid_postgres_sslmode",
+        "PostgreSQL SSL 모드를 확인해 주세요.",
+    ),
+    "redis": ("invalid_redis_config", "Redis 연결 정보를 확인해 주세요."),
+    "redis.host": ("invalid_redis_host", "Redis 호스트를 확인해 주세요."),
+    "redis.port": ("invalid_redis_port", "Redis 포트를 확인해 주세요."),
+    "redis.database": ("invalid_redis_database", "Redis DB 번호를 확인해 주세요."),
+    "redis.username": ("invalid_redis_username", "Redis 사용자 이름을 확인해 주세요."),
+    "redis.password": ("invalid_redis_password", "Redis 비밀번호를 확인해 주세요."),
+    "redis.tls": ("invalid_redis_tls", "Redis TLS 설정을 확인해 주세요."),
+}
+
+
+_FIELD_ALIASES = {
+    "postgres_host": "postgres.host",
+    "postgres_port": "postgres.port",
+    "postgres_database": "postgres.database",
+    "postgres_username": "postgres.username",
+    "postgres_password": "postgres.password",
+    "postgres_sslmode": "postgres.sslmode",
+    "redis_host": "redis.host",
+    "redis_port": "redis.port",
+    "redis_db": "redis.database",
+    "redis_username": "redis.username",
+    "redis_password": "redis.password",
+    "redis_tls": "redis.tls",
 }
 
 
@@ -158,7 +206,8 @@ def _field_errors(exc: ValidationError) -> list[SetupFieldError]:
     seen: set[str] = set()
     for item in exc.errors():
         location = item.get("loc", ())
-        field = str(location[0]) if location else ""
+        raw_field = ".".join(str(part) for part in location)
+        field = _FIELD_ALIASES.get(raw_field, raw_field)
         if field in seen:
             continue
         seen.add(field)
@@ -170,22 +219,49 @@ def _field_errors(exc: ValidationError) -> list[SetupFieldError]:
 
 
 def _build_server_config(
-    server: ServerEnvConfig, body: ServerConnectionInput
+    server: ServerEnvConfig | None, body: ServerConnectionInput
 ) -> ServerEnvConfig:
-    return ServerEnvConfig.model_validate(
-        {
-            **server.model_dump(),
-            "origin": body.origin.strip(),
-            "timezone": body.timezone.strip(),
-            "postgres_dsn": body.postgres_dsn.strip(),
-            "redis_url": (body.redis_url or "").strip() or None,
+    base = server.model_dump() if server is not None else {}
+    postgres = body.postgres
+    postgres_password = (
+        postgres.password
+        if postgres.password is not None
+        else base.get("postgres_password")
+    )
+    redis = body.redis
+    if redis is None:
+        redis_data: dict[str, object] = {
             "redis_host": None,
             "redis_port": 6379,
             "redis_username": None,
             "redis_password": None,
             "redis_db": 0,
-            "redis_key_prefix": "",
-            "redis_channel_prefix": "",
+            "redis_tls": False,
+        }
+    else:
+        redis_password = (
+            redis.password if redis.password is not None else base.get("redis_password")
+        )
+        redis_data = {
+            "redis_host": redis.host.strip(),
+            "redis_port": redis.port,
+            "redis_username": (redis.username or "").strip() or None,
+            "redis_password": redis_password or None,
+            "redis_db": redis.database,
+            "redis_tls": redis.tls,
+        }
+    return ServerEnvConfig.model_validate(
+        {
+            **base,
+            "origin": body.origin.strip(),
+            "timezone": body.timezone.strip(),
+            "postgres_host": postgres.host.strip(),
+            "postgres_port": postgres.port,
+            "postgres_database": postgres.database.strip(),
+            "postgres_username": postgres.username.strip(),
+            "postgres_password": postgres_password or None,
+            "postgres_sslmode": postgres.sslmode,
+            **redis_data,
         }
     )
 
@@ -218,7 +294,7 @@ async def _redis_reachable(server: ServerEnvConfig) -> bool:
 
 
 async def validate_server_connection(
-    server: ServerEnvConfig, body: ServerConnectionInput
+    server: ServerEnvConfig | None, body: ServerConnectionInput
 ) -> tuple[ServerEnvConfig | None, list[SetupFieldError]]:
     try:
         candidate = _build_server_config(server, body)
@@ -228,17 +304,15 @@ async def validate_server_connection(
     if not await _postgres_reachable(candidate.postgres_dsn):
         errors.append(
             SetupFieldError(
-                field="postgres_dsn",
+                field="postgres",
                 code="postgres_unreachable",
                 message="PostgreSQL에 연결할 수 없습니다.",
             )
         )
-    if (candidate.redis_url or candidate.redis_host) and not await _redis_reachable(
-        candidate
-    ):
+    if candidate.redis_host and not await _redis_reachable(candidate):
         errors.append(
             SetupFieldError(
-                field="redis_url",
+                field="redis",
                 code="redis_unreachable",
                 message="Redis에 연결할 수 없습니다.",
             )
@@ -298,33 +372,27 @@ def _file_valid(path: Path) -> bool:
 
 
 def _server_prefill(server: ServerEnvConfig) -> ServerPrefill:
-    postgres = urlsplit(server.postgres_dsn)
     redis: RedisPrefill | None = None
-    if server.redis_url:
-        parsed = urlsplit(server.redis_url)
-        redis = RedisPrefill(
-            host=parsed.hostname or "",
-            port=parsed.port or 6379,
-            database=int(parsed.path.lstrip("/") or 0) if parsed.path else 0,
-            has_password=bool(parsed.password),
-        )
-    elif server.redis_host:
+    if server.redis_host:
         redis = RedisPrefill(
             host=server.redis_host,
             port=server.redis_port,
             database=server.redis_db,
+            username=server.redis_username,
             has_password=bool(server.redis_password),
+            tls=server.redis_tls,
         )
     return ServerPrefill(
         origin=server.origin,
         timezone=server.timezone,
         auth_mode=server.auth_mode,
         postgres=PostgresPrefill(
-            host=postgres.hostname or "",
-            port=postgres.port or 5432,
-            database=postgres.path.lstrip("/"),
-            username=postgres.username or "",
-            has_password=bool(postgres.password),
+            host=server.postgres_host,
+            port=server.postgres_port,
+            database=server.postgres_database,
+            username=server.postgres_username,
+            has_password=bool(server.postgres_password),
+            sslmode=server.postgres_sslmode,
         ),
         redis=redis,
     )
@@ -430,7 +498,7 @@ def install_setup(
 
     @app.post("/api/v1/setup/complete")
     async def complete_setup(
-        request: Request, body: ServerConnectionInput, owner_id: Owner
+        request: Request, owner_id: Owner, body: ServerConnectionInput | None = None
     ) -> SetupCompleteResponse:
         cfg = current_settings(request)
         state = current_state(request)
@@ -450,14 +518,17 @@ def install_setup(
                 "setup_already_completed",
                 "초기 설정이 이미 완료되었습니다.",
             )
-        server, errors = await validate_server_connection(cfg.server, body)
-        if server is None or errors:
-            raise SetupError(
-                422,
-                "invalid_server_config",
-                "서버 연결 정보를 확인해 주세요.",
-                errors,
-            )
+        if body is None:
+            server = cfg.server
+        else:
+            server, errors = await validate_server_connection(cfg.server, body)
+            if server is None or errors:
+                raise SetupError(
+                    422,
+                    "invalid_server_config",
+                    "서버 연결 정보를 확인해 주세요.",
+                    errors,
+                )
         repo = repository(request)
         try:
             if not await _provider_ready(repo, owner_id):

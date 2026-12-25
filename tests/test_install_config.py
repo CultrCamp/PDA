@@ -18,9 +18,13 @@ from pda_persistence.install_config import (
 SECRET = "sk-install-config-secret-value-never-log"
 
 
-def _server(**overrides: str) -> ServerEnvConfig:
-    data = {
-        "postgres_dsn": "postgresql://owner:db-secret@db.example.test:5432/pda",
+def _server(**overrides: object) -> ServerEnvConfig:
+    data: dict[str, object] = {
+        "postgres_host": "db.example.test",
+        "postgres_port": 5432,
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+        "postgres_password": "db-secret",
         "origin": "https://companion.example.test",
         "timezone": "Asia/Seoul",
     }
@@ -56,9 +60,13 @@ def test_install_config_round_trips_and_excludes_unrelated_data(tmp_path: Path) 
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert set(raw) == {"schema_version", "server", "providers"}
     assert raw["schema_version"] == 1
-    assert raw["server"]["postgres_dsn"] == (
-        "postgresql://owner:db-secret@db.example.test:5432/pda"
-    )
+    assert raw["server"]["postgres_host"] == "db.example.test"
+    assert raw["server"]["postgres_port"] == 5432
+    assert raw["server"]["postgres_database"] == "pda"
+    assert raw["server"]["postgres_username"] == "owner"
+    assert raw["server"]["postgres_password"] == "db-secret"
+    assert "postgres_dsn" not in raw["server"]
+    assert "redis_url" not in raw["server"]
     assert raw["providers"][0]["api_key"] == SECRET
     for forbidden in ("characters", "voice", "memory", "experience", "personal"):
         assert forbidden not in raw
@@ -90,7 +98,15 @@ def test_install_config_reports_distinct_errors_without_secret_values(
 
     missing_version = tmp_path / "missing-version.yaml"
     missing_version.write_text(
-        yaml.safe_dump({"server": {"postgres_dsn": "postgresql://db.test/pda"}}),
+        yaml.safe_dump(
+            {
+                "server": {
+                    "postgres_host": "db.example.test",
+                    "postgres_database": "pda",
+                    "postgres_username": "owner",
+                }
+            }
+        ),
         encoding="utf-8",
     )
     with pytest.raises(InstallConfigError) as missing_version_error:
@@ -106,7 +122,9 @@ def test_install_config_reports_distinct_errors_without_secret_values(
             {
                 "schema_version": 1,
                 "server": {
-                    "postgres_dsn": f"not-a-dsn {SECRET}",
+                    "postgres_host": f"not a host {SECRET}",
+                    "postgres_database": "pda",
+                    "postgres_username": "owner",
                     "origin": "http://insecure.example.test",
                     "timezone": "Mars/Phobos",
                 },
@@ -120,7 +138,29 @@ def test_install_config_reports_distinct_errors_without_secret_values(
     assert SECRET not in str(invalid_error.value)
     assert SECRET not in str(invalid_error.value.fields)
     fields = {item["field"] for item in invalid_error.value.fields}
-    assert {"server.postgres_dsn", "server.origin", "server.timezone"} <= fields
+    assert {
+        "server.postgres_host",
+        "server.origin",
+        "server.timezone",
+    } <= fields
+
+    dsn_only = tmp_path / "dsn-only.yaml"
+    dsn_only.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "server": {
+                    "postgres_dsn": "postgresql://owner:secret@db.example.test/pda"
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(InstallConfigError) as dsn_error:
+        load_install_config(dsn_only)
+    assert dsn_error.value.code == "invalid_config"
+    dsn_fields = {item["field"] for item in dsn_error.value.fields}
+    assert "server.postgres_dsn" in dsn_fields
 
 
 def test_install_config_validation_rejects_inconsistent_provider(
@@ -181,13 +221,31 @@ def test_server_env_config_validates_connection_fields() -> None:
         {"origin": "https://example.test/path"},
         {"origin": "https://example.test:not-a-port"},
         {"timezone": "Mars/Phobos"},
-        {"postgres_dsn": "mysql://user:pass@db.example.test/app"},
-        {"postgres_dsn": "postgresql://user:pass@db.example.test:not-a-port/app"},
-        {"redis_url": "http://redis.example.test:6379/0"},
-        {"redis_url": "redis://redis.example.test:not-a-port/0"},
-        {"redis_url": "redis://redis.example.test:6379/not-a-db"},
+        {"postgres_host": "bad host"},
+        {"postgres_port": 0},
+        {"postgres_port": 65536},
+        {"postgres_database": ""},
+        {"postgres_username": ""},
+        {"postgres_sslmode": "sometimes"},
+        {"redis_host": "redis.example.test", "redis_port": 0},
+        {"redis_host": "redis.example.test", "redis_port": 65536},
+        {"redis_host": "redis.example.test", "redis_db": -1},
+        {"redis_username": "app_user"},
+        {"redis_password": "secret"},
     ):
         with pytest.raises(ValueError):
             _server(**overrides)
-    config = _server(redis_url="rediss://:redis-secret@redis.example.test:6380/2")
-    assert config.redis_url == "rediss://:redis-secret@redis.example.test:6380/2"
+    config = _server(
+        redis_host="redis.example.test",
+        redis_port=6380,
+        redis_username="app_user",
+        redis_password="redis-secret",
+        redis_db=2,
+        redis_tls=True,
+    )
+    assert config.redis_host == "redis.example.test"
+    assert config.redis_port == 6380
+    assert config.redis_username == "app_user"
+    assert config.redis_password == "redis-secret"
+    assert config.redis_db == 2
+    assert config.redis_tls is True

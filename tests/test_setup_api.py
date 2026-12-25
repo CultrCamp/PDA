@@ -10,6 +10,12 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from connection_fields import (
+    postgres_fields,
+    postgres_input,
+    redis_fields,
+    redis_input,
+)
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
@@ -73,8 +79,8 @@ def _make_app(
     config_path = tmp_path / "deploy" / "config.yaml"
     server = ServerEnvConfig.model_validate(
         {
-            "postgres_dsn": postgres_dsn,
-            "redis_url": redis_url,
+            **postgres_fields(postgres_dsn),
+            **redis_fields(redis_url),
             "origin": ORIGIN,
             "timezone": "Asia/Seoul",
         }
@@ -88,12 +94,12 @@ def _make_app(
     return TestClient(app, base_url=ORIGIN), config_path, token
 
 
-def _server_input(postgres_dsn: str, redis_url: str | None) -> dict[str, str | None]:
+def _server_input(postgres_dsn: str, redis_url: str | None) -> dict[str, object]:
     return {
         "origin": ORIGIN,
         "timezone": "Asia/Seoul",
-        "postgres_dsn": postgres_dsn,
-        "redis_url": redis_url,
+        "postgres": postgres_input(postgres_dsn),
+        "redis": redis_input(redis_url),
     }
 
 
@@ -204,8 +210,18 @@ def test_setup_validation_reports_field_errors_and_reachability(
             {
                 "origin": "http://insecure.example.test",
                 "timezone": "Mars/Phobos",
-                "postgres_dsn": "mysql://user:secret@db.example.test/app",
-                "redis_url": "http://redis.example.test:6379/0",
+                "postgres": {
+                    "host": "db.example.test",
+                    "port": 70000,
+                    "database": "app",
+                    "username": "user",
+                    "password": "secret",
+                },
+                "redis": {
+                    "host": "redis.example.test",
+                    "port": 0,
+                    "database": -1,
+                },
             },
         )
         assert invalid.status_code == 200
@@ -214,10 +230,24 @@ def test_setup_validation_reports_field_errors_and_reachability(
         assert {item["field"] for item in result["errors"]} == {
             "origin",
             "timezone",
-            "postgres_dsn",
-            "redis_url",
+            "postgres.port",
+            "redis.port",
+            "redis.database",
         }
         assert "secret" not in invalid.text
+
+        dsn_rejected = _post_setup(
+            client,
+            "/server/validate",
+            {
+                "origin": ORIGIN,
+                "timezone": "Asia/Seoul",
+                "postgres_dsn": "postgresql://user:secret@db.example.test/app",
+                "redis_url": "redis://redis.example.test:6379/0",
+            },
+        )
+        assert dsn_rejected.status_code == 422
+        assert "secret" not in dsn_rejected.text
 
         unreachable = _post_setup(
             client,
@@ -228,7 +258,7 @@ def test_setup_validation_reports_field_errors_and_reachability(
         assert unreachable.json()["valid"] is False
         assert unreachable.json()["errors"] == [
             {
-                "field": "postgres_dsn",
+                "field": "postgres",
                 "code": "postgres_unreachable",
                 "message": "PostgreSQL에 연결할 수 없습니다.",
             }
@@ -286,7 +316,8 @@ def test_complete_requires_tested_enabled_provider_and_writes_yaml_without_secre
         assert config.schema_version == 1
         assert config.server.origin == ORIGIN
         assert config.server.postgres_dsn == postgres_dsn
-        assert config.server.redis_url == fake_redis_url
+        assert config.server.redis_host == "127.0.0.1"
+        assert config.server.redis_db == 0
         assert len(config.providers) == 1
         assert config.providers[0].provider_key == "primary"
         assert config.providers[0].api_key == SECRET
@@ -310,6 +341,25 @@ def test_complete_requires_tested_enabled_provider_and_writes_yaml_without_secre
         assert config_path.read_bytes() == before
         assert SECRET not in caplog.text
         assert postgres_dsn not in caplog.text
+
+
+def test_complete_without_body_keeps_current_server_config(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        completed = client.post("/api/v1/setup/complete", headers=_headers(client))
+        assert completed.status_code == 200
+        config = load_install_config(config_path)
+        assert config.server.postgres_dsn == postgres_dsn
+        assert config.server.redis_host == "127.0.0.1"
+        assert config.server.origin == ORIGIN
+        assert [item.provider_key for item in config.providers] == ["primary"]
 
 
 def test_complete_requires_enabled_provider_with_passing_last_test(
