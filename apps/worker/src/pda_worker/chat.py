@@ -528,6 +528,9 @@ class ChatWorker:
                     self._owner_id,
                     proposal,
                     actor="memory_role",
+                    origin_character_id=claim.character_id,
+                    origin_conversation_id=claim.turn.conversation_id,
+                    origin_turn_id=claim.turn.id,
                     temporary=claim.temporary,
                 )
         except Exception:  # noqa: BLE001 - memory failure must not break chat completion.

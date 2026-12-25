@@ -152,13 +152,15 @@ async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> No
         await engine.dispose()
 
 
-def worker(store: PostgresChat, settings: ChatSettings) -> ChatWorker:
+def worker(
+    store: PostgresChat, settings: ChatSettings, *, request_timeout_seconds: float = 4.0
+) -> ChatWorker:
     directory = settings.gateway_slot_directory
     provider = SmokeProvider()
     gateway = LLMGateway(
         provider,
         slot_store=LLMSlotStore(directory, subscription_id=settings.owner_id),
-        timeout_seconds=4,
+        timeout_seconds=request_timeout_seconds,
     )
     return ChatWorker(store, MainAgent(gateway, MODEL), settings.owner_id)
 

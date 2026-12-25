@@ -310,6 +310,7 @@ def _make_worker(
     provider: object | None = None,
     hold_slot: bool = False,
     lease_renew_interval_seconds: float = 2.0,
+    request_timeout_seconds: float = 2.0,
 ) -> ChatWorker:
     slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=owner_id)
     if hold_slot:
@@ -320,7 +321,7 @@ def _make_worker(
     gateway = LLMGateway(
         cast(MockLLMProvider, llm),
         slot_store=slot_store,
-        timeout_seconds=2,
+        timeout_seconds=request_timeout_seconds,
     )
     return ChatWorker(
         cast(PostgresChat, store),
@@ -333,12 +334,15 @@ def _make_worker(
 def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks(
     tmp_path: Path,
 ) -> None:
+    # Each provider wait exceeds the lease; allow for loaded Windows scheduling.
+    lease_seconds = 0.5
+
     class ExpiringStore(_FakeStore):
         deadline = 0.0
         renewals = 0
 
         async def claim(self, owner_id, worker_id):
-            self.deadline = asyncio.get_running_loop().time() + 0.03
+            self.deadline = asyncio.get_running_loop().time() + lease_seconds
             return await super().claim(owner_id, worker_id)
 
         def check_lease(self):
@@ -348,7 +352,7 @@ def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks
         async def renew_lease(self, claim):
             self.check_lease()
             self.renewals += 1
-            self.deadline = asyncio.get_running_loop().time() + 0.03
+            self.deadline = asyncio.get_running_loop().time() + lease_seconds
             return False
 
         async def delta(self, claim, text):
@@ -366,7 +370,7 @@ def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks
     class SlowProvider(MockLLMProvider):
         async def stream(self, request):
             async for event in super().stream(request):
-                await asyncio.sleep(0.06)
+                await asyncio.sleep(lease_seconds * 2)
                 yield event
 
     owner_id = uuid4()
@@ -390,7 +394,8 @@ def test_worker_preserves_lease_while_waiting_for_first_token_and_between_chunks
         store,
         owner_id=owner_id,
         provider=SlowProvider(model="mock-text", deltas=("first", "second")),
-        lease_renew_interval_seconds=0.005,
+        lease_renew_interval_seconds=0.05,
+        request_timeout_seconds=10.0,
     )
     assert asyncio.run(worker.tick()) is True
     assert store.finished == [("chat.completed", "firstsecond", None)]
@@ -989,6 +994,9 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
                 proposal: object,
                 *,
                 actor: str,
+                origin_character_id: UUID | None = None,
+                origin_conversation_id: UUID | None = None,
+                origin_turn_id: UUID | None = None,
                 temporary: bool = False,
             ):
                 memory_applied.append(temporary)

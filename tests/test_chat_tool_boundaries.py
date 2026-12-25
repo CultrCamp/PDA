@@ -845,8 +845,21 @@ def test_temporary_conversation_keeps_tool_policy_audit_and_nonpersistent_chat(
                 del owner_id, query, allowed_character_id
                 return []
 
-            async def apply(self, owner_id, proposal, *, actor, temporary=False):
+            async def apply(
+                self,
+                owner_id,
+                proposal,
+                *,
+                actor,
+                temporary=False,
+                origin_character_id=None,
+                origin_conversation_id=None,
+                origin_turn_id=None,
+            ):
                 del owner_id, proposal, actor
+                assert origin_character_id == character_id
+                assert origin_conversation_id == turn.conversation_id
+                assert origin_turn_id == turn.id
                 memory_temporary.append(temporary)
                 return SimpleNamespace(applied=False, reason="temporary")
 

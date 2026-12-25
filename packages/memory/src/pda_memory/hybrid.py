@@ -393,7 +393,10 @@ class HybridSearchEngine:
                 )
             ):
                 continue
-            source_ids = (doc.id, chunk.id, *doc.origin_ref, *doc.target_ids)
+            # Conversation origins require independent source authorization; the
+            # derived fact's scope alone cannot authorize its original dialogue.
+            origins = () if doc.source_kind == "conversation" else doc.origin_ref
+            source_ids = (doc.id, chunk.id, *origins, *doc.target_ids)
             targets = (
                 await self._targets(current, doc.id)
                 if doc.area == "infrastructure"
@@ -417,7 +420,11 @@ class HybridSearchEngine:
                     source_ids=source_ids,
                     provenance=ProvenanceRecord(
                         source_kind=doc.source_kind,
-                        citation=_open_field(self.cipher, doc, "citation"),
+                        citation=(
+                            ""
+                            if doc.source_kind == "conversation"
+                            else _open_field(self.cipher, doc, "citation")
+                        ),
                         source_time=doc.source_time,
                         updated_at=doc.updated_at,
                         expires_at=doc.expires_at,

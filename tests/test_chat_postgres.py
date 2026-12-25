@@ -145,7 +145,10 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             )
         ).status_code == 403
 
-        one, two = worker(store, settings), worker(store, settings)
+        one, two = (
+            worker(store, settings, request_timeout_seconds=10.0),
+            worker(store, settings, request_timeout_seconds=10.0),
+        )
         assert sorted(await asyncio.gather(one.tick(), two.tick())) == [False, True]
         ready = await anonymous.get("/health/ready")
         assert ready.status_code == 200

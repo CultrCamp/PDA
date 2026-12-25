@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from pda_memory.knowledge import (
     EmbeddingSpace,
+    KnowledgeConflictLink,
     KnowledgeDocumentInput,
     KnowledgeIndexingService,
     ScopedSearchGrant,
@@ -135,9 +136,97 @@ async def _exercise_filters(dsn: str) -> None:
             {row.id: (1.0, 0.0) for _, row in active_chunks},
         )
         await store.switch_active_space_atomic(owner_id, space.id, now)
-        assert await store.search_vectors(other_grant, space.id, (1.0, 0.0), 2, 10) == ()
+        assert (
+            await store.search_vectors(other_grant, space.id, (1.0, 0.0), 2, 10) == ()
+        )
         hits = await store.search_vectors(grant, space.id, (1.0, 0.0), 2, 10)
         assert [hit.document_id for hit in hits] == [allowed.id]
+
+        forbidden = await indexing.create_document(
+            owner_id, KnowledgeDocumentInput(title="Reference", body="Reference")
+        )
+        chunks = await store.list_chunks(owner_id, forbidden.id)
+        allowed_chunks = await store.list_chunks(owner_id, allowed.id)
+        space = await store.create_embedding_space(
+            EmbeddingSpace(
+                id=uuid4(),
+                owner_id=owner_id,
+                provider_id="synthetic",
+                model="synthetic",
+                dimensions=2,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        await store.upsert_vectors(
+            owner_id,
+            space.id,
+            {
+                chunk.id: ((1.0, 0.0) if doc.id == forbidden.id else (0.0, 1.0))
+                for doc, chunk in await store.list_active_chunks(owner_id, now)
+            },
+        )
+        await store.switch_active_space_atomic(owner_id, space.id, now)
+        await store.upsert_conflict_link(
+            KnowledgeConflictLink(
+                owner_id=owner_id,
+                from_document_id=allowed.id,
+                to_document_id=forbidden.id,
+                kind="contradicts",
+                note="Private conflict",
+            )
+        )
+        unrestricted = await store.search_vectors(grant, space.id, (1.0, 0.0), 2, 1)
+        assert unrestricted[0].document_id == forbidden.id
+        restricted = ScopedSearchGrant.for_context(
+            owner_id,
+            character_id,
+            ("knowledge",),
+            as_of=now,
+            allowed_document_ids=(allowed.id,),
+        )
+        assert [
+            hit.document_id for hit in await store.search_fts(restricted, query, 1)
+        ] == [allowed.id]
+        vector_hits = await store.search_vectors(restricted, space.id, (1.0, 0.0), 2, 1)
+        assert [hit.document_id for hit in vector_hits] == [allowed.id]
+        assert vector_hits[0].vector_rank == 1
+        assert await store.get_scoped_chunk(restricted, chunks[0].id) is None
+        assert await store.get_scoped_terms(restricted, chunks[0].id) is None
+        assert (
+            await store.list_conflicts_for_documents(
+                restricted, (allowed.id, forbidden.id)
+            )
+            == ()
+        )
+        assert [doc.id for doc in await store.list_documents(restricted)] == [
+            allowed.id
+        ]
+        assert [
+            doc.id
+            for doc in await store.list_documents(restricted, include_expired=True)
+        ] == [allowed.id]
+        empty = ScopedSearchGrant.for_context(owner_id, allowed_document_ids=())
+        assert await store.search_fts(empty, query, 1) == ()
+        assert await store.search_vectors(empty, space.id, (1.0, 0.0), 2, 1) == ()
+        assert await store.get_scoped_chunk(empty, allowed_chunks[0].id) is None
+        target = await store.create_target(
+            owner_id, TargetInput(kind="host", name="Synthetic restricted host")
+        )
+        infrastructure = await indexing.create_document(
+            owner_id,
+            KnowledgeDocumentInput(
+                title="Reference",
+                body="Restricted inventory",
+                area="infrastructure",
+                target_ids=(target.id,),
+            ),
+        )
+        all_owned = ScopedSearchGrant.for_context(owner_id, character_id)
+        assert (await store.get_targets_for_documents(all_owned, (infrastructure.id,)))[
+            infrastructure.id
+        ][0].id == target.id
+        assert await store.get_targets_for_documents(empty, (infrastructure.id,)) == {}
     finally:
         await engine.dispose()
 
