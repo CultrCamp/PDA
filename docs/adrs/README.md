@@ -35,6 +35,7 @@ ADR-001부터 ADR-029까지 개별 파일로 관리한다. 각 파일은 한 결
 | [ADR-029](ADR-029.md) | 사용자 작업(Agentic Task) 자율 실행 | FR-28 |
 | [ADR-030](ADR-030.md) | MCP HTTP 인증 방식과 write-only 비밀값·STDIO 작업 디렉터리 제한 | FR-11, NFR-05/08/13 |
 | [ADR-031](ADR-031.md) | MCP 연동 관리 화면과 상태 계약 | FR-11, FR-13, NFR-05/08/13 |
+| [ADR-032](ADR-032.md) | 디버그용 콘텍스트 캡처와 내보내기 | FR-13, NFR-10 |
 
 ## 작성 규칙
 

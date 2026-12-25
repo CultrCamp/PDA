@@ -1,5 +1,5 @@
 # Information Architecture — AI Companion
-버전 1.8 / 2026-12-25 KST | FR-03/04/06/07/10/11/13/15/17/18/21/23/24/25/26/27/28
+버전 1.9 / 2026-12-25 KST | FR-03/04/06/07/10/11/13/15/17/18/21/23/24/25/26/27/28
 
 캐릭터/CSI 화면은 [SRS](srs/README.md), [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. Live2D·성격·음성 구성을 묶음으로 선택하며 서버 전체 활성 캐릭터 하나를 모든 기기에 표시한다. 이슈 참조는 2026-12-25에 확인했다. 아래 경로는 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
 
@@ -40,6 +40,7 @@
    ├─ /notifications           [Firebase·Push(서버 설정 파일)·SMTP·Webhook·MQTT]
    ├─ /memory                  [TTL/임시/검색·삭제]
    ├─ /security                [Passkey/OIDC/기기/세션]
+   ├─ /diagnostics            [진단 설정: 콘텍스트 캡처 설정·스트림별 조회·내보내기]
    ├─ /operations              [메트릭·큐·비용·감사]
    └─ /backup                  [상태·백업/복원·비상 관리]
 ```
@@ -102,6 +103,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 | Security | Passkey 등록/철회, OIDC IdP Discovery/JWKS 및 연결, session revoke, recovery | 보안 변경 전 재인증, 미연결 계정 거부, IdP 장애 시 등록된 Passkey·복구 안내, 인증 모드 표시와 disabled 경고 |
 | Operations | provider latency/errors, job queue, incident, worker, usage, quota, audit | 정량 데이터와 estimated cost 구분, 비밀/원문 미표시 |
 | Backup | backup job, snapshot age, emergency state, restore/export, conflict view | 비상 스냅샷과 정기 백업별 복구 시점·소요 시간, 충돌·실패와 재동기화 상태 |
+| Diagnostics | 캡처 켜기·끄기, 보존 기간, 저장량, 캡처 전체 삭제, 스트림 목록(대화·작업 실행), 단계별 구성 요소 조회, 원본·가림 JSON 내보내기 | 캡처 없음과 이유, 잘림, 임시 대화 미캡처 안내, 저장소 불가·비어 있음 상태, 내보내기 감사 기록 |
 
 ### 설정 화면 세부 동작
 
@@ -112,6 +114,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 - **MCP 연동** ([#182](https://github.com/CultrCamp/PDA/issues/182)) 목록 카드는 제공 방식(번들/사용자), 전송 방식, endpoint 또는 command·args·작업 디렉터리, 인증 방식과 비밀값 저장 여부, 도구 권한 요약, 활성·위젯 capability를 표시한다. 등록 모달과 카드 내 편집 폼에서 비밀값을 직접 입력(write-only)하고 인증 방식을 고른다. OAuth2 Authorization Code 통합은 `OAuth2 인증 시작`으로 인증 URL을 열고 콜백 결과를 설정 화면에 표시한다. 번들 MCP는 활성/비활성만 전환한다. 비활성 통합은 위젯 capability 토글을 잠그고, 도구·위젯 패널은 발견 결과와 자동 반영된 템플릿·가이드라인을 표시한다. 등록 후 발견 실패 시 저장된 통합을 유지하고 오류를 안내한다. 목록 로드 실패는 재시도, 인증 거부는 재시도 차단, 오프라인·갱신 실패는 마지막 목록 유지(stale)로 구분한다.
 - **운영** ([#41](https://github.com/CultrCamp/PDA/issues/41), [#108](https://github.com/CultrCamp/PDA/issues/108)) Provider별 대기 건수와 사용 중인 슬롯 수, 큐 포화로 거부한 요청 수를 구분한다. 비용은 과금 단위·가격표 버전과 함께 표시한다.
 - **라이선스** ([#142](https://github.com/CultrCamp/PDA/issues/142)) 고지 기준일과 프로젝트 소스 제공 안내를 표시한다.
+- **진단 설정** ([#193](https://github.com/CultrCamp/PDA/issues/193), [ADR-032](adrs/ADR-032.md)) 모델에 보낸 입력을 단계별로 보고 스트림별로 내보낸다. 본문 가림 내보내기는 길이와 해시만 담는다. 임시 대화는 캡처하지 않는다. 캡처된 원문은 단계를 열 때만 불러온다.
 
 ## 5. 주요 흐름
 1. 최초 설치([#120](https://github.com/CultrCamp/PDA/issues/120), [#121](https://github.com/CultrCamp/PDA/issues/121))에서는 설치용 YAML이 없으면 서버가 초기 설정 모드로 기동해 `/setup`에서 STDOUT의 Setup Token으로 보호된 PostgreSQL·Redis 연결(개별 필드), 서버 주소, 시간대(검색 가능한 드롭다운)를 입력받고 YAML을 저장한 뒤 다시 시작한다. 이어서 일회용 토큰으로 Passkey를 등록하고, 등록 후 새로고침하면 인증된 세션에서 서버 연결 정보 확인과 Provider 테스트를 이어간다. [설치 조건](srs/FR-24-25-26.md)을 충족하면 서버에 YAML을 저장한다. 실패하면 원인과 재시도 동작을 표시한다. 성공하면 초기 설정을 닫고 파일 내용이나 키를 노출하지 않는다. 초기 설정 완료 전에는 `초기 설정` 탭으로 `/setup`을 이어가고, 완료 후 운영 중 설정 화면의 `서버 설정` 탭은 PostgreSQL·Redis 연결 설정만 표시·검증하며 `/setup`의 Provider 설정·설치용 YAML 생성과 중복되는 항목을 두지 않는다([ADR-026](adrs/ADR-026.md)). 재기동 후 로그인해 일반 설정에서 OIDC 연결, 캐릭터와 음성 구성, 모니터링·MCP 설정과 Push 테스트를 진행한다.

@@ -35,6 +35,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-029](adrs/ADR-029.md) | 사용자 작업(Agentic Task) 자율 실행 | FR-28 |
 | [ADR-030](adrs/ADR-030.md) | MCP HTTP 인증 방식과 write-only 비밀값·STDIO 작업 디렉터리 제한 | FR-11, NFR-05/08/13 |
 | [ADR-031](adrs/ADR-031.md) | MCP 연동 관리 화면과 상태 계약 | FR-11, FR-13, NFR-05/08/13 |
+| [ADR-032](adrs/ADR-032.md) | 디버그용 콘텍스트 캡처와 내보내기 | FR-13, NFR-10 |
 
 ## 상태와 번호
 
