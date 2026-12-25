@@ -18,6 +18,7 @@ import type {
 } from "./integrations";
 import { integrationApiFetch } from "./integrationsApi";
 import { useIntegrationResource } from "./useIntegrationResource";
+import { Button } from "./ui/primitives";
 
 type IntegrationCardProps = {
   item: IntegrationItem;
@@ -185,31 +186,32 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
           </label>
         )}
         {!bundled && oauthAuthorizationCode && (
-          <button type="button" disabled={busy || oauthBusy} onClick={() => void startOAuth()}>
+          <Button type="button" size="sm" disabled={busy || oauthBusy} onClick={() => void startOAuth()}>
             {oauthBusy ? "인증 시작 중" : "OAuth2 인증 시작"}
-          </button>
+          </Button>
         )}
-        <button type="button" disabled={busy} onClick={toolsResource.toggle}>
+        <Button type="button" size="sm" disabled={busy} onClick={toolsResource.toggle}>
           {toolsResource.open ? "도구 숨기기" : "도구 보기"}
-        </button>
+        </Button>
         {!bundled && (
-          <button type="button" disabled={busy} onClick={widgetsResource.toggle}>
+          <Button type="button" size="sm" disabled={busy} onClick={widgetsResource.toggle}>
             {widgetsResource.open ? "위젯 숨기기" : "위젯 보기"}
-          </button>
+          </Button>
         )}
         {!bundled && (
-          <button
+          <Button
             type="button"
+            size="sm"
             disabled={busy}
             onClick={() => setEditing((current) => !current)}
           >
             {editing ? "편집 닫기" : "편집"}
-          </button>
+          </Button>
         )}
         {!bundled && (
-          <button type="button" disabled={busy} onClick={() => void onDelete(item)}>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void onDelete(item)}>
             삭제
-          </button>
+          </Button>
         )}
       </div>
 

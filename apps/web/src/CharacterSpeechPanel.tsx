@@ -25,6 +25,7 @@ import type {
   VocalHabits,
   VocalizationEvent,
 } from "./characterSpeech";
+import { Button } from "./ui/primitives";
 
 const MAX_FALLBACK_BINDINGS = 4;
 
@@ -363,13 +364,15 @@ export function CharacterSpeechPanel({
       {loading && !draft && <p role="status">표현 프로파일을 불러오는 중…</p>}
       {error && <p role="alert">{error}</p>}
       {conflict && (
-        <button
+        <Button
           type="button"
+          size="sm"
+          hug
           disabled={disabled || loading}
           onClick={() => void load()}
         >
           최신 값 불러오기
-        </button>
+        </Button>
       )}
       {status && <p role="status">{status}</p>}
       {draft && (
@@ -896,20 +899,24 @@ export function CharacterSpeechPanel({
                         }
                       />
                     </label>
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="sm"
                       disabled={disabled || saving}
                       onClick={() => removeFallbackBinding(index)}
                       aria-label={`대체 바인딩 ${index + 1} 삭제`}
                     >
                       삭제
-                    </button>
+                    </Button>
                   </li>
                 );
               })}
             </ul>
-            <button
+            <Button
               type="button"
+              size="sm"
+              hug
               disabled={
                 disabled ||
                 saving ||
@@ -919,7 +926,7 @@ export function CharacterSpeechPanel({
               onClick={() => addFallbackBinding()}
             >
               대체 바인딩 추가
-            </button>
+            </Button>
           </fieldset>
 
           <fieldset className="speech-fieldset">
@@ -982,14 +989,16 @@ export function CharacterSpeechPanel({
                         }
                       />
                     </label>
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="sm"
                       disabled={disabled || saving}
                       onClick={() => removeOverride(key)}
                       aria-label={`${CANONICAL_EMOTION_LABELS[key]} 오버라이드 삭제`}
                     >
                       삭제
-                    </button>
+                    </Button>
                   </li>
                 );
               })}
@@ -1013,24 +1022,25 @@ export function CharacterSpeechPanel({
                     ))}
                   </select>
                 </label>
-                <button
+                <Button
                   type="button"
+                  size="sm"
                   disabled={disabled || saving || !selectedNewEmotion}
                   onClick={() => {
                     if (selectedNewEmotion) addOverride(selectedNewEmotion);
                   }}
                 >
                   감정 오버라이드 추가
-                </button>
+                </Button>
               </div>
             )}
           </fieldset>
 
-          <button type="submit" disabled={disabled || saving || loading}>
+          <Button type="submit" variant="primary" size="sm" disabled={disabled || saving || loading}>
             {saving
               ? "저장 중…"
               : `표현 프로파일 저장${profile ? ` (v${profile.version})` : ""}`}
-          </button>
+          </Button>
         </form>
       )}
     </section>

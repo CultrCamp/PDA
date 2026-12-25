@@ -9,6 +9,7 @@ import {
 import type { ServerConnectionDraft } from "./ServerConnectionFields";
 import { validateServerConnection } from "./setupApi";
 import type { SetupFieldError, SetupStatus } from "./setupApi";
+import { Button } from "./ui/primitives";
 
 export type ServerConnectionForm = {
   editing: boolean;
@@ -137,9 +138,9 @@ export function ServerConnectionSection({
         {server.postgres.port}/{server.postgres.database}
       </p>
       <p>Redis: {redis ? `${redis.host}:${redis.port}/${redis.database}` : "미설정"}</p>
-      <button type="button" onClick={form.toggle}>
+      <Button type="button" size="sm" onClick={form.toggle}>
         {form.editing ? "서버 연결 변경 취소" : "서버 연결 변경"}
-      </button>
+      </Button>
 
       {form.editing && (
         <form className="setup-form" onSubmit={(event) => void form.validate(event)}>
@@ -149,9 +150,9 @@ export function ServerConnectionSection({
             onChange={form.update}
             showServerBasics={showServerBasics}
           />
-          <button type="submit" disabled={form.busy || disabled}>
+          <Button type="submit" variant="primary" size="sm" hug disabled={form.busy || disabled}>
             서버 연결 확인
-          </button>
+          </Button>
           {form.message && <p role="status">{form.message}</p>}
           {form.error && (
             <p className="notice" role="alert">

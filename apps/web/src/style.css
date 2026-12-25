@@ -129,7 +129,10 @@ code, kbd, pre, samp { font-family: "D2Coding", ui-monospace, SFMono-Regular, Me
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   border-radius: 999px; border: 1px solid var(--color-border-strong);
   background: var(--color-surface); color: var(--color-text); font-weight: 700;
+  overflow: hidden;
 }
+.ui-avatar-image { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ui-button-hug { align-self: flex-start; }
 .chip {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border-radius: 10px; border: 1px solid var(--color-border);
@@ -275,8 +278,13 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text-muted);
 }
-.audio-mute-button[aria-pressed="true"] { color: var(--color-text); border-color: var(--color-border-strong); }
-.audio-mute-button:disabled { opacity: 0.55; cursor: default; }
+.audio-mute-button[aria-pressed="true"] {
+  background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary);
+}
+.audio-mute-button:disabled {
+  background: var(--color-surface); border-color: var(--color-border); color: var(--color-text-muted);
+  opacity: 0.55; cursor: default;
+}
 .topbar-ephemeral-button {
   border: 1px solid var(--color-border); background: var(--color-surface); color: var(--color-text-muted);
   border-radius: 10px; padding: 6px 10px; font-size: 11px; cursor: pointer;
@@ -700,7 +708,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .provider-checkboxes input { min-height: 0; padding: 0; }
 .provider-cap-fieldset { display: flex; flex-direction: column; gap: 8px; }
 .provider-models { display: flex; flex-direction: column; gap: 8px; }
-.provider-add-button { align-self: flex-start; }
+.provider-add-button { align-self: center; }
 .provider-modal-backdrop {
   position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px;
   background: var(--color-backdrop);
@@ -769,7 +777,11 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .setup-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .setup-wizard section { display: flex; flex-direction: column; gap: 10px; }
 .timezone-combobox { position: relative; display: flex; flex-direction: column; gap: 4px; }
-.timezone-toggle { display: flex; justify-content: space-between; align-items: center; }
+.timezone-toggle {
+  display: flex; justify-content: space-between; align-items: center;
+  background: var(--color-surface); border: 1px solid var(--color-border-strong);
+  border-radius: 10px; padding: 6px 10px; color: var(--color-text-muted); cursor: pointer;
+}
 .timezone-options {
   list-style: none; margin: 4px 0 0; padding: 4px; max-height: 220px; overflow-y: auto;
   border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-base);
@@ -784,10 +796,15 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .memory-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .memory-search { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
 .memory-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.memory-list li { display: flex; min-width: 0; }
+.memory-item-button { max-width: 100%; justify-content: flex-start; text-align: left; white-space: normal; line-height: 1.45; }
 .memory-detail { display: flex; flex-direction: column; gap: 8px; }
 .knowledge-wide { max-width: none; }
 .knowledge-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
-.knowledge-editor { display: flex; flex-direction: column; gap: 8px; }
+.knowledge-editor { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; align-items: start; }
+.knowledge-editor label { display: flex; flex-direction: column; gap: 4px; }
+.knowledge-editor .knowledge-wide { grid-column: 1 / -1; }
+.knowledge-editor-actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
 .knowledge-pills { display: flex; gap: 6px; flex-wrap: wrap; }
 .knowledge-hit { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-base); }
 .knowledge-snippet { font-size: 12px; color: var(--color-text-muted); }

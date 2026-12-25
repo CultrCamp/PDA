@@ -10,6 +10,7 @@ import {
 } from "./chat";
 import type { EphemeralStatus, RetentionSetting } from "./chat";
 import { useKnowledgeCharacter } from "./KnowledgeView";
+import { Button } from "./ui/primitives";
 
 type MemorySource = {
   source_kind: string;
@@ -302,15 +303,22 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
         <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
         <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
         <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <button disabled={busy}>{busy ? "조회 중…" : "검색"}</button>
-        <button type="button" disabled={busy} onClick={() => void exportAll()}>이 범위 JSON 내보내기</button>
+        <Button type="submit" variant="primary" size="sm" disabled={busy}>{busy ? "조회 중…" : "검색"}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={() => void exportAll()}>이 범위 JSON 내보내기</Button>
       </form>
       <ul className="memory-list">
         {items.map((item) => (
           <li key={item.id}>
-            <button type="button" disabled={busy} onClick={() => void select(item)}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="memory-item-button"
+              disabled={busy}
+              onClick={() => void select(item)}
+            >
               {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
-            </button>
+            </Button>
           </li>
         ))}
         {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
@@ -345,9 +353,9 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
             <label>중요도<input type="number" min={0} max={1} step={0.05} value={importance} onChange={(event) => setImportance(Number(event.target.value))} /></label>
             <label>신뢰도<input type="number" min={0} max={1} step={0.05} value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
             <div className="character-motion-row">
-              <button disabled={busy}>기억 저장</button>
-              <button type="button" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</button>
-              <button type="button" disabled={busy} onClick={() => void remove()}>삭제</button>
+              <Button type="submit" variant="primary" size="sm" disabled={busy}>기억 저장</Button>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void remove()}>삭제</Button>
             </div>
           </form>
           <h4>수정 이력</h4>
@@ -471,7 +479,7 @@ export function RetentionSettings() {
                 onChange={(event) => setArchiveDays(event.target.value)}
               />
             </label>
-            <button disabled={retentionBusy}>{retentionBusy ? "저장 중…" : "보존 설정 저장"}</button>
+            <Button type="submit" variant="primary" size="sm" hug disabled={retentionBusy}>{retentionBusy ? "저장 중…" : "보존 설정 저장"}</Button>
             <p>
               제어 가능한 삭제 범위: {retention.controllable_deletion_scope.join(", ")} (v{retention.version})
             </p>
