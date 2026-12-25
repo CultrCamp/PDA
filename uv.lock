@@ -21,6 +21,24 @@ members = [
 ]
 
 [[package]]
+name = "aioimaplib"
+version = "2.0.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d1/8e/8bb051d41c1b285cfb389c5728ba22e572db47952d6b19c2eee42d5780b2/aioimaplib-2.0.3.tar.gz", hash = "sha256:0a7c3e558af754a7ca8b5927be07c4ab6a0b7cd963174ca4290f6b0d51d4616b", size = 35840, upload-time = "2026-10-13T05:18:11.019Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/34/34/cfe20c82f447cf6224decb165ad9887e6c079cd1e21fffa2f9da41191b18/aioimaplib-2.0.3-py3-none-any.whl", hash = "sha256:799273d22cd1b57d8d2fba18376dc4a861ca5b90c548ffb53a003f2506ff64bc", size = 35246, upload-time = "2026-10-13T05:18:12.256Z" },
+]
+
+[[package]]
+name = "aiosmtplib"
+version = "5.1.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/36/6f/a488cf6de3f83b3bfa9581e66b3d7a53b4ef9e6931bb43be5348fd963ddb/aiosmtplib-5.1.5.tar.gz", hash = "sha256:56e9c6d225d5e7c90f0e0627893c9088e32c5fdcdbbd97b9bfd2c9a6b10de123", size = 86525, upload-time = "2026-12-24T20:22:12.141Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/64/81/f2cd74da0c931fba448f15c5a499ca69267c8b4eaf0ebfb5f0cf4c10450c/aiosmtplib-5.1.5-py3-none-any.whl", hash = "sha256:56af72a7388baa466908aa605862d8b3463a693f972e95307b03122bc5e3226d", size = 33102, upload-time = "2026-12-24T20:22:10.479Z" },
+]
+
+[[package]]
 name = "aiosqlite"
 version = "0.22.1"
 source = { registry = "https://pypi.org/simple" }
@@ -593,11 +611,17 @@ name = "pda-mail"
 version = "0.1.0"
 source = { editable = "packages/mail" }
 dependencies = [
+    { name = "aioimaplib" },
+    { name = "aiosmtplib" },
     { name = "pydantic" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+requires-dist = [
+    { name = "aioimaplib", specifier = ">=2.0.3,<3" },
+    { name = "aiosmtplib", specifier = ">=5.1.5,<6" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+]
 
 [[package]]
 name = "pda-mcp"
