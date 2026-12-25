@@ -6,23 +6,30 @@ from uuid import uuid4
 import httpx2
 import pytest
 from alembic import command
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, text
+from sqlalchemy.exc import IntegrityError
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.tools import install_tools
-from pda_persistence.alembic_runner import apply_migrations, migration_config
+from pda_persistence.alembic_runner import (
+    apply_migrations,
+    head_revision,
+    migration_config,
+)
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.schema import owner, tool_audit, tool_call
 from pda_persistence.tools import PostgresToolStore
 from pda_security.tools import (
     Effect,
+    Principal,
     RegisteredTool,
     ToolAudit,
     ToolCall,
     ToolDefinition,
     ToolRegistry,
+    Trace,
 )
 from test_auth import ORIGIN, Authenticator
 from test_tool_policy import Arguments
@@ -41,6 +48,110 @@ def test_postgres_v1_tool_records_coexist_with_v2_after_migration_0015(
 ):
     dsn = postgres_dsn
     asyncio.run(exercise_legacy_rows(dsn))
+
+
+def test_migration_0028_drops_stale_legacy_schema_version_checks(
+    postgres_dsn: str,
+):
+    dsn = postgres_dsn
+    asyncio.run(exercise_stale_legacy_constraints(dsn))
+
+
+async def exercise_stale_legacy_constraints(dsn: str) -> None:
+    # Reproduce a database migrated with the pre-fix 0015: the widened
+    # constraints exist, but the v1-only constraints were never dropped.
+    await upgrade_to(dsn, "c3f8a1d6e4b7")  # 0027_chat_attachments
+    engine = create_engine(dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    owner_id = uuid4()
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                text(
+                    "ALTER TABLE tool_call ADD CONSTRAINT tool_call_state_check "
+                    "CHECK (state ? 'schema_version' "
+                    "AND state->>'schema_version' = '1')"
+                )
+            )
+            await session.execute(
+                text(
+                    "ALTER TABLE tool_audit ADD CONSTRAINT tool_audit_record_check "
+                    "CHECK (record->>'schema_version' = '1')"
+                )
+            )
+        call = ToolCall(
+            id=uuid4(),
+            principal=Principal(
+                owner_id=owner_id,
+                session_id=None,
+                mode="disabled",
+                authenticated=False,
+            ),
+            trace=Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            tool_id="clock.clock.now",
+            resource_id="clock",
+            arguments_hash="a" * 64,
+            definition_hash="b" * 64,
+            policy_version=1,
+            idempotency_key=uuid4(),
+            request_hash="c" * 64,
+            created_at=1.0,
+            expires_at=2.0,
+        )
+        with pytest.raises(IntegrityError, match="tool_call_state_check"):
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(tool_call).values(
+                        id=call.id,
+                        owner_id=owner_id,
+                        idempotency_key=call.idempotency_key,
+                        state=call.model_dump(mode="json"),
+                    )
+                )
+        assert await apply_migrations(dsn, Path("migrations")) == [head_revision()]
+        store = PostgresToolStore(sessions)
+        audit = ToolAudit(
+            event_id=uuid4(),
+            call_id=call.id,
+            trace=call.trace,
+            owner_id=owner_id,
+            actor_id=None,
+            session_id=None,
+            mode="disabled",
+            tool_id=call.tool_id,
+            resource_hash=None,
+            arguments_hash=None,
+            policy_version=1,
+            event="proposed",
+            code="allow",
+            at=1.0,
+        )
+        created = await store.create(call, audit)
+        assert created.schema_version == 2
+        assert created.status == "ready"
+        async with sessions() as session:
+            names = set(
+                (
+                    await session.execute(
+                        text(
+                            "SELECT conname FROM pg_constraint "
+                            "WHERE conrelid IN ('tool_call'::regclass, "
+                            "'tool_audit'::regclass)"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert "tool_call_state_check" not in names
+        assert "tool_audit_record_check" not in names
+        assert {
+            "tool_call_schema_version_check",
+            "tool_audit_schema_version_check",
+        } <= names
+    finally:
+        await engine.dispose()
 
 
 async def exercise(dsn, mode):
