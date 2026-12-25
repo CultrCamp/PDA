@@ -34,7 +34,7 @@
 
 ![Mobile / Settings — Character & Speech (390×844 · PWA)](../imgs/settings/settings-mobile-character.png)
 
-- **`Mobile / Settings — Hub`** ([`settings-mobile-hub.png`](../imgs/settings/settings-mobile-hub.png)): 모바일 하단 `더보기` 탭에서 진입하는 설정 허브다. 상단에 전역 활성 캐릭터 요약과 `Gateway 1/1 · 정상 · WS` 텔레메트리(`ADR-019`) 및 활성 컬러 스킴 상태를 표시하고, 4개 도메인 그룹의 12개 IA 경로와 인증 불필요 `/licenses`(`ADR-028`)를 모두 노출한다.
+- **`Mobile / Settings — Hub`** ([`settings-mobile-hub.png`](../imgs/settings/settings-mobile-hub.png)): 모바일 하단 `더보기` 탭에서 진입하는 설정 허브다. 상단에 전역 활성 캐릭터 요약과 `Gateway 1/1 · 정상 · WS` 텔레메트리(`ADR-019`) 및 활성 컬러 스킴 상태를 표시하고, 4개 도메인 그룹의 16개 IA 경로와 인증 불필요 `/licenses`(`ADR-028`)를 모두 노출한다.
 - **`Mobile / Settings — Character & Speech`** ([`settings-mobile-character.png`](../imgs/settings/settings-mobile-character.png)): 상단 `‹ 설정` 뒤로가기와 `전역 활성 · v3` 상태 배지를 두고, 1열 터치 친화 카드로 캐릭터 전환·중립 LLM 말투 채우기(`ADR-020`)·CSI 음성 슬라이더(`ADR-014`)·하단 `미리 듣기 / 저장`을 제공한다.
 
 ---
@@ -45,7 +45,7 @@
 
 | 뷰포트 | 캔버스 크기 | 내비게이션 셸 | 콘텐츠 컬럼 구조 | 힌지 · 터치 안전 규칙 |
 |---|---|---|---|---|
-| **Desktop** | `1440×900` | `AppSidebar (220px)` + `SettingsSubNav (248px)` | `DetailPane (972px)` — TopBar(`58px`) + 1~2열 카드 그리드(`pad 24px`, `gap 16px`) | `AppSidebar`는 기존 `Chat`과 동일(`승인` 포함); 서브 네비에 12개 IA 경로 + 하단 `/licenses` 고정 |
+| **Desktop** | `1440×900` | `AppSidebar (220px)` + `SettingsSubNav (248px)` | `DetailPane (972px)` — TopBar(`58px`) + 1~2열 카드 그리드(`pad 24px`, `gap 16px`) | `AppSidebar`는 기존 `Chat`과 동일(`승인` 포함); 서브 네비에 16개 IA 경로 + 하단 `/licenses` 고정 |
 | **Fold (4:3)** | `1024×768` | `StatusBar (28px)` + `AppSidebar (200px)` + `SettingsSubNav (280px)` | `HingeSafeGutter (32px, x=496..528, 중앙 x=512)` + `DetailPane (480px, 1열 카드)` | 중앙 힌지 축(`x=512px`) 좌우 `±16px` 비침범; 모든 폼·슬라이더·버튼을 우측 반구(`x=528..1008`)에 수납 |
 | **Mobile PWA** | `390×844` | `StatusBar (32px)` + `MobileTopBar (46px)` + `MobileTabBar (74px, 더보기 활성)` | 2단계 드릴다운 (`Hub` → `Detail`, 본문 `390×692`, 내부 카드폭 `362px`) | 채팅 상단 대신 설정 허브에 `Gateway/WS` 텔레메트리 배치(`ADR-019`); 터치 친화 단일 컬럼 드릴다운 |
 
@@ -59,11 +59,11 @@
 
 ## 3. 정보 구조(IA) 매핑 및 범위 분리 원칙
 
-### 3.1 `/settings` 12개 경로 + `/licenses` 그룹화 (`docs/IA.md`)
+### 3.1 `/settings` 16개 경로 + `/licenses` 그룹화 (`docs/IA.md`)
 
 | 그룹 | 항목 (라우트) | 우측 상태 메타 예시 | 적용 범위 | 근거 문서 |
 |---|---|---|---|---|
-| **컴패니언 & 화면** | 캐릭터 · 음성 (`/settings/character`) | `아리아 v3` | **서버 전역 (모든 기기 동기화)** | `ADR-013`, `ADR-014`, `ADR-020`, `FR-03`, `FR-21` |
+| **컴패니언 & 화면** | 캐릭터 · 음성 (`/settings/character`, `/:id`, `/:id/speech`) | `아리아 v3` | **서버 전역 (모든 기기 동기화)** | `ADR-013`, `ADR-014`, `ADR-020`, `FR-03`, `FR-21` |
 | | 화면 설정 (`/settings/appearance`) | `전역 동기화` | **서버 전역 (레이아웃 팩 · 컬러 스킴)** | `ADR-018`, `ADR-027`, `ADR-028`, `COLOR_SCHEME.md`, `FR-13` |
 | **AI & 연동** | AI Provider (`/settings/providers`) | `1/1 정상` | 서버 전역 (Write-only 비밀 참조) | `ADR-003`, `ADR-012`, `ADR-024`, `FR-23` |
 | | 연동 · MCP (`/settings/integrations`) | `번들 3` / `번들 3 · 위젯` | 서버 전역 (개별 `enabled` / `widget_enabled`) | `ADR-016`, `ADR-025`, `ADR-030`, `FR-10`, `FR-16` |
@@ -72,8 +72,10 @@
 | | 자동화 (`/settings/automation`) | `하트비트` | 서버 전역 | `FR-11` |
 | | 알림 (`/settings/notifications`) | `규칙 2` | 서버 전역 + 기기 구독 | `FR-05`, `FR-12` |
 | | 기억 · 보존 (`/settings/memory`) | `TTL 30일` | 서버 전역 (보존 TTL · 내보내기) | `FR-19`, `FR-20`, `DATA_MODEL.md` |
-| **보안 & 운영** | 보안 · 인증 (`/settings/security`) | `Enforce` | 서버 전역 (단일 소유자 인증/패스키) | `SECURITY.md`, `FR-18` |
-| | 운영 · 감사 (`/settings/ops`) | `로그 · 알림` | 서버 전역 (감사 로그 · 알림 채널) | `FR-18`, `SECURITY.md` |
+| **보안 & 운영** | 서버 설정 (`/settings/server`) | `연결 확인` | 서버 전역 (PostgreSQL·Redis 연결 설정만) | `ADR-026`, `IA.md` |
+| | 보안 · 인증 (`/settings/security`) | `Enforce` | 서버 전역 (단일 소유자 인증/패스키) | `SECURITY.md`, `FR-18` |
+| | 진단 설정 (`/settings/diagnostics`) | `캡처 7일` | 서버 전역 (콘텍스트 캡처·스트림 내보내기) | `ADR-032`, `FR-13` |
+| | 운영 · 감사 (`/settings/operations`) | `로그 · 알림` | 서버 전역 (감사 로그 · 알림 채널) | `FR-18`, `SECURITY.md` |
 | | 백업 · 비상 (`/settings/backup`) | `내보내기` | 서버 전역 (비밀 제외 패키지 · 비상 정지) | `ADR-013`, `SECURITY.md` |
 | **하단 고정** | 라이선스 · 출처 고지 (`/licenses`) | `/licenses` | **정적 공개 (인증 불필요)** | `ADR-028` |
 
