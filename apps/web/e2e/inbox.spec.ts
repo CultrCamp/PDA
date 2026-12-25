@@ -7,7 +7,7 @@ test("inbox lists severity-routed notifications, detail shows delivery history, 
   await page.setViewportSize({ width: 1280, height: 900 });
   // The inbox preview runs with auth disabled (Passkey is covered by auth.spec.ts).
   await page.goto("/app");
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
 
   const origin = baseURL ?? "https://localhost:9447";
   // Send a CRITICAL test notification through the real API (ADR-017 immediate test).

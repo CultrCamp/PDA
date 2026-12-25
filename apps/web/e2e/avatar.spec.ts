@@ -233,10 +233,14 @@ test("only the latest utterance and response appear above and below the characte
     await page.setViewportSize({ width, height: 844 });
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await assertSubtitlePlacement(page);
-    const content = page.getByLabel("응답 내용", { exact: true });
+    const content = page.locator(".chat-drawer");
     await content.focus();
     await content.press("End");
-    await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(() => content.evaluate((element) => {
+      const scroller = element.closest(".pane-scroll");
+      const target = scroller instanceof HTMLElement && scroller.scrollHeight > scroller.clientHeight ? scroller : element;
+      return target.scrollTop;
+    })).toBeGreaterThan(0);
     await assertInputInsideScene(page);
   }
 });
@@ -292,8 +296,8 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
     const reducedPane = reducedPage.locator(".avatar-pane");
     await expect(reducedPane).toHaveAttribute("data-avatar-status", "ready", { timeout: 15_000 });
     await expect(reducedPane).toHaveAttribute("data-reduced-motion", "true");
-    await reducedPage.getByRole("button", { name: "설정", exact: true }).click();
-    await expect(reducedPage.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+    await reducedPage.getByRole("link", { name: "설정", exact: true }).click();
+    await expect(reducedPage.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
     await expect(reducedPage.getByRole("button", { name: "모션 감소 켜짐" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -319,8 +323,8 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
     route.fulfill({ status: 200, contentType: "image/png", body: SYNTHETIC_PNG }),
   );
 
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await expect(createDialog).toBeVisible();
@@ -355,7 +359,7 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
   }
 
   // Invalid model id is rejected before the request is sent.
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const invalidDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await invalidDialog.getByLabel("이름", { exact: true }).fill("잘못된 캐릭터");
@@ -400,8 +404,8 @@ test("S4: character registration preserves its bundle across reconnect and rende
   }
 
   // Character registration replaces the old device-local appearance switch (#11).
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await createDialog.getByLabel("이름", { exact: true }).fill("Synthetic iRUKA");
@@ -470,8 +474,8 @@ test("character grid uses thumbnail cards with overlay and a green active dot", 
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
 
   // Register one character so the grid has a card.
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
@@ -508,7 +512,7 @@ test("character edit modal saves on button click without closing and closes via 
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
 
   // Create a character first.
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
@@ -540,7 +544,7 @@ test("the active character can be switched from the character edit modal", async
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
 
   // Register two characters; the first created one starts active.
   for (const name of ["첫 캐릭터", "둘째 캐릭터"]) {
@@ -602,7 +606,7 @@ test("memory is moved to settings: shared memory globally and character memory i
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
 
   // Create a character so the active id and the character modal are available.
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();

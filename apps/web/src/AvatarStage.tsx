@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { createLive2DAvatarController } from "@pda/live2d-adapter";
 import type {
   AvatarControllerState,
@@ -24,11 +24,8 @@ const ERROR_COPY: Record<AvatarErrorCode, string> = {
 
 export interface AvatarStageProps {
   readonly character?: CharacterBundle | null;
-  readonly overlayControls?: ReactNode;
   readonly motionState: AvatarMotionState;
   readonly personaName: string;
-  readonly captionAbove?: ReactNode;
-  readonly captionBelow?: ReactNode;
   readonly expressionPlan?: ExpressionPlan | null;
   readonly expressionIntensity?: number;
   readonly voiceAvailable?: boolean;
@@ -36,11 +33,8 @@ export interface AvatarStageProps {
 
 export function AvatarStage({
   character,
-  overlayControls,
   motionState,
   personaName,
-  captionAbove,
-  captionBelow,
   expressionPlan = null,
   expressionIntensity = 1,
   voiceAvailable = true,
@@ -205,11 +199,7 @@ export function AvatarStage({
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
       >
-        <div id="caption-above" className="caption-above">
-          {captionAbove}
-        </div>
         <div className="avatar-render-area">
-          {overlayControls}
           <canvas
             ref={canvasRef}
             className="avatar-canvas"
@@ -242,9 +232,6 @@ export function AvatarStage({
               </button>
             </div>
           )}
-        </div>
-        <div id="caption-below" className="caption-below">
-          {captionBelow}
         </div>
       </div>
     </section>

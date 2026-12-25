@@ -1,6 +1,8 @@
-export const LAYOUT_IDS = ["default", "topbar", "split"] as const;
+// Layout packs are selectable as a whole app shell. Affection is the only pack for now;
+// new packs can be added to LAYOUT_IDS without changing the storage contract.
+export const LAYOUT_IDS = ["affection"] as const;
 export type LayoutId = (typeof LAYOUT_IDS)[number];
-export const DEFAULT_LAYOUT_ID: LayoutId = "default";
+export const DEFAULT_LAYOUT_ID: LayoutId = "affection";
 
 export const APPEARANCE_STORAGE_KEY = "pda:appearance";
 export const APPEARANCE_STORAGE_VERSION = 1;
@@ -175,6 +177,38 @@ const MOCHA_COLORS: PaletteColors = {
   crust: "#11111b",
 };
 
+// Penpot `PDA` dark palette (Affection layout pack) mapped onto the 26 palette keys.
+const AFFECTION_DARK_COLORS: PaletteColors = {
+  rosewater: "#f1f5f9",
+  flamingo: "#94a3b8",
+  pink: "#60a5fa",
+  mauve: "#5e81f4",
+  red: "#f87171",
+  maroon: "#f87171",
+  peach: "#f59e0b",
+  yellow: "#f59e0b",
+  green: "#34d399",
+  teal: "#34d399",
+  sky: "#60a5fa",
+  sapphire: "#60a5fa",
+  blue: "#60a5fa",
+  lavender: "#5e81f4",
+  text: "#f1f5f9",
+  subtext1: "#94a3b8",
+  subtext0: "#64748b",
+  overlay2: "#64748b",
+  overlay1: "#475569",
+  overlay0: "#323b52",
+  surface2: "#323b52",
+  surface1: "#242b3d",
+  surface0: "#191e2b",
+  base: "#141822",
+  mantle: "#11141d",
+  crust: "#0d1017",
+};
+
+export const AFFECTION_SCHEME = "Affection";
+
 export const BUILTIN_SKINS: readonly ColorSkin[] = [
   {
     id: "Catppuccin/Latte",
@@ -208,9 +242,21 @@ export const BUILTIN_SKINS: readonly ColorSkin[] = [
     colors: MOCHA_COLORS,
     builtin: true,
   },
+  {
+    id: "Affection/Dark",
+    scheme: AFFECTION_SCHEME,
+    palette: "Dark",
+    brightness: "dark",
+    colors: AFFECTION_DARK_COLORS,
+    builtin: true,
+  },
 ];
 
 export const DEFAULT_SKIN: ColorSkin = BUILTIN_SKINS[0];
+
+export const RESERVED_SCHEME_NAMES: readonly string[] = [
+  ...new Set(BUILTIN_SKINS.map((skin) => skin.scheme)),
+];
 
 export function resolveLayoutId(candidate: unknown): LayoutId {
   if (typeof candidate === "string" && (LAYOUT_IDS as readonly string[]).includes(candidate)) {
@@ -421,10 +467,13 @@ export function validateCustomSkin(
   const palette = typeof source.palette === "string" ? source.palette.trim() : "";
 
   const schemeError = skinNameError("스킴", scheme);
+  const reservedScheme = RESERVED_SCHEME_NAMES.find(
+    (name) => name.toLowerCase() === scheme.toLowerCase(),
+  );
   if (schemeError) {
     errors.scheme = schemeError;
-  } else if (scheme.toLowerCase() === CATPPUCCIN_SCHEME.toLowerCase()) {
-    errors.scheme = `${CATPPUCCIN_SCHEME}은(는) 내장 스킴 이름이라 사용할 수 없습니다.`;
+  } else if (reservedScheme) {
+    errors.scheme = `${reservedScheme}은(는) 내장 스킴 이름이라 사용할 수 없습니다.`;
   }
 
   const paletteError = skinNameError("팔레트", palette);

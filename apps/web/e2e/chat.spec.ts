@@ -12,7 +12,7 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
     await page.route("**/api/v1/events/stream", (route) => route.fulfill({ status: 503 }), { times: 1 });
     const mobile = await phone.newPage();
     await Promise.all([page.goto("/"), mobile.goto("/")]);
-    await expect(page.getByRole("status")).toHaveText("연결됨");
+    await expect(page.getByRole("status")).toHaveText("정상 · WS");
     await Promise.all([send(page, "PC 메시지"), send(mobile, "모바일 메시지")]);
 
     await expect(page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(1);
@@ -44,7 +44,7 @@ test("assistant reply renders LaTeX math while preserving surrounding plain text
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByRole("status")).toHaveText("연결됨");
+  await expect(page.getByRole("status")).toHaveText("정상 · WS");
   await send(page, "/math");
   await expect(page.locator("main")).toHaveAttribute("data-reply-state", "final");
   const caption = page.getByRole("region", { name: "에이전트 응답" });
@@ -64,7 +64,7 @@ test("widget parts render on both devices, in dedicated screen placement, and af
   try {
     const mobile = await phone.newPage();
     await Promise.all([page.goto("/"), mobile.goto("/")]);
-    await expect(page.getByRole("status")).toHaveText("연결됨");
+    await expect(page.getByRole("status")).toHaveText("정상 · WS");
     await send(page, "/widget");
 
     for (const client of [page, mobile]) {
@@ -86,7 +86,7 @@ test("widget parts render on both devices, in dedicated screen placement, and af
 
     // Reloading fetches stored parts for history replay on the second device.
     await mobile.reload();
-    await expect(mobile.getByRole("status")).toHaveText("연결됨");
+    await expect(mobile.getByRole("status")).toHaveText("정상 · WS");
     await expect(
       mobile.getByRole("region", { name: "에이전트 응답" }).locator(".widget-frame"),
     ).toHaveCount(1);
@@ -103,5 +103,5 @@ test("widget parts render on both devices, in dedicated screen placement, and af
 
 async function send(page: Page, text: string) {
   await page.getByRole("textbox", { name: "메시지" }).fill(text);
-  await page.getByRole("button", { name: "보내기" }).click();
+  await page.getByRole("button", { name: "전송" }).click();
 }
