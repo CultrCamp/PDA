@@ -96,6 +96,7 @@ class Readiness(BaseModel):
 class WorkerDiagnostics(BaseModel):
     status: WorkerStatus | None
     ready: bool
+    readiness_state: WorkerReadiness
     heartbeat_age_seconds: float | None
 
 
@@ -247,6 +248,40 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+def _log_readiness_transition(
+    app: FastAPI,
+    *,
+    mode: ReadinessMode,
+    worker_state: WorkerReadiness | Literal["unknown"],
+    worker_status: WorkerStatus | None = None,
+    heartbeat_age_seconds: float | None = None,
+    redis_wakeup: WakeupStatus | None = None,
+    unknown_slots: tuple[str, ...] = (),
+) -> None:
+    key = (mode, worker_state, unknown_slots)
+    if getattr(app.state, "readiness_log_key", None) == key:
+        return
+    app.state.readiness_log_key = key
+    if mode == "normal":
+        logger.info("server_ready mode=normal worker=%s", worker_state)
+        return
+    if mode == "unavailable":
+        logger.warning(
+            "server_unavailable mode=unavailable worker_state=%s", worker_state
+        )
+        return
+    logger.warning(
+        "server_degraded mode=%s worker_state=%s worker_status=%s "
+        "heartbeat_age_seconds=%s redis_wakeup=%s unknown_slots=%s",
+        mode,
+        worker_state,
+        worker_status or "none",
+        heartbeat_age_seconds,
+        redis_wakeup or "unknown",
+        ",".join(unknown_slots) or "none",
+    )
 
 
 def create_app(
@@ -544,13 +579,29 @@ def create_app(
             if await wakeup.reachable()
             else "unavailable"
         )
+        mode: Literal["normal", "degraded"] = "normal" if health.ready else "degraded"
+        unknown_slots = tuple(
+            f"{slot.provider_id}:{slot.unknown_reason or 'unknown'}"
+            for slot in slots
+            if slot.lifecycle_state == "unknown"
+        )
+        _log_readiness_transition(
+            request.app,
+            mode=mode,
+            worker_state=health.readiness_state,
+            worker_status=health.status,
+            heartbeat_age_seconds=health.heartbeat_age_seconds,
+            redis_wakeup=redis_wakeup,
+            unknown_slots=unknown_slots,
+        )
         return OpsDiagnostics(
-            mode="normal" if health.ready else "degraded",
+            mode=mode,
             database="ok",
             redis_wakeup=redis_wakeup,
             worker=WorkerDiagnostics(
                 status=health.status,
                 ready=health.ready,
+                readiness_state=health.readiness_state,
                 heartbeat_age_seconds=health.heartbeat_age_seconds,
             ),
             jobs=JobCounts(**counts),
@@ -581,6 +632,9 @@ def create_app(
         try:
             health = await diagnostics_store(request).worker_health()
         except ChatUnavailable:
+            _log_readiness_transition(
+                request.app, mode="unavailable", worker_state="unknown"
+            )
             body = Readiness(
                 status="not_ready",
                 mode="unavailable",
@@ -589,6 +643,13 @@ def create_app(
             )
             return JSONResponse(body.model_dump(mode="json"), status_code=503)
         worker_state = health.readiness_state
+        _log_readiness_transition(
+            request.app,
+            mode="normal" if health.ready else "degraded",
+            worker_state=worker_state,
+            worker_status=health.status,
+            heartbeat_age_seconds=health.heartbeat_age_seconds,
+        )
         if health.ready:
             body = Readiness(status="ok", mode="normal", database="ok", worker="ready")
             return JSONResponse(body.model_dump(mode="json"), status_code=200)

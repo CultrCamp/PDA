@@ -257,6 +257,7 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
         assert diag_body["redis_wakeup"] == "ok"
         assert diag_body["worker"]["status"] == "ready"
         assert diag_body["worker"]["ready"] is True
+        assert diag_body["worker"]["readiness_state"] == "ready"
         assert diag_body["jobs"] == {
             "queued": 0,
             "running": 0,

@@ -23,13 +23,19 @@ import type {
   Conversation,
   EphemeralStatus,
   Message,
+  TurnState,
   WidgetPart,
 } from "./chat";
 import { canAttachMore, validateAttachmentFile } from "./attachments.ts";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
+import { turnOutcome } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
-import { detectBlockedSlot, gatewayLabelFromSlots } from "./slotDiagnostics";
+import {
+  describeDegradedDiagnostics,
+  detectBlockedSlot,
+  gatewayLabelFromSlots,
+} from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
@@ -95,6 +101,7 @@ export function App() {
   const [drawerCollapsed, setDrawerCollapsed] = useState(false);
   const [retentionDays, setRetentionDays] = useState(30);
   const [sending, setSending] = useState(false);
+  const [awaitingTurnId, setAwaitingTurnId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachmentLimits, setAttachmentLimits] = useState<AttachmentLimits | null>(null);
   const [attachConsent, setAttachConsent] = useState(false);
@@ -144,6 +151,9 @@ export function App() {
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
   const retryDelay = useRef(1000);
+  const diagnosticsIssueRef = useRef<string | null>(null);
+  const catchUpRef = useRef<(fullSync: boolean) => void>(() => {});
+  const conversationEpochRef = useRef(0);
 
   useEffect(() => {
     setChatMode(readChatMode());
@@ -247,6 +257,9 @@ export function App() {
       setLoadError(true);
       setAuthDenied(true);
       setConnection("인증 필요");
+      conversationEpochRef.current += 1;
+      setAwaitingTurnId(null);
+      diagnosticsIssueRef.current = null;
       setNotice(message);
       notifyAuthDenied();
     };
@@ -304,6 +317,7 @@ export function App() {
         );
       }, 80);
     };
+    catchUpRef.current = catchUpMessages;
 
     const catchUpEvents = async () => {
       try {
@@ -345,12 +359,34 @@ export function App() {
           setGatewayLabel(gatewayLabelFromSlots(diag.slots));
           const blocked = detectBlockedSlot(diag);
           setSlotBlocked(blocked);
+          const issue = describeDegradedDiagnostics(diag);
+          const issueKey = issue?.key ?? null;
+          if (issueKey !== diagnosticsIssueRef.current) {
+            diagnosticsIssueRef.current = issueKey;
+            if (issue) {
+              console.warn(`[pda] server degraded: ${issue.message}`, {
+                worker: diag.worker,
+                redis_wakeup: diag.redis_wakeup,
+                slots: diag.slots ?? [],
+              });
+            } else {
+              console.info("[pda] server ready");
+            }
+          }
           clearTimeout(diagnosticsTimer);
           if (diag.mode === "degraded" || blocked) {
             diagnosticsTimer = setTimeout(refreshDiagnostics, 4000);
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof ChatRequestError && error.status === 503) {
+            const unavailableKey = "diagnostics:unavailable";
+            if (diagnosticsIssueRef.current !== unavailableKey) {
+              diagnosticsIssueRef.current = unavailableKey;
+              console.warn("[pda] server diagnostics unavailable (503)");
+            }
+          }
           // Diagnostics endpoint is optional in isolated fixtures.
         });
     };
@@ -458,6 +494,7 @@ export function App() {
     return () => {
       controller.abort();
       streamHandle?.close();
+      catchUpRef.current = () => {};
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
       clearTimeout(diagnosticsTimer);
@@ -503,12 +540,16 @@ export function App() {
 
   function resetConversationView() {
     trackerRef.current.reset();
+    conversationEpochRef.current += 1;
+    pending.current = null;
     setLastEventSeq(0);
     setMessages([]);
     setPartials({});
     setPartialWidgets({});
     setWidgetRailParts([]);
     setAttachments([]);
+    setAwaitingTurnId(null);
+    diagnosticsIssueRef.current = null;
     setConversation(undefined);
     setAttempt((previous) => previous + 1);
   }
@@ -612,7 +653,7 @@ export function App() {
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || sending || attaching || !conversation) return;
+    if (!text || sending || awaitingTurnId || attaching || !conversation) return;
     setVoiceCancel(value => value + 1);
     const player = textPlayer();
     player.begin();
@@ -626,10 +667,11 @@ export function App() {
       ? pending.current!
       : { text, key: crypto.randomUUID(), attachmentIds };
     pending.current = submission;
+    const epoch = conversationEpochRef.current;
     setSending(true);
     setNotice("");
     try {
-      await chatRequest("/turns", {
+      const turn = await chatRequest<{ id: string; state: TurnState }>("/turns", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": submission.key },
         body: JSON.stringify({
@@ -639,10 +681,16 @@ export function App() {
         }),
       });
       pending.current = null;
-      setDraft("");
-      setAttachments([]);
-      setAttachConsent(false);
+      if (epoch !== conversationEpochRef.current) return;
       scrollNearEnd.current = true;
+      catchUpRef.current(false);
+      if (turn.state === "queued" || turn.state === "running") {
+        setAwaitingTurnId(turn.id);
+      } else if (turn.state === "succeeded") {
+        setDraft("");
+        setAttachments([]);
+        setAttachConsent(false);
+      }
     } catch (error) {
       setNotice(
         error instanceof ChatRequestError
@@ -653,6 +701,25 @@ export function App() {
       setSending(false);
     }
   }
+
+  // Keep the submitted message until the reply arrives; failed/cancelled turns stay editable.
+  useEffect(() => {
+    if (!awaitingTurnId) return;
+    const tracked = trackerRef.current.states[awaitingTurnId];
+    const trackedOutcome =
+      tracked === "succeeded" || tracked === "failed" || tracked === "cancelled"
+        ? tracked
+        : "pending";
+    const outcome =
+      trackedOutcome !== "pending" ? trackedOutcome : turnOutcome(messages, awaitingTurnId);
+    if (outcome === "pending") return;
+    setAwaitingTurnId(null);
+    if (outcome === "succeeded") {
+      setDraft("");
+      setAttachments([]);
+      setAttachConsent(false);
+    }
+  }, [awaitingTurnId, messages, lastEventSeq]);
 
   async function cancel(turn: string) {
     setVoiceCancel(value => value + 1);
@@ -746,6 +813,7 @@ export function App() {
   const micCaption = voiceStatus.includes("녹음") ? "마이크 활성" : "마이크 꺼짐";
   const evidenceCount = (reply?.parts ?? []).filter((part) => part.type === "widget").length;
   const speechEnabledEffective = chatMode === "normal" && speechOutput;
+  const composerBusy = sending || awaitingTurnId !== null;
 
   function scrollNearEndHandler(currentTarget: HTMLElement) {
     scrollNearEnd.current =
@@ -928,7 +996,7 @@ export function App() {
                   onDraftChange={setDraft}
                   onSubmit={(event) => void send(event)}
                   conversation={conversation}
-                  sending={sending}
+                  busy={composerBusy}
                   chatMode={chatMode}
                   micCaption={micCaption}
                   retentionDays={retentionDays}

@@ -31,7 +31,7 @@ export interface ChatComposerProps {
   readonly onDraftChange: (value: string) => void;
   readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   readonly conversation: Conversation | undefined;
-  readonly sending: boolean;
+  readonly busy: boolean;
   readonly chatMode: "normal" | "sfw";
   readonly micCaption: string;
   readonly retentionDays: number;
@@ -47,7 +47,7 @@ export function ChatComposer({
   onDraftChange,
   onSubmit,
   conversation,
-  sending,
+  busy,
   chatMode,
   micCaption,
   retentionDays,
@@ -58,7 +58,7 @@ export function ChatComposer({
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const attachmentPickerDisabled =
     !conversation ||
-    sending ||
+    busy ||
     attachments.attaching ||
     !attachments.consent ||
     !canAttachMore(attachments.limits, attachments.items.length);
@@ -91,7 +91,7 @@ export function ChatComposer({
               event.currentTarget.form?.requestSubmit();
             }
           }}
-          disabled={!conversation || sending}
+          disabled={!conversation || busy}
         />
         {attachments.items.length > 0 && (
           <ul className="attachment-list" aria-label="첨부 파일">
@@ -101,7 +101,7 @@ export function ChatComposer({
                 attachment={item}
                 mode="pending"
                 onRemove={attachments.onRemove}
-                removeDisabled={sending || attachments.attaching}
+                removeDisabled={busy || attachments.attaching}
               />
             ))}
           </ul>
@@ -118,7 +118,7 @@ export function ChatComposer({
               <input
                 type="checkbox"
                 checked={attachments.consent}
-                disabled={attachments.attaching || !conversation}
+                disabled={busy || attachments.attaching || !conversation}
                 onChange={(event) => attachments.onConsentChange(event.target.checked)}
               />
               첨부 동의
@@ -163,9 +163,11 @@ export function ChatComposer({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={!conversation || sending || attachments.attaching || !draft.trim()}
+              disabled={!conversation || busy || attachments.attaching || !draft.trim()}
+              aria-busy={busy}
+              icon={busy ? <span className="spinner" aria-hidden="true" /> : undefined}
             >
-              {sending ? "보내는 중" : "전송"}
+              전송
             </Button>
           </div>
         </div>
