@@ -1142,6 +1142,8 @@ class PostgresKnowledgeStore:
         owner_id: UUID,
         document_id: UUID,
         expected_version: int | None = None,
+        *,
+        trace_id: UUID | None = None,
     ) -> KnowledgeTombstone:
         async with self._connection() as session, session.begin():
             await _lock_owner(session, owner_id)
@@ -1200,6 +1202,7 @@ class PostgresKnowledgeStore:
                     row["character_id"],
                     version,
                     deleted_at,
+                    trace_id=trace_id,
                 )
             await session.execute(
                 delete(knowledge_conflict_link).where(
@@ -1244,6 +1247,7 @@ class PostgresKnowledgeStore:
                 row["character_id"],
                 version,
                 deleted_at,
+                trace_id=trace_id,
             )
 
     async def create_target(
@@ -1323,6 +1327,8 @@ class PostgresKnowledgeStore:
         self,
         owner_id: UUID,
         target_id: UUID,
+        *,
+        trace_id: UUID | None = None,
     ) -> KnowledgeTombstone:
         async with self._connection() as session, session.begin():
             await _lock_owner(session, owner_id)
@@ -1398,6 +1404,7 @@ class PostgresKnowledgeStore:
                 None,
                 row["version"],
                 deleted_at,
+                trace_id=trace_id,
             )
 
     async def create_target_dependency(
@@ -1877,6 +1884,8 @@ async def _record_deletion(
     character_id: UUID | None,
     version: int,
     deleted_at: datetime,
+    *,
+    trace_id: UUID | None = None,
 ) -> KnowledgeTombstone:
     tombstone = insert(deletion_tombstone).values(
         entity_type=entity_type,
@@ -1908,6 +1917,7 @@ async def _record_deletion(
                 "character_id": str(character_id) if character_id else None,
             },
             created_at=deleted_at,
+            trace_id=trace_id or uuid4(),
         )
     )
     return KnowledgeTombstone(

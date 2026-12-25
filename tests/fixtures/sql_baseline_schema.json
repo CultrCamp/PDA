@@ -1,6 +1,7 @@
 {
  "note": "Schema baseline captured from the legacy 0001-0019 SQL migrations before conversion to Alembic (issue #103). schema_version is intentionally excluded; Alembic uses alembic_version instead.",
  "tables": [
+  "agent_run",
   "attachment_blob",
   "auth_audit",
   "auth_state",
@@ -17,8 +18,11 @@
   "emotion_event",
   "emotion_state",
   "gateway_request",
+  "inbox_consumption",
   "integration",
   "integration_tool",
+  "job",
+  "job_attempt",
   "knowledge_chunk",
   "knowledge_conflict_link",
   "knowledge_document",
@@ -80,6 +84,70 @@
   "vector"
  ],
  "constraints": [
+  [
+   "agent_run_ended_check",
+   "agent_run"
+  ],
+  [
+   "agent_run_id_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_input_refs_check",
+   "agent_run"
+  ],
+  [
+   "agent_run_input_refs_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_job_id_fkey",
+   "agent_run"
+  ],
+  [
+   "agent_run_job_id_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_pkey",
+   "agent_run"
+  ],
+  [
+   "agent_run_prompt_hash_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_prompt_version_check",
+   "agent_run"
+  ],
+  [
+   "agent_run_prompt_version_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_role_check",
+   "agent_run"
+  ],
+  [
+   "agent_run_role_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_started_at_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_status_check",
+   "agent_run"
+  ],
+  [
+   "agent_run_status_not_null",
+   "agent_run"
+  ],
+  [
+   "agent_run_trace_id_not_null",
+   "agent_run"
+  ],
   [
    "attachment_blob_content_cipher_not_null",
    "attachment_blob"
@@ -869,6 +937,22 @@
    "gateway_request"
   ],
   [
+   "inbox_consumption_consumer_not_null",
+   "inbox_consumption"
+  ],
+  [
+   "inbox_consumption_event_id_not_null",
+   "inbox_consumption"
+  ],
+  [
+   "inbox_consumption_pkey",
+   "inbox_consumption"
+  ],
+  [
+   "inbox_consumption_processed_at_not_null",
+   "inbox_consumption"
+  ],
+  [
    "integration_args_not_null",
    "integration"
   ],
@@ -1003,6 +1087,222 @@
   [
    "integration_widget_enabled_not_null",
    "integration"
+  ],
+  [
+   "job_attempt_attempt_no_check",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_attempt_no_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_id_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_job_id_attempt_no_key",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_job_id_fkey",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_job_id_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_lease_epoch_check",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_lease_epoch_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_pkey",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_running_check",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_started_at_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_status_check",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_status_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_usage_check",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_usage_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_worker_id_not_null",
+   "job_attempt"
+  ],
+  [
+   "job_attempts_check",
+   "job"
+  ],
+  [
+   "job_attempts_not_null",
+   "job"
+  ],
+  [
+   "job_budget_check",
+   "job"
+  ],
+  [
+   "job_created_at_not_null",
+   "job"
+  ],
+  [
+   "job_id_not_null",
+   "job"
+  ],
+  [
+   "job_idempotency_key_not_null",
+   "job"
+  ],
+  [
+   "job_kind_not_null",
+   "job"
+  ],
+  [
+   "job_lease_epoch_check",
+   "job"
+  ],
+  [
+   "job_lease_epoch_not_null",
+   "job"
+  ],
+  [
+   "job_lease_state_check",
+   "job"
+  ],
+  [
+   "job_max_attempts_check",
+   "job"
+  ],
+  [
+   "job_max_attempts_not_null",
+   "job"
+  ],
+  [
+   "job_owner_id_fkey",
+   "job"
+  ],
+  [
+   "job_owner_id_idempotency_key_key",
+   "job"
+  ],
+  [
+   "job_owner_id_not_null",
+   "job"
+  ],
+  [
+   "job_parent_job_id_fkey",
+   "job"
+  ],
+  [
+   "job_parent_not_self_check",
+   "job"
+  ],
+  [
+   "job_payload_check",
+   "job"
+  ],
+  [
+   "job_payload_not_null",
+   "job"
+  ],
+  [
+   "job_pkey",
+   "job"
+  ],
+  [
+   "job_priority_aging_check",
+   "job"
+  ],
+  [
+   "job_priority_base_check",
+   "job"
+  ],
+  [
+   "job_priority_base_not_null",
+   "job"
+  ],
+  [
+   "job_priority_effective_check",
+   "job"
+  ],
+  [
+   "job_priority_effective_not_null",
+   "job"
+  ],
+  [
+   "job_priority_order_check",
+   "job"
+  ],
+  [
+   "job_request_hash_not_null",
+   "job"
+  ],
+  [
+   "job_scope_kind_check",
+   "job"
+  ],
+  [
+   "job_scope_kind_not_null",
+   "job"
+  ],
+  [
+   "job_sequence_key",
+   "job"
+  ],
+  [
+   "job_sequence_not_null",
+   "job"
+  ],
+  [
+   "job_state_check",
+   "job"
+  ],
+  [
+   "job_state_not_null",
+   "job"
+  ],
+  [
+   "job_updated_at_not_null",
+   "job"
+  ],
+  [
+   "job_usage_check",
+   "job"
+  ],
+  [
+   "job_usage_not_null",
+   "job"
+  ],
+  [
+   "job_version_check",
+   "job"
+  ],
+  [
+   "job_version_not_null",
+   "job"
   ],
   [
    "knowledge_chunk_area_id_owner_id_document_id_key",
@@ -2450,6 +2750,10 @@
   ],
   [
    "outbox_topic_not_null",
+   "outbox"
+  ],
+  [
+   "outbox_trace_id_not_null",
    "outbox"
   ],
   [
@@ -4027,6 +4331,22 @@
  ],
  "indexes": [
   [
+   "agent_run_job",
+   "agent_run"
+  ],
+  [
+   "agent_run_pkey",
+   "agent_run"
+  ],
+  [
+   "agent_run_provider_request",
+   "agent_run"
+  ],
+  [
+   "agent_run_trace",
+   "agent_run"
+  ],
+  [
    "attachment_blob_pkey",
    "attachment_blob"
   ],
@@ -4155,6 +4475,10 @@
    "gateway_request"
   ],
   [
+   "inbox_consumption_pkey",
+   "inbox_consumption"
+  ],
+  [
    "integration_id_owner_id_key",
    "integration"
   ],
@@ -4173,6 +4497,42 @@
   [
    "integration_tool_pkey",
    "integration_tool"
+  ],
+  [
+   "job_attempt_job_id_attempt_no_key",
+   "job_attempt"
+  ],
+  [
+   "job_attempt_pkey",
+   "job_attempt"
+  ],
+  [
+   "job_claim",
+   "job"
+  ],
+  [
+   "job_lease",
+   "job"
+  ],
+  [
+   "job_owner_id_idempotency_key_key",
+   "job"
+  ],
+  [
+   "job_owner_state",
+   "job"
+  ],
+  [
+   "job_parent",
+   "job"
+  ],
+  [
+   "job_pkey",
+   "job"
+  ],
+  [
+   "job_sequence_key",
+   "job"
   ],
   [
    "knowledge_chunk_area_id_owner_id_document_id_key",
@@ -4440,6 +4800,10 @@
   ],
   [
    "outbox_pkey",
+   "outbox"
+  ],
+  [
+   "outbox_trace",
    "outbox"
   ],
   [
@@ -4824,6 +5188,84 @@
   ]
  ],
  "columns": [
+  [
+   "agent_run",
+   "ended_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "agent_run",
+   "error_code",
+   "text",
+   "YES"
+  ],
+  [
+   "agent_run",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "input_refs",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "job_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "prompt_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "prompt_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "provider_request_id",
+   "text",
+   "YES"
+  ],
+  [
+   "agent_run",
+   "role",
+   "text",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "sanitized_result",
+   "jsonb",
+   "YES"
+  ],
+  [
+   "agent_run",
+   "started_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "status",
+   "text",
+   "NO"
+  ],
+  [
+   "agent_run",
+   "trace_id",
+   "text",
+   "NO"
+  ],
   [
    "attachment_blob",
    "content_cipher",
@@ -5611,6 +6053,24 @@
    "YES"
   ],
   [
+   "inbox_consumption",
+   "consumer",
+   "text",
+   "NO"
+  ],
+  [
+   "inbox_consumption",
+   "event_id",
+   "text",
+   "NO"
+  ],
+  [
+   "inbox_consumption",
+   "processed_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
    "integration",
    "args",
    "jsonb",
@@ -5787,6 +6247,282 @@
   [
    "integration_tool",
    "schema_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "job",
+   "attempts",
+   "integer",
+   "NO"
+  ],
+  [
+   "job",
+   "budget",
+   "jsonb",
+   "YES"
+  ],
+  [
+   "job",
+   "bundle_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "job",
+   "cancel_reason",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "checkpoint_ref",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "job",
+   "deadline",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "job",
+   "due_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "job",
+   "generation_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "job",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "job",
+   "idempotency_key",
+   "text",
+   "NO"
+  ],
+  [
+   "job",
+   "kind",
+   "text",
+   "NO"
+  ],
+  [
+   "job",
+   "last_error_code",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "lease_epoch",
+   "bigint",
+   "NO"
+  ],
+  [
+   "job",
+   "lease_owner",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "lease_until",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "job",
+   "max_attempts",
+   "integer",
+   "NO"
+  ],
+  [
+   "job",
+   "next_attempt_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "job",
+   "origin_character_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "job",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "job",
+   "parent_job_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "job",
+   "paused_reason",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "payload",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "job",
+   "payload_ref",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "priority_base",
+   "integer",
+   "NO"
+  ],
+  [
+   "job",
+   "priority_effective",
+   "integer",
+   "NO"
+  ],
+  [
+   "job",
+   "request_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "job",
+   "request_id",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "result_ref",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "scope_kind",
+   "text",
+   "NO"
+  ],
+  [
+   "job",
+   "sequence",
+   "bigint",
+   "NO"
+  ],
+  [
+   "job",
+   "state",
+   "text",
+   "NO"
+  ],
+  [
+   "job",
+   "trace_id",
+   "text",
+   "YES"
+  ],
+  [
+   "job",
+   "updated_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "job",
+   "usage",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "job",
+   "version",
+   "bigint",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "attempt_no",
+   "integer",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "ended_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "job_attempt",
+   "error_code",
+   "text",
+   "YES"
+  ],
+  [
+   "job_attempt",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "job_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "lease_epoch",
+   "bigint",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "started_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "status",
+   "text",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "usage",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "job_attempt",
+   "worker_id",
    "text",
    "NO"
   ],
@@ -7246,6 +7982,12 @@
    "outbox",
    "topic",
    "text",
+   "NO"
+  ],
+  [
+   "outbox",
+   "trace_id",
+   "uuid",
    "NO"
   ],
   [
@@ -8995,5 +9737,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "0850ee19d13af613e5757537d562eeeae0bf48713cfeb1a098d93bb2a9629ec1"
+ "definitions_digest": "36df79151ab25aa267e311385a55010b070e97d3efb33061c8c2ec7468ea498b"
 }

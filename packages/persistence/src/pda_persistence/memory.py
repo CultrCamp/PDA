@@ -356,6 +356,7 @@ class PostgresMemoryStore:
         expected_version: int,
         *,
         now: datetime,
+        trace_id: UUID | None = None,
     ) -> MemoryRecord:
         async with self._connection() as session, session.begin():
             row = (
@@ -425,6 +426,7 @@ class PostgresMemoryStore:
                     },
                     schema_version=1,
                     created_at=now,
+                    trace_id=trace_id or uuid4(),
                 )
             )
             tombstone = insert(deletion_tombstone).values(
