@@ -57,7 +57,7 @@ uv run --locked ty check apps/api apps/worker packages tests deploy
 
 ### Run the API server
 
-The server reads its configuration from the versioned install YAML (`deploy/config.yaml` by default). Select another file with `--config <path>` or the `PDA_CONFIG_FILE` environment variable; this is the only environment variable the service reads. The server does not load `.env` files or apply other environment overrides. On first start it creates local TLS certificates and key rings and applies pending migrations. When no owner exists yet, it writes a one-time setup token to `deploy/.smoke-secrets/setup-token.txt`. `server.postgres_dsn` is required and `server.origin` must be a canonical HTTPS origin.
+The server reads its configuration from the versioned install YAML (`deploy/config.yaml` by default). Select another file with `--config <path>` or the `PDA_CONFIG_FILE` environment variable; this is the only environment variable the service reads. The server does not load `.env` files or apply other environment overrides. When the YAML is missing, the server starts in initial setup mode and serves `/setup`, where the Setup Token, PostgreSQL/Redis individual connection fields, server origin, and timezone are entered before the server saves the install YAML and restarts automatically. When the YAML exists, first start creates local TLS certificates and key rings and applies pending migrations. When no owner exists yet, it prints a one-time setup token to standard output as `setup_token=<token>` and does not write a token file. PostgreSQL and Redis connections use individual fields (host/port/database/username/password); DSN/URL strings are not accepted. `server.postgres_host`, `server.postgres_database`, and `server.postgres_username` are required in the YAML and `server.origin` must be a canonical HTTPS origin. The initial setup page is `https://localhost:9444/setup` for the default origin.
 
 ```bash
 uv run --locked python -m pda_api.server --config deploy/config.yaml
@@ -78,16 +78,25 @@ Vite proxies `/api` to `https://localhost:9444`.
 
 ## Configuration
 
-The server reads a versioned install YAML (`schema_version: 1`) validated by `packages/persistence/src/pda_persistence/install_config.py`. `deploy/config.yaml` is gitignored because it contains connection passwords and Provider API keys. The initial setup wizard generates it; for first-time setup a minimal bootstrap file with `server` settings and `providers: []` is enough to start the server and reach the wizard. Startup, error codes, transition, and rollback are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+The server reads a versioned install YAML (`schema_version: 1`) validated by `packages/persistence/src/pda_persistence/install_config.py`. `deploy/config.yaml` is gitignored because it contains connection passwords and Provider API keys. For first-time setup, start the server without the YAML and enter the server connection settings on `/setup`; the server writes the file, restarts, and later updates it with Provider settings after owner registration. Startup, error codes, transition, and rollback are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-`server` fields (defaults shown; `postgres_dsn` is required):
+`server` fields (defaults shown; `postgres_host`, `postgres_database`, and `postgres_username` are required):
 
 | Field | Default | Required | Description |
 | --- | --- | --- | --- |
-| `postgres_dsn` | — | Yes | PostgreSQL connection string |
+| `postgres_host` | — | Yes | PostgreSQL host |
+| `postgres_port` | `5432` | No | PostgreSQL port (1–65535) |
+| `postgres_database` | — | Yes | PostgreSQL database |
+| `postgres_username` | — | Yes | PostgreSQL user |
+| `postgres_password` | — | No | PostgreSQL password |
+| `postgres_sslmode` | — | No | PostgreSQL SSL mode (`disable`/`allow`/`prefer`/`require`/`verify-ca`/`verify-full`) |
 | `origin` | `https://localhost:9444` | No | Canonical HTTPS origin for cookies and WebAuthn |
 | `auth_mode` | `enforce` | No | `enforce` or `disabled`; `disabled` must be set explicitly |
-| `redis_url` / `redis_host` / `redis_port` | — / — / `6379` | No | Redis connection; `redis_url` takes precedence over host fields |
+| `redis_host` | — | No | Redis host; empty disables Redis |
+| `redis_port` | `6379` | No | Redis port (1–65535) |
+| `redis_db` | `0` | No | Redis database number |
+| `redis_username` / `redis_password` | — / — | No | Redis authentication |
+| `redis_tls` | `false` | No | Enable Redis TLS |
 | `timezone` | `Asia/Seoul` | No | Display timezone (IANA) |
 | `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | No | AEAD key ring path for chat content |
 | `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | No | Key ring path for provider credentials |
@@ -102,7 +111,7 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `tool_timeout_seconds` | `10` | No | Tool execution timeout |
 | `ephemeral_ttl_seconds` | `1800` | No | Ephemeral conversation TTL |
 
-Additional `server` fields: `redis_username`, `redis_password`, `redis_db`, `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+Additional `server` fields: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 

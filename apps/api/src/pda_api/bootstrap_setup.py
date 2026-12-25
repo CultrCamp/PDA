@@ -1,0 +1,178 @@
+"""First-boot setup app served when no install YAML exists (ADR-026).
+
+The setup page must be reachable before PostgreSQL/Redis are configured, so this
+app has no database dependency. It authenticates setup requests with the
+one-time setup token written to the server volume and stores the initial
+install YAML atomically before the server restarts with the full app.
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import secrets
+from collections.abc import Callable
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+
+from pda_api.main import create_app
+from pda_api.setup import (
+    ServerConnectionInput,
+    ServerValidationResponse,
+    SetupError,
+    validate_server_connection,
+)
+from pda_api.setup_token import announce_setup_token
+from pda_api.static_routes import install_pwa_static_routes
+from pda_persistence.env_config import DEFAULT_ORIGIN, DEFAULT_TIMEZONE
+from pda_persistence.install_config import (
+    INSTALL_SCHEMA_VERSION,
+    InstallConfig,
+    InstallConfigError,
+    write_install_config,
+)
+
+logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parents[4]
+
+
+class BootstrapDefaults(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    origin: str
+    timezone: str
+    auth_mode: Literal["enforce", "disabled"]
+
+
+class BootstrapStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    required: bool
+    schema_version: int
+    config_file: str
+    defaults: BootstrapDefaults
+
+
+class BootstrapCompleteResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    saved: Literal[True] = True
+    schema_version: int
+    restarting: bool
+
+
+def create_bootstrap_setup_app(
+    *,
+    config_path: Path,
+    dist_path: Path | None = None,
+    models_path: Path | None = None,
+    on_saved: Callable[[], None] | None = None,
+) -> FastAPI:
+    """Serve the setup page and first-boot DB/Redis configuration without a config file."""
+    resolved_dist = dist_path or (ROOT / "apps/web/dist")
+    resolved_models = models_path or (ROOT / "apps/web/public/models")
+    token = secrets.token_urlsafe(32)
+    announce_setup_token(token)
+    logger.warning(
+        "bootstrap_setup_required config_file=%s token=stdout",
+        config_path.name,
+    )
+
+    app = create_app(origin=DEFAULT_ORIGIN)
+
+    @app.exception_handler(SetupError)
+    async def handle_setup_error(request: Request, exc: SetupError) -> JSONResponse:
+        payload: dict[str, object] = {
+            "code": exc.code,
+            "message": exc.message,
+            "trace_id": str(getattr(request.state, "trace_id", "")),
+        }
+        if exc.fields:
+            payload["fields"] = [item.model_dump() for item in exc.fields]
+        return JSONResponse(payload, status_code=exc.status_code)
+
+    def require_setup_token(request: Request) -> None:
+        provided = request.headers.get("x-setup-token", "")
+        if not provided or not hmac.compare_digest(provided, token):
+            raise SetupError(401, "setup_token_invalid", "Setup Token을 확인해 주세요.")
+
+    @app.get("/api/v1/setup/bootstrap/status")
+    async def bootstrap_status() -> BootstrapStatusResponse:
+        return BootstrapStatusResponse(
+            required=not config_path.exists(),
+            schema_version=INSTALL_SCHEMA_VERSION,
+            config_file=config_path.name,
+            defaults=BootstrapDefaults(
+                origin=DEFAULT_ORIGIN,
+                timezone=DEFAULT_TIMEZONE,
+                auth_mode="enforce",
+            ),
+        )
+
+    @app.post("/api/v1/setup/bootstrap/validate")
+    async def validate_bootstrap(
+        request: Request, body: ServerConnectionInput
+    ) -> ServerValidationResponse:
+        require_setup_token(request)
+        _, errors = await validate_server_connection(None, body)
+        return ServerValidationResponse(valid=not errors, errors=errors)
+
+    @app.post("/api/v1/setup/bootstrap/complete")
+    async def complete_bootstrap(
+        request: Request, body: ServerConnectionInput
+    ) -> BootstrapCompleteResponse:
+        require_setup_token(request)
+        if config_path.exists():
+            raise SetupError(
+                409,
+                "setup_already_configured",
+                "서버 설정이 이미 저장되어 있습니다.",
+            )
+        server, errors = await validate_server_connection(None, body)
+        if server is None or errors:
+            raise SetupError(
+                422,
+                "invalid_server_config",
+                "서버 연결 정보를 확인해 주세요.",
+                errors,
+            )
+        install = InstallConfig(
+            schema_version=INSTALL_SCHEMA_VERSION,
+            server=server,
+            providers=(),
+        )
+        try:
+            write_install_config(config_path, install)
+        except InstallConfigError:
+            logger.error("bootstrap_config_invalid")
+            raise SetupError(
+                500,
+                "install_config_invalid",
+                "설치용 설정을 검증하지 못했습니다.",
+            ) from None
+        except OSError:
+            logger.error("bootstrap_config_write_failed")
+            raise SetupError(
+                500,
+                "install_config_write_failed",
+                "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
+            ) from None
+        logger.info("bootstrap_setup_saved schema_version=%s", INSTALL_SCHEMA_VERSION)
+        if on_saved is not None:
+            on_saved()
+        return BootstrapCompleteResponse(
+            schema_version=INSTALL_SCHEMA_VERSION,
+            restarting=on_saved is not None,
+        )
+
+    install_pwa_static_routes(
+        app,
+        dist_path=resolved_dist,
+        models_path=resolved_models,
+        public_fallback_dir=ROOT / "apps/web/public",
+    )
+    return app

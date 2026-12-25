@@ -25,7 +25,7 @@ Phase 1 · FR-12/26/27 · ADR-002/006/010 · NFR-05/08.
 
 1. 대상 환경에서 기존 migration 명령으로 v5까지 올린다.
 2. `deploy/auth.example.json`을 저장소 밖 설정 파일로 복사하고 HTTPS canonical origin과 PostgreSQL secret 파일 참조를 지정한다. 운영자의 보호된 디렉터리/ACL을 사용한다. Windows의 `0600` 모드는 POSIX ACL 보장을 대체하지 않는다.
-3. `uv run --locked python -m pda_api.auth_process --config <config.json> --token-output <새로운-보호된-파일>`로 초기화한다. 파일은 덮어쓰지 않는다. 실패 시 이 명령이 만든 파일만 제거한다. 운영자가 안전한 별도 경로로 토큰을 전달하고 사용 후 파일을 폐기한다.
+3. `uv run --locked python -m pda_api.auth_process --config <config.json>`로 초기화한다. Setup Token은 표준 출력(STDOUT)에 `setup_token=<token>`으로 출력되며 파일로 저장하지 않는다. 이미 초기화된 경우 오류로 종료하고 토큰을 출력하지 않는다.
 4. `PDA_AUTH_CONFIG=<config.json>`을 서버 환경에 지정하고 Uvicorn을 HTTPS로 시작한다. 직접 TLS 또는 신뢰된 전용 proxy만 허용한다. 전달 헤더를 임의 클라이언트에서 신뢰하지 않도록 `--no-proxy-headers` 또는 검증된 proxy allowlist를 사용한다. 설정 누락은 인증을 해제하지 않는다.
 5. `/setup`에서 등록 후 `/settings/security`에서 복구 코드를 발행·별도 보관한다. 로그인은 `/login`, 복구는 `/recover`다.
 

@@ -11,12 +11,17 @@ from pda_persistence.install_config import resolve_config_path, specified_config
 def test_server_config_with_redis_fields() -> None:
     cfg = ServerEnvConfig.model_validate(
         {
-            "postgres_dsn": "postgresql://u:p@db.example.test:5432/app",
+            "postgres_host": "db.example.test",
+            "postgres_port": 5432,
+            "postgres_database": "app",
+            "postgres_username": "u",
+            "postgres_password": "p",
             "redis_host": "redis.example.test",
             "redis_port": 6380,
             "redis_username": "app_user",
             "redis_password": "secret!with!bang",
             "redis_db": 2,
+            "redis_tls": True,
             "redis_key_prefix": "app:",
             "redis_channel_prefix": "app:ch:",
             "origin": "https://localhost:9444",
@@ -31,6 +36,7 @@ def test_server_config_with_redis_fields() -> None:
     assert cfg.redis_username == "app_user"
     assert cfg.redis_password == "secret!with!bang"
     assert cfg.redis_db == 2
+    assert cfg.redis_tls is True
     assert cfg.redis_key_prefix == "app:"
     assert cfg.llm_include_stream_usage is False
     assert cfg.chat_logging is True
@@ -43,6 +49,23 @@ def test_server_config_with_redis_fields() -> None:
     assert kwargs["username"] == "app_user"
     assert kwargs["password"] == "secret!with!bang"
     assert kwargs["db"] == 2
+
+
+def test_postgres_dsn_is_built_from_individual_fields_with_escaping() -> None:
+    cfg = ServerEnvConfig.model_validate(
+        {
+            "postgres_host": "db.example.test",
+            "postgres_port": 6543,
+            "postgres_database": "app db",
+            "postgres_username": "user@example",
+            "postgres_password": "p@ss:word/with?chars",
+            "postgres_sslmode": "require",
+        }
+    )
+    assert cfg.postgres_dsn == (
+        "postgresql://user%40example:p%40ss%3Aword%2Fwith%3Fchars@"
+        "db.example.test:6543/app%20db?sslmode=require"
+    )
 
 
 def test_ensure_key_ring_is_idempotent(tmp_path: Path) -> None:
@@ -77,7 +100,10 @@ def test_env_config_variables_do_not_change_server_config(
     monkeypatch.setenv("PDA_CHAT_LOGGING", "1")
     cfg = ServerEnvConfig.model_validate(
         {
-            "postgres_dsn": "postgresql://owner@db.example.test:5432/pda",
+            "postgres_host": "db.example.test",
+            "postgres_port": 5432,
+            "postgres_database": "pda",
+            "postgres_username": "owner",
             "origin": "https://companion.example.test",
         }
     )
@@ -93,12 +119,18 @@ def test_env_config_variables_do_not_change_server_config(
 def test_mcp_cwd_allowlist_is_part_of_server_config() -> None:
     cfg = ServerEnvConfig.model_validate(
         {
-            "postgres_dsn": "postgresql://owner@db.example.test:5432/pda",
+            "postgres_host": "db.example.test",
+            "postgres_database": "pda",
+            "postgres_username": "owner",
             "mcp_cwd_allowlist": ["/srv/mcp", "/opt/mcp"],
         }
     )
     assert cfg.mcp_cwd_allowlist == ("/srv/mcp", "/opt/mcp")
     default = ServerEnvConfig.model_validate(
-        {"postgres_dsn": "postgresql://owner@db.example.test:5432/pda"}
+        {
+            "postgres_host": "db.example.test",
+            "postgres_database": "pda",
+            "postgres_username": "owner",
+        }
     )
     assert default.mcp_cwd_allowlist == ()

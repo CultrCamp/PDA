@@ -266,7 +266,9 @@ def test_server_schedule_binds_profile_resource_and_due_time(tmp_path) -> None:
     path = tmp_path / "schedules.json"
     config = ServerEnvConfig.model_validate(
         {
-            "postgres_dsn": "postgresql://db.test/pda",
+            "postgres_host": "db.test",
+            "postgres_database": "pda",
+            "postgres_username": "owner",
             "mcp_schedules_ref": path,
         }
     )

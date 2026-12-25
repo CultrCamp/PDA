@@ -876,6 +876,59 @@ button:disabled { opacity: 0.55; cursor: default; }
   border: 1px solid var(--color-border);
   border-radius: 0.5rem;
 }
+.timezone-combobox {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+.timezone-combobox input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.timezone-toggle {
+  flex: none;
+  min-height: 2.5rem;
+  margin-inline-start: 0.35rem;
+  padding: 0 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+.timezone-options {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  right: 0;
+  left: 0;
+  z-index: 20;
+  max-height: 14rem;
+  margin: 0;
+  padding: 0.25rem;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--color-base);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 0.5rem;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+.timezone-option {
+  padding: 0.4rem 0.55rem;
+  border-radius: 0.35rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.timezone-option:hover,
+.timezone-option.is-active {
+  background: var(--color-surface);
+}
+.timezone-option[aria-selected="true"] {
+  font-weight: 600;
+}
+.timezone-empty {
+  padding: 0.5rem;
+  color: var(--muted);
+}
 .provider-model-inline {
   flex-direction: row;
   flex-wrap: nowrap;

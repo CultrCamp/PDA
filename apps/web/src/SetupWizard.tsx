@@ -4,15 +4,18 @@ import { navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
 import type { ProviderList } from "./providersApi";
 import {
+  draftFromServer,
+  draftToInput,
+  emptyConnectionDraft,
+  ServerConnectionFields,
+} from "./ServerConnectionFields";
+import type { ServerConnectionDraft } from "./ServerConnectionFields";
+import {
   completeSetup,
   SetupRequestError,
   validateServerConnection,
 } from "./setupApi";
-import type {
-  ServerConnectionInput,
-  SetupFieldError,
-  SetupStatus,
-} from "./setupApi";
+import type { SetupFieldError, SetupStatus } from "./setupApi";
 
 type Props = {
   status: SetupStatus | null | undefined;
@@ -20,10 +23,10 @@ type Props = {
 };
 
 export function SetupWizard({ status, onRefresh }: Props) {
-  const [origin, setOrigin] = useState("");
-  const [timezone, setTimezone] = useState("");
-  const [postgresDsn, setPostgresDsn] = useState("");
-  const [redisUrl, setRedisUrl] = useState("");
+  const [editingServer, setEditingServer] = useState(false);
+  const [draft, setDraft] = useState<ServerConnectionDraft>(() =>
+    emptyConnectionDraft("", ""),
+  );
   const [fieldErrors, setFieldErrors] = useState<Record<string, SetupFieldError>>({});
   const [serverValid, setServerValid] = useState(false);
   const [serverMessage, setServerMessage] = useState("");
@@ -34,8 +37,7 @@ export function SetupWizard({ status, onRefresh }: Props) {
 
   useEffect(() => {
     if (!status || status.completed) return;
-    setOrigin(status.server.origin);
-    setTimezone(status.server.timezone);
+    setDraft(draftFromServer(status.server));
     setProviderReady(status.provider_ready);
   }, [status]);
 
@@ -68,32 +70,30 @@ export function SetupWizard({ status, onRefresh }: Props) {
     );
   }
 
-  function connectionInput(): ServerConnectionInput {
-    return {
-      origin,
-      timezone,
-      postgres_dsn: postgresDsn,
-      redis_url: redisUrl.trim() ? redisUrl.trim() : null,
-    };
+  const serverInfo = status.server;
+  const redis = serverInfo.redis;
+
+  function updateDraft(next: ServerConnectionDraft) {
+    setDraft(next);
+    setServerValid(false);
+    setServerMessage("");
+    setServerError("");
+    setCompleteError("");
+    setFieldErrors({});
   }
 
-  function updateField(
-    setter: (value: string) => void,
-    field: string,
-  ) {
-    return (value: string) => {
-      setter(value);
-      setServerValid(false);
-      setServerMessage("");
-      setServerError("");
-      setCompleteError("");
-      setFieldErrors((current) => {
-        if (!(field in current)) return current;
-        const next = { ...current };
-        delete next[field];
-        return next;
-      });
-    };
+  function toggleServerEdit() {
+    setEditingServer((current) => {
+      const next = !current;
+      if (next) {
+        setDraft(draftFromServer(serverInfo));
+        setServerValid(false);
+        setServerMessage("");
+        setServerError("");
+        setFieldErrors({});
+      }
+      return next;
+    });
   }
 
   async function handleValidate(event: FormEvent) {
@@ -103,7 +103,7 @@ export function SetupWizard({ status, onRefresh }: Props) {
     setServerMessage("");
     setFieldErrors({});
     try {
-      const result = await validateServerConnection(connectionInput());
+      const result = await validateServerConnection(draftToInput(draft));
       if (result.valid) {
         setServerValid(true);
         setServerMessage("서버 연결 정보를 확인했습니다.");
@@ -130,7 +130,7 @@ export function SetupWizard({ status, onRefresh }: Props) {
     setBusy(true);
     setCompleteError("");
     try {
-      await completeSetup(connectionInput());
+      await completeSetup(editingServer ? draftToInput(draft) : null);
       await onRefresh();
     } catch (failure) {
       if (failure instanceof SetupRequestError) {
@@ -159,6 +159,9 @@ export function SetupWizard({ status, onRefresh }: Props) {
     );
   }
 
+  const completeDisabled =
+    busy || !providerReady || (editingServer && !serverValid);
+
   return (
     <div className="setup-wizard">
       <p role="note">
@@ -166,81 +169,40 @@ export function SetupWizard({ status, onRefresh }: Props) {
         YAML을 생성합니다. 이 마법사는 .env를 읽거나 쓰지 않습니다.
       </p>
 
-      <form className="setup-form" onSubmit={(event) => void handleValidate(event)}>
+      <section aria-label="서버 연결 정보">
         <h2>서버 연결 정보</h2>
-        <div className="provider-form-row">
-          <label htmlFor="setup-origin">서버 주소 (HTTPS Origin)</label>
-          <input
-            id="setup-origin"
-            value={origin}
-            onChange={(event) => updateField(setOrigin, "origin")(event.target.value)}
-            required
-          />
-          {fieldErrors.origin && (
-            <p className="notice" role="alert">
-              {fieldErrors.origin.message}
-            </p>
-          )}
-        </div>
-        <div className="provider-form-row">
-          <label htmlFor="setup-timezone">시간대</label>
-          <input
-            id="setup-timezone"
-            value={timezone}
-            onChange={(event) => updateField(setTimezone, "timezone")(event.target.value)}
-            required
-          />
-          {fieldErrors.timezone && (
-            <p className="notice" role="alert">
-              {fieldErrors.timezone.message}
-            </p>
-          )}
-        </div>
-        <div className="provider-form-row">
-          <label htmlFor="setup-postgres">PostgreSQL 연결 문자열</label>
-          <input
-            id="setup-postgres"
-            type="password"
-            autoComplete="off"
-            value={postgresDsn}
-            placeholder="postgresql://user:password@host:5432/database"
-            onChange={(event) =>
-              updateField(setPostgresDsn, "postgres_dsn")(event.target.value)
-            }
-            required
-          />
-          {fieldErrors.postgres_dsn && (
-            <p className="notice" role="alert">
-              {fieldErrors.postgres_dsn.message}
-            </p>
-          )}
-        </div>
-        <div className="provider-form-row">
-          <label htmlFor="setup-redis">Redis 연결 문자열 (선택)</label>
-          <input
-            id="setup-redis"
-            type="password"
-            autoComplete="off"
-            value={redisUrl}
-            placeholder="redis://host:6379/0"
-            onChange={(event) => updateField(setRedisUrl, "redis_url")(event.target.value)}
-          />
-          {fieldErrors.redis_url && (
-            <p className="notice" role="alert">
-              {fieldErrors.redis_url.message}
-            </p>
-          )}
-        </div>
-        <button type="submit" disabled={busy}>
-          서버 연결 확인
+        <p>서버 주소: {serverInfo.origin}</p>
+        <p>시간대: {serverInfo.timezone}</p>
+        <p>
+          PostgreSQL: {serverInfo.postgres.username}@{serverInfo.postgres.host}:
+          {serverInfo.postgres.port}/{serverInfo.postgres.database}
+        </p>
+        <p>
+          Redis: {redis ? `${redis.host}:${redis.port}/${redis.database}` : "미설정"}
+        </p>
+        <button type="button" onClick={toggleServerEdit}>
+          {editingServer ? "서버 연결 변경 취소" : "서버 연결 변경"}
         </button>
-        {serverMessage && <p role="status">{serverMessage}</p>}
-        {serverError && (
-          <p className="notice" role="alert">
-            {serverError}
-          </p>
+
+        {editingServer && (
+          <form className="setup-form" onSubmit={(event) => void handleValidate(event)}>
+            <ServerConnectionFields
+              draft={draft}
+              errors={fieldErrors}
+              onChange={updateDraft}
+            />
+            <button type="submit" disabled={busy}>
+              서버 연결 확인
+            </button>
+            {serverMessage && <p role="status">{serverMessage}</p>}
+            {serverError && (
+              <p className="notice" role="alert">
+                {serverError}
+              </p>
+            )}
+          </form>
         )}
-      </form>
+      </section>
 
       <section aria-label="Provider 설정">
         <h2>Provider 설정</h2>
@@ -250,8 +212,7 @@ export function SetupWizard({ status, onRefresh }: Props) {
       <section aria-label="설치용 YAML 생성">
         <h2>설치용 YAML 생성</h2>
         <p role="note">
-          서버 연결 정보가 확인되고 활성 Provider 중 하나 이상이 마지막 연결·모델 검사를
-          통과해야 완료할 수 있습니다.
+          활성 Provider 중 하나 이상이 마지막 연결·모델 검사를 통과해야 완료할 수 있습니다.
         </p>
         {!providerReady && (
           <p role="status">
@@ -265,7 +226,7 @@ export function SetupWizard({ status, onRefresh }: Props) {
         )}
         <button
           type="button"
-          disabled={busy || !serverValid || !providerReady}
+          disabled={completeDisabled}
           onClick={() => void handleComplete()}
         >
           설치용 YAML 생성

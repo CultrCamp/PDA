@@ -18,24 +18,62 @@ export type SetupStatus = {
       database: string;
       username: string;
       has_password: boolean;
+      sslmode: string | null;
     };
     redis: {
       host: string;
       port: number;
       database: number;
+      username: string | null;
       has_password: boolean;
+      tls: boolean;
     } | null;
   };
+};
+
+export type PostgresConnectionInput = {
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string | null;
+  sslmode: string | null;
+};
+
+export type RedisConnectionInput = {
+  host: string;
+  port: number;
+  database: number;
+  username: string | null;
+  password: string | null;
+  tls: boolean;
 };
 
 export type ServerConnectionInput = {
   origin: string;
   timezone: string;
-  postgres_dsn: string;
-  redis_url: string | null;
+  postgres: PostgresConnectionInput;
+  redis: RedisConnectionInput | null;
 };
 
 export type ServerValidation = { valid: boolean; errors: SetupFieldError[] };
+
+export type BootstrapStatus = {
+  required: boolean;
+  schema_version: number;
+  config_file: string;
+  defaults: {
+    origin: string;
+    timezone: string;
+    auth_mode: "enforce" | "disabled";
+  };
+};
+
+export type BootstrapComplete = {
+  saved: boolean;
+  schema_version: number;
+  restarting: boolean;
+};
 
 export class SetupRequestError extends Error {
   constructor(
@@ -49,19 +87,8 @@ export class SetupRequestError extends Error {
   }
 }
 
-async function setupFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.method && init.method !== "GET" && init.method !== "HEAD") {
-    headers.set("X-CSRF-Token", csrfToken());
-  }
-  if (init.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  const response = await fetch(`/api/v1/setup${path}`, {
-    ...init,
-    cache: "no-store",
-    headers,
-  });
+async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(url, { ...init, cache: "no-store" });
   if (!response.ok) {
     let code = "setup_request_failed";
     let message = "초기 설정 요청을 처리할 수 없습니다.";
@@ -83,6 +110,57 @@ async function setupFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
+async function setupFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.method && init.method !== "GET" && init.method !== "HEAD") {
+    headers.set("X-CSRF-Token", csrfToken());
+  }
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return request<T>(`/api/v1/setup${path}`, { ...init, headers });
+}
+
+async function bootstrapFetch<T>(
+  path: string,
+  token: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Setup-Token", token);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return request<T>(`/api/v1/setup/bootstrap${path}`, { ...init, headers });
+}
+
+export async function readBootstrapStatus(): Promise<BootstrapStatus | null> {
+  const response = await fetch("/api/v1/setup/bootstrap/status", { cache: "no-store" });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("초기 설정 상태를 확인할 수 없습니다.");
+  return (await response.json()) as BootstrapStatus;
+}
+
+export function validateBootstrapConnection(
+  token: string,
+  input: ServerConnectionInput,
+): Promise<ServerValidation> {
+  return bootstrapFetch<ServerValidation>("/validate", token, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function completeBootstrapConnection(
+  token: string,
+  input: ServerConnectionInput,
+): Promise<BootstrapComplete> {
+  return bootstrapFetch<BootstrapComplete>("/complete", token, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export function readSetupStatus(): Promise<SetupStatus> {
   return setupFetch<SetupStatus>("/status");
 }
@@ -97,10 +175,10 @@ export function validateServerConnection(
 }
 
 export function completeSetup(
-  input: ServerConnectionInput,
+  input: ServerConnectionInput | null,
 ): Promise<{ completed: boolean; schema_version: number }> {
   return setupFetch<{ completed: boolean; schema_version: number }>("/complete", {
     method: "POST",
-    body: JSON.stringify(input),
+    body: input ? JSON.stringify(input) : undefined,
   });
 }

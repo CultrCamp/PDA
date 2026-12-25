@@ -57,7 +57,7 @@ uv run --locked ty check apps/api apps/worker packages tests deploy
 
 ### API 서버 실행
 
-서버는 버전이 있는 설치용 YAML(기본 `deploy/config.yaml`)에서 설정을 읽습니다. 다른 파일은 `--config <경로>` 인자 또는 `PDA_CONFIG_FILE` 환경변수로 지정합니다. 서비스가 읽는 환경변수는 이 설정 파일 위치 하나뿐이며 `.env` 파일이나 다른 환경변수 override는 적용하지 않습니다. 첫 시작 시 로컬 TLS 인증서와 키 링을 생성하고 대기 중인 마이그레이션을 적용합니다. 아직 소유자가 등록되지 않았으면 일회용 설정 토큰을 `deploy/.smoke-secrets/setup-token.txt`에 기록합니다. `server.postgres_dsn`은 필수이며 `server.origin`은 canonical HTTPS origin이어야 합니다.
+서버는 버전이 있는 설치용 YAML(기본 `deploy/config.yaml`)에서 설정을 읽습니다. 다른 파일은 `--config <경로>` 인자 또는 `PDA_CONFIG_FILE` 환경변수로 지정합니다. 서비스가 읽는 환경변수는 이 설정 파일 위치 하나뿐이며 `.env` 파일이나 다른 환경변수 override는 적용하지 않습니다. YAML이 없으면 서버는 초기 설정 모드로 기동해 `/setup`에서 Setup Token과 PostgreSQL·Redis 연결(개별 필드), 서버 주소, 시간대를 입력받고 설치용 YAML을 저장한 뒤 자동으로 다시 시작합니다. YAML이 있으면 첫 시작 시 로컬 TLS 인증서와 키 링을 생성하고 대기 중인 마이그레이션을 적용합니다. 소유자가 등록되지 않았으면 일회용 Setup Token을 표준 출력(STDOUT)에 `setup_token=<token>`으로 출력하며 파일로 저장하지 않습니다. PostgreSQL·Redis 연결은 host/port/database/username/password 등 개별 필드로 입력·기록하며 DSN/URL 문자열은 사용하지 않습니다. `server.postgres_host`, `server.postgres_database`, `server.postgres_username`은 YAML에 필수이며 `server.origin`은 canonical HTTPS origin이어야 합니다. 초기 설정 화면은 기본 origin 기준 `https://localhost:9444/setup`입니다.
 
 ```bash
 uv run --locked python -m pda_api.server --config deploy/config.yaml
@@ -78,16 +78,25 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 
 ## 설정
 
-서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 초기 설정 마법사가 이 파일을 생성하며, 최초 설치 시에는 `server` 설정과 `providers: []`만 담은 최소 YAML로 서버를 시작해 마법사에 진입할 수 있습니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.
+서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 최초 설치 시에는 YAML 없이 서버를 시작해 `/setup` 화면에서 서버 연결 정보를 입력하면 서버가 이 파일을 생성합니다. 이어서 소유자 등록과 Provider 설정을 마치면 같은 경로의 YAML을 Provider 설정과 함께 갱신합니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.
 
-`server` 필드(기본값 기준, `postgres_dsn` 필수):
+`server` 필드(기본값 기준, `postgres_host`·`postgres_database`·`postgres_username` 필수):
 
 | 필드 | 기본값 | 필수 | 설명 |
 | --- | --- | --- | --- |
-| `postgres_dsn` | — | 예 | PostgreSQL 연결 문자열 |
+| `postgres_host` | — | 예 | PostgreSQL 호스트 |
+| `postgres_port` | `5432` | 아니오 | PostgreSQL 포트 (1~65535) |
+| `postgres_database` | — | 예 | PostgreSQL 데이터베이스 |
+| `postgres_username` | — | 예 | PostgreSQL 사용자 |
+| `postgres_password` | — | 아니오 | PostgreSQL 비밀번호 |
+| `postgres_sslmode` | — | 아니오 | PostgreSQL SSL 모드 (`disable`/`allow`/`prefer`/`require`/`verify-ca`/`verify-full`) |
 | `origin` | `https://localhost:9444` | 아니오 | 쿠키와 WebAuthn에 사용하는 canonical HTTPS origin |
 | `auth_mode` | `enforce` | 아니오 | `enforce` 또는 `disabled`. `disabled`는 명시적으로 설정한 경우에만 적용됩니다 |
-| `redis_url` / `redis_host` / `redis_port` | — / — / `6379` | 아니오 | Redis 연결. `redis_url`이 host 필드보다 우선합니다 |
+| `redis_host` | — | 아니오 | Redis 호스트. 비어 있으면 Redis를 사용하지 않습니다 |
+| `redis_port` | `6379` | 아니오 | Redis 포트 (1~65535) |
+| `redis_db` | `0` | 아니오 | Redis DB 번호 |
+| `redis_username` / `redis_password` | — / — | 아니오 | Redis 인증 |
+| `redis_tls` | `false` | 아니오 | Redis TLS 사용 |
 | `timezone` | `Asia/Seoul` | 아니오 | 표시 시간대(IANA) |
 | `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | 아니오 | 대화 내용 암호화용 AEAD 키 링 경로 |
 | `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | 아니오 | 프로바이더 자격 증명용 키 링 경로 |
@@ -102,7 +111,7 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 | `tool_timeout_seconds` | `10` | 아니오 | 도구 실행 타임아웃 |
 | `ephemeral_ttl_seconds` | `1800` | 아니오 | 임시 대화 TTL |
 
-그 밖의 `server` 필드: `redis_username`, `redis_password`, `redis_db`, `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+그 밖의 `server` 필드: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
 
 선택적 `providers` 목록은 Provider 소스(`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`)를 담습니다. 서버는 시작 시 등록된 소유자에 대해 이 항목을 생성·갱신합니다.
 

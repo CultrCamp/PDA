@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { BootstrapSetup } from "./BootstrapSetup";
 import { CharacterSettings } from "./CharacterSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
 import { AUTH_DENIED_EVENT, navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
 import { SetupWizard } from "./SetupWizard";
-import type { SetupStatus } from "./setupApi";
+import { readBootstrapStatus } from "./setupApi";
+import type { BootstrapStatus, SetupStatus } from "./setupApi";
 import { useAppearance } from "./useAppearance";
 
 type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
@@ -80,9 +82,19 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [devices, setDevices] = useState<Item[]>([]);
   const [page, setPage] = useState(location.pathname);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null | undefined>(undefined);
+  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus | null>(null);
 
   const refresh = useCallback(async () => {
     try {
+      const bootstrap = await readBootstrapStatus();
+      if (bootstrap?.required) {
+        setBootstrapStatus(bootstrap);
+        setLegacy(false);
+        setUnavailable(false);
+        setStatus(undefined);
+        return;
+      }
+      setBootstrapStatus(null);
       const response = await fetch("/api/v1/auth/status", { cache: "no-store" });
       // Existing isolated chat fixtures do not install the authentication module.
       if (response.status === 404) { setLegacy(true); return; }
@@ -146,6 +158,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const character = page === "/settings/character";
   const appearance = page === "/settings/appearance";
+  if (bootstrapStatus?.required) {
+    return <main className="auth-page">
+      <section className="auth-card auth-card-wide" aria-label="초기 설정">
+        <h1>초기 설정</h1>
+        <BootstrapSetup status={bootstrapStatus} onRestart={refresh} />
+      </section>
+    </main>;
+  }
   if (legacy) {
     if (appearance) {
       return <main className="auth-page">

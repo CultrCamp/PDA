@@ -352,6 +352,17 @@ class AuthService:
             tx.state.setup_hash = digest(token)
             tx.state.setup_expires = expires
 
+    async def issue_setup_token(self, token: str, expires: float) -> None:
+        """Publish the pending setup token on startup while no owner is registered."""
+        if len(token) < 40 or expires <= time.time():
+            raise ValueError("Fresh random setup token required")
+        async with self.transaction() as tx:
+            if tx.state.owner_id is not None:
+                raise ValueError("Owner already registered")
+            tx.state.challenges.clear()
+            tx.state.setup_hash = digest(token)
+            tx.state.setup_expires = expires
+
 
 def install_auth(
     app: FastAPI, settings: AuthSettings, store: AuthStore | None = None

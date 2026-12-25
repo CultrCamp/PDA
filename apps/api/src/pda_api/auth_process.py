@@ -1,8 +1,7 @@
-"""Explicit server configuration and operator-only token delivery."""
+"""Explicit server configuration and operator-only token delivery via stdout."""
 
 import argparse
 import asyncio
-import os
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -13,6 +12,7 @@ from pydantic import ConfigDict, PositiveFloat, PositiveInt
 
 from pda_api.auth import AuthService, AuthSettings, install_auth
 from pda_api.providers import ProviderAPISettings, install_providers
+from pda_api.setup_token import announce_setup_token
 from pda_emotion import EmotionEngine
 from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.db import create_engine, create_sessionmaker
@@ -76,40 +76,27 @@ def configured_app(path: Path) -> FastAPI:
     return app
 
 
-async def bootstrap(config: Path, output: Path) -> None:
+async def bootstrap(config: Path) -> None:
     settings = ProcessSettings.model_validate_json(config.read_bytes())
-    # Refuse overwrite. No token is printed or passed on a command line.
-    descriptor = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    engine = create_engine(
+        settings.postgres_ref.read_text().strip(),
+        pool_size=1,
+        pool_timeout=3.0,
+        command_timeout=3.0,
+    )
     try:
-        engine = create_engine(
-            settings.postgres_ref.read_text().strip(),
-            pool_size=1,
-            pool_timeout=3.0,
-            command_timeout=3.0,
-        )
-        try:
-            sessions = create_sessionmaker(engine)
-            service = AuthService(settings, PostgresAuthStore(sessions))
-            token = secrets.token_urlsafe(32)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                descriptor = -1
-                handle.write(token)
-                handle.flush()
-                os.fsync(handle.fileno())
-            await service.bootstrap(token, time.time() + 600)
-        finally:
-            await engine.dispose()
-    except BaseException:
-        output.unlink(missing_ok=True)
-        raise
+        sessions = create_sessionmaker(engine)
+        service = AuthService(settings, PostgresAuthStore(sessions))
+        token = secrets.token_urlsafe(32)
+        await service.bootstrap(token, time.time() + 600)
     finally:
-        if descriptor >= 0:
-            os.close(descriptor)
+        await engine.dispose()
+    # Deliver only after the token is durably stored; never write it to a file.
+    announce_setup_token(token)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--token-output", type=Path, required=True)
     args = parser.parse_args()
-    asyncio.run(bootstrap(args.config, args.token_output))
+    asyncio.run(bootstrap(args.config))
