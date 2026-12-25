@@ -274,8 +274,15 @@ class _InMemoryHistoryChat:
         return items[:limit]
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
+        del attachment_ids
         raise NotImplementedError
 
     async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn:

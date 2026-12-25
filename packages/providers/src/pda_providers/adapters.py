@@ -27,6 +27,11 @@ from pda_providers.speech import (
     TTSProvider,
 )
 from pda_providers.typecast_speech import TypeCastTTSProvider
+from pda_providers.vision import (
+    OpenAICompatibleVisionProvider,
+    UnsupportedVisionModel,
+    VisionProvider,
+)
 from pda_request_queue import RequestQueue
 
 
@@ -63,6 +68,8 @@ class ProviderAdapter(Protocol):
     def create_tts(
         self, context: AdapterContext, model: str, capabilities: SpeechCapabilities
     ) -> TTSProvider: ...
+
+    def create_vision(self, context: AdapterContext, model: str) -> VisionProvider: ...
 
     def speech_capabilities(
         self,
@@ -128,6 +135,15 @@ class OpenAICompatibleAdapter:
             request_queue=context.request_queue,
         )
 
+    def create_vision(self, context: AdapterContext, model: str) -> VisionProvider:
+        return OpenAICompatibleVisionProvider(
+            context.config,
+            model,
+            api_key_supplier=context.api_key_supplier,
+            transport=context.transport,
+            request_queue=context.request_queue,
+        )
+
     def speech_capabilities(
         self,
         capability: str,
@@ -188,6 +204,10 @@ class TypecastAdapter:
             capabilities=capabilities,
             request_queue=context.request_queue,
         )
+
+    def create_vision(self, context: AdapterContext, model: str) -> VisionProvider:
+        del context, model
+        raise UnsupportedVisionModel("TypeCast provides TTS only")
 
     def speech_capabilities(
         self,

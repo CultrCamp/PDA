@@ -25,6 +25,11 @@ from starlette.exceptions import HTTPException
 from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
+from pda_attachments import (
+    ATTACHMENT_ERROR_MESSAGES,
+    DEFAULT_LIMITS,
+    AttachmentError,
+)
 from pda_decision_providers.metrics import process_decision_metrics
 from pda_emotion import (
     EmotionEngine,
@@ -39,6 +44,7 @@ from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import KnowledgeIndexingService
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
+    AttachmentGone,
     ChatCapacity,
     ChatConflict,
     ChatDiagnostics,
@@ -129,6 +135,7 @@ class TurnInput(BaseModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
     ]
     speech: bool = True
+    attachment_ids: list[UUID] = Field(default_factory=list)
 
 
 class SpeechOutputInput(BaseModel):
@@ -351,6 +358,22 @@ def create_app(
         )
         return error(request, 409, code, message)
 
+    @app.exception_handler(AttachmentError)
+    async def attachment_error(request: Request, exc: AttachmentError) -> Response:
+        message = ATTACHMENT_ERROR_MESSAGES.get(
+            exc.code, "첨부 파일을 처리할 수 없습니다."
+        )
+        return error(request, exc.status, exc.code, message)
+
+    @app.exception_handler(AttachmentGone)
+    async def attachment_gone(request: Request, _exc: AttachmentGone) -> Response:
+        return error(
+            request,
+            410,
+            "attachment_unavailable",
+            ATTACHMENT_ERROR_MESSAGES["attachment_unavailable"],
+        )
+
     @app.exception_handler(RetentionConflict)
     async def retention_conflict(request: Request, _exc: RetentionConflict) -> Response:
         return error(
@@ -453,6 +476,7 @@ def create_app(
             backup_delay_note=BACKUP_DELAY_NOTE,
         )
 
+    from pda_api.attachments import install_attachments
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.integrations import install_integrations
@@ -461,6 +485,7 @@ def create_app(
     from pda_api.notifications import install_notifications
     from pda_api.personality import install_personality
 
+    install_attachments(app, owner)
     install_characters(app, owner)
     install_character_speech(app, owner)
     install_memories(app, owner)
@@ -834,8 +859,14 @@ def create_app(
         idempotency_key: Annotated[UUID, Header()],
         owner_id: Owner,
     ) -> Turn:
+        if len(body.attachment_ids) > DEFAULT_LIMITS.max_per_message:
+            raise HTTPException(422)
         turn = await repository(request).submit(
-            owner_id, idempotency_key, body.text, request.state.trace_id
+            owner_id,
+            idempotency_key,
+            body.text,
+            request.state.trace_id,
+            attachment_ids=tuple(body.attachment_ids),
         )
         speech_output.start_turn(owner_id, turn.id, enabled=body.speech)
         wakeup = getattr(request.app.state, "wakeup", None)

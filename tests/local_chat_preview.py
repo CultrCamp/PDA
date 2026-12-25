@@ -236,8 +236,15 @@ class PreviewChat:
         return self._outbox[after : after + limit]
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
+        del attachment_ids
         conversation = await self.active(owner_id)
         previous = self._admitted.get(key)
         if previous is not None:

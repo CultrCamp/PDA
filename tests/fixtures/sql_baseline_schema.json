@@ -1,6 +1,7 @@
 {
  "note": "Schema baseline captured from the legacy 0001-0019 SQL migrations before conversion to Alembic (issue #103). schema_version is intentionally excluded; Alembic uses alembic_version instead.",
  "tables": [
+  "attachment_blob",
   "auth_audit",
   "auth_state",
   "character_bundle",
@@ -35,6 +36,7 @@
   "memory_revision",
   "memory_source",
   "message",
+  "message_attachment",
   "message_part",
   "notification",
   "notification_delivery",
@@ -78,6 +80,34 @@
   "vector"
  ],
  "constraints": [
+  [
+   "attachment_blob_content_cipher_not_null",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_created_at_not_null",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_key_version_not_null",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_owner_id_fkey",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_owner_id_not_null",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_pkey",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_ref_not_null",
+   "attachment_blob"
+  ],
   [
    "auth_audit_event_not_null",
    "auth_audit"
@@ -2031,6 +2061,114 @@
    "memory"
   ],
   [
+   "message_attachment_attached_message_check",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_consent_check",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_consent_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_content_hash_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_conversation_id_fkey",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_conversation_id_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_created_at_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_deleted_state",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_derived_pair",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_filename_pair",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_id_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_kind_check",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_kind_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_message_id_fkey",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_mime_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_owner_id_fkey",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_owner_id_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_persistence_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_pkey",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_ref_fkey",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_ref_key",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_ref_state",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_size_check",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_size_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_status_check",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_status_not_null",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_uploaded_message_check",
+   "message_attachment"
+  ],
+  [
    "message_conversation_id_not_null",
    "message"
   ],
@@ -3889,6 +4027,10 @@
  ],
  "indexes": [
   [
+   "attachment_blob_pkey",
+   "attachment_blob"
+  ],
+  [
    "auth_audit_pkey",
    "auth_audit"
   ],
@@ -4215,6 +4357,26 @@
   [
    "memory_source_revision",
    "memory_source"
+  ],
+  [
+   "message_attachment_conversation",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_message",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_pending",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_pkey",
+   "message_attachment"
+  ],
+  [
+   "message_attachment_ref_key",
+   "message_attachment"
   ],
   [
    "message_conversation_id_sequence_key",
@@ -4662,6 +4824,36 @@
   ]
  ],
  "columns": [
+  [
+   "attachment_blob",
+   "content_cipher",
+   "bytea",
+   "NO"
+  ],
+  [
+   "attachment_blob",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "attachment_blob",
+   "key_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "attachment_blob",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "attachment_blob",
+   "ref",
+   "uuid",
+   "NO"
+  ],
   [
    "auth_audit",
    "actor_id",
@@ -6658,6 +6850,120 @@
    "message",
    "version",
    "integer",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "consent",
+   "boolean",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "content_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "conversation_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "deleted_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "derived_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "derived_key_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "expires_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "filename_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "filename_key_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "kind",
+   "text",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "message_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "mime",
+   "text",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "persistence",
+   "boolean",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "ref",
+   "uuid",
+   "YES"
+  ],
+  [
+   "message_attachment",
+   "size",
+   "bigint",
+   "NO"
+  ],
+  [
+   "message_attachment",
+   "status",
+   "text",
    "NO"
   ],
   [
@@ -8689,5 +8995,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "c5c106f66ac4b7651666204d591f609b35776df232e42c8f2b7862fec3669ca2"
+ "definitions_digest": "0850ee19d13af613e5757537d562eeeae0bf48713cfeb1a098d93bb2a9629ec1"
 }

@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
+from pda_attachments import ParsedAttachment
 from pda_persistence.chat import (
+    AttachmentView,
     ChatConflict,
     ChatEvent,
     ChatRole,
@@ -14,6 +16,7 @@ from pda_persistence.chat import (
     EventType,
     Message,
     Turn,
+    TurnAttachment,
     TurnState,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore, EphemeralStatus
@@ -121,11 +124,87 @@ class RoutingChat(PostgresChat):
         return await super().events(owner_id, after, limit)
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
         if await self.ephemeral.has_active(owner_id):
-            return await self.ephemeral.submit(owner_id, key, text, trace_id)
-        return await super().submit(owner_id, key, text, trace_id)
+            return await self.ephemeral.submit(
+                owner_id, key, text, trace_id, attachment_ids=attachment_ids
+            )
+        return await super().submit(
+            owner_id, key, text, trace_id, attachment_ids=attachment_ids
+        )
+
+    async def create_attachment(
+        self,
+        owner_id: UUID,
+        conversation_id: UUID,
+        parsed: ParsedAttachment,
+        data: bytes,
+        *,
+        consent: bool,
+        persistence: bool,
+        now: datetime | None = None,
+    ) -> AttachmentView:
+        if await self.ephemeral.has_active(owner_id):
+            return await self.ephemeral.create_attachment(
+                owner_id,
+                conversation_id,
+                parsed,
+                data,
+                consent=consent,
+                persistence=persistence,
+                now=now,
+            )
+        return await super().create_attachment(
+            owner_id,
+            conversation_id,
+            parsed,
+            data,
+            consent=consent,
+            persistence=persistence,
+            now=now,
+        )
+
+    async def list_attachments(
+        self, owner_id: UUID, conversation_id: UUID
+    ) -> list[AttachmentView]:
+        if await self.ephemeral.has_active(owner_id):
+            return await self.ephemeral.list_attachments(owner_id, conversation_id)
+        return await super().list_attachments(owner_id, conversation_id)
+
+    async def get_attachment(
+        self, owner_id: UUID, attachment_id: UUID
+    ) -> AttachmentView:
+        if await self.ephemeral.has_active(owner_id):
+            return await self.ephemeral.get_attachment(owner_id, attachment_id)
+        return await super().get_attachment(owner_id, attachment_id)
+
+    async def attachment_content(
+        self, owner_id: UUID, attachment_id: UUID
+    ) -> tuple[bytes, AttachmentView]:
+        if await self.ephemeral.has_active(owner_id):
+            return await self.ephemeral.attachment_content(owner_id, attachment_id)
+        return await super().attachment_content(owner_id, attachment_id)
+
+    async def delete_attachment(
+        self, owner_id: UUID, attachment_id: UUID, now: datetime | None = None
+    ) -> AttachmentView:
+        if await self.ephemeral.has_active(owner_id):
+            return await self.ephemeral.delete_attachment(owner_id, attachment_id, now)
+        return await super().delete_attachment(owner_id, attachment_id, now)
+
+    async def attachments_for_turn(
+        self, claim: Claim, now: datetime | None = None
+    ) -> list[TurnAttachment]:
+        if claim.ephemeral:
+            return await self.ephemeral.attachments_for_turn(claim, now)
+        return await super().attachments_for_turn(claim, now)
 
     async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn:
         if await self.ephemeral.has_active(owner_id):

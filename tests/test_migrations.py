@@ -49,6 +49,7 @@ EXPECTED_ORDER = [
     "0024_integration_auth_and_cwd.sql",
     "0025_integration_oauth2_flow.sql",
     "0026_character_speech_profile.sql",
+    "0027_chat_attachments.sql",
 ]
 
 

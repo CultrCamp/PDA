@@ -24,9 +24,21 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pda_attachments import ParsedAttachment
+from pda_persistence.attachments import (
+    PostgresAttachmentStore,
+    attach_to_message,
+    delete_conversation_attachments,
+    expire_message_attachments,
+    expire_stale_uploads,
+    load_message_attachments,
+    message_attachment_ids,
+    recalculate_attachment_expiry,
+)
 from pda_persistence.chat import (
     CHAT_EVENT,
     ActiveSnapshot,
+    AttachmentView,
     ChatCapacity,
     ChatConflict,
     ChatEvent,
@@ -38,6 +50,7 @@ from pda_persistence.chat import (
     EventType,
     Message,
     Turn,
+    TurnAttachment,
     TurnState,
     WorkerHealth,
     WorkerStatus,
@@ -148,6 +161,56 @@ class PostgresChat:
     def __init__(self, session_factory, cipher: ChatCipher) -> None:
         self._sessions = session_factory
         self._cipher = cipher
+        self._attachments = PostgresAttachmentStore(session_factory, cipher)
+
+    async def create_attachment(
+        self,
+        owner_id: UUID,
+        conversation_id: UUID,
+        parsed: ParsedAttachment,
+        data: bytes,
+        *,
+        consent: bool,
+        persistence: bool,
+        now: datetime | None = None,
+    ) -> AttachmentView:
+        return await self._attachments.create_attachment(
+            owner_id,
+            conversation_id,
+            parsed,
+            data,
+            consent=consent,
+            persistence=persistence,
+            now=now,
+        )
+
+    async def list_attachments(
+        self, owner_id: UUID, conversation_id: UUID
+    ) -> list[AttachmentView]:
+        return await self._attachments.list_attachments(owner_id, conversation_id)
+
+    async def get_attachment(
+        self, owner_id: UUID, attachment_id: UUID
+    ) -> AttachmentView:
+        return await self._attachments.get_attachment(owner_id, attachment_id)
+
+    async def attachment_content(
+        self, owner_id: UUID, attachment_id: UUID
+    ) -> tuple[bytes, AttachmentView]:
+        return await self._attachments.attachment_content(owner_id, attachment_id)
+
+    async def delete_attachment(
+        self, owner_id: UUID, attachment_id: UUID, now: datetime | None = None
+    ) -> AttachmentView:
+        return await self._attachments.delete_attachment(owner_id, attachment_id, now)
+
+    async def attachments_for_turn(
+        self, claim: Claim, now: datetime | None = None
+    ) -> list[TurnAttachment]:
+        owner_id = claim.owner_id
+        if owner_id is None:
+            return []
+        return await self._attachments.load_for_turn(owner_id, claim.turn.id, now)
 
     def personality_base(self, row, persona_id: UUID) -> str:
         content = row["base_system_prompt_cipher"]
@@ -586,12 +649,17 @@ class PostgresChat:
                 if len(results) >= limit:
                     break
             if results:
-                parts_by_message = await self._load_parts(
-                    session, [item.id for item in results]
+                message_ids = [item.id for item in results]
+                parts_by_message = await self._load_parts(session, message_ids)
+                attachments_by_message = await load_message_attachments(
+                    session, self._cipher, message_ids
                 )
                 results = [
                     item.model_copy(
-                        update={"parts": parts_by_message.get(item.id, ())}
+                        update={
+                            "parts": parts_by_message.get(item.id, ()),
+                            "attachments": attachments_by_message.get(item.id, ()),
+                        }
                     )
                     for item in results
                 ]
@@ -890,7 +958,13 @@ class PostgresChat:
         return int(value)
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
         async with self._connection() as session, session.begin():
             active = await self._active(session, owner_id)
@@ -923,6 +997,11 @@ class PostgresChat:
             if prior is not None:
                 if self._read_text(prior, prior["message_id"]) != text:
                     raise ChatConflict
+                prior_attachments = await message_attachment_ids(
+                    session, prior["message_id"]
+                )
+                if set(prior_attachments) != set(attachment_ids):
+                    raise ChatConflict
                 return Turn.model_validate(dict(prior))
 
             pending = await session.scalar(
@@ -954,8 +1033,15 @@ class PostgresChat:
             ).mappings().first()
             assert row is not None
             turn = Turn.model_validate(dict(row))
-            await self._message(
+            message_id = await self._message(
                 session, turn, sequence, "user", text, owner_id=owner_id
+            )
+            await attach_to_message(
+                session,
+                owner_id=owner_id,
+                conversation_id=active.id,
+                message_id=message_id,
+                attachment_ids=attachment_ids,
             )
             await self._event(session, turn, "chat.queued")
             return turn
@@ -1409,6 +1495,7 @@ class PostgresChat:
                     chat_outbox.c.conversation_id == conversation_id
                 )
             )
+            await delete_conversation_attachments(session, conversation_id)
             message_count = int(
                 await session.scalar(
                     select(func.count())
@@ -1491,6 +1578,7 @@ class PostgresChat:
                 )
                 .execution_options(synchronize_session=False)
             )
+            await recalculate_attachment_expiry(session, owner_id, retention_days)
             return affected_rows(result)
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
@@ -1559,6 +1647,10 @@ class PostgresChat:
                     )
                     .values(source_deleted=True)
                 )
+            attachments_expired = await expire_message_attachments(
+                session, [row.id for row in expired], now
+            )
+            attachments_expired += await expire_stale_uploads(session, owner_id, now)
             cutoff = now - timedelta(days=retention_days)
             pruned = await session.execute(
                 delete(chat_outbox)
@@ -1657,4 +1749,5 @@ class PostgresChat:
             messages_expired=len(expired),
             conversations_archived=archived_count,
             outbox_events_pruned=pruned_count,
+            attachments_expired=attachments_expired,
         )
