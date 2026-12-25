@@ -61,7 +61,11 @@ from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
-from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.db import (
+    create_engine,
+    create_null_pool_engine,
+    create_sessionmaker,
+)
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
     DEFAULT_ORIGIN,
@@ -80,6 +84,7 @@ from pda_persistence.install_config import (
     resolve_config_path,
 )
 from pda_persistence.integrations import PostgresIntegrationStore
+from pda_persistence.jobs import PostgresJobRepository
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
 from pda_persistence.mail import PostgresMailStore
 from pda_persistence.memory import PostgresMemoryStore
@@ -111,8 +116,9 @@ from pda_providers.embedding import (
 )
 from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
+from pda_scheduler import PriorityJobScheduler
 from pda_security.tools import Principal, ToolError, ToolRegistry
-from pda_worker.runtime import DynamicProviderChatWorker
+from pda_worker.runtime import DynamicAgentWorker
 from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedule
 
 logger = logging.getLogger(__name__)
@@ -478,7 +484,31 @@ def create_server_app(
                 "ok" if redis_ok else "unavailable",
             )
 
-            worker = DynamicProviderChatWorker(
+            def create_job_scheduler(owner_id: UUID) -> PriorityJobScheduler:
+                job_engine = create_null_pool_engine(
+                    config.postgres_dsn,
+                    timeout=5.0,
+                    command_timeout=5.0,
+                )
+                job_sessions = create_sessionmaker(job_engine)
+                job_repository = PostgresJobRepository(
+                    job_sessions,
+                    owner_id=owner_id,
+                    dispose_engine=job_engine,
+                )
+                scheduler = PriorityJobScheduler(job_repository)
+                app.state.job_repository = job_repository
+                app.state.job_scheduler = scheduler
+                app.state.job_owner_id = owner_id
+                return scheduler
+
+            initial_scheduler = (
+                create_job_scheduler(owner_exists)
+                if owner_exists is not None
+                else None
+            )
+
+            worker = DynamicAgentWorker(
                 chat_store,
                 provider_store,
                 slot_root=config.provider_slot_root,
@@ -492,6 +522,7 @@ def create_server_app(
                 tool_service=app.state.tools,
                 mcp_manager=app.state.mcp_manager,
                 principal_mode=config.auth_mode,
+                scheduler=initial_scheduler,
             )
 
             last_cleanup = 0.0
@@ -504,6 +535,15 @@ def create_server_app(
                             owner_id = (
                                 await session.execute(select(owner.c.id).limit(1))
                             ).scalar_one_or_none()
+                        if (
+                            owner_id is not None
+                            and getattr(app.state, "job_scheduler", None) is None
+                        ):
+                            try:
+                                scheduler = create_job_scheduler(owner_id)
+                                worker.set_scheduler(scheduler)
+                            except Exception:
+                                logger.exception("job_scheduler_init_error")
                         if owner_id is not None and await worker.tick_owner(owner_id):
                             continue
                         if (
@@ -568,6 +608,15 @@ def create_server_app(
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task
+                with suppress(Exception):
+                    await worker.aclose()
+                job_scheduler = getattr(app.state, "job_scheduler", None)
+                if job_scheduler is not None:
+                    with suppress(Exception):
+                        await asyncio.to_thread(job_scheduler.close)
+                app.state.job_repository = None
+                app.state.job_scheduler = None
+                app.state.job_owner_id = None
                 app.state.auth.store = None
                 app.state.chat = None
                 app.state.retention = None

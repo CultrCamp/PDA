@@ -427,6 +427,59 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
             assert "install_providers_applied count=1" in caplog.text
 
 
+def test_server_boot_wires_and_closes_job_scheduler(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    first = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(first, base_url=ORIGIN) as client:
+        device = _register_owner(client, _read_setup_token(capsys))
+        assert first.state.job_scheduler is None
+        assert first.state.job_repository is None
+
+    restarted = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(restarted, base_url=ORIGIN) as client:
+        options = post(client, "login-options")
+        assert options.status_code == 200
+        logged_in = post(
+            client,
+            "complete",
+            {"credential": device.respond(options.json(), register=False)},
+        )
+        assert logged_in.status_code == 200
+        assert restarted.state.job_repository is not None
+        assert restarted.state.job_scheduler is not None
+        assert restarted.state.job_owner_id is not None
+        diagnostics = client.get("/api/v1/ops/diagnostics")
+        assert diagnostics.status_code == 200
+        assert set(diagnostics.json()["scheduler"]) == {
+            "queued",
+            "running",
+            "paused",
+            "retry_wait",
+            "cancel_pending",
+            "cancelled",
+            "succeeded",
+            "failed",
+            "dead_letter",
+        }
+    assert restarted.state.job_scheduler is None
+    assert restarted.state.job_repository is None
+    assert restarted.state.job_owner_id is None
+
+
 def test_restart_backfills_completed_setup_for_existing_install(
     tmp_path: Path,
     postgres_dsn: str,
