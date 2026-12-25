@@ -25,6 +25,9 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();
   await expect(page.getByRole("button", { name: "초기 설정", exact: true })).toHaveCount(0);
+  const tabTops = await page.locator(".settings-tabs .chip").evaluateAll((tabs) => tabs.map((tab) => Math.round(tab.getBoundingClientRect().top)));
+  expect(tabTops.length).toBe(6);
+  expect(new Set(tabTops).size).toBe(1);
   await page.getByRole("button", { name: "서버 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "서버 설정" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "DB/Redis 연결 설정" })).toBeVisible();
@@ -84,6 +87,14 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await expect(page.getByText("노트북 Passkey", { exact: true })).toBeVisible();
   await expect(page.getByText("복구 Passkey", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Passkey 삭제" })).toHaveCount(2);
+  const rowOffsets = await page.locator(".auth-list li").evaluateAll((rows) => rows.map((row) => {
+    const label = row.querySelector("span")?.getBoundingClientRect();
+    const button = row.querySelector("button")?.getBoundingClientRect();
+    if (!label || !button) return Infinity;
+    return Math.abs((label.top + label.height / 2) - (button.top + button.height / 2));
+  }));
+  expect(rowOffsets.length).toBeGreaterThan(0);
+  expect(Math.max(...rowOffsets)).toBeLessThan(2);
   await page.getByRole("button", { name: "모든 기기에서 로그아웃" }).click();
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   await page.screenshot({ path: "test-results/auth-login.png", fullPage: true });

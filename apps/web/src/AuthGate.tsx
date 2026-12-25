@@ -220,7 +220,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const setup = page === "/setup";
   const integrations = page === "/settings/integrations";
   const inSettings = security || server || providers || integrations || character || appearance;
-  const wide = providers || integrations || appearance || setup || server;
+  const wide = inSettings || setup;
   const title = pageTitle(page, Boolean(loggedIn), status);
   if (loggedIn && !inSettings && !setup && !unavailable) return <div className="app-shell">
     {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
@@ -324,9 +324,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
         </form>
         <button disabled={busy} onClick={() => void run(inspect)}>Passkey·세션 새로고침</button>
         <h2>등록된 Passkey</h2>
-        <ul>{devices.map((item) => <li key={item.id}><span>{item.label}</span><button disabled={busy || devices.length < 2} onClick={() => runAuthorized(async () => { await command("revoke-credential", { id: item.id }); try { await inspect(); } catch (failure) { if (!(failure instanceof RequestError && failure.status === 401)) throw failure; } })}>Passkey 삭제</button></li>)}</ul>
+        <ul className="auth-list">{devices.map((item) => <li key={item.id}><span>{item.label}</span><button disabled={busy || devices.length < 2} onClick={() => runAuthorized(async () => { await command("revoke-credential", { id: item.id }); try { await inspect(); } catch (failure) { if (!(failure instanceof RequestError && failure.status === 401)) throw failure; } })}>Passkey 삭제</button></li>)}</ul>
         <h2>세션</h2>
-        <ul>{sessions.map((item) => <li key={item.id}><span>{item.current ? "현재 세션" : "다른 세션"}</span><button disabled={busy} onClick={() => runAuthorized(async () => { if (item.current) { await command("logout"); return; } await command("revoke-session", { id: item.id }); await inspect(); })}>세션 삭제</button></li>)}</ul>
+        <ul className="auth-list">{sessions.map((item) => <li key={item.id}><span>{item.current ? "현재 세션" : "다른 세션"}</span><button disabled={busy} onClick={() => runAuthorized(async () => { if (item.current) { await command("logout"); return; } await command("revoke-session", { id: item.id }); await inspect(); })}>세션 삭제</button></li>)}</ul>
         <button disabled={busy} onClick={() => runAuthorized(() => command("revoke-all"))}>모든 기기에서 로그아웃</button>
         <button disabled={busy} onClick={() => runAuthorized(async () => { setCodes((await command<{ codes: string[] }>("recovery-codes")).codes); })}>복구 코드 새로 발행</button>
         {codes.length > 0 && <div><p>이번에만 표시됩니다. 안전한 별도 장소에 보관하세요. 이전 코드는 무효화되었습니다.</p><ul>{codes.map((value) => <li key={value}><code>{value}</code></li>)}</ul><button onClick={() => setCodes([])}>코드 숨기기</button></div>}

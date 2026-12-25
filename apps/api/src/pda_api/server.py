@@ -39,7 +39,7 @@ from pda_api.provider_service import (
     apply_install_providers,
 )
 from pda_api.providers import install_providers
-from pda_api.setup import SetupSettings, install_setup
+from pda_api.setup import SetupSettings, backfill_setup_completion, install_setup
 from pda_api.setup_token import announce_setup_token
 from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
@@ -237,7 +237,8 @@ def create_server_app(
         )
         sessions = create_sessionmaker(engine)
         try:
-            app.state.setup_state = PostgresSetupStateStore(sessions)
+            setup_state = PostgresSetupStateStore(sessions)
+            app.state.setup_state = setup_state
             auth_store = PostgresAuthStore(sessions)
             ephemeral_store = EphemeralConversationStore(
                 ttl_seconds=config.ephemeral_ttl_seconds
@@ -448,6 +449,13 @@ def create_server_app(
                         await runtime.sync(provider_store, owner_exists)
                     except Exception:
                         logger.exception("decision_provider_runtime_sync_failed")
+                await backfill_setup_completion(
+                    config_path=resolved_config_path,
+                    server=config,
+                    state=setup_state,
+                    repository=provider_store,
+                    owner_id=owner_exists,
+                )
 
             redis_ok = await wakeup.reachable()
             logger.info(

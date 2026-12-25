@@ -386,6 +386,67 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
             assert "install_providers_applied count=1" in caplog.text
 
 
+def test_restart_backfills_completed_setup_for_existing_install(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    with _SyntheticProvider(SECRET) as provider:
+        endpoint = f"http://127.0.0.1:{provider.port}/v1"
+        app = create_server_app(
+            config,
+            migrations_dir=ROOT / "migrations",
+            config_path=config_path,
+        )
+        with TestClient(app, base_url=ORIGIN) as client:
+            device = _register_owner(client, _read_setup_token(capsys))
+            created = client.post(
+                "/api/v1/providers",
+                headers=_headers(client),
+                json={
+                    "provider_key": "synthetic",
+                    "endpoint": endpoint,
+                    "capabilities": ["llm"],
+                    "capability_models": {"llm": MODEL},
+                    "api_key": SECRET,
+                },
+            )
+            assert created.status_code == 201
+            provider_id = created.json()["id"]
+            tested = client.post(
+                f"/api/v1/providers/{provider_id}/test",
+                headers=_headers(client),
+            )
+            assert tested.json()["status"] == "ok"
+            assert client.get("/api/v1/setup/status").json()["completed"] is False
+
+        restarted = create_server_app(
+            config,
+            migrations_dir=ROOT / "migrations",
+            config_path=config_path,
+        )
+        with TestClient(restarted, base_url=ORIGIN) as client:
+            options = post(client, "login-options")
+            assert options.status_code == 200
+            logged_in = post(
+                client,
+                "complete",
+                {"credential": device.respond(options.json(), register=False)},
+            )
+            assert logged_in.status_code == 200
+            status = client.get("/api/v1/setup/status")
+            assert status.status_code == 200
+            assert status.json()["completed"] is True
+            assert SECRET not in status.text
+    install = load_install_config(config_path)
+    assert [item.provider_key for item in install.providers] == ["synthetic"]
+    assert install.providers[0].api_key == SECRET
+
+
 def test_boot_rejects_invalid_provider_settings_with_identifiable_error(
     tmp_path: Path,
     postgres_dsn: str,
@@ -438,11 +499,29 @@ def test_bootstrap_config_file_keeps_setup_open_until_completed(
         config_path=config_path,
     )
     with TestClient(app, base_url=ORIGIN) as client:
-        _register_owner(client, _read_setup_token(capsys))
+        device = _register_owner(client, _read_setup_token(capsys))
         status = client.get("/api/v1/setup/status")
         assert status.status_code == 200
         assert status.json()["completed"] is False
         assert status.json()["config_file"] == "config.yaml"
+
+    restarted = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(restarted, base_url=ORIGIN) as client:
+        options = post(client, "login-options")
+        assert options.status_code == 200
+        logged_in = post(
+            client,
+            "complete",
+            {"credential": device.respond(options.json(), register=False)},
+        )
+        assert logged_in.status_code == 200
+        status = client.get("/api/v1/setup/status")
+        assert status.status_code == 200
+        assert status.json()["completed"] is False
 
 
 def test_env_vars_and_dotenv_do_not_affect_config_and_pda_config_file_selects_yaml(
