@@ -34,12 +34,19 @@ export function csrfToken(): string {
   return document.cookie.split("; ").find((cookie) => cookie.startsWith("__Host-pda-csrf="))?.split("=")[1] ?? "";
 }
 
+class RequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "RequestError";
+  }
+}
+
 async function command<T>(action: string, body: unknown = {}): Promise<T> {
   const response = await fetch(`/api/v1/auth/${action}`, {
     method: "POST", cache: "no-store", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(response.status === 401 ? "인증을 다시 확인해 주세요." : response.status === 429 ? "잠시 기다린 뒤 다시 시도해 주세요." : "요청을 처리할 수 없습니다.");
+  if (!response.ok) throw new RequestError(response.status === 401 ? "인증을 다시 확인해 주세요." : response.status === 429 ? "잠시 기다린 뒤 다시 시도해 주세요." : "요청을 처리할 수 없습니다.", response.status);
   return response.json() as Promise<T>;
 }
 
@@ -164,6 +171,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
     await passkey("reauth-options");
     await work();
   }
+  function runAuthorized(work: () => Promise<unknown>) {
+    void run(() => reauthThen(work));
+  }
   function passkeyLabel(): string | undefined {
     const value = passkeyName.trim();
     return value === "" ? undefined : value;
@@ -225,14 +235,26 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <h1>{title}</h1>
       {(inSettings || setup) && loggedIn && !unavailable && (
         <nav className="settings-tabs" aria-label="설정 메뉴">
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={server}
-            onClick={() => navigate("/settings/server")}
-          >
-            서버 설정
-          </button>
+          {setupStatus && !setupStatus.completed && (
+            <button
+              type="button"
+              className="chip"
+              aria-pressed={setup}
+              onClick={() => navigate("/setup")}
+            >
+              초기 설정
+            </button>
+          )}
+          {setupStatus?.completed && (
+            <button
+              type="button"
+              className="chip"
+              aria-pressed={server}
+              onClick={() => navigate("/settings/server")}
+            >
+              서버 설정
+            </button>
+          )}
           <button
             type="button"
             className="chip"
@@ -295,18 +317,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <CharacterSettings />
         <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
       </> : security && loggedIn ? <>
-        <form onSubmit={(event) => { event.preventDefault(); void run(() => reauthThen(async () => { await passkey("register-options", {}, passkeyLabel()); setPasskeyName(""); await inspect(); })); }}>
+        <form onSubmit={(event) => { event.preventDefault(); runAuthorized(async () => { await passkey("register-options", {}, passkeyLabel()); setPasskeyName(""); await inspect(); }); }}>
           <label htmlFor="passkey-name">Passkey 이름</label>
           <input id="passkey-name" value={passkeyName} onChange={(event) => setPasskeyName(event.target.value)} required maxLength={80} placeholder="예: iPhone, 노트북" />
           <button disabled={busy}>Passkey 추가</button>
         </form>
         <button disabled={busy} onClick={() => void run(inspect)}>Passkey·세션 새로고침</button>
         <h2>등록된 Passkey</h2>
-        <ul>{devices.map((item) => <li key={item.id}><span>{item.label}</span><button disabled={busy || devices.length < 2} onClick={() => void run(() => reauthThen(async () => { await command("revoke-credential", { id: item.id }); try { await inspect(); } catch { /* deleting the current Passkey ends its sessions */ } }))}>Passkey 삭제</button></li>)}</ul>
+        <ul>{devices.map((item) => <li key={item.id}><span>{item.label}</span><button disabled={busy || devices.length < 2} onClick={() => runAuthorized(async () => { await command("revoke-credential", { id: item.id }); try { await inspect(); } catch (failure) { if (!(failure instanceof RequestError && failure.status === 401)) throw failure; } })}>Passkey 삭제</button></li>)}</ul>
         <h2>세션</h2>
-        <ul>{sessions.map((item) => <li key={item.id}><span>{item.current ? "현재 세션" : "다른 세션"}</span><button disabled={busy} onClick={() => void run(() => reauthThen(async () => { if (item.current) { await command("logout"); return; } await command("revoke-session", { id: item.id }); await inspect(); }))}>세션 삭제</button></li>)}</ul>
-        <button disabled={busy} onClick={() => void run(() => reauthThen(() => command("revoke-all")))}>모든 기기에서 로그아웃</button>
-        <button disabled={busy} onClick={() => void run(() => reauthThen(async () => { setCodes((await command<{ codes: string[] }>("recovery-codes")).codes); }))}>복구 코드 새로 발행</button>
+        <ul>{sessions.map((item) => <li key={item.id}><span>{item.current ? "현재 세션" : "다른 세션"}</span><button disabled={busy} onClick={() => runAuthorized(async () => { if (item.current) { await command("logout"); return; } await command("revoke-session", { id: item.id }); await inspect(); })}>세션 삭제</button></li>)}</ul>
+        <button disabled={busy} onClick={() => runAuthorized(() => command("revoke-all"))}>모든 기기에서 로그아웃</button>
+        <button disabled={busy} onClick={() => runAuthorized(async () => { setCodes((await command<{ codes: string[] }>("recovery-codes")).codes); })}>복구 코드 새로 발행</button>
         {codes.length > 0 && <div><p>이번에만 표시됩니다. 안전한 별도 장소에 보관하세요. 이전 코드는 무효화되었습니다.</p><ul>{codes.map((value) => <li key={value}><code>{value}</code></li>)}</ul><button onClick={() => setCodes([])}>코드 숨기기</button></div>}
         <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
         <button disabled={busy} onClick={() => void run(() => command("logout"))}>로그아웃</button>

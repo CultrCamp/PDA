@@ -1,19 +1,15 @@
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
 import { navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
 import type { ProviderList } from "./providersApi";
+import { draftToInput } from "./ServerConnectionFields";
 import {
-  draftFromServer,
-  draftToInput,
-  emptyConnectionDraft,
-  ServerConnectionFields,
-} from "./ServerConnectionFields";
-import type { ServerConnectionDraft } from "./ServerConnectionFields";
+  ServerConnectionSection,
+  useServerConnectionForm,
+} from "./ServerConnectionSection";
 import {
   completeSetup,
   SetupRequestError,
-  validateServerConnection,
 } from "./setupApi";
 import type { SetupFieldError, SetupStatus } from "./setupApi";
 
@@ -23,24 +19,6 @@ type Props = {
 };
 
 export function SetupWizard({ status, onRefresh }: Props) {
-  const [editingServer, setEditingServer] = useState(false);
-  const [draft, setDraft] = useState<ServerConnectionDraft>(() =>
-    emptyConnectionDraft("", ""),
-  );
-  const [fieldErrors, setFieldErrors] = useState<Record<string, SetupFieldError>>({});
-  const [serverValid, setServerValid] = useState(false);
-  const [serverMessage, setServerMessage] = useState("");
-  const [serverError, setServerError] = useState("");
-  const [providerReady, setProviderReady] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [completeError, setCompleteError] = useState("");
-
-  useEffect(() => {
-    if (!status || status.completed) return;
-    setDraft(draftFromServer(status.server));
-    setProviderReady(status.provider_ready);
-  }, [status]);
-
   if (status === undefined) {
     return <p role="status">초기 설정 상태 확인 중</p>;
   }
@@ -69,74 +47,36 @@ export function SetupWizard({ status, onRefresh }: Props) {
       </div>
     );
   }
+  return <SetupWizardBody status={status} onRefresh={onRefresh} />;
+}
 
-  const serverInfo = status.server;
-  const redis = serverInfo.redis;
+function SetupWizardBody({
+  status,
+  onRefresh,
+}: {
+  status: SetupStatus;
+  onRefresh: () => Promise<void>;
+}) {
+  const [providerReady, setProviderReady] = useState(status.provider_ready);
+  const [busy, setBusy] = useState(false);
+  const [completeError, setCompleteError] = useState("");
+  const connection = useServerConnectionForm(status.server, () => setCompleteError(""));
 
-  function updateDraft(next: ServerConnectionDraft) {
-    setDraft(next);
-    setServerValid(false);
-    setServerMessage("");
-    setServerError("");
-    setCompleteError("");
-    setFieldErrors({});
-  }
-
-  function toggleServerEdit() {
-    setEditingServer((current) => {
-      const next = !current;
-      if (next) {
-        setDraft(draftFromServer(serverInfo));
-        setServerValid(false);
-        setServerMessage("");
-        setServerError("");
-        setFieldErrors({});
-      }
-      return next;
-    });
-  }
-
-  async function handleValidate(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setServerError("");
-    setServerMessage("");
-    setFieldErrors({});
-    try {
-      const result = await validateServerConnection(draftToInput(draft));
-      if (result.valid) {
-        setServerValid(true);
-        setServerMessage("서버 연결 정보를 확인했습니다.");
-      } else {
-        setServerValid(false);
-        const mapped: Record<string, SetupFieldError> = {};
-        for (const item of result.errors) mapped[item.field] = item;
-        setFieldErrors(mapped);
-        setServerError("서버 연결 정보를 확인해 주세요.");
-      }
-    } catch (failure) {
-      setServerValid(false);
-      setServerError(
-        failure instanceof Error
-          ? failure.message
-          : "서버 연결 정보를 확인할 수 없습니다.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
+  useEffect(() => {
+    setProviderReady(status.provider_ready);
+  }, [status.provider_ready]);
 
   async function handleComplete() {
     setBusy(true);
     setCompleteError("");
     try {
-      await completeSetup(editingServer ? draftToInput(draft) : null);
+      await completeSetup(connection.editing ? draftToInput(connection.draft) : null);
       await onRefresh();
     } catch (failure) {
       if (failure instanceof SetupRequestError) {
         const mapped: Record<string, SetupFieldError> = {};
         for (const item of failure.fields) mapped[item.field] = item;
-        setFieldErrors(mapped);
+        connection.setFieldErrors(mapped);
         setCompleteError(failure.message);
         if (failure.status === 409) await onRefresh();
       } else {
@@ -160,7 +100,7 @@ export function SetupWizard({ status, onRefresh }: Props) {
   }
 
   const completeDisabled =
-    busy || !providerReady || (editingServer && !serverValid);
+    busy || connection.busy || !providerReady || (connection.editing && !connection.valid);
 
   return (
     <div className="setup-wizard">
@@ -169,40 +109,18 @@ export function SetupWizard({ status, onRefresh }: Props) {
         YAML을 생성합니다. 이 마법사는 .env를 읽거나 쓰지 않습니다.
       </p>
 
-      <section aria-label="서버 연결 정보">
-        <h2>서버 연결 정보</h2>
-        <p>서버 주소: {serverInfo.origin}</p>
-        <p>시간대: {serverInfo.timezone}</p>
-        <p>
-          PostgreSQL: {serverInfo.postgres.username}@{serverInfo.postgres.host}:
-          {serverInfo.postgres.port}/{serverInfo.postgres.database}
-        </p>
-        <p>
-          Redis: {redis ? `${redis.host}:${redis.port}/${redis.database}` : "미설정"}
-        </p>
-        <button type="button" onClick={toggleServerEdit}>
-          {editingServer ? "서버 연결 변경 취소" : "서버 연결 변경"}
-        </button>
-
-        {editingServer && (
-          <form className="setup-form" onSubmit={(event) => void handleValidate(event)}>
-            <ServerConnectionFields
-              draft={draft}
-              errors={fieldErrors}
-              onChange={updateDraft}
-            />
-            <button type="submit" disabled={busy}>
-              서버 연결 확인
-            </button>
-            {serverMessage && <p role="status">{serverMessage}</p>}
-            {serverError && (
-              <p className="notice" role="alert">
-                {serverError}
-              </p>
-            )}
-          </form>
-        )}
-      </section>
+      <ServerConnectionSection
+        server={status.server}
+        title="서버 연결 정보"
+        form={connection}
+        disabled={busy}
+        summaryExtra={
+          <>
+            <p>서버 주소: {status.server.origin}</p>
+            <p>시간대: {status.server.timezone}</p>
+          </>
+        }
+      />
 
       <section aria-label="Provider 설정">
         <h2>Provider 설정</h2>

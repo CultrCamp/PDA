@@ -91,7 +91,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { ...init, cache: "no-store" });
   if (!response.ok) {
     let code = "setup_request_failed";
-    let message = "초기 설정 요청을 처리할 수 없습니다.";
+    let message = "설정 요청을 처리할 수 없습니다.";
     let fields: SetupFieldError[] = [];
     try {
       const payload = (await response.json()) as {

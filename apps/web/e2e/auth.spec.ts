@@ -14,13 +14,24 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
   await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Provider 설정" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "설치용 YAML 생성" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "초기 설정", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "서버 설정", exact: true })).toHaveCount(0);
   await page.screenshot({ path: "test-results/auth-setup.png", fullPage: true });
+  await page.route("**/api/v1/setup/status", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    await route.fulfill({ response, json: { ...json, completed: true } });
+  });
+  await page.getByRole("button", { name: "보안 설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "초기 설정", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "서버 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "서버 설정" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "DB/Redis 연결 설정" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Provider 설정" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "설치용 YAML 생성" })).toHaveCount(0);
   await page.screenshot({ path: "test-results/auth-server-settings.png", fullPage: true });
+  await page.unroute("**/api/v1/setup/status");
   await page.getByRole("button", { name: "보안 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "보안 설정" })).toBeVisible();
   await page.getByRole("button", { name: "복구 코드 새로 발행" }).click();
