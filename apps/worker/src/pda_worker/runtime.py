@@ -56,6 +56,7 @@ from pda_worker.specialist import (
     AgentRunRecorder,
     SpecialistExecutor,
     SpecialistWorker,
+    run_sync,
 )
 
 
@@ -663,7 +664,7 @@ class DynamicAgentWorker:
 
         if self._scheduler is not None:
             try:
-                await asyncio.to_thread(
+                await run_sync(
                     SlotReconciler(self._scheduler, bundle.slot_stores).reconcile
                 )
             except Exception:
@@ -709,7 +710,7 @@ class DynamicAgentWorker:
         processed = False
         if specialist_worker is not None:
             while True:
-                priority = await asyncio.to_thread(specialist_worker.next_priority)
+                priority = await run_sync(specialist_worker.next_priority)
                 if priority != Priority.P0:
                     break
                 if not await specialist_worker.tick():

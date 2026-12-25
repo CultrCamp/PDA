@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -37,6 +38,23 @@ from pda_scheduler import (
 )
 
 logger = logging.getLogger(__name__)
+
+async def run_sync[**P, T](
+    func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+) -> T:
+    """Run blocking scheduler/repository calls off-loop without orphaning threads.
+
+    Cancelling the awaiting task must not leave a background thread blocked on
+    a repository future that is torn down during shutdown, so cancellation waits
+    for the in-flight thread call to finish before propagating.
+    """
+    task = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await task
+        raise
 
 UNSUPPORTED_JOB_KIND = "unsupported_job_kind"
 RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
