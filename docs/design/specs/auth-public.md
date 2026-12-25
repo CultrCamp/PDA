@@ -123,6 +123,12 @@
 - `/licenses`의 `커스텀 스킴` 표기를 `커스텀 컬러 스킴`으로 통일하고, 구현·정책 설명 문구를 최소 UI 기준으로 축약했다.
 - 상세 수정 내역은 [design-review-2026-12-26.md](design-review-2026-12-26.md)를 따른다.
 
+## 5.2 인증 아키텍처 변경(2026-12-26 제안)의 화면 영향
+
+- 로그인(`/login`)의 Passkey UP-only 정책은 [ADR-006](../../adrs/ADR-006.md)에 따라 유지한다. 로그인 직후 세션은 디바이스 바인딩이 없는 제한 세션이며, 신규 디바이스 신뢰 등록은 WebAuthn UV와 디바이스 키 등록을 거치는 별도 단계다.
+- 디바이스 등록·이름 변경·신뢰 상태·보증 수준·폐기는 `보안 · 인증` 설정 화면에 표시하고, 민감 작업은 최근 WebAuthn UV Step-up 뒤 수행한다. 전체 흐름은 [인증 아키텍처 재설계](auth-architecture.md)와 [IA](../../IA.md)를 따른다.
+- 이 절은 설계 제안이며 화면 구현 완료를 뜻하지 않는다.
+
 ## 6. 보안 · 개인정보 보호 검증
 
 - 시안에 사용된 모든 도메인(`https://assistant.example.test`, `https://id.example.test`, `https://sso.example.test`, `https://llm.internal.example/v1`), 호스트(`127.0.0.1`), 계정(`owner`), 복구 코드(`A7K9-M2P4-Q8R1-V5X3`), 기기명(`owner-desktop`, `보조 노트북`)은 합성 예시이며 실제 개인정보·자격증명·로컬 경로를 포함하지 않는다.

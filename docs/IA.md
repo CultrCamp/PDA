@@ -100,7 +100,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 | Automation | schedule/timezone, events, quiet hours, priorities, caps | 다음 실행 시간, 반복/중지, 재알림 |
 | Notification | 기기별 구독 등록·갱신·삭제, 등급별 전달 채널과 대체 경로 | 테스트 발송, 영구 실패로 비활성화된 구독, 민감내용 옵션 |
 | Memory | 공유/캐릭터 범위, TTL, 임시 mode recall, retention, search/reindex, export/delete | 삭제 범위·원문/기억·설정 패키지/개인 백업 분리, 출처 접근권·충돌 확인 |
-| Security | Passkey 등록/철회, OIDC IdP Discovery/JWKS 및 연결, session revoke, recovery | 보안 변경 전 재인증, 미연결 계정 거부, IdP 장애 시 등록된 Passkey·복구 안내, 인증 모드 표시와 disabled 경고 |
+| Security | Passkey 등록/철회(BE/BS 종류 표시), OIDC IdP Discovery/JWKS 및 연결, 디바이스 등록·이름 변경·신뢰·폐기, session revoke, recovery | 보안 변경 전 WebAuthn UV 재인증, 미연결 계정 거부, IdP 장애 시 등록된 Passkey·복구 안내, 인증 모드 표시와 disabled 경고, 디바이스 보증 수준·신뢰 만료·키 상태 표시(원문 키·토큰 비노출) |
 | Operations | provider latency/errors, job queue, incident, worker, usage, quota, audit | 정량 데이터와 estimated cost 구분, 비밀/원문 미표시 |
 | Backup | backup job, snapshot age, emergency state, restore/export, conflict view | 비상 스냅샷과 정기 백업별 복구 시점·소요 시간, 충돌·실패와 재동기화 상태 |
 | Diagnostics | 캡처 켜기·끄기, 보존 기간, 저장량, 캡처 전체 삭제, 스트림 목록(대화·작업 실행), 단계별 구성 요소 조회, 원본·가림 JSON 내보내기 | 캡처 없음과 이유, 잘림, 임시 대화 미캡처 안내, 저장소 불가·비어 있음 상태, 내보내기 감사 기록 |
@@ -118,7 +118,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 
 ## 5. 주요 흐름
 1. 최초 설치([#120](https://github.com/CultrCamp/PDA/issues/120), [#121](https://github.com/CultrCamp/PDA/issues/121))에서는 설치용 YAML이 없으면 서버가 초기 설정 모드로 기동해 `/setup`에서 STDOUT의 Setup Token으로 보호된 PostgreSQL·Redis 연결(개별 필드), 서버 주소, 시간대(검색 가능한 드롭다운)를 입력받고 YAML을 저장한 뒤 다시 시작한다. 이어서 일회용 토큰으로 Passkey를 등록하고, 등록 후 새로고침하면 인증된 세션에서 서버 연결 정보 확인과 Provider 테스트를 이어간다. [설치 조건](srs/FR-24-25-26.md)을 충족하면 서버에 YAML을 저장한다. 실패하면 원인과 재시도 동작을 표시한다. 성공하면 초기 설정을 닫고 파일 내용이나 키를 노출하지 않는다. 초기 설정 완료 전에는 `초기 설정` 탭으로 `/setup`을 이어가고, 완료 후 운영 중 설정 화면의 `서버 설정` 탭은 PostgreSQL·Redis 연결 설정만 표시·검증하며 `/setup`의 Provider 설정·설치용 YAML 생성과 중복되는 항목을 두지 않는다([ADR-026](adrs/ADR-026.md)). 재기동 후 로그인해 일반 설정에서 OIDC 연결, 캐릭터와 음성 구성, 모니터링·MCP 설정과 Push 테스트를 진행한다.
-2. 로그인: Passkey 또는 선택 OIDC redirect→callback 검증→기존 계정 연결 확인→세션 생성→목적지. 실패 시 복구 링크·다른 등록 인증 방식. CF Access는 외부 진입 계층으로 별도 처리.
+2. 로그인·디바이스: Passkey 또는 선택 OIDC redirect→callback 검증→기존 계정 연결 확인→제한 세션 생성→목적지. 신규 디바이스는 로그인만으로 신뢰하지 않고 `이 기기 등록`에서 WebAuthn UV와 디바이스 키 등록을 거쳐 신뢰 디바이스가 된다. 신뢰 디바이스는 유휴·절대 만료 후 소유 증명으로 무로그인 세션을 재개하고, 디바이스 신뢰 만료·키 손실·저장소 초기화 시 재등록한다. 민감 작업은 최근 WebAuthn UV Step-up을 거친다. 실패 시 복구 링크·다른 등록 인증 방식. CF Access는 외부 진입 계층으로 별도 처리.
 3. 대화: 활성 캐릭터/설정 버전 고정→입력 모드 선택→메시지 생성→검증된 문장/자연스러운 구절→감정 엔진 상태와 Director 계획→stream/표정/음성→취소 또는 완료→원래 캐릭터의 일반 대화 이력/기억 정책. 임시 모드는 헤더에 지속 표시, 공유/캐릭터 영역 모두 장기 학습 금지.
 4. 도구([#22](https://github.com/CultrCamp/PDA/issues/22), [#168](https://github.com/CultrCamp/PDA/issues/168), [#177](https://github.com/CultrCamp/PDA/issues/177))는 실행 대상·영향과 결과를 표시한다. 내부 호출 조각과 도구 원문은 대화에서 숨긴다. 도구 비활성·미등록, 범위 초과·정책 거부, 잘못된 입력, 시간 초과, 도구 연동 장애, 모델 응답 실패와 호출 한도 초과를 구분해 후속 행동을 안내한다. 취소하면 미완성 답변을 지우고 취소 상태를 표시한다. 위젯은 답변이 끝나기 전에 한 번 표시하고 이력을 다시 열 때 저장한 결과를 사용한다.
 5. 장애: sensor rule→인시던트→즉시 기본 알림→AI 분석 예약→관련 화면 업데이트→확인/복구.

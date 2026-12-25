@@ -188,9 +188,9 @@ Not executable config; field names, symbolic IDs/references and sample defaults 
 | LLM unavailable or limit | rule monitoring and basic alerts continue; queue/backoff; allowed alternate Provider, otherwise explicit degraded chat |
 | STT/TTS unavailable | text conversation and explicit degraded state; TTS uses only the character's configured fallback satisfying required features, otherwise text-only; no automatic full-utterance replay after partial audio |
 | Character target invalid/unavailable | validate/load before activation; keep previous complete bundle, display failure; never mix old/new appearance/personality/voice |
-| PG unavailable | mark DEGRADED_DB, stop primary writes, local SQLite fallback for core state and emergency journal; full history/vector search unavailable |
-| Redis unavailable | local queue coordination/polling, durable store, single gateway remains single owner; no duplicate leases |
-| Both PG/Redis unavailable | minimal emergency mode with local store, policy/auth latestness, reduced device/knowledge features |
+| PG unavailable | mark DEGRADED_DB, stop primary writes, local SQLite fallback for core state and emergency journal; full history/vector search unavailable. 브라우저 인증·세션 검증·민감 작업은 Fail-closed(503)이며 캐시·인메모리 허용으로 대체하지 않는다([ADR-033](adrs/ADR-033.md), [ADR-034](adrs/ADR-034.md)) |
+| Redis unavailable | local queue coordination/polling, durable store, single gateway remains single owner; no duplicate leases. Redis는 인증 권위·필수 캐시가 아니므로 인증 가용성에 영향을 주지 않는다 |
+| Both PG/Redis unavailable | minimal emergency mode with local store, policy/auth latestness, reduced device/knowledge features. 자동 인증 해제·브라우저 인증 우회 없음 |
 | External IdP unavailable | existing valid sessions / enrolled passkey as permitted; new OIDC login may fail; no automatic auth disable |
 | External connectivity lost | remote AI/Push/IdP/MCP may be unavailable; local checks/journal where possible; watchdog may alarm externally |
 | Assistant process/host unavailable | restart from durable state, watchdog triggers external alert; no guarantee of continued chat until host returns |
@@ -228,6 +228,7 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 - Emergency snapshot/journal is not full backup. Periodic PG logical/physical backup according to existing infrastructure and tested version, config encrypted export, asset manifests/permitted assets, credential key custody/recovery material separate. SQLite consistent backup via supported API rather than raw copy active DB. Redis transient state reconstructable from durable jobs/outbox.
 - Encrypt at rest/in transit, least privileges, offline/offsite backup chosen by operator, integrity checksum, restore-test schedules. Time based retention/Tombstones deletion reapply. Do not restore user-deleted data into active system.
 - Restore into isolated environment; verify schema, auth recovery, identity mappings, secrets rotation, data version, index rebuild, job state and no duplicate external execution before switching ingress. Document RPO/RTO and recovery limitations.
+- 인증 상태 복원: [ADR-034](adrs/ADR-034.md)의 정규화 인증 저장소와 append-only 폐기 원장을 함께 백업·대조한다. 복원된 폐기 원장의 순번이 알려진 최신 값보다 낮거나 대조할 수 없으면 모든 세션·디바이스 신뢰를 무효화하는 복구 상태(`restore_guard`)로 진입하고, Owner는 기존 Passkey의 최근 UV 인증과 디바이스 재등록을 거쳐야 한다. 이전에 폐기한 세션·디바이스·Credential을 부활시키거나 인증을 우회하지 않는다. 기존 `auth_state` JSONB 호환 데이터는 전환 후 호환 기간 동안만 보존한다.
 - Configuration export can be redacted; complete encrypted backup only explicit operator action.
 - Character configuration packages and full personal-data backups are separate artifacts under the existing backup process. A full backup preserves multiple character IDs/versions, single active selection, shared/character memory scope, provenance, execution records and tombstones. Restore validates 1:1:1 ownership and prevents experience copying or deleted-item resurrection. Default packages contain neither personal memories nor secrets. Validate asset redistribution rights and reference-audio consent separately.
 

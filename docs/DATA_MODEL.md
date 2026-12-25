@@ -12,6 +12,16 @@ erDiagram
   OWNER ||--o{ AUTH_IDENTITY : links
   OWNER ||--o{ SESSION : has
   OWNER ||--o{ PASSKEY_CREDENTIAL : registers
+  OWNER ||--o{ DEVICE : registers
+  DEVICE ||--o{ DEVICE_KEY : owns
+  DEVICE |o--o{ SESSION : binds
+  PASSKEY_CREDENTIAL |o--o{ SESSION : initially_authenticates
+  SESSION ||--o{ SESSION_TOKEN : rotates
+  SESSION ||--o{ CHALLENGE : binds
+  DEVICE ||--o{ CHALLENGE : binds
+  OWNER ||--o{ RECOVERY_CODE : holds
+  OWNER ||--o{ AUTH_AUDIT : records
+  OWNER ||--o{ AUTH_REVOCATION : tombstones
   OWNER ||--o{ PUSH_SUBSCRIPTION : registers
   OWNER ||--o{ CHARACTER : owns
   OWNER ||--|| ACTIVE_CHARACTER : selects
@@ -49,14 +59,23 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | 테이블 | 주요 속성/제약 |
 |---|---|
 | owner | id, singleton_key(unique), display_name, preferences, created_at, updated_at |
-| auth_identity | owner_id, type(OIDC/passkey association), issuer, subject, linked_at, active; (issuer,subject) unique for OIDC |
-| passkey_credential | owner_id, credential_id unique, public_key, sign_count, transports, flags, label, revoked_at |
+| auth_identity | owner_id, type(OIDC), issuer, subject, linked_at, active; (issuer,subject) unique for OIDC |
+| passkey_credential | id, owner_id, credential_id unique, public_key, aaguid, transports, sign_count, flags, backup_eligible, backup_state, label, created_at, last_used_at, revoked_at, revoked_reason |
 | oidc_provider | provider_key unique, issuer, client_id, credential_ref, scopes, enabled, discovery metadata version; redirect config |
-| session | owner_id, session_hash unique, device_id, auth_method, issued_at, expires_at, revoked_at, last_seen |
-| recovery_code | owner_id, salted_hash, expires_at, used_at, generation |
-| device | owner_id, label, device_type, last_seen, revoked_at |
+| device | id, owner_id, name, client_type, assurance_level, trust_state(pending/trusted/expired/revoked), trust_established_at, trust_expires_at, created_at, last_seen_at, last_proof_at, capabilities(jsonb), revoked_at, revoked_reason, version |
+| device_key | id, device_id, key_id unique, public_key_jwk, algorithm, protection(software_non_extractable/browser_managed/hardware_backed/unknown), created_at, last_used_at, expires_at, rotated_from_key_id, retired_at, revoked_at, revoked_reason |
+| session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
+| session_token | id, session_id, token_hash unique, csrf_hash, issued_at, retired_at, grace_expires_at, revoked_at; 세션당 현재 토큰 1개 부분 unique |
+| challenge | id, purpose(setup/login/register/reauth/device_register/device_proof/device_key_rotate/recovery/connection_ticket), challenge_hash unique, state(jsonb), binding_type, binding_id, session_id(nullable), device_id(nullable), action_hash(nullable), created_at, expires_at, consumed_at |
+| recovery_code | id, owner_id, generation, salt, digest, created_at, expires_at, used_at, revoked_at |
 | setup_token | token_hash, expires_at, consumed_at; only setup_pending state |
+| auth_attempt | bucket_hash, occurred_at; 실패 인증 시도 rate limit 인덱스 |
+| auth_audit | id, event, outcome, trace_id, occurred_at, actor_id, session_id, target_id, status_code, error_code, device_id(nullable), credential_id(nullable), key_id(nullable), assurance_level(nullable), reason(nullable); append-only |
+| auth_revocation | id(bigserial), entity_type, entity_id, revoked_at, reason, actor, trace_id; append-only 폐기 원장 |
+| auth_meta | singleton, schema_version, revocation_high_water, restore_guard_at |
 | settings | scope,key,value/schema_version, updated_by, version; unique(scope,key) |
+
+인증 저장소는 [ADR-034](adrs/ADR-034.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
 | provider | provider_key unique per owner, adapter_type(openai_compatible·typecast·rest_decisions_v1·typesafe_systemone_v1 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision/decision), capability_models(jsonb schema_version; models, settings, queue, decision), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
 | secret_ref | logical secret identifier, key_version, encrypted blob or external ref, rotated_at; not exposed in DTO |
 | usage_policy | provider_id, metric/unit, window, mode(unlimited/soft/hard), nullable threshold, on_limit, version |
@@ -169,7 +188,7 @@ MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구�
 발화마다 character/bundle/persona/speech configuration/mapping/실제 binding version을 고정한다. 일반 설정 변경은 다음 발화부터 적용한다. 이미 재생된 구절은 확정하며 늦은 감정 제안이나 장애로 재합성하지 않는다. 부분 재생 후 오류는 음성 중단·남은 텍스트·중단 표시로 처리하며 terminal event는 한 번만 발행한다. 오디오 재생 중단과 원격 요청 종료/과금 종료는 구분한다.
 
 ## 4. API 및 실시간 계약 (초기 제안)
-REST /api/v1: /auth/passkey/{options,verify}, /widgets, /widgets/{id}, /messages/{id}/parts, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음.
+REST /api/v1: /auth/passkey/{options,verify}, /auth/device/{options,register}, /auth/device-proof/{options,complete}, /auth/device-key/rotate, /auth/devices, /auth/revoke-device, /auth/connection-ticket, /widgets, /widgets/{id}, /messages/{id}/parts, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음.
 Event envelope:
 ```json
 {
