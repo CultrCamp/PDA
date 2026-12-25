@@ -12,7 +12,8 @@ import {
 } from "../src/pwa.ts";
 import { localDateToUtcBoundary } from "../src/dateRange.ts";
 import { renderServiceWorker } from "../sw-plugin.ts";
-import { detectBlockedSlot } from "../src/slotDiagnostics.ts";
+import { describeDegradedDiagnostics, detectBlockedSlot } from "../src/slotDiagnostics.ts";
+import { isTurnFinished } from "../src/chatTurn.ts";
 import type { ChatEvent, Message } from "../src/chat.ts";
 import type { OpsDiagnostics } from "../src/slotDiagnostics.ts";
 
@@ -252,6 +253,79 @@ test("rendered Service Worker enforces versioned cache eviction and bypasses API
   assert.match(sw, /cacheControl\.includes\("no-store"\)/);
   assert.match(sw, /key !== SHELL_CACHE/);
   assert.match(sw, /caches\.delete\(staleKey\)/);
+});
+
+test("describeDegradedDiagnostics reports concrete degraded causes with stable keys", () => {
+  const ready: OpsDiagnostics = {
+    mode: "normal",
+    database: "ok",
+    redis_wakeup: "ok",
+    worker: { status: "ready", ready: true, heartbeat_age_seconds: 1 },
+  };
+  assert.equal(describeDegradedDiagnostics(ready), null);
+
+  const stale = describeDegradedDiagnostics({
+    ...ready,
+    mode: "degraded",
+    worker: { status: "ready", ready: false, heartbeat_age_seconds: 16.4 },
+  });
+  assert.ok(stale);
+  assert.equal(stale.key, "worker:stale");
+  assert.match(stale.message, /worker heartbeat stale \(16\.4s\)/);
+
+  const missing = describeDegradedDiagnostics({
+    ...ready,
+    mode: "degraded",
+    worker: { status: null, ready: false, heartbeat_age_seconds: null },
+  });
+  assert.equal(missing?.key, "worker:missing");
+
+  const blocked = describeDegradedDiagnostics({
+    ...ready,
+    mode: "degraded",
+    redis_wakeup: "unavailable",
+    worker: { status: "blocked", ready: false, heartbeat_age_seconds: 1 },
+    slots: [
+      {
+        provider_id: "p1",
+        lifecycle_state: "unknown",
+        request_id: "r1",
+        owner_epoch: 3,
+        unknown_reason: "timeout",
+      },
+    ],
+  });
+  assert.ok(blocked);
+  assert.equal(blocked.key, "worker:blocked|slot:p1:timeout|redis:unavailable");
+  assert.match(blocked.message, /worker blocked/);
+  assert.match(blocked.message, /LLM slot p1 unknown \(timeout\)/);
+  assert.match(blocked.message, /redis wakeup unavailable/);
+});
+
+test("isTurnFinished waits for the reply or a terminal turn state", () => {
+  const userMessage = (state: Message["state"]): Message => ({
+    id: "m1",
+    turn_id: "t1",
+    sequence: 1,
+    role: "user",
+    text: "hello",
+    state,
+    error_code: null,
+    created_at: "2026-12-20T12:00:00Z",
+  });
+  assert.equal(isTurnFinished([userMessage("queued")], "t1"), false);
+  assert.equal(isTurnFinished([userMessage("running")], "t1"), false);
+  assert.equal(isTurnFinished([userMessage("succeeded")], "t1"), true);
+  assert.equal(isTurnFinished([userMessage("failed")], "t1"), true);
+  assert.equal(isTurnFinished([userMessage("cancelled")], "t1"), true);
+  assert.equal(isTurnFinished([userMessage("running")], "other"), false);
+  assert.equal(
+    isTurnFinished(
+      [userMessage("running"), { ...userMessage("succeeded"), id: "m2", sequence: 2, role: "assistant" }],
+      "t1",
+    ),
+    true,
+  );
 });
 
 test("diagnostics detection surfaces unknown LLM slots and blocked workers without requiring slots", () => {

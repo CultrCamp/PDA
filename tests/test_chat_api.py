@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from pathlib import Path
 from runpy import run_path
 from uuid import UUID, uuid4
@@ -219,6 +220,40 @@ def test_readiness_reflects_database_and_worker_heartbeat_without_failing_on_red
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_readiness_logs_degraded_reason_once_and_recovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    test_app = create_app()
+    test_app.state.diagnostics = _FakeDiagnostics(
+        WorkerHealth(status="ready", heartbeat_age_seconds=16.0)
+    )
+
+    with (
+        TestClient(test_app) as client,
+        caplog.at_level(logging.INFO, logger="pda_api.main"),
+    ):
+        first = client.get("/health/ready")
+        second = client.get("/health/ready")
+        test_app.state.diagnostics = _FakeDiagnostics(
+            WorkerHealth(status="ready", heartbeat_age_seconds=1.0)
+        )
+        recovered = client.get("/health/ready")
+
+    assert first.status_code == 503
+    assert second.status_code == 503
+    assert recovered.status_code == 200
+    degraded = [
+        record.getMessage()
+        for record in caplog.records
+        if "server_degraded" in record.getMessage()
+    ]
+    assert len(degraded) == 1
+    assert "worker_state=stale" in degraded[0]
+    assert "worker_status=ready" in degraded[0]
+    assert "heartbeat_age_seconds=16.0" in degraded[0]
+    assert any("server_ready" in record.getMessage() for record in caplog.records)
+
+
 def test_authenticated_diagnostics_and_low_cardinality_metrics() -> None:
     owner_id = uuid4()
 
@@ -346,7 +381,9 @@ def test_ops_metrics_show_live_provider_queue_and_reload() -> None:
     asyncio.run(asyncio.wait_for(run(), timeout=4))
 
 
-def test_diagnostics_exposes_llm_slot_state_without_secrets(tmp_path: Path) -> None:
+def test_diagnostics_exposes_llm_slot_state_without_secrets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     owner_id = uuid4()
     provider_id = uuid4()
     request_id = uuid4()
@@ -383,13 +420,19 @@ def test_diagnostics_exposes_llm_slot_state_without_secrets(tmp_path: Path) -> N
     test_app.state.providers_store = _ProviderStore()
     test_app.state.providers_settings = ProviderAPISettings(slot_root=tmp_path)
 
-    with TestClient(test_app) as client:
+    with (
+        TestClient(test_app) as client,
+        caplog.at_level(logging.WARNING, logger="pda_api.main"),
+    ):
         response = client.get("/api/v1/ops/diagnostics")
 
     assert response.status_code == 200
     body = response.json()
     assert body["worker"]["status"] == "blocked"
     assert body["mode"] == "degraded"
+    assert "server_degraded" in caplog.text
+    assert "worker_state=blocked" in caplog.text
+    assert f"{provider_id}:timeout" in caplog.text
     assert body["slots"] == [
         {
             "provider_id": str(provider_id),

@@ -23,13 +23,19 @@ import type {
   Conversation,
   EphemeralStatus,
   Message,
+  TurnState,
   WidgetPart,
 } from "./chat";
 import { canAttachMore, validateAttachmentFile } from "./attachments.ts";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
+import { isTurnFinished } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
-import { detectBlockedSlot, gatewayLabelFromSlots } from "./slotDiagnostics";
+import {
+  describeDegradedDiagnostics,
+  detectBlockedSlot,
+  gatewayLabelFromSlots,
+} from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
 import type { AsyncUiState } from "./HistoryView";
@@ -95,6 +101,7 @@ export function App() {
   const [drawerCollapsed, setDrawerCollapsed] = useState(false);
   const [retentionDays, setRetentionDays] = useState(30);
   const [sending, setSending] = useState(false);
+  const [awaitingTurnId, setAwaitingTurnId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachmentLimits, setAttachmentLimits] = useState<AttachmentLimits | null>(null);
   const [attachConsent, setAttachConsent] = useState(false);
@@ -144,6 +151,8 @@ export function App() {
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
   const retryDelay = useRef(1000);
+  const diagnosticsIssueRef = useRef<string | null>(null);
+  const catchUpRef = useRef<(fullSync: boolean) => void>(() => {});
 
   useEffect(() => {
     setChatMode(readChatMode());
@@ -247,6 +256,8 @@ export function App() {
       setLoadError(true);
       setAuthDenied(true);
       setConnection("인증 필요");
+      setAwaitingTurnId(null);
+      diagnosticsIssueRef.current = null;
       setNotice(message);
       notifyAuthDenied();
     };
@@ -304,6 +315,7 @@ export function App() {
         );
       }, 80);
     };
+    catchUpRef.current = catchUpMessages;
 
     const catchUpEvents = async () => {
       try {
@@ -345,6 +357,20 @@ export function App() {
           setGatewayLabel(gatewayLabelFromSlots(diag.slots));
           const blocked = detectBlockedSlot(diag);
           setSlotBlocked(blocked);
+          const issue = describeDegradedDiagnostics(diag);
+          const issueKey = issue?.key ?? null;
+          if (issueKey !== diagnosticsIssueRef.current) {
+            diagnosticsIssueRef.current = issueKey;
+            if (issue) {
+              console.warn(`[pda] server degraded: ${issue.message}`, {
+                worker: diag.worker,
+                redis_wakeup: diag.redis_wakeup,
+                slots: diag.slots ?? [],
+              });
+            } else {
+              console.info("[pda] server ready");
+            }
+          }
           clearTimeout(diagnosticsTimer);
           if (diag.mode === "degraded" || blocked) {
             diagnosticsTimer = setTimeout(refreshDiagnostics, 4000);
@@ -458,6 +484,7 @@ export function App() {
     return () => {
       controller.abort();
       streamHandle?.close();
+      catchUpRef.current = () => {};
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
       clearTimeout(diagnosticsTimer);
@@ -509,6 +536,8 @@ export function App() {
     setPartialWidgets({});
     setWidgetRailParts([]);
     setAttachments([]);
+    setAwaitingTurnId(null);
+    diagnosticsIssueRef.current = null;
     setConversation(undefined);
     setAttempt((previous) => previous + 1);
   }
@@ -612,7 +641,7 @@ export function App() {
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || sending || attaching || !conversation) return;
+    if (!text || sending || awaitingTurnId || attaching || !conversation) return;
     setVoiceCancel(value => value + 1);
     const player = textPlayer();
     player.begin();
@@ -629,7 +658,7 @@ export function App() {
     setSending(true);
     setNotice("");
     try {
-      await chatRequest("/turns", {
+      const turn = await chatRequest<{ id: string; state: TurnState }>("/turns", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": submission.key },
         body: JSON.stringify({
@@ -639,10 +668,15 @@ export function App() {
         }),
       });
       pending.current = null;
-      setDraft("");
-      setAttachments([]);
-      setAttachConsent(false);
       scrollNearEnd.current = true;
+      catchUpRef.current(false);
+      if (turn.state === "queued" || turn.state === "running") {
+        setAwaitingTurnId(turn.id);
+      } else {
+        setDraft("");
+        setAttachments([]);
+        setAttachConsent(false);
+      }
     } catch (error) {
       setNotice(
         error instanceof ChatRequestError
@@ -653,6 +687,22 @@ export function App() {
       setSending(false);
     }
   }
+
+  // Keep the submitted message until the reply arrives, then clear the composer.
+  useEffect(() => {
+    if (!awaitingTurnId) return;
+    const tracked = trackerRef.current.states[awaitingTurnId];
+    const finished =
+      tracked === "succeeded" ||
+      tracked === "failed" ||
+      tracked === "cancelled" ||
+      isTurnFinished(messages, awaitingTurnId);
+    if (!finished) return;
+    setAwaitingTurnId(null);
+    setDraft("");
+    setAttachments([]);
+    setAttachConsent(false);
+  }, [awaitingTurnId, messages, lastEventSeq]);
 
   async function cancel(turn: string) {
     setVoiceCancel(value => value + 1);
@@ -746,6 +796,7 @@ export function App() {
   const micCaption = voiceStatus.includes("녹음") ? "마이크 활성" : "마이크 꺼짐";
   const evidenceCount = (reply?.parts ?? []).filter((part) => part.type === "widget").length;
   const speechEnabledEffective = chatMode === "normal" && speechOutput;
+  const composerBusy = sending || awaitingTurnId !== null;
 
   function scrollNearEndHandler(currentTarget: HTMLElement) {
     scrollNearEnd.current =
@@ -928,7 +979,7 @@ export function App() {
                   onDraftChange={setDraft}
                   onSubmit={(event) => void send(event)}
                   conversation={conversation}
-                  sending={sending}
+                  busy={composerBusy}
                   chatMode={chatMode}
                   micCaption={micCaption}
                   retentionDays={retentionDays}
