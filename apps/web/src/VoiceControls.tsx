@@ -1,6 +1,6 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
-import { speechOutputLabel } from './speechOutput';
+import { MicIcon } from './ui/icons';
 import { speechChunkAudio, VoiceSession, voiceFailedMessage } from './voice';
 import { VoicePlayer } from './voicePlayer';
 
@@ -24,14 +24,12 @@ export function VoiceControls({
   disabled,
   cancelSignal = 0,
   speechEnabled,
-  onSpeechEnabledChange,
   status,
   onStatus: setStatus,
 }: {
   disabled: boolean;
   cancelSignal?: number;
   speechEnabled: boolean;
-  onSpeechEnabledChange: (enabled: boolean) => void;
   status: string;
   onStatus: (status: string) => void;
 }) {
@@ -219,10 +217,14 @@ export function VoiceControls({
 
   return <section className="voice-dock" aria-label="음성 대화">
     {capabilities && !capabilities.tts.available && <span className="voice-feedback" role="alert">TTS가 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.</span>}
-    {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
-    <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>
-    <button type="button" className={recording ? 'voice-recording' : ''} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>{recording ? '■' : '🎙'}</button>
-    {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? '마이크 음소거 해제' : '마이크 음소거'} aria-pressed={muted} title={muted ? '마이크 음소거 해제' : '마이크 음소거'} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
-    <button type="button" className="voice-output" aria-pressed={speechEnabled} title={speechEnabled ? '보이스 재생 켜짐 · 클릭하면 보이스 생성을 중지합니다' : '보이스 생성하지 않음 · 클릭하면 보이스를 다시 재생합니다'} onClick={() => onSpeechEnabledChange(!speechEnabled)}>{speechOutputLabel(speechEnabled)}</button>
+    <span className={`voice-float${recording ? ' voice-float-active' : ''}`}>
+      {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
+      <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>
+      {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? '마이크 음소거 해제' : '마이크 음소거'} aria-pressed={muted} title={muted ? '마이크 음소거 해제' : '마이크 음소거'} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
+    </span>
+    <button type="button" className={`ui-button ui-button-ghost ui-button-sm voice-start${recording ? ' voice-recording' : ''}`} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>
+      <MicIcon />
+      <span className="voice-start-label">{recording ? '■' : '음성 · PTT'}</span>
+    </button>
   </section>;
 }

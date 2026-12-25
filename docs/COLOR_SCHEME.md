@@ -7,8 +7,8 @@
 ### 1.1 컬러 스킴 데이터 모델과 저장
 
 - 타입과 상수는 `apps/web/src/appearance.ts`에 있다. `PALETTE_COLOR_KEYS`는 Catppuccin 26색 키(`rosewater`부터 `crust`까지)를 정의하고, `ColorSkin`은 `id`, `scheme`, `palette`, `brightness`, `colors`, `builtin`을 가진다.
-- 내장 컬러 스킴은 `BUILTIN_SKINS`의 Catppuccin 4종(`Latte`, `Frappé`, `Macchiato`, `Mocha`)이다. 각 컬러 스킴은 26색을 모두 가진다. 기본 컬러 스킴은 `Catppuccin/Latte`다.
-- 식별자는 `{SCHEME_NAME}/{PALETTE_NAME}` 형식이다. `Catppuccin` 스킴 이름은 사용자 정의 컬러 스킴에서 예약어다. 이름은 앞뒤 공백을 제거하고 `/`를 허용하지 않으며 최대 32자다.
+- 내장 컬러 스킴은 `BUILTIN_SKINS`의 Catppuccin 4종(`Latte`, `Frappé`, `Macchiato`, `Mocha`)과 Penpot `PDA` 디자인 토큰을 옮긴 `Affection/Dark`(26색 팔레트, 프로젝트 자체 정의)다. 각 컬러 스킴은 26색을 모두 가진다. 기본 컬러 스킴은 `Catppuccin/Latte`다(2026-12-26 사용자 결정).
+- 식별자는 `{SCHEME_NAME}/{PALETTE_NAME}` 형식이다. `Catppuccin`과 `Affection` 스킴 이름은 사용자 정의 컬러 스킴에서 예약어다. 이름은 앞뒤 공백을 제거하고 `/`를 허용하지 않으며 최대 32자다.
 - 색 값은 `normalizeHexColor`가 `#rrggbb` 또는 `rrggbb`를 소문자 `#rrggbb`로 정규화한다. 6자리 16진수만 허용하며 알파 채널은 저장할 수 없다.
 - `validateCustomSkin`은 스킴·팔레트 이름, 밝기(`light`/`dark`), 26색 값, 중복 ID를 검증한다. `withCustomSkin`, `withoutCustomSkin`이 추가·수정·삭제를 처리하고, 활성 컬러 스킴을 삭제하면 기본 컬러 스킴으로 돌아간다.
 - 저장 레코드는 `localStorage`의 `pda:appearance` 키에 `version: 1`, `layout`, `skin`, `customSkins`로 보관한다. `parseAppearanceRecord`는 손상된 레코드, 알 수 없는 레이아웃·컬러 스킴을 기본값으로 폴백하고 유효한 사용자 컬러 스킴은 보존한다. 저장소 접근이 실패하면 메모리 상태로 동작한다.
@@ -216,11 +216,11 @@ flowchart LR
 
 ### 4.2 검증과 오류 처리
 
-- 이름: 앞뒤 공백 제거, 비어 있지 않음, `/` 불가, 최대 32자. 내장 `Catppuccin` 스킴 이름은 사용자 정의 컬러 스킴에서 예약어다. 사용자 정의 컬러 스킴끼리 같은 ID는 중복 오류다.
+- 이름: 앞뒤 공백 제거, 비어 있지 않음, `/` 불가, 최대 32자. 내장 `Catppuccin`·`Affection` 스킴 이름은 사용자 정의 컬러 스킴에서 예약어다. 사용자 정의 컬러 스킴끼리 같은 ID는 중복 오류다.
 - 색: `#RRGGBB` 또는 `#RRGGBBAA`만 허용한다. 입력 시 `#` 생략과 대소문자를 정규화한다. 6자리·8자리 외 길이, 색 이름, 함수 표기, CSS 식별자, 공백이 섞인 값은 거부한다.
 - 알 수 없는 토큰 키와 지원하지 않는 스키마 버전은 오류다. 알 수 없는 최상위 메타데이터 필드는 읽을 때 무시하고 다시 직렬화하지 않는다. `__proto__`, `constructor`, `prototype` 키는 처리하지 않는다.
 - 스키마 오류가 있으면 저장·적용을 거부한다. 접근성 기준 미충족은 경고만 표시하고 저장·선택을 허용한다.
-- 저장 레코드는 `version: 2`, `layout`, `skin`, `customSkins`를 가진다. 레이아웃 선택은 기존 `LayoutId`와 기본값 `default`를 유지한다.
+- 저장 레코드는 `version: 2`, `layout`, `skin`, `customSkins`를 가진다. 레이아웃 선택은 `LayoutId`(`affection` 단일, 기본값 `affection`)을 사용하며 알 수 없는 값은 `affection`으로 폴백한다.
 - 컬러 스킴 직렬화·역직렬화는 같은 검증기를 사용한다. 왕복 결과는 정규화된 값과 같은 토큰 집합을 유지해야 한다. 파일 가져오기·내보내기 UI는 이번 범위 밖이지만 향후 기능도 같은 검증 계약을 사용한다.
 - 적용 실패, 손상된 레코드, 삭제된 활성 컬러 스킴은 기존 정상 컬러 스킴 또는 기본 컬러 스킴(`Catppuccin/Latte`)으로 복구한다.
 
@@ -278,7 +278,7 @@ flowchart LR
 | Tokyo Night | Day, Night, Storm, Moon | 4 | <https://github.com/folke/tokyonight.nvim> | Apache-2.0 |
 | Kanagawa | Lotus, Wave, Dragon | 3 | <https://github.com/rebelot/kanagawa.nvim> | MIT, Copyright (c) 2021 Tommaso Laurenzi |
 
-총 5개 스킴 16개 프리셋이다. 출처와 라이선스는 2026-12-24 확인 기준이다.
+총 5개 스킴 16개 프리셋이다. 출처와 라이선스는 2026-12-24 확인 기준이다. 2026-12-26 사용자 결정으로 프로젝트 자체 디자인 토큰 기반의 `Affection/Dark`(26색, 외부 라이선스 없음)를 내장 컬러 스킴으로 추가했다.
 
 ### 6.2 매핑 원칙
 

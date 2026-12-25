@@ -123,7 +123,7 @@ export function ServerConnectionFields({
   return (
     <>
       {showServerBasics && (
-        <>
+        <div className="setup-grid setup-grid-2">
           <div className="provider-form-row">
             <label htmlFor="connection-origin">서버 주소 (HTTPS Origin)</label>
             <input
@@ -143,12 +143,13 @@ export function ServerConnectionFields({
             />
             {fieldError("timezone")}
           </div>
-        </>
+        </div>
       )}
 
       <fieldset>
         <legend>PostgreSQL</legend>
         {fieldError("postgres")}
+        <div className="setup-grid setup-grid-2">
         <div className="provider-form-row">
           <label htmlFor="connection-postgres-host">PostgreSQL 호스트</label>
           <input
@@ -172,6 +173,8 @@ export function ServerConnectionFields({
           />
           {fieldError("postgres.port")}
         </div>
+        </div>
+        <div className="setup-grid setup-grid-3">
         <div className="provider-form-row">
           <label htmlFor="connection-postgres-database">PostgreSQL 데이터베이스</label>
           <input
@@ -204,6 +207,7 @@ export function ServerConnectionFields({
           />
           {fieldError("postgres.password")}
         </div>
+        </div>
         <div className="provider-form-row">
           <label htmlFor="connection-postgres-sslmode">PostgreSQL SSL 모드</label>
           <select
@@ -235,6 +239,7 @@ export function ServerConnectionFields({
         </label>
         {draft.redisEnabled && (
           <>
+            <div className="setup-grid setup-grid-3">
             <div className="provider-form-row">
               <label htmlFor="connection-redis-host">Redis 호스트</label>
               <input
@@ -270,6 +275,8 @@ export function ServerConnectionFields({
               />
               {fieldError("redis.database")}
             </div>
+            </div>
+            <div className="setup-grid setup-grid-2">
             <div className="provider-form-row">
               <label htmlFor="connection-redis-username">Redis 사용자</label>
               <input
@@ -290,6 +297,7 @@ export function ServerConnectionFields({
                 onChange={(event) => update("redisPassword", event.target.value)}
               />
               {fieldError("redis.password")}
+            </div>
             </div>
             <label>
               <input

@@ -35,7 +35,7 @@ async function registerOwnerIfNeeded(page: Page, context: BrowserContext) {
       await loginBtn.click();
     }
   }
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
 }
 
 test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/reopen, and revoked reconnect rejection", async ({
@@ -66,7 +66,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
     await navigator.serviceWorker.ready;
   });
   await page.reload();
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
 
   const cachedUrls = await page.evaluate(async () => {
     const names = await caches.keys();
@@ -105,7 +105,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
 
   // 3. Send message over WS, verify final reply, then drop network & recover without duplication.
   await page.getByLabel("메시지", { exact: true }).fill("PWA 재연결 테스트 메시지");
-  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await page.getByRole("button", { name: "전송", exact: true }).click();
   await expect(
     page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
   ).toBeVisible();
@@ -119,7 +119,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
 
   // Reconnect online: cursor replay & REST catch-up must keep reply intact without duplication.
   await context.setOffline(false);
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
   await expect(
     page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
   ).toHaveCount(1);
@@ -128,10 +128,10 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await page.getByRole("button", { name: "앱·연결" }).click();
   await page.getByRole("button", { name: "SSE (텍스트)" }).click();
   await page.getByRole("button", { name: "앱 상태 패널 닫기" }).click();
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
 
   await page.getByLabel("메시지", { exact: true }).fill("/slow");
-  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await page.getByRole("button", { name: "전송", exact: true }).click();
   await expect(page.locator(".caption-text.partial")).toBeVisible({ timeout: 10000 });
   await expect(page.locator("main.companion")).toHaveAttribute("data-reply-state", "partial");
   await page.getByRole("button", { name: "응답 중지", exact: true }).click();
@@ -139,10 +139,10 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(page.locator("main.companion")).toHaveAttribute("data-reply-state", "cancelled");
   await expect(page.locator(".app-header")).toHaveCount(0);
   await expect(page.locator(".reply-state-pill")).toHaveCount(0);
-  await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toHaveText("연결됨");
+  await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toHaveText("정상 · WS");
 
   // 4. Responsive Navigation to History, search, date filter, empty state, and persistent conversation reopen.
-  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "이력" }).click();
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "대화 이력" }).click();
   await expect(page.getByRole("heading", { name: "대화 이력" })).toBeVisible();
   await expect(
     page.getByRole("region", { name: "메시지 기록" }).getByText("지난주 서버 백업 상태 알려줘"),
@@ -198,7 +198,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: "test-results/pwa-history-mobile.png", fullPage: true });
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "대화" }).click();
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
   await page.screenshot({ path: "test-results/pwa-companion-mobile.png", fullPage: true });
 
   // Offline navigation reload: static shell loads offline from SW cache without cached API data.
@@ -208,7 +208,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(page.getByRole("alert")).toContainText("오프라인");
   await context.setOffline(false);
   await page.getByRole("button", { name: "다시 연결" }).click();
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
 
   // 6. Async degraded & error states, plus keyboard skip-link focus.
   await page.route("**/api/v1/ops/diagnostics", (route) =>
@@ -239,17 +239,17 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
       body: JSON.stringify({ code: "storage_unavailable", message: "대화 저장소에 연결할 수 없습니다." }),
     }),
   );
-  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "이력" }).click();
+  await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "대화 이력" }).click();
   await expect(page.locator(".history-page")).toHaveAttribute("data-async-state", "error");
   await expect(page.getByRole("button", { name: "다시 시도" })).toBeVisible();
   await page.unroute("**/api/v1/conversations**");
 
   // 7. Character settings tab and revoked session reconnect rejection.
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await page.getByRole("button", { name: "캐릭터 설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "캐릭터 · 음성", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
   await expect(page.getByRole("button", { name: "새 캐릭터 등록" })).toBeVisible();
-  await page.getByRole("button", { name: "보안 설정", exact: true }).click();
+  await page.getByRole("link", { name: "보안 · 인증", exact: true }).click();
   await page.getByRole("button", { name: "모든 기기에서 로그아웃" }).click();
   await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   const deniedApi = await page.request.get("/api/v1/conversations");

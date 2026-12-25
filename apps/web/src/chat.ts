@@ -1,4 +1,4 @@
-import { csrfToken } from "./AuthGate";
+import { csrfToken } from "./authApi";
 import type { OpsDiagnostics } from "./slotDiagnostics";
 import type { CharacterBundle } from "./characters";
 

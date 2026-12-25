@@ -150,5 +150,5 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
 
 async function send(page: Page, text: string) {
   await page.getByRole('textbox', { name: '메시지' }).fill(text);
-  await page.getByRole('button', { name: '보내기' }).click();
+  await page.getByRole('button', { name: '전송' }).click();
 }

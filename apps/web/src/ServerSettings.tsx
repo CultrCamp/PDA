@@ -31,7 +31,7 @@ export function ServerSettings({ status, onRefresh }: Props) {
 function ServerSettingsBody({ status }: { status: SetupStatus }) {
   const connection = useServerConnectionForm(status.server);
   return (
-    <div className="setup-wizard">
+    <div className="ui-card settings-card setup-wizard">
       <ServerConnectionSection
         server={status.server}
         title="DB/Redis 연결 설정"

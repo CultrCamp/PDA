@@ -50,10 +50,15 @@ test("resolveLayoutId accepts built-in layouts and falls back to default for unk
   assert.equal(resolveLayoutId(undefined), DEFAULT_LAYOUT_ID);
   assert.equal(resolveLayoutId(42), DEFAULT_LAYOUT_ID);
   assert.equal(resolveLayoutId({ layout: "topbar" }), DEFAULT_LAYOUT_ID);
+  assert.equal(resolveLayoutId("default"), DEFAULT_LAYOUT_ID);
+  assert.equal(resolveLayoutId("topbar"), DEFAULT_LAYOUT_ID);
+  assert.equal(resolveLayoutId("split"), DEFAULT_LAYOUT_ID);
+  assert.deepEqual([...LAYOUT_IDS], ["affection"]);
+  assert.equal(DEFAULT_LAYOUT_ID, "affection");
 });
 
 test("parseAppearanceRecord falls back to default for missing, corrupted, or unknown records", () => {
-  const fallback = { layout: "default", skinId: "Catppuccin/Latte", customSkins: [] };
+  const fallback = { layout: "affection", skinId: "Catppuccin/Latte", customSkins: [] };
   assert.deepEqual(parseAppearanceRecord(null), fallback);
   assert.deepEqual(parseAppearanceRecord(undefined), fallback);
   assert.deepEqual(parseAppearanceRecord(""), fallback);
@@ -61,42 +66,40 @@ test("parseAppearanceRecord falls back to default for missing, corrupted, or unk
   assert.deepEqual(parseAppearanceRecord("null"), fallback);
   assert.deepEqual(parseAppearanceRecord("[]"), fallback);
   assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "removed-layout" })), fallback);
-  assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "topbar" })), {
-    layout: "topbar",
+  assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "affection" })), {
+    layout: "affection",
     skinId: "Catppuccin/Latte",
     customSkins: [],
   });
-  assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "split" })), {
-    layout: "split",
-    skinId: "Catppuccin/Latte",
-    customSkins: [],
-  });
+  // Removed layout packs fall back to the Affection default.
+  assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "split" })), fallback);
+  assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "topbar" })), fallback);
 });
 
 test("serializeAppearanceRecord round-trips a versioned layout and skin record", () => {
   const serialized = serializeAppearanceRecord({
-    layout: "split",
+    layout: "affection",
     skinId: "Catppuccin/Mocha",
     customSkins: [],
   });
   const parsed = JSON.parse(serialized) as { version: number; layout: string; skin: string };
   assert.equal(parsed.version, 1);
-  assert.equal(parsed.layout, "split");
+  assert.equal(parsed.layout, "affection");
   assert.equal(parsed.skin, "Catppuccin/Mocha");
   assert.deepEqual(parseAppearanceRecord(serialized), {
-    layout: "split",
+    layout: "affection",
     skinId: "Catppuccin/Mocha",
     customSkins: [],
   });
   assert.equal(
     JSON.parse(
-      serializeAppearanceRecord({ layout: "invalid" as "default", skinId: "nope", customSkins: [] }),
+      serializeAppearanceRecord({ layout: "invalid" as "affection", skinId: "nope", customSkins: [] }),
     ).layout,
-    "default",
+    "affection",
   );
 });
 
-test("built-in Catppuccin palettes expose canonical names and all 26 colors", () => {
+test("built-in palettes expose canonical names and all 26 colors", () => {
   assert.deepEqual(
     BUILTIN_SKINS.map((skin) => skin.id),
     [
@@ -104,10 +107,11 @@ test("built-in Catppuccin palettes expose canonical names and all 26 colors", ()
       "Catppuccin/Frappé",
       "Catppuccin/Macchiato",
       "Catppuccin/Mocha",
+      "Affection/Dark",
     ],
   );
   for (const skin of BUILTIN_SKINS) {
-    assert.equal(skin.scheme, "Catppuccin");
+    assert.ok(skin.scheme === "Catppuccin" || skin.scheme === "Affection");
     assert.equal(skin.builtin, true);
     assert.deepEqual(Object.keys(skin.colors), [...PALETTE_COLOR_KEYS]);
     for (const value of Object.values(skin.colors)) {
@@ -116,6 +120,16 @@ test("built-in Catppuccin palettes expose canonical names and all 26 colors", ()
   }
   assert.equal(BUILTIN_SKINS[0].colors.base, "#eff1f5");
   assert.equal(BUILTIN_SKINS[3].colors.base, "#1e1e2e");
+  const affection = getSkinById("Affection/Dark");
+  assert.equal(affection.brightness, "dark");
+  assert.equal(affection.colors.crust, "#0d1017");
+  assert.equal(affection.colors.mantle, "#11141d");
+  assert.equal(affection.colors.base, "#141822");
+  assert.equal(affection.colors.surface0, "#191e2b");
+  assert.equal(affection.colors.surface1, "#242b3d");
+  assert.equal(affection.colors.surface2, "#323b52");
+  assert.equal(affection.colors.text, "#f1f5f9");
+  assert.equal(affection.colors.mauve, "#5e81f4");
   assert.ok(CATPPUCCIN_LICENSE_NOTICE.includes("MIT License"));
   assert.ok(CATPPUCCIN_LICENSE_NOTICE.includes("Catppuccin"));
   assert.equal(CATPPUCCIN_SOURCE_URL, "https://catppuccin.com/palette/");
@@ -129,8 +143,8 @@ test("default skin is Catppuccin/Latte and unknown skins fall back to it", () =>
   assert.equal(resolveSkinId(null), DEFAULT_SKIN_ID);
   assert.equal(resolveSkinId(undefined), DEFAULT_SKIN_ID);
   assert.equal(getSkinById("missing").id, DEFAULT_SKIN_ID);
-  assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "topbar", skin: "Catppuccin/Unknown" })), {
-    layout: "topbar",
+  assert.deepEqual(parseAppearanceRecord(JSON.stringify({ layout: "affection", skin: "Catppuccin/Unknown" })), {
+    layout: "affection",
     skinId: DEFAULT_SKIN_ID,
     customSkins: [],
   });
@@ -150,10 +164,26 @@ test("token derivation maps palette colors to semantic tokens and brightness to 
   assert.notEqual(latte["--color-stage-bg"], mocha["--color-stage-bg"]);
   assert.notEqual(latte["--color-input-bg"], mocha["--color-input-bg"]);
 
+  const affection = deriveColorTokens(getSkinById("Affection/Dark").colors);
+  assert.equal(affection["--color-bg"], "#0d1017");
+  assert.equal(affection["--color-base"], "#141822");
+  assert.equal(affection["--color-surface"], "#11141d");
+  assert.equal(affection["--color-surface-2"], "#191e2b");
+  assert.equal(affection["--color-border"], "#242b3d");
+  assert.equal(affection["--color-border-strong"], "#323b52");
+  assert.equal(affection["--color-text"], "#f1f5f9");
+  assert.equal(affection["--color-text-muted"], "#94a3b8");
+  assert.equal(affection["--color-primary"], "#5e81f4");
+  assert.equal(affection["--color-focus"], "#60a5fa");
+  assert.equal(affection["--color-danger"], "#f87171");
+  assert.equal(affection["--color-warning"], "#f59e0b");
+  assert.equal(affection["--color-success"], "#34d399");
+  assert.equal(affection["--color-info"], "#60a5fa");
+
   assert.equal(colorSchemeFor("light"), "light");
   assert.equal(colorSchemeFor("dark"), "dark");
   assert.equal(getSkinById("Catppuccin/Latte").brightness, "light");
-  for (const id of ["Catppuccin/Frappé", "Catppuccin/Macchiato", "Catppuccin/Mocha"]) {
+  for (const id of ["Catppuccin/Frappé", "Catppuccin/Macchiato", "Catppuccin/Mocha", "Affection/Dark"]) {
     assert.equal(getSkinById(id).brightness, "dark");
   }
 });
@@ -205,6 +235,8 @@ test("validateCustomSkin rejects invalid names, reserved schemes, duplicates, an
     { input: customInput({ scheme: "My/Scheme" }), field: "scheme" },
     { input: customInput({ scheme: "Catppuccin" }), field: "scheme" },
     { input: customInput({ scheme: "catppuccin" }), field: "scheme" },
+    { input: customInput({ scheme: "Affection" }), field: "scheme" },
+    { input: customInput({ scheme: "affection" }), field: "scheme" },
     { input: customInput({ scheme: "x".repeat(MAX_SKIN_NAME_LENGTH + 1) }), field: "scheme" },
     { input: customInput({ palette: "" }), field: "palette" },
     { input: customInput({ palette: "  " }), field: "palette" },
@@ -266,7 +298,7 @@ test("corrupted custom skin records keep valid entries and fall back safely", ()
     ],
   });
   const parsed = parseAppearanceRecord(raw);
-  assert.equal(parsed.layout, "split");
+  assert.equal(parsed.layout, "affection");
   assert.equal(parsed.skinId, "MyScheme/Dusk");
   assert.deepEqual(
     parsed.customSkins.map((skin) => skin.id),
@@ -291,7 +323,7 @@ test("corrupted custom skin records keep valid entries and fall back safely", ()
 
 test("withCustomSkin adds, selects, edits, and withoutCustomSkin falls back to Latte", () => {
   const initial: AppearanceState = {
-    layout: "default",
+    layout: "affection",
     skinId: DEFAULT_SKIN_ID,
     customSkins: [],
   };
@@ -371,13 +403,13 @@ test("storage failures keep appearance working from memory", () => {
   try {
     clearAppearanceMemory();
     const stored = writeStoredAppearance({
-      layout: "split",
+      layout: "affection",
       skinId: "MyScheme/Dawn",
       customSkins: [],
     });
-    assert.equal(stored.layout, "split");
+    assert.equal(stored.layout, "affection");
     assert.equal(stored.skinId, DEFAULT_SKIN_ID);
-    assert.equal(readStoredAppearance().layout, "split");
+    assert.equal(readStoredAppearance().layout, "affection");
   } finally {
     clearAppearanceMemory();
     (globalThis as { window?: unknown }).window = previousWindow;

@@ -4,10 +4,10 @@ test("owner manages MCP integrations with write-only secrets, auth modes, discov
   page,
 }) => {
   await page.goto("/app");
-  await expect(page.getByRole("status")).toHaveText("연결됨", { timeout: 15000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await page.getByRole("button", { name: "MCP 설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "MCP 설정" })).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "연동 · MCP", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "연동 · MCP" })).toBeVisible();
   await expect(page).toHaveURL(/\/settings\/integrations$/);
 
   // Bundled MCPs are listed by default with read-only capability and credential info.
@@ -68,7 +68,7 @@ test("owner manages MCP integrations with write-only secrets, auth modes, discov
 
   // Reload keeps the integration, auth config and widget capability.
   await page.reload();
-  await expect(page.getByRole("heading", { name: "MCP 설정" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "연동 · MCP" })).toBeVisible();
   const reloaded = page.locator(".integration-card").filter({ hasText: "monitoring" });
   await expect(reloaded.getByText("위젯 ON", { exact: true })).toBeVisible();
   await expect(reloaded.getByText("인증: Bearer 토큰", { exact: true })).toBeVisible();

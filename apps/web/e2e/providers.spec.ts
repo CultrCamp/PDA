@@ -34,7 +34,6 @@ test("owner manages unified OpenAI-compatible AI source via server BFF with writ
   await page.getByRole("button", { name: "소유자 Passkey 등록" }).click();
 
   await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible();
-  await page.getByRole("button", { name: "Provider 설정", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Provider 설정" })).toBeVisible();
 
   // Register one unified OpenAI-compatible source serving LLM + STT + TTS + Embedding.
