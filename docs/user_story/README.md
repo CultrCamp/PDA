@@ -13,6 +13,7 @@
 | [US-07](US-07.md) | User Story 문서 저장소와 기존 스토리 이관 | [#203](https://github.com/CultrCamp/PDA/issues/203) | [USER_STORY](../USER_STORY.md), [작성 지침](../agents/general/user_story_authoring.md) |
 | [US-08](US-08.md) | 서버 전역 IANA 타임존 설정 | [서버 타임존 설정 스펙](../server-timezone-spec.md) | [FR-02](../srs/FR-02.md), [FR-05](../srs/FR-05.md), [FR-11](../srs/FR-11.md), [FR-18](../srs/FR-18.md), [FR-24/25/26](../srs/FR-24-25-26.md), [ADR-025](../adrs/ADR-025.md), [ADR-026](../adrs/ADR-026.md), [ADR-033](../adrs/ADR-033.md) |
 | [US-09](US-09.md) | 다국어 UI와 서버 언어 설정 | [i18n 스펙](../i18n-spec.md) | [FR-13](../srs/FR-13.md), [ADR-034](../adrs/ADR-034.md) |
+| [US-10](US-10.md) | 지속적 디바이스 바인딩 세션 인증 | [상세 설계](../design/specs/auth-architecture.md) · 2026-12-26 사용자 요청 | [FR-12/26/27](../srs/FR-12-26-27.md), [NFR-15](../srs/NFR.md), [ADR-035](../adrs/ADR-035.md), [ADR-036](../adrs/ADR-036.md), [ADR-037](../adrs/ADR-037.md) |
 
 ## 작성 규칙
 
