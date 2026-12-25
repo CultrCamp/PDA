@@ -133,6 +133,7 @@ class ServerEnvConfig(BaseModel):
     mcp_timeout_seconds: PositiveFloat = 10.0
     mcp_max_concurrency: PositiveInt = 4
     mcp_schedules_ref: Path | None = None
+    mcp_schedule_data_dir: Path = Path("./deploy/.smoke-secrets/schedule")
 
     vapid_keys_ref: Path = Path("./deploy/.smoke-secrets/vapid-keys.json")
     vapid_subject: str = "mailto:owner@example.invalid"

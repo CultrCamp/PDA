@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID
 
@@ -10,6 +12,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict
 
+from pda_mcp.bundled.seeding import ensure_bundled_integrations
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
     Integration,
@@ -25,6 +28,8 @@ from pda_mcp.model import (
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.templates import TemplateValidationError
 from pda_persistence.integrations import IntegrationUnavailable
+
+logger = logging.getLogger(__name__)
 
 _STATUS = {
     "integration_missing": (404, "요청한 MCP 통합을 찾을 수 없습니다."),
@@ -112,6 +117,34 @@ def _error(request: Request, status: int, code: str, message: str):
     trace_id = getattr(request.state, "trace_id", None) or UUID(int=0)
     body = Error(code=code, message=message, trace_id=trace_id)
     return JSONResponse(body.model_dump(mode="json"), status_code=status)
+
+
+async def seed_bundled_integrations(
+    manager: MCPManager,
+    owner_id: UUID,
+    *,
+    command: str | None,
+    schedule_data_dir: Path,
+    timezone: str,
+) -> list[Integration]:
+    """Register bundled MCPs once; failures leave the server usable and logged."""
+    if command is None:
+        logger.warning("bundled_mcp_command_missing")
+        return []
+    try:
+        created = await ensure_bundled_integrations(
+            manager,
+            owner_id,
+            command=command,
+            schedule_data_dir=schedule_data_dir,
+            timezone=timezone,
+        )
+    except Exception:
+        logger.exception("bundled_mcp_seed_failed")
+        return []
+    if created:
+        logger.info("bundled_mcp_seeded count=%s", len(created))
+    return created
 
 
 def install_integrations(
@@ -249,4 +282,4 @@ def install_integrations(
     return app.state.mcp_manager
 
 
-__all__ = ["install_integrations"]
+__all__ = ["install_integrations", "seed_bundled_integrations"]

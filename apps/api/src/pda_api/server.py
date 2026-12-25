@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.character_card import CharacterCardService
+from pda_api.integrations import seed_bundled_integrations
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import (
@@ -46,6 +47,7 @@ from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_mail.service import MailAccountService
+from pda_mcp.bundled.seeding import resolve_bundled_command
 from pda_mcp.manager import MCPManager
 from pda_mcp.transports import build_transport
 from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
@@ -325,6 +327,10 @@ def create_server_app(
             app.state.mail = mail_store
             app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
             command_allowlist = frozenset(config.mcp_command_allowlist)
+            bundled_command = resolve_bundled_command()
+            if bundled_command is not None:
+                command_allowlist = command_allowlist | {bundled_command}
+            app.state.bundled_mcp_command = bundled_command
             integration_store = PostgresIntegrationStore(sessions, chat_cipher)
             app.state.mcp_manager = MCPManager(
                 integration_store,
@@ -445,6 +451,13 @@ def create_server_app(
                     logger.info("install_providers_applied count=%s", applied_providers)
                 await chat_store.ensure_owner_conversation(owner_exists)
                 logger.info("owner_already_registered")
+                await seed_bundled_integrations(
+                    app.state.mcp_manager,
+                    owner_exists,
+                    command=bundled_command,
+                    schedule_data_dir=config.mcp_schedule_data_dir,
+                    timezone=config.timezone,
+                )
                 runtime = getattr(app.state, "decision_runtime", None)
                 if runtime is not None:
                     try:
@@ -571,6 +584,7 @@ def create_server_app(
                 app.state.tools.mail_send = None
                 app.state.mail = None
                 app.state.mcp_manager = None
+                app.state.bundled_mcp_command = None
                 app.state.widget_engine = None
                 app.state.notification_store = None
                 app.state.notifications = None

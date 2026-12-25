@@ -168,6 +168,7 @@ def _server_config(
             "chat_keys_ref": tmp_path / "chat-keys.json",
             "provider_keys_ref": tmp_path / "provider-keys.json",
             "provider_slot_root": tmp_path / "slots",
+            "mcp_schedule_data_dir": tmp_path / "schedule",
             "vapid_keys_ref": tmp_path / "vapid-keys.json",
             "llm_connect_timeout_seconds": 5.0,
         }
@@ -316,6 +317,24 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
                 json=_setup_input(postgres_dsn, fake_redis_url),
             )
             assert completed.status_code == 200
+            integrations = client.get("/api/v1/integrations")
+            assert integrations.status_code == 200
+            bundled = [
+                item
+                for item in integrations.json()["items"]
+                if item["source"] == "bundled"
+            ]
+            assert {item["label"] for item in bundled} == {"시계", "일정"}
+            assert all(item["enabled"] for item in bundled)
+            by_label = {item["label"]: item for item in bundled}
+            clock_tools = client.get(
+                f"/api/v1/integrations/{by_label['시계']['id']}/tools"
+            )
+            assert clock_tools.status_code == 200
+            assert {tool["name"] for tool in clock_tools.json()["items"]} == {
+                "clock.now",
+                "clock.convert",
+            }
             deleted = client.delete(
                 f"/api/v1/providers/{provider_id}",
                 headers=_headers(client),
@@ -346,6 +365,14 @@ def test_generated_yaml_reboots_server_applies_providers_and_chats(
             )
             assert logged_in.status_code == 200
 
+            restarted_integrations = client.get("/api/v1/integrations")
+            assert restarted_integrations.status_code == 200
+            restarted_bundled = [
+                item
+                for item in restarted_integrations.json()["items"]
+                if item["source"] == "bundled"
+            ]
+            assert {item["label"] for item in restarted_bundled} == {"시계", "일정"}
             providers = client.get("/api/v1/providers")
             assert providers.status_code == 200
             items = providers.json()["items"]
