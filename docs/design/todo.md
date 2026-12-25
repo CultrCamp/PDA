@@ -7,7 +7,7 @@
 | 화면 | Desktop (`1440×900`) | Fold (`1024×768`) | Mobile (`390×844`) | 비고 |
 |---|---|---|---|---|
 | 진입 · 인증 · 공개 (`/setup`, `/login`, `/recover`, `/licenses`) | 완료 (반응형 단일) | 반응형 공유 | 반응형 공유 | Penpot `Auth & Public` 페이지 · [auth-public.md](specs/auth-public.md) |
-| 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 `Companion` 레이아웃 ([ADR-019](../adrs/ADR-019.md)) |
+| 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 Companion 레이아웃 · Normal/SFW ([ADR-019](../adrs/ADR-019.md)) |
 | 설정 — 캐릭터 · 음성 (`/settings/character`) | 완료 | 완료 | 완료 | 하위 모달·생성/이력·음성 평가 미디자인 |
 | 설정 — 화면 설정 (`/settings/appearance`) | 완료 | 미완료 | 미완료 | 커스텀 스킴 모달·파생 토큰 초기화 상세 미디자인 |
 | 설정 — AI Provider (`/settings/providers`) | 미완료 | 완료 | 미완료 | 소스 추가/편집 모달·Decision Provider 미디자인 |
@@ -89,7 +89,8 @@
 
 ## 3. 후속 스코프 · 횡단 상태
 
-- [ ] **채팅 외 4개 UI 모드** ([IA.md §3](../IA.md), [FR-13](../srs/FR-13.md)): `Assistant`, `Dashboard`, `Mini`, `Ambient` *(현 버전 스코프에서는 [ADR-019](../adrs/ADR-019.md)에 따라 제외)*
+- [ ] **Normal/SFW 모드 전환·SFW 레이아웃** ([ADR-019](../adrs/ADR-019.md), [IA.md §3](../IA.md), [FR-13](../srs/FR-13.md)): 상단바 전환 컨트롤, SFW에서 채팅창이 Live2D 영역 전체 차지, TTS·음성 입력 비활성 상태 시안
+- [x] ~~**채팅 외 4개 UI 모드** (`Assistant`, `Dashboard`, `Mini`, `Ambient`)~~ — 2026-12-25 사용자 지시로 제거. 화면 모드는 `Normal`/`SFW` 2종으로 변경([ADR-019](../adrs/ADR-019.md))
 - [ ] **레이아웃 팩 변형** ([ADR-018](../adrs/ADR-018.md), [IA.md §4](../IA.md)): `default` 외 `topbar`, `split` 레이아웃 팩 시안
 - [ ] **횡단 상태 · 오버레이** ([IA.md §5–§6](../IA.md), [chat.md §4.2](specs/chat.md)): `EMERGENCY` / `DEGRADED_DB` / `AUTH_DISABLED` / 오프라인 PWA 배너, 마이크·카메라·화면 공유 권한 거부 및 활성 중지 인디케이터, 공통 비동기 상태(`loading`/`empty`/`error`/`denied`/`stale`/`degraded`)
 
@@ -99,6 +100,7 @@
 
 - **운영 설정 경로명 통일 필요**: [IA.md](../IA.md)는 `/settings/operations`, [setting.md](specs/setting.md)는 `/settings/ops`로 표기되어 있어 하나로 통일 필요.
 - **완료된 정리 (2026-12-25)**:
+  - 화면 모드 구분을 기존 `Companion`/`Assistant`/`Dashboard`/`Mini`/`Ambient` 5모드에서 `Normal`/`SFW` 2종으로 변경하고 4개 모드를 제거함([ADR-019 추가 승인](../adrs/ADR-019.md)).
   - [ADR-019](../adrs/ADR-019.md)의 디자인 기준을 Figma에서 Penpot `PDA` 파일로 대체함.
   - Penpot `AppSidebar` 메뉴를 최신 [IA.md](../IA.md) 기준(`대화 → 대화 이력 → 인박스 → 일정 → 할 일 → 작업 → 서버 → 기억 → 지식`, 하단 `설정`)으로 갱신하고, `SettingsSubNav`의 `화면 설정`(`전역 동기화`)·`연동 · MCP`(`번들 3`) 메타를 최신 문서에 맞춤.
   - Penpot Fold·Mobile 설정 화면을 업데이트된 Desktop 설정 화면 기준(장황한 ADR·설명 배지/문구 제거, `자동으로 말투 채우기` 통일)으로 동기화함.
