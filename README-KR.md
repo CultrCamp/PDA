@@ -191,6 +191,7 @@ docker compose -f deploy/chat-smoke.compose.yml down --volumes
 
 - [SRS](docs/SRS.md)와 요구사항별 문서 [docs/srs/](docs/srs/README.md)
 - [ADR 색인](docs/ADR.md)과 결정별 문서 [docs/adrs/](docs/adrs/README.md)
+- [User Story 색인](docs/USER_STORY.md)과 묶음별 문서 [docs/user_story/](docs/user_story/README.md)
 - [로드맵 및 종료 기준](docs/ROADMAP.md)
 - [보안 모델 및 위협 모델](docs/SECURITY.md)
 - [배포 및 재해 복구](docs/DEPLOYMENT.md)

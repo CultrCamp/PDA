@@ -1,0 +1,20 @@
+# User Stories — AI Companion
+
+사용자 스토리는 [docs/user_story/](user_story/README.md)에 묶음별 파일로 분산되어 있다. 이 문서는 전체 목록과 진입점이다.
+
+| ID | 제목 | 출처 | 관련 요구사항·결정 |
+| --- | --- | --- | --- |
+| [US-01](user_story/US-01.md) | 레이아웃 팩과 컬러 스킴 | [ADR-018](adrs/ADR-018.md) | [FR-13](srs/FR-13.md), [ADR-018](adrs/ADR-018.md), [ADR-027](adrs/ADR-027.md) |
+| [US-02](user_story/US-02.md) | MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층 | [디시전 모델 필터 스펙](decision-model-filter-spec.md), [#98](https://github.com/CultrCamp/PDA/issues/98) | [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-022](adrs/ADR-022.md), [ADR-024](adrs/ADR-024.md), NFR-05/13 |
+| [US-03](user_story/US-03.md) | SQLAlchemy 2.x 전면 도입, 비동기 Alembic 마이그레이션, raw SQL 금지 | [#103](https://github.com/CultrCamp/PDA/issues/103) | [FR-09](srs/FR-09.md), [FR-24/25/26](srs/FR-24-25-26.md), [ADR-023](adrs/ADR-023.md), NFR-05/10 |
+| [US-04](user_story/US-04.md) | 사용자 작업(Agentic Task) 자율 실행 | [#151](https://github.com/CultrCamp/PDA/issues/151) | [FR-28](srs/FR-28.md), [FR-14](srs/FR-14.md), [ADR-029](adrs/ADR-029.md), [ADR-004](adrs/ADR-004.md) |
+| [US-05](user_story/US-05.md) | 채팅 tool 실행 루프와 도구 정책·위젯 렌더 경로 | [#168](https://github.com/CultrCamp/PDA/issues/168) | [FR-11](srs/FR-11.md), [ADR-006](adrs/ADR-006.md), [ADR-015](adrs/ADR-015.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md) |
+| [US-06](user_story/US-06.md) | 디버그용 콘텍스트 캡처와 내보내기 | [#193](https://github.com/CultrCamp/PDA/issues/193) | [FR-13](srs/FR-13.md), [ADR-032](adrs/ADR-032.md), NFR-10 |
+| [US-07](user_story/US-07.md) | User Story 문서 저장소와 기존 스토리 이관 | [#203](https://github.com/CultrCamp/PDA/issues/203) | [USER_STORY](USER_STORY.md), [작성 지침](agents/general/user_story_authoring.md) |
+
+## 번호와 추적
+
+- 묶음 번호 `US-NN`은 파일 하나에 대응하고, 개별 스토리는 원본 번호를 유지한 `US-NN.M`으로 참조한다.
+- 각 스토리는 출처 이슈·문서와 관련 FR·ADR에 연결한다. 스토리 문서는 사용자 의도를 기록한 것이며 구현·검증 완료를 뜻하지 않는다.
+- 원본 이슈·문서에서 스토리를 옮길 때 문장과 번호를 보존하고, 원본 위치에는 이동한 파일 링크를 남긴다.
+- 새 스토리와 이관 절차는 [User Story 작성 지침](agents/general/user_story_authoring.md)과 [docs/user_story/README.md](user_story/README.md)를 따른다.
