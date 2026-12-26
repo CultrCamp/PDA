@@ -14,6 +14,26 @@
         ],
         "cwd": "."
       }
+    },
+    "playwright": {
+      "type": "local",
+      "codemode": false,
+      "command": [
+        "npx",
+        "-y",
+        "@playwright/mcp@latest"
+      ],
+      "cwd": "."
+    },
+    "semgrep": {
+      "type": "local",
+      "codemode": false,
+      "command": [
+        "uvx",
+        "semgrep",
+        "mcp"
+      ],
+      "cwd": "."
     }
   }
 }
