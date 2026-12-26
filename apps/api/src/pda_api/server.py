@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.character_card import CharacterCardService
+from pda_api.frames import FrameAnalysisStore
 from pda_api.integrations import seed_bundled_integrations
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
@@ -93,6 +94,7 @@ from pda_persistence.notifications import (
     PostgresNotificationStore,
 )
 from pda_persistence.personality import PostgresPersonalityStore
+from pda_persistence.postgres import Claim
 from pda_persistence.providers import (
     PostgresProviderStore,
     ProviderConflict,
@@ -228,6 +230,10 @@ def create_server_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        frame_analysis = getattr(app.state, "frame_analysis", None)
+        if frame_analysis is None:
+            frame_analysis = FrameAnalysisStore()
+            app.state.frame_analysis = frame_analysis
         applied = await apply_migrations(config.postgres_dsn, migrations_path)
         logger.info("database_migrations_ready applied=%s", applied)
 
@@ -506,6 +512,15 @@ def create_server_app(
                 create_job_scheduler(owner_exists) if owner_exists is not None else None
             )
 
+            async def frame_context(claim: Claim) -> str | None:
+                if claim.owner_id is None or claim.idempotency_key is None:
+                    return None
+                return frame_analysis.consume_for_turn(
+                    claim.owner_id,
+                    claim.turn.conversation_id,
+                    claim.idempotency_key,
+                )
+
             worker = DynamicAgentWorker(
                 chat_store,
                 provider_store,
@@ -519,6 +534,7 @@ def create_server_app(
                 widget_engine=widget_engine,
                 tool_service=app.state.tools,
                 mcp_manager=app.state.mcp_manager,
+                frame_context=frame_context,
                 principal_mode=config.auth_mode,
                 scheduler=initial_scheduler,
             )
@@ -608,6 +624,9 @@ def create_server_app(
                     await worker_task
                 with suppress(Exception):
                     await worker.aclose()
+                with suppress(Exception):
+                    frame_analysis.close()
+                app.state.frame_analysis = None
                 job_scheduler = getattr(app.state, "job_scheduler", None)
                 if job_scheduler is not None:
                     with suppress(Exception):

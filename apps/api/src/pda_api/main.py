@@ -22,6 +22,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_api.frames import (
+    FrameAnalysisError,
+    FrameAnalysisStore,
+    install_frames,
+)
 from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
@@ -336,6 +341,9 @@ def create_app(
             service = getattr(target.state, "speech_output", None)
             if isinstance(service, SpeechOutputService):
                 await service.shutdown()
+            frames = getattr(target.state, "frame_analysis", None)
+            if frames is not None:
+                frames.close()
 
     app = FastAPI(
         title="AI Companion API",
@@ -350,6 +358,7 @@ def create_app(
     )
     speech_output = SpeechOutputService(app)
     app.state.speech_output = speech_output
+    app.state.frame_analysis = FrameAnalysisStore()
     app.state.knowledge_service = knowledge_service
     app.state.hybrid_search = hybrid_search
     app.state.embedding_provider_resolver = embedding_provider_resolver
@@ -433,6 +442,12 @@ def create_app(
             exc.code, "첨부 파일을 처리할 수 없습니다."
         )
         return error(request, exc.status, exc.code, message)
+
+    @app.exception_handler(FrameAnalysisError)
+    async def frame_analysis_error(
+        request: Request, exc: FrameAnalysisError
+    ) -> Response:
+        return error(request, exc.status, exc.code, exc.message)
 
     @app.exception_handler(AttachmentGone)
     async def attachment_gone(request: Request, _exc: AttachmentGone) -> Response:
@@ -556,6 +571,7 @@ def create_app(
     from pda_api.personality import install_personality
 
     install_attachments(app, owner)
+    install_frames(app, owner)
     install_characters(app, owner)
     install_character_speech(app, owner)
     install_memories(app, owner)
