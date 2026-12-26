@@ -62,6 +62,7 @@ from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
+from pda_persistence.context_capture import PostgresContextCapture
 from pda_persistence.db import (
     create_engine,
     create_null_pool_engine,
@@ -261,6 +262,7 @@ def create_server_app(
             chat_store = _AutoProvisionRoutingChat(
                 sessions, chat_cipher, ephemeral_store
             )
+            context_capture_store = PostgresContextCapture(sessions, chat_cipher)
             provider_store = PostgresProviderStore(sessions, provider_cipher)
             repaired = await provider_store.migrate_capability_settings()
             logger.info("provider_capability_config_ready repaired=%s", repaired)
@@ -403,6 +405,7 @@ def create_server_app(
 
             app.state.auth.store = auth_store
             app.state.chat = chat_store
+            app.state.context_capture = context_capture_store
             app.state.retention = PostgresRetentionStore(sessions)
             app.state.characters = PostgresCharacters(chat_store)
             app.state.speech_profiles = PostgresSpeechProfiles(sessions)
@@ -528,6 +531,7 @@ def create_server_app(
                 connect_timeout_seconds=config.llm_connect_timeout_seconds,
                 include_stream_usage=config.llm_include_stream_usage,
                 chat_logging=config.chat_logging,
+                capture_writer=context_capture_store,
                 emotion=emotion_engine,
                 memory=memory_engine,
                 personality=personality_engine,
@@ -636,6 +640,7 @@ def create_server_app(
                 app.state.job_owner_id = None
                 app.state.auth.store = None
                 app.state.chat = None
+                app.state.context_capture = None
                 app.state.retention = None
                 app.state.characters = None
                 app.state.speech_profiles = None

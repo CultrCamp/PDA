@@ -65,6 +65,10 @@ from pda_persistence.chat import (
     WorkerReadiness,
     WorkerStatus,
 )
+from pda_persistence.context_capture import (
+    ContextCaptureMissing,
+    ContextCaptureUnavailable,
+)
 from pda_persistence.emotion import EmotionUnavailable
 from pda_persistence.ephemeral import EphemeralStatus
 from pda_persistence.providers import ProviderUnavailable
@@ -536,6 +540,25 @@ def create_app(
             request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."
         )
 
+    @app.exception_handler(ContextCaptureMissing)
+    async def context_capture_missing(
+        request: Request, _exc: ContextCaptureMissing
+    ) -> Response:
+        return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+
+    @app.exception_handler(ContextCaptureUnavailable)
+    async def context_capture_unavailable(
+        request: Request, exc: ContextCaptureUnavailable
+    ) -> Response:
+        logger.error(
+            "context_capture_storage_unavailable trace_id=%s",
+            request.state.trace_id,
+            exc_info=exc,
+        )
+        return error(
+            request, 503, "storage_unavailable", "진단 저장소에 연결할 수 없습니다."
+        )
+
     async def owner(request: Request) -> UUID:
         owner_id = await authenticate(request)
         if request.method != "GET" and (
@@ -586,6 +609,7 @@ def create_app(
     from pda_api.attachments import install_attachments
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
+    from pda_api.diagnostics import install_diagnostics
     from pda_api.integrations import install_integrations
     from pda_api.jobs import install_jobs
     from pda_api.mail import install_mail
@@ -604,6 +628,7 @@ def create_app(
     install_mail(app, owner)
     install_integrations(app, owner)
     install_jobs(app, owner)
+    install_diagnostics(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)

@@ -750,6 +750,13 @@ class EphemeralConversationStore:
                 temporary=True,
                 recall_existing_memories=session.recall_existing_memories,
                 idempotency_key=idempotency_key,
+                character_name=(
+                    session.character.get("name")
+                    if isinstance(session.character, dict)
+                    and isinstance(session.character.get("name"), str)
+                    else None
+                ),
+                bundle_version=session.bundle_version,
             )
 
     def _lease(self, session: EphemeralSession, claim: Claim) -> bool:

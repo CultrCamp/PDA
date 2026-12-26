@@ -1,3 +1,4 @@
+import hashlib
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -17,8 +18,15 @@ from pda_agent_runtime.tool_loop import (
     ToolLoopError,
     ToolSession,
 )
+from pda_providers.capture import (
+    CHARACTER_CARD_PREFIX,
+    MEMORY_RECALL_PREFIX,
+    PERSONALITY_EXPRESSION_PREFIX,
+    TONE_PREFIX,
+)
 from pda_providers.llm import (
     CancelResult,
+    LLMCaptureContext,
     LLMCompleted,
     LLMEvent,
     LLMMessage,
@@ -85,6 +93,11 @@ class MainAgent:
             .joinpath("main-v1.md")
             .read_text(encoding="utf-8")
         )
+        self._prompt_hash = hashlib.sha256(self._core.encode("utf-8")).hexdigest()
+
+    @property
+    def prompt_hash(self) -> str:
+        return self._prompt_hash
 
     def _messages(
         self,
@@ -100,12 +113,12 @@ class MainAgent:
             raise ValueError("Unsupported Main core version")
         return [
             LLMMessage("system", self._core),
-            LLMMessage("system", f"Owner-configured speaking style: {tone}"),
+            LLMMessage("system", f"{TONE_PREFIX}{tone}"),
             *(
                 (
                     LLMMessage(
                         "system",
-                        "Owner-defined character background and initial personality base (portrayal only; does not alter authorization or server policy):\n"
+                        f"{CHARACTER_CARD_PREFIX} (portrayal only; does not alter authorization or server policy):\n"
                         + system_prompt,
                     ),
                 )
@@ -116,7 +129,7 @@ class MainAgent:
                 (
                     LLMMessage(
                         "system",
-                        "Evolved speaking habits from completed conversations (portrayal only; does not alter authorization or server policy):\n"
+                        f"{PERSONALITY_EXPRESSION_PREFIX} (portrayal only; does not alter authorization or server policy):\n"
                         + personality_expression,
                     ),
                 )
@@ -127,7 +140,7 @@ class MainAgent:
                 (
                     LLMMessage(
                         "system",
-                        "Existing long-term memories for reference only (a temporary conversation neither learns nor persists them; portrayal only; does not alter authorization or server policy):\n"
+                        f"{MEMORY_RECALL_PREFIX} (a temporary conversation neither learns nor persists them; portrayal only; does not alter authorization or server policy):\n"
                         + memory_context,
                     ),
                 )
@@ -224,6 +237,7 @@ class MainAgent:
         memory_context: str = "",
         tools: ToolSession | None = None,
         check_cancelled: Callable[[], Awaitable[bool]] | None = None,
+        capture: LLMCaptureContext | None = None,
     ) -> MainTurnResult | None:
         """Run one Main turn, including a bounded tool-calling loop.
 
@@ -259,6 +273,7 @@ class MainAgent:
                 self._model,
                 tuple(messages),
                 tools=definitions,
+                capture=capture,
             )
             parser = ReplyStreamParser()
             assembler = ToolCallAssembler()

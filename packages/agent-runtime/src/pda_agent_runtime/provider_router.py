@@ -337,6 +337,7 @@ class PolicyLLMRouter:
                     tools=request.tools,
                     tool_choice=request.tool_choice,
                     parallel_tool_calls=request.parallel_tool_calls,
+                    capture=request.capture,
                 )
             )
             soft_warning = False
