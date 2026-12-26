@@ -15,6 +15,7 @@
 | [US-09](US-09.md) | 다국어 UI와 서버 언어 설정 | [i18n 스펙](../i18n-spec.md) | [FR-13](../srs/FR-13.md), [ADR-034](../adrs/ADR-034.md) |
 | [US-10](US-10.md) | 지속적 디바이스 바인딩 세션 인증 | [상세 설계](../design/specs/auth-architecture.md) · 2026-12-26 사용자 요청 | [FR-12/26/27](../srs/FR-12-26-27.md), [NFR-15](../srs/NFR.md), [ADR-035](../adrs/ADR-035.md), [ADR-036](../adrs/ADR-036.md), [ADR-037](../adrs/ADR-037.md) |
 | [US-11](US-11.md) | ADR-015 개정: 현재 구현 기준 대화 응답·위젯 계약 | [대화 응답 포맷 스펙](../reply-format-spec.md) | [FR-06](../srs/FR-06.md), [FR-11](../srs/FR-11.md), [ADR-015](../adrs/ADR-015.md) |
+| [US-12](US-12.md) | 채팅 화면 디자인 스펙 정합화 | [채팅 화면 디자인 스펙 정합화 스펙](../chat-design-spec-sync.md) | [FR-06](../srs/FR-06.md), [FR-13](../srs/FR-13.md), [ADR-015](../adrs/ADR-015.md), [ADR-019](../adrs/ADR-019.md), [ADR-027](../adrs/ADR-027.md) |
 
 ## 작성 규칙
 

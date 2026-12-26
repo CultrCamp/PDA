@@ -118,6 +118,7 @@
   - Fold Providers의 번들 MCP 상태에서 `이메일 R/W · 위젯` 칩을 제거함(번들 MCP 3종만 표시).
   - History Desktop 상세에 `대화 삭제`·삭제 안내·`변경되지 않음`·위젯 저장 결과 안내를 추가하고, 세 폼팩터에 임시 대화·불변식 안내 카드를 추가함. History 필터·대화 카드를 Flex/Hug 레이아웃으로 정리함.
   - `/login` Passkey UP-only·사전 연결 계정 안내와 `/licenses` 용어·문구 정리를 반영함. 상세 내역은 [specs/design-review-2026-12-26.md](specs/design-review-2026-12-26.md).
+  - [specs/chat.md](specs/chat.md)를 v2.1로 정합화해 컴포넌트 분해 계약, 브레이크포인트·Variant, ADR-027 의미 토큰·타이포그래피·접근성, 개정 ADR-015 위젯 계약, LLM 외부 접근 승인 요청(`Widget/ApprovalConfirm`) 카드, 디자인 산출물 참조를 반영하고 상대 링크를 정리함. 정합화 스펙은 [chat-design-spec-sync.md](../chat-design-spec-sync.md), 사용자 스토리는 [US-12](../user_story/US-12.md)에 있다.
 - **완료된 정리 (2026-12-25)**:
   - 화면 모드 구분을 기존 `Companion`/`Assistant`/`Dashboard`/`Mini`/`Ambient` 5모드에서 `Normal`/`SFW` 2종으로 변경하고 4개 모드를 제거함([ADR-019 추가 승인](../adrs/ADR-019.md)).
   - [ADR-019](../adrs/ADR-019.md)의 디자인 기준을 Figma에서 Penpot `PDA` 파일로 대체함.
