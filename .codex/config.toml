@@ -26,3 +26,10 @@ args = ["semgrep", "mcp"]
 cwd = "."
 startup_timeout_sec = 120
 enabled = true
+
+[mcp_servers.git]
+command = "npx"
+args = ["-y", "@cyanheads/git-mcp-server"]
+cwd = "."
+startup_timeout_sec = 120
+enabled = true
