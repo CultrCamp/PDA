@@ -206,6 +206,45 @@ export function ClockIcon(props: IconProps) {
   );
 }
 
+export function ZoomInIcon(props: IconProps) {
+  return strokeIcon(
+    "0 0 18 18",
+    [
+      "M11.5,7.5A4,4 0 1,1 3.5,7.5A4,4 0 1,1 11.5,7.5Z",
+      "M10.5,10.5L14.5,14.5",
+      "M7.5,5.5L7.5,9.5",
+      "M5.5,7.5L9.5,7.5",
+    ],
+    props,
+  );
+}
+
+export function ZoomOutIcon(props: IconProps) {
+  return strokeIcon(
+    "0 0 18 18",
+    [
+      "M11.5,7.5A4,4 0 1,1 3.5,7.5A4,4 0 1,1 11.5,7.5Z",
+      "M10.5,10.5L14.5,14.5",
+      "M5.5,7.5L9.5,7.5",
+    ],
+    props,
+  );
+}
+
+export function ResetViewIcon(props: IconProps) {
+  return strokeIcon(
+    "0 0 18 18",
+    [
+      "M3.5,6.5L3.5,3.5L6.5,3.5",
+      "M11.5,3.5L14.5,3.5L14.5,6.5",
+      "M14.5,11.5L14.5,14.5L11.5,14.5",
+      "M6.5,14.5L3.5,14.5L3.5,11.5",
+      "M10,9A1,1 0 1,1 8,9A1,1 0 1,1 10,9Z",
+    ],
+    props,
+  );
+}
+
 export function MoreIcon(props: IconProps) {
   const { size = 18, ...rest } = props;
   return (

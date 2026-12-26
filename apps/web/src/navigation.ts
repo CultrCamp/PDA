@@ -53,7 +53,19 @@ export type AppRoute =
   | { kind: "inbox" }
   | { kind: "notification"; notificationId: string }
   | { kind: "conversation"; conversationId: string }
+  | { kind: "agentic-tasks" }
+  | { kind: "agentic-task"; taskId: string }
+  | { kind: "infra" }
+  | { kind: "incident"; incidentId: string }
   | { kind: "ready"; title: string };
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 export function parseAppRoute(pathname: string): AppRoute {
   if (pathname === "/app/history" || pathname === "/history") {
@@ -85,10 +97,18 @@ export function parseAppRoute(pathname: string): AppRoute {
     return { kind: "ready", title: "할 일" };
   }
   if (pathname === "/app/agentic-tasks" || pathname.startsWith("/app/agentic-tasks/")) {
-    return { kind: "ready", title: "작업" };
+    const taskMatch = /^\/app\/agentic-tasks\/([^/]+)$/.exec(pathname);
+    if (taskMatch) {
+      return { kind: "agentic-task", taskId: safeDecode(taskMatch[1]) };
+    }
+    return { kind: "agentic-tasks" };
   }
   if (pathname === "/app/infra" || pathname.startsWith("/app/infra/")) {
-    return { kind: "ready", title: "서버" };
+    const incidentMatch = /^\/app\/infra\/incidents\/([^/]+)$/.exec(pathname);
+    if (incidentMatch) {
+      return { kind: "incident", incidentId: safeDecode(incidentMatch[1]) };
+    }
+    return { kind: "infra" };
   }
   const match = /^\/(?:app\/)?chat\/([^/]+)$/.exec(pathname);
   if (match) {
@@ -173,6 +193,15 @@ export function navForRoute(route: AppRoute, pathname: string): RouteNav {
       break;
     case "knowledge":
       main = "knowledge";
+      break;
+    case "agentic-tasks":
+    case "agentic-task":
+      main = "agentic";
+      break;
+    case "infra":
+    case "incident":
+      main = "server";
+      mobile ??= "server";
       break;
     case "ready":
       if (route.title === "일정") {

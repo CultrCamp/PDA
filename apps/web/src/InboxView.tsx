@@ -91,12 +91,14 @@ export interface InboxViewProps {
   readonly notificationId?: string;
   readonly online?: boolean;
   readonly backendMode?: "normal" | "degraded" | "unknown";
+  readonly syncRevision?: number;
 }
 
 export function InboxView({
   notificationId,
   online = true,
   backendMode = "unknown",
+  syncRevision = 0,
 }: InboxViewProps) {
   const [items, setItems] = useState<Notification[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
@@ -118,6 +120,8 @@ export function InboxView({
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [recovered, setRecovered] = useState(false);
   const previousOnline = useRef(online);
+  const previousSyncRevision = useRef(syncRevision);
+  const detailRef = useRef<NotificationDetail | null>(null);
   const pushSupport = readPushSupport();
   const degraded = backendMode === "degraded";
 
@@ -130,13 +134,13 @@ export function InboxView({
     setError(describeError(reason));
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (silent = false) => {
     if (!online) {
-      setLoading(false);
+      if (!silent) setLoading(false);
       return;
     }
     const controller = new AbortController();
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const page = await readNotifications(controller.signal);
       setItems(page.items);
@@ -145,9 +149,9 @@ export function InboxView({
       setDenied(false);
       setLastSyncedAt(new Date());
     } catch (reason) {
-      handleFailure(reason);
+      if (!silent) handleFailure(reason);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [handleFailure, online]);
 
@@ -166,6 +170,12 @@ export function InboxView({
   useEffect(() => {
     void refresh();
   }, [refresh, reloadNonce]);
+
+  useEffect(() => {
+    if (previousSyncRevision.current === syncRevision) return;
+    previousSyncRevision.current = syncRevision;
+    void refresh(true);
+  }, [refresh, syncRevision]);
 
   useEffect(() => {
     const wasOnline = previousOnline.current;
@@ -188,23 +198,31 @@ export function InboxView({
 
   useEffect(() => {
     if (!notificationId || !online) {
+      detailRef.current = null;
       setDetail(null);
       setDetailError("");
       return;
     }
     const controller = new AbortController();
-    setDetailLoading(true);
-    setDetailError("");
+    const silent = detailRef.current?.notification.id === notificationId;
+    if (!silent) {
+      setDetailLoading(true);
+      setDetailError("");
+    }
     void readNotificationDetail(notificationId, controller.signal).then(
       (value) => {
         if (controller.signal.aborted) return;
+        detailRef.current = value;
         setDetail(value);
+        setDetailError("");
         setDetailLoading(false);
       },
       (reason) => {
         if (controller.signal.aborted) return;
-        setDetail(null);
         setDetailLoading(false);
+        if (silent) return;
+        detailRef.current = null;
+        setDetail(null);
         if (reason instanceof ChatRequestError && (reason.status === 401 || reason.status === 403)) {
           setDenied(true);
           setDetailError("로그인이 필요합니다.");
@@ -214,7 +232,7 @@ export function InboxView({
       },
     );
     return () => controller.abort();
-  }, [notificationId, online, reloadNonce]);
+  }, [notificationId, online, reloadNonce, syncRevision]);
 
   async function onRead(id: string) {
     setActionError("");
