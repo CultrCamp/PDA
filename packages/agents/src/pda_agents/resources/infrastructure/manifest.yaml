@@ -1,0 +1,27 @@
+role: infrastructure
+prompt_version: 1
+input_schema: InfrastructureInput
+output_schema: InfrastructureOutput
+allowed_tool_classes:
+  - infrastructure_read
+  - widget_render
+memory_scopes:
+  - scope_kind: owner_shared
+    areas: [infrastructure]
+    resources: [targets, incidents]
+default_priority: P0
+priority_overrides:
+  periodic_check: P4
+timeout_seconds: 45
+max_steps: 4
+max_tokens: 2048
+max_tool_calls: 8
+effect_policy:
+  mode: read_only
+  effects: []
+retry_rules:
+  max_attempts: 2
+  base_delay_ms: 500
+  max_delay_ms: 8000
+  jitter_ratio: 0.2
+execution_mode: llm

@@ -51,6 +51,7 @@ EXPECTED_ORDER = [
     "0026_character_speech_profile.sql",
     "0027_chat_attachments.sql",
     "0028_tool_policy_legacy_checks.sql",
+    "0029_jobs_and_agent_runs.sql",
 ]
 
 

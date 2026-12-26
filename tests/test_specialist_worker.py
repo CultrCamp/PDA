@@ -1,0 +1,1238 @@
+"""Specialist worker, agent-run recording, and dynamic agent routing tests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from uuid import UUID, uuid4
+
+from pda_agent_runtime.llm_gateway import LLMGateway
+from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.provider_router import PolicyLLMRouter
+from pda_agent_runtime.specialist.executor import (
+    RoleExecutionResult,
+    RoleExecutionStatus,
+    RoleExecutor,
+    SpecialistRequest,
+)
+from pda_agents import AgentManifestRegistry, AgentRole
+from pda_persistence.chat import EventType, Turn
+from pda_persistence.postgres import Claim, PostgresChat
+from pda_persistence.providers import ProviderRepository
+from pda_providers.llm import (
+    CancelResult,
+    LLMCapabilities,
+    LLMCompleted,
+    LLMEvent,
+    LLMRequest,
+    LLMTextDelta,
+    LLMTimeout,
+    LLMUsage,
+)
+from pda_scheduler import (
+    AgentRunStart,
+    AgentRunStatus,
+    InMemoryJobRepository,
+    JobBudget,
+    JobState,
+    JobUsage,
+    NewJob,
+    Priority,
+    PriorityJobScheduler,
+    RetryPolicy,
+    SchedulerPolicy,
+)
+from pda_worker.reconciler import SlotReconciler
+from pda_worker.runtime import DynamicAgentWorker, LLMBundle
+from pda_worker.specialist import SpecialistWorker
+
+T0 = datetime(2026, 12, 26, 0, 0, tzinfo=UTC)
+
+
+class _FakeClock:
+    def __init__(self, start: datetime = T0) -> None:
+        self.now = start
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kwargs: float) -> datetime:
+        self.now += timedelta(**kwargs)
+        return self.now
+
+
+class _Runs:
+    def __init__(self) -> None:
+        self.begun: list[AgentRunStart] = []
+        self.provider_requests: list[tuple[str, str]] = []
+        self.finished: list[
+            tuple[str, AgentRunStatus, Mapping[str, Any] | None, str | None]
+        ] = []
+
+    def begin_agent_run(
+        self, run: AgentRunStart, *, now: datetime | None = None
+    ) -> str:
+        del now
+        self.begun.append(run)
+        return "run-1"
+
+    def set_provider_request(self, run_id: str, provider_request_id: str) -> None:
+        self.provider_requests.append((run_id, provider_request_id))
+
+    def finish_agent_run(
+        self,
+        run_id: str,
+        *,
+        status: AgentRunStatus,
+        sanitized_result: Mapping[str, Any] | None = None,
+        error_code: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        del now
+        self.finished.append((run_id, status, sanitized_result, error_code))
+
+
+class _FakeExecutor:
+    def __init__(self, outcome: Any) -> None:
+        self.registry = AgentManifestRegistry.load_default()
+        self.outcome = outcome
+        self.calls: list[SpecialistRequest] = []
+        self.should_yield: Any = None
+        self.on_provider_request: Any = None
+
+    async def execute(
+        self,
+        request: SpecialistRequest,
+        *,
+        should_yield: Any = None,
+        on_provider_request: Any = None,
+    ) -> RoleExecutionResult:
+        self.calls.append(request)
+        self.should_yield = should_yield
+        self.on_provider_request = on_provider_request
+        if callable(self.outcome):
+            result = self.outcome(request)
+            if asyncio.iscoroutine(result):
+                return cast(RoleExecutionResult, await result)
+            return cast(RoleExecutionResult, result)
+        return cast(RoleExecutionResult, self.outcome)
+
+
+def _scheduler(clock: _FakeClock, *, max_attempts: int = 2) -> PriorityJobScheduler:
+    return PriorityJobScheduler(
+        InMemoryJobRepository(),
+        policy=SchedulerPolicy(
+            retry=RetryPolicy(
+                max_attempts=max_attempts,
+                base_delay_ms=1000,
+                max_delay_ms=1000,
+                jitter_ratio=0.0,
+            ),
+            lease_seconds=30.0,
+        ),
+        clock=clock,
+        rng=lambda: 0.0,
+    )
+
+
+def _result(
+    request: SpecialistRequest,
+    status: RoleExecutionStatus,
+    *,
+    error_code: str | None = None,
+    usage: JobUsage | None = None,
+    checkpoint_ref: str | None = None,
+    cancel_confirmed: bool | None = None,
+    sanitized_result: dict[str, object] | None = None,
+) -> RoleExecutionResult:
+    return RoleExecutionResult(
+        status=status,
+        role=request.intake.role,
+        sanitized_result=sanitized_result,
+        error_code=error_code,
+        attempts=1,
+        steps=1,
+        usage=usage or JobUsage(),
+        checkpoint_ref=checkpoint_ref or request.checkpoint_ref,
+        cancel_confirmed=cancel_confirmed,
+    )
+
+
+def _research_job(
+    scheduler: PriorityJobScheduler,
+    key: str,
+    *,
+    priority: Priority = Priority.P2,
+    budget: JobBudget | None = None,
+    request_id: str | None = None,
+) -> str:
+    return scheduler.enqueue(
+        NewJob(
+            kind="research",
+            idempotency_key=key,
+            priority=priority,
+            payload={"query": "synthetic", "area": "weather", "freshness": "today"},
+            budget=budget,
+            trace_id=f"trace-{key}",
+            request_id=request_id,
+        )
+    ).job.id
+
+
+def test_specialist_worker_records_agent_run_and_completes() -> None:
+    clock = _FakeClock()
+    scheduler = _scheduler(clock)
+    job_id = _research_job(
+        scheduler,
+        "success",
+        budget=JobBudget(max_tokens=100),
+        request_id="req-success",
+    )
+    runs = _Runs()
+    executor = _FakeExecutor(
+        lambda request: _result(
+            request,
+            RoleExecutionStatus.SUCCEEDED,
+            usage=JobUsage(tokens=5, time_ms=10, calls=1),
+            checkpoint_ref="cp-1",
+            sanitized_result={"answer_summary": "ok"},
+        )
+    )
+    worker = SpecialistWorker(
+        scheduler,
+        uuid4(),
+        executor,
+        worker_id="specialist-1",
+        runs=runs,
+    )
+
+    assert asyncio.run(worker.tick()) is True
+    job = scheduler.get(job_id)
+    assert job.state is JobState.SUCCEEDED
+    assert job.usage.tokens == 5
+    assert job.checkpoint_ref == "cp-1"
+    assert job.result_ref == "agent-run:run-1"
+    assert job.lease_owner is None
+
+    assert len(runs.begun) == 1
+    run = runs.begun[0]
+    assert run.job_id == job_id
+    assert run.role == "research"
+    assert run.trace_id == "trace-success"
+    manifest = executor.registry.get(AgentRole.RESEARCH)
+    assert run.prompt_version == manifest.prompt_version
+    assert run.prompt_sha256 == manifest.prompt_sha256
+    assert runs.provider_requests == [("run-1", "req-success")]
+    assert runs.finished == [
+        ("run-1", AgentRunStatus.SUCCEEDED, {"answer_summary": "ok"}, None)
+    ]
+    # The job was not claimed a second time.
+    assert asyncio.run(worker.tick()) is False
+
+
+def test_specialist_worker_maps_retryable_nonretryable_and_dead_letter() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock, max_attempts=2)
+        runs = _Runs()
+        executor = _FakeExecutor(
+            lambda request: _result(
+                request, RoleExecutionStatus.FAILED, error_code="provider_error"
+            )
+        )
+        worker = SpecialistWorker(
+            scheduler, uuid4(), executor, worker_id="specialist-1", runs=runs
+        )
+        retryable_id = _research_job(scheduler, "retryable")
+        assert await worker.tick() is True
+        first = scheduler.get(retryable_id)
+        assert first.state is JobState.RETRY_WAIT
+        assert first.last_error_code == "provider_error"
+        assert first.attempts == 1
+        assert first.next_attempt_at == clock.now + timedelta(seconds=1)
+        assert runs.finished[-1][1] is AgentRunStatus.FAILED
+        assert runs.finished[-1][3] == "provider_error"
+
+        clock.advance(seconds=2)
+        assert await worker.tick() is True
+        dead = scheduler.get(retryable_id)
+        assert dead.state is JobState.DEAD_LETTER
+        assert dead.attempts == 2
+        assert dead.lease_owner is None
+
+        non_retryable_executor = _FakeExecutor(
+            lambda request: _result(
+                request, RoleExecutionStatus.FAILED, error_code="invalid_input"
+            )
+        )
+        non_retryable_worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            non_retryable_executor,
+            worker_id="specialist-2",
+            runs=_Runs(),
+        )
+        failed_id = _research_job(scheduler, "non-retryable")
+        assert await non_retryable_worker.tick() is True
+        failed = scheduler.get(failed_id)
+        assert failed.state is JobState.FAILED
+        assert failed.last_error_code == "invalid_input"
+        assert failed.attempts == 1
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_pauses_on_budget_and_resumes_with_new_budget() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        job_id = _research_job(scheduler, "budget", budget=JobBudget(max_tokens=10))
+        state = {"paused": True}
+
+        def outcome(request: SpecialistRequest) -> RoleExecutionResult:
+            if state["paused"]:
+                return _result(
+                    request,
+                    RoleExecutionStatus.PAUSED,
+                    error_code="budget_exhausted",
+                    usage=JobUsage(tokens=10),
+                    checkpoint_ref="cp-budget",
+                )
+            return _result(
+                request,
+                RoleExecutionStatus.SUCCEEDED,
+                usage=JobUsage(tokens=12),
+                checkpoint_ref="cp-budget",
+                sanitized_result={"answer_summary": "done"},
+            )
+
+        executor = _FakeExecutor(outcome)
+        worker = SpecialistWorker(
+            scheduler, uuid4(), executor, worker_id="specialist-1", runs=_Runs()
+        )
+        assert await worker.tick() is True
+        paused = scheduler.get(job_id)
+        assert paused.state is JobState.PAUSED
+        assert paused.paused_reason == "budget"
+        assert paused.checkpoint_ref == "cp-budget"
+        assert paused.usage.tokens == 10
+
+        scheduler.resume(job_id, budget=JobBudget(max_tokens=20))
+        state["paused"] = False
+        assert await worker.tick() is True
+        resumed = scheduler.get(job_id)
+        assert resumed.state is JobState.SUCCEEDED
+        assert executor.calls[-1].budget == JobBudget(max_tokens=20)
+        assert executor.calls[-1].checkpoint_ref == "cp-budget"
+        assert executor.calls[-1].usage.tokens == 10
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_cancel_confirmed_and_unconfirmed() -> None:
+    async def exercise() -> None:
+        for confirmed, expected_state in (
+            (True, JobState.CANCELLED),
+            (False, JobState.CANCEL_PENDING),
+        ):
+            clock = _FakeClock()
+            scheduler = _scheduler(clock)
+            job_id = _research_job(scheduler, f"cancel-{confirmed}")
+
+            def outcome(
+                request: SpecialistRequest,
+                *,
+                scheduler: PriorityJobScheduler = scheduler,
+                confirmed: bool = confirmed,
+            ) -> RoleExecutionResult:
+                scheduler.request_cancel(
+                    str(request.intake.job_id), reason="test_cancel"
+                )
+                if confirmed:
+                    return _result(
+                        request,
+                        RoleExecutionStatus.CANCELLED,
+                        error_code="cancelled",
+                        checkpoint_ref="cp-cancel",
+                        cancel_confirmed=True,
+                    )
+                return _result(
+                    request,
+                    RoleExecutionStatus.CANCEL_PENDING,
+                    error_code="cancel_pending",
+                    checkpoint_ref="cp-cancel",
+                    cancel_confirmed=False,
+                )
+
+            runs = _Runs()
+            worker = SpecialistWorker(
+                scheduler,
+                uuid4(),
+                _FakeExecutor(outcome),
+                worker_id="specialist-1",
+                runs=runs,
+            )
+            assert await worker.tick() is True
+            job = scheduler.get(job_id)
+            assert job.state is expected_state
+            assert runs.finished[-1][1] is AgentRunStatus.CANCELLED
+            if confirmed:
+                assert job.lease_owner is None
+                assert job.last_error_code is None or job.last_error_code == "cancelled"
+            else:
+                assert job.lease_owner == "specialist-1"
+                assert job.cancel_reason is not None
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_does_not_commit_after_lease_lost() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        job_id = _research_job(scheduler, "lease-lost")
+        runs = _Runs()
+
+        def outcome(request: SpecialistRequest) -> RoleExecutionResult:
+            with scheduler.repository.transaction():
+                stored = scheduler.repository.get(str(request.intake.job_id))
+                assert stored is not None
+                scheduler.repository.put(replace(stored, lease_owner="someone-else"))
+            return _result(
+                request,
+                RoleExecutionStatus.SUCCEEDED,
+                checkpoint_ref="cp-lost",
+                sanitized_result={"answer_summary": "must-not-commit"},
+            )
+
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            _FakeExecutor(outcome),
+            worker_id="specialist-1",
+            runs=runs,
+        )
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.RUNNING
+        assert job.lease_owner == "someone-else"
+        assert job.result_ref is None
+        assert job.usage.tokens == 0
+        assert runs.finished[-1][1] is AgentRunStatus.FAILED
+        assert runs.finished[-1][3] == "lease_lost"
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_fails_main_and_unsupported_kind() -> None:
+    async def exercise() -> None:
+        for kind in ("main", "chat", "unknown-kind"):
+            clock = _FakeClock()
+            scheduler = _scheduler(clock)
+            job = scheduler.enqueue(
+                NewJob(
+                    kind=kind,
+                    idempotency_key=f"unsupported-{kind}",
+                    priority=Priority.P2,
+                )
+            ).job
+            runs = _Runs()
+            worker = SpecialistWorker(
+                scheduler,
+                uuid4(),
+                _FakeExecutor(
+                    lambda request: _result(request, RoleExecutionStatus.SUCCEEDED)
+                ),
+                worker_id="specialist-1",
+                runs=runs,
+            )
+            assert await worker.tick() is True
+            stored = scheduler.get(job.id)
+            assert stored.state is JobState.FAILED
+            assert stored.last_error_code == "unsupported_job_kind"
+            assert stored.attempts == 1
+            assert runs.begun == []
+
+    asyncio.run(exercise())
+
+
+class _FakeRouter:
+    def __init__(self) -> None:
+        self.requests: list[LLMRequest] = []
+        self.tags: list[str] = []
+
+    @property
+    def active_request_id(self) -> UUID | None:
+        return None
+
+    def slot_state(self) -> Any:
+        return SimpleNamespace(
+            lifecycle_state="idle",
+            request_id=None,
+            owner_epoch=0,
+            unknown_reason=None,
+        )
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        self.requests.append(request)
+        text = "\n".join(message.text for message in request.messages)
+        if "Role input" in text:
+            self.tags.append("specialist")
+            payload = (
+                '{"answer_summary":"ok","source_refs":[],'
+                '"timestamp":"2026-12-26T00:00:00Z","confidence":0.5,'
+                '"conflicts":[],"knowledge_candidate":null}'
+            )
+        else:
+            self.tags.append("chat")
+            payload = "chat ok"
+        yield LLMTextDelta(request.request_id, payload)
+        yield LLMCompleted(
+            request.request_id,
+            usage=LLMUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+        )
+
+    async def cancel_active(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
+    async def confirm_termination(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
+
+class _ChatStore:
+    def __init__(self, claims: list[Claim]) -> None:
+        self._claims = list(claims)
+        self.finished: list[tuple[str, str | None, str | None]] = []
+        self.deltas: list[str] = []
+
+    @asynccontextmanager
+    async def worker_lock(self) -> AsyncGenerator[bool]:
+        yield True
+
+    async def record_worker_heartbeat(self, _worker_id: UUID, _status: str) -> None:
+        pass
+
+    async def claim(self, _owner_id: UUID, _worker_id: UUID) -> Claim | None:
+        if not self._claims:
+            return None
+        return self._claims.pop(0)
+
+    async def job_counts(self, _owner_id: UUID) -> dict[str, int]:
+        return {"queued": len(self._claims)}
+
+    async def context(self, _claim: Claim) -> list[tuple[str, str]]:
+        return [("user", "hello")]
+
+    async def delta(self, _claim: Claim, text: str) -> bool:
+        self.deltas.append(text)
+        return True
+
+    async def voice(self, _claim: Claim, text: str) -> bool:
+        del text
+        return True
+
+    async def renew_lease(self, _claim: Claim) -> bool:
+        return False
+
+    async def finish(
+        self,
+        _claim: Claim,
+        event_type: EventType,
+        *,
+        reply: str | None = None,
+        code: str | None = None,
+        parts: tuple[object, ...] = (),
+    ) -> None:
+        del parts
+        self.finished.append((event_type, reply, code))
+
+
+class _PendingChatStore(_ChatStore):
+    async def claim(self, _owner_id: UUID, _worker_id: UUID) -> Claim | None:
+        return None
+
+
+def _chat_claim() -> Claim:
+    return Claim(
+        Turn(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            state="running",
+            trace_id=uuid4(),
+            version=1,
+        ),
+        uuid4(),
+        uuid4(),
+        1,
+        1,
+        "concise",
+    )
+
+
+def _dynamic_worker(
+    scheduler: PriorityJobScheduler,
+    chat_store: _ChatStore,
+    router: _FakeRouter,
+) -> DynamicAgentWorker:
+    async def build_bundle(
+        _provider_store: ProviderRepository,
+        _owner_id: UUID,
+        **_kwargs: object,
+    ) -> LLMBundle:
+        return LLMBundle(
+            router=cast(PolicyLLMRouter, router),
+            slot_stores=(),
+            model="mock-model",
+            signature="sig-1",
+        )
+
+    return DynamicAgentWorker(
+        cast(PostgresChat, chat_store),
+        cast(ProviderRepository, object()),
+        slot_root=Path("unused"),
+        scheduler=scheduler,
+        bundle_builder=build_bundle,
+    )
+
+
+def test_dynamic_agent_worker_runs_p0_specialist_before_chat() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        p0_id = _research_job(
+            scheduler, "p0", priority=Priority.P0, budget=JobBudget(max_tokens=100000)
+        )
+        p2_id = _research_job(
+            scheduler, "p2", priority=Priority.P2, budget=JobBudget(max_tokens=100000)
+        )
+        chat_store = _ChatStore([_chat_claim()])
+        router = _FakeRouter()
+        worker = _dynamic_worker(scheduler, chat_store, router)
+
+        assert await worker.tick_owner(uuid4()) is True
+        # P0 specialist preempts the P1 chat turn; P2 waits until chat is idle.
+        assert router.tags == ["specialist", "chat"]
+        assert scheduler.get(p0_id).state is JobState.SUCCEEDED
+        assert scheduler.get(p2_id).state is JobState.QUEUED
+
+        assert await worker.tick_owner(uuid4()) is True
+        assert router.tags == ["specialist", "chat", "specialist"]
+        assert scheduler.get(p2_id).state is JobState.SUCCEEDED
+        await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_p2_specialist_does_not_block_chat() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        p2_id = _research_job(
+            scheduler,
+            "p2-only",
+            priority=Priority.P2,
+            budget=JobBudget(max_tokens=100000),
+        )
+        chat_store = _ChatStore([_chat_claim()])
+        router = _FakeRouter()
+        worker = _dynamic_worker(scheduler, chat_store, router)
+
+        assert await worker.tick_owner(uuid4()) is True
+        assert router.tags == ["chat"]
+        assert scheduler.get(p2_id).state is JobState.QUEUED
+
+        assert await worker.tick_owner(uuid4()) is True
+        assert router.tags == ["chat", "specialist"]
+        assert scheduler.get(p2_id).state is JobState.SUCCEEDED
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_does_not_claim_p2_while_chat_pending() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        p2_id = _research_job(
+            scheduler,
+            "p2-blocked",
+            priority=Priority.P2,
+            budget=JobBudget(max_tokens=100000),
+        )
+        chat_store = _PendingChatStore([_chat_claim()])
+        router = _FakeRouter()
+        worker = _dynamic_worker(scheduler, chat_store, router)
+        owner_id = uuid4()
+        outbox_before = len(scheduler.outbox())
+
+        for _ in range(3):
+            assert await worker.tick_owner(owner_id) is False
+
+        blocked = scheduler.get(p2_id)
+        assert blocked.state is JobState.QUEUED
+        assert blocked.attempts == 0
+        assert blocked.lease_epoch == 0
+        assert len(scheduler.outbox()) == outbox_before
+        assert router.tags == []
+
+        # P1 specialists keep their existing policy while chat is pending.
+        p1_id = _research_job(
+            scheduler,
+            "p1-unblocked",
+            priority=Priority.P1,
+            budget=JobBudget(max_tokens=100000),
+        )
+        assert await worker.tick_owner(owner_id) is True
+        assert scheduler.get(p1_id).state is JobState.SUCCEEDED
+        assert scheduler.get(p2_id).state is JobState.QUEUED
+        assert scheduler.get(p2_id).attempts == 0
+        assert router.tags == ["specialist"]
+        await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_shares_one_bundle_for_chat_and_specialist() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        _research_job(
+            scheduler,
+            "shared",
+            priority=Priority.P0,
+            budget=JobBudget(max_tokens=100000),
+        )
+        chat_store = _ChatStore([_chat_claim()])
+        router = _FakeRouter()
+        built: list[LLMBundle] = []
+
+        async def build_bundle(
+            _provider_store: ProviderRepository,
+            _owner_id: UUID,
+            **_kwargs: object,
+        ) -> LLMBundle:
+            bundle = LLMBundle(
+                router=cast(PolicyLLMRouter, router),
+                slot_stores=(),
+                model="mock-model",
+                signature="sig-shared",
+            )
+            built.append(bundle)
+            return bundle
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            scheduler=scheduler,
+            bundle_builder=build_bundle,
+        )
+        assert await worker.tick_owner(uuid4()) is True
+        assert router.tags == ["specialist", "chat"]
+        assert len(built) == 1
+        # Both requests went through the same shared router/slot bundle.
+        assert len(router.requests) == 2
+        assert worker.bundle is built[0]
+
+    asyncio.run(exercise())
+
+
+RESEARCH_OUTPUT_JSON = json.dumps(
+    {
+        "answer_summary": "synthetic summary",
+        "source_refs": [],
+        "timestamp": "2026-12-26T00:00:00Z",
+        "confidence": 0.5,
+        "conflicts": [],
+        "knowledge_candidate": None,
+    }
+)
+
+
+def test_specialist_worker_strips_intake_keys_for_strict_role_inputs() -> None:
+    async def exercise() -> None:
+        outputs = {
+            "research": RESEARCH_OUTPUT_JSON,
+            "secretary": json.dumps(
+                {
+                    "status": "completed",
+                    "summary": "ok",
+                    "data_summaries": [],
+                    "proposal": None,
+                    "action_receipt": None,
+                    "follow_up": None,
+                }
+            ),
+            "infrastructure": json.dumps(
+                {
+                    "incident_ref": "inc-1",
+                    "facts": [],
+                    "hypotheses": [],
+                    "impact": "",
+                    "suggested_actions": [],
+                    "severity_suggestion": None,
+                    "unanswered_questions": [],
+                }
+            ),
+        }
+
+        class _RoleGateway:
+            def __init__(self) -> None:
+                self.requests: list[LLMRequest] = []
+                self.active_request_id: UUID | None = None
+
+            async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+                self.requests.append(request)
+                text = "\n".join(message.text for message in request.messages)
+                if "role=research" in text:
+                    payload = outputs["research"]
+                elif "role=secretary" in text:
+                    payload = outputs["secretary"]
+                else:
+                    payload = outputs["infrastructure"]
+                yield LLMTextDelta(request.request_id, payload)
+                yield LLMCompleted(
+                    request.request_id,
+                    usage=LLMUsage(
+                        prompt_tokens=1, completion_tokens=1, total_tokens=2
+                    ),
+                )
+
+            async def cancel_active(self, request_id: UUID) -> CancelResult:
+                del request_id
+                return CancelResult.UNCONFIRMED
+
+            async def confirm_termination(self, request_id: UUID) -> CancelResult:
+                del request_id
+                return CancelResult.UNCONFIRMED
+
+        gateway = _RoleGateway()
+        executor = RoleExecutor(
+            gateway, "mock-model", registry=AgentManifestRegistry.load_default()
+        )
+        role_payloads: dict[str, dict[str, object]] = {
+            "research": {
+                "query": "synthetic",
+                "area": "weather",
+                "freshness": "today",
+            },
+            "secretary": {
+                "request": "synthetic",
+                "timezone": "UTC",
+                "resources": [],
+            },
+            "infrastructure": {
+                "target": "api",
+                "window": "15m",
+                "signals": ["cpu"],
+                "incident_ref": "inc-1",
+            },
+        }
+        intake_extras: dict[str, object] = {
+            "temporary": False,
+            "origin_character_id": str(uuid4()),
+            "bundle_version": "bundle-v1",
+            "generation_id": "gen-1",
+            "persona_id": str(uuid4()),
+            "scope_kind": "owner_shared",
+            "source": "scheduler",
+        }
+        for kind, payload in role_payloads.items():
+            clock = _FakeClock()
+            scheduler = _scheduler(clock)
+            job = scheduler.enqueue(
+                NewJob(
+                    kind=kind,
+                    idempotency_key=f"intake-{kind}",
+                    priority=Priority.P2,
+                    payload={**payload, **intake_extras},
+                )
+            ).job
+            worker = SpecialistWorker(
+                scheduler,
+                uuid4(),
+                executor,
+                worker_id="specialist-intake",
+                runs=_Runs(),
+            )
+            assert await worker.tick() is True
+            stored = scheduler.get(job.id)
+            assert stored.state is JobState.SUCCEEDED, (
+                kind,
+                stored.last_error_code,
+            )
+        assert len(gateway.requests) == 3
+
+    asyncio.run(exercise())
+
+
+class _TimeoutProvider:
+    def __init__(self, cancel_result: CancelResult) -> None:
+        self.cancel_result = cancel_result
+        self.requests: list[UUID] = []
+        self.cancelled: list[UUID] = []
+
+    async def capabilities(self) -> LLMCapabilities:
+        return LLMCapabilities(frozenset({"test-model"}))
+
+    def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        async def generate() -> AsyncGenerator[LLMEvent]:
+            self.requests.append(request.request_id)
+            raise LLMTimeout("timeout")
+            yield  # pragma: no cover - unreachable, keeps generator shape.
+
+        return generate()
+
+    async def cancel(self, request_id: UUID) -> CancelResult:
+        self.cancelled.append(request_id)
+        return self.cancel_result
+
+
+def test_real_gateway_timeout_confirmed_releases_slot_and_retries(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock, max_attempts=2)
+        job_id = _research_job(scheduler, "real-confirmed")
+        slot_store = LLMSlotStore.initialize(
+            tmp_path / "slot-confirmed", subscription_id=uuid4()
+        )
+        provider = _TimeoutProvider(CancelResult.CONFIRMED)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=5.0)
+        executor = RoleExecutor(
+            gateway, "test-model", registry=AgentManifestRegistry.load_default()
+        )
+        runs = _Runs()
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id="specialist-real",
+            runs=runs,
+        )
+
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.RETRY_WAIT
+        assert job.last_error_code == "provider_timeout"
+        assert provider.cancelled == provider.requests
+        assert job.request_id == str(provider.requests[0])
+        assert runs.provider_requests == [("run-1", job.request_id)]
+        state = slot_store.inspect()
+        assert state.lifecycle_state == "idle"
+        assert state.request_id is None
+
+    asyncio.run(exercise())
+
+
+def test_real_gateway_timeout_unconfirmed_blocks_via_job_request_id(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        job_id = _research_job(scheduler, "real-unconfirmed")
+        slot_store = LLMSlotStore.initialize(
+            tmp_path / "slot-unconfirmed", subscription_id=uuid4()
+        )
+        provider = _TimeoutProvider(CancelResult.UNCONFIRMED)
+        gateway = LLMGateway(provider, slot_store=slot_store, timeout_seconds=5.0)
+        executor = RoleExecutor(
+            gateway, "test-model", registry=AgentManifestRegistry.load_default()
+        )
+        runs = _Runs()
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id="specialist-real",
+            runs=runs,
+        )
+
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.CANCEL_PENDING
+        assert job.request_id is not None
+        assert job.request_id == str(provider.requests[0])
+        assert runs.provider_requests == [("run-1", job.request_id)]
+        slot_state = slot_store.inspect()
+        assert slot_state.lifecycle_state == "unknown"
+        assert str(slot_state.request_id) == job.request_id
+
+        report = SlotReconciler(scheduler, (slot_store,)).reconcile(now=clock.now)
+        assert report.cancel_pending == ()
+        assert scheduler.get(job_id).state is JobState.CANCEL_PENDING
+        assert scheduler.claim("worker-2") is None
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_renews_lease_during_long_execution() -> None:
+    async def exercise() -> None:
+        scheduler = PriorityJobScheduler(
+            InMemoryJobRepository(),
+            policy=SchedulerPolicy(
+                retry=RetryPolicy(
+                    max_attempts=2,
+                    base_delay_ms=1000,
+                    max_delay_ms=1000,
+                    jitter_ratio=0.0,
+                ),
+                lease_seconds=0.3,
+            ),
+            rng=lambda: 0.0,
+        )
+        job_id = _research_job(scheduler, "long-running")
+
+        async def outcome(request: SpecialistRequest) -> RoleExecutionResult:
+            await asyncio.sleep(0.75)
+            return _result(
+                request,
+                RoleExecutionStatus.SUCCEEDED,
+                checkpoint_ref="cp-long",
+                sanitized_result={"answer_summary": "ok"},
+            )
+
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            _FakeExecutor(outcome),
+            worker_id="specialist-long",
+            runs=_Runs(),
+            lease_renew_interval_seconds=0.05,
+        )
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.SUCCEEDED
+        assert job.checkpoint_ref == "cp-long"
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_cancels_execution_on_lease_lost() -> None:
+    async def exercise() -> None:
+        scheduler = PriorityJobScheduler(
+            InMemoryJobRepository(),
+            policy=SchedulerPolicy(
+                retry=RetryPolicy(
+                    max_attempts=2,
+                    base_delay_ms=1000,
+                    max_delay_ms=1000,
+                    jitter_ratio=0.0,
+                ),
+                lease_seconds=30.0,
+            ),
+            rng=lambda: 0.0,
+        )
+        job_id = _research_job(scheduler, "lease-lost-mid")
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def outcome(request: SpecialistRequest) -> RoleExecutionResult:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return _result(
+                request,
+                RoleExecutionStatus.SUCCEEDED,
+                sanitized_result={"answer_summary": "never"},
+            )
+
+        runs = _Runs()
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            _FakeExecutor(outcome),
+            worker_id="specialist-1",
+            runs=runs,
+            lease_renew_interval_seconds=0.02,
+        )
+        task = asyncio.create_task(worker.tick())
+        await started.wait()
+        with scheduler.repository.transaction():
+            current = scheduler.repository.get(job_id)
+            assert current is not None
+            scheduler.repository.put(replace(current, lease_owner="someone-else"))
+        assert await asyncio.wait_for(task, timeout=5) is True
+        assert cancelled.is_set()
+        job = scheduler.get(job_id)
+        assert job.state is not JobState.SUCCEEDED
+        assert job.lease_owner == "someone-else"
+        assert runs.finished[-1][1] is AgentRunStatus.FAILED
+        assert runs.finished[-1][3] == "lease_lost"
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_treats_tool_effect_unknown_as_non_retryable() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock, max_attempts=3)
+        job_id = _research_job(scheduler, "tool-unknown")
+        executor = _FakeExecutor(
+            lambda request: _result(
+                request,
+                RoleExecutionStatus.FAILED,
+                error_code="tool_effect_unknown",
+            )
+        )
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id="specialist-1",
+            runs=_Runs(),
+        )
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.FAILED
+        assert job.last_error_code == "tool_effect_unknown"
+        assert await worker.tick() is False
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_yields_p2_specialist_for_p0_and_resumes() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        p2_id = _research_job(
+            scheduler,
+            "yield-p2",
+            priority=Priority.P2,
+            budget=JobBudget(max_tokens=100000),
+        )
+        attempts: dict[str, int] = {}
+        order: list[str] = []
+        p0_ids: list[str] = []
+
+        class _YieldGateway:
+            def __init__(self) -> None:
+                self.active_request_id: UUID | None = None
+
+            async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+                text = "\n".join(message.text for message in request.messages)
+                match = re.search(r"job_id=([0-9a-f-]+)", text)
+                assert match is not None
+                job_id = match.group(1)
+                count = attempts.get(job_id, 0) + 1
+                attempts[job_id] = count
+                if job_id == p2_id and count == 1:
+                    p0 = scheduler.enqueue(
+                        NewJob(
+                            kind="research",
+                            idempotency_key="p0-arrived",
+                            priority=Priority.P0,
+                            payload={
+                                "query": "synthetic",
+                                "area": "weather",
+                                "freshness": "today",
+                            },
+                            budget=JobBudget(max_tokens=100000),
+                        )
+                    ).job
+                    p0_ids.append(p0.id)
+                    order.append("p2:1")
+                    payload = "not-json"
+                elif job_id == p2_id:
+                    order.append("p2:2")
+                    payload = RESEARCH_OUTPUT_JSON
+                else:
+                    order.append("p0:1")
+                    payload = RESEARCH_OUTPUT_JSON
+                yield LLMTextDelta(request.request_id, payload)
+                yield LLMCompleted(
+                    request.request_id,
+                    usage=LLMUsage(total_tokens=2),
+                )
+
+            async def cancel_active(self, request_id: UUID) -> CancelResult:
+                del request_id
+                return CancelResult.UNCONFIRMED
+
+            async def confirm_termination(self, request_id: UUID) -> CancelResult:
+                del request_id
+                return CancelResult.UNCONFIRMED
+
+        gateway = _YieldGateway()
+        inner = RoleExecutor(
+            gateway, "mock-model", registry=AgentManifestRegistry.load_default()
+        )
+        recorded: list[SpecialistRequest] = []
+
+        class _RecordingExecutor:
+            def __init__(self) -> None:
+                self.registry = inner.registry
+
+            async def execute(
+                self,
+                request: SpecialistRequest,
+                *,
+                should_yield: Any = None,
+                on_provider_request: Any = None,
+            ) -> RoleExecutionResult:
+                recorded.append(request)
+                return await inner.execute(
+                    request,
+                    should_yield=should_yield,
+                    on_provider_request=on_provider_request,
+                )
+
+        executor = _RecordingExecutor()
+        chat_store = _ChatStore([])
+        router = _FakeRouter()
+
+        async def build_bundle(
+            _provider_store: ProviderRepository,
+            _owner_id: UUID,
+            **_kwargs: object,
+        ) -> LLMBundle:
+            return LLMBundle(
+                router=cast(PolicyLLMRouter, router),
+                slot_stores=(),
+                model="mock-model",
+                signature="sig-yield",
+            )
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            scheduler=scheduler,
+            bundle_builder=build_bundle,
+            specialist_factory=lambda _bundle: executor,
+        )
+        owner_id = uuid4()
+
+        assert await worker.tick_owner(owner_id) is True
+        first = scheduler.get(p2_id)
+        assert first.state is JobState.QUEUED
+        assert first.checkpoint_ref is not None
+        assert first.attempts == 0
+        assert len(p0_ids) == 1
+        assert scheduler.get(p0_ids[0]).state is JobState.QUEUED
+        yielded_checkpoint = first.checkpoint_ref
+
+        assert await worker.tick_owner(owner_id) is True
+        assert scheduler.get(p0_ids[0]).state is JobState.SUCCEEDED
+        assert scheduler.get(p2_id).state is JobState.SUCCEEDED
+        assert order == ["p2:1", "p0:1", "p2:2"]
+        assert len(recorded) == 3
+        assert recorded[0].checkpoint_ref is None
+        assert recorded[2].checkpoint_ref == yielded_checkpoint
+        await worker.aclose()
+
+    asyncio.run(exercise())

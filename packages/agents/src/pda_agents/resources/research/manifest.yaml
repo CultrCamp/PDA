@@ -1,0 +1,26 @@
+role: research
+prompt_version: 1
+input_schema: ResearchInput
+output_schema: ResearchOutput
+allowed_tool_classes:
+  - research_read
+  - knowledge_proposal
+memory_scopes:
+  - scope_kind: owner_shared
+    areas: [knowledge]
+    resources: []
+default_priority: P6
+priority_overrides: {}
+timeout_seconds: 60
+max_steps: 6
+max_tokens: 3072
+max_tool_calls: 10
+effect_policy:
+  mode: proposal_only
+  effects: []
+retry_rules:
+  max_attempts: 3
+  base_delay_ms: 1000
+  max_delay_ms: 30000
+  jitter_ratio: 0.25
+execution_mode: llm

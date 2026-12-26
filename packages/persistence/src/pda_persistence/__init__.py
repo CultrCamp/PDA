@@ -6,10 +6,12 @@ from pda_persistence.character_speech import (
     SpeechProfileConflict,
     SpeechProfileUnavailable,
 )
+from pda_persistence.jobs import PostgresJobRepository
 from pda_persistence.knowledge_store import PostgresKnowledgeStore
 
 __all__ = [
     "InMemorySpeechProfiles",
+    "PostgresJobRepository",
     "PostgresKnowledgeStore",
     "PostgresSpeechProfiles",
     "SpeechProfileConflict",

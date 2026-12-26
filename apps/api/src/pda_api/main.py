@@ -72,6 +72,7 @@ from pda_persistence.retention import (
     RetentionUnavailable,
 )
 from pda_providers.request_queues import render_request_queue_metrics
+from pda_scheduler import JobState
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
 type ReadinessWorker = WorkerReadiness | Literal["unknown"]
@@ -116,6 +117,18 @@ class JobCounts(BaseModel):
     cancelled: int = 0
 
 
+class SchedulerJobCounts(BaseModel):
+    queued: int = 0
+    running: int = 0
+    paused: int = 0
+    retry_wait: int = 0
+    cancel_pending: int = 0
+    cancelled: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    dead_letter: int = 0
+
+
 class OpsDiagnostics(BaseModel):
     mode: Literal["normal", "degraded"]
     database: Literal["ok"]
@@ -123,6 +136,7 @@ class OpsDiagnostics(BaseModel):
     worker: WorkerDiagnostics
     jobs: JobCounts
     slots: list[SlotDiagnostics]
+    scheduler: SchedulerJobCounts | None = None
 
 
 class Error(BaseModel):
@@ -247,6 +261,23 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
             f'pda_chat_jobs{{state="cancelled"}} {snapshot.jobs.cancelled}',
         ]
     )
+    if snapshot.scheduler is not None:
+        scheduler = snapshot.scheduler
+        lines.extend(
+            [
+                "# HELP pda_scheduler_jobs Current durable scheduler jobs by state.",
+                "# TYPE pda_scheduler_jobs gauge",
+                f'pda_scheduler_jobs{{state="queued"}} {scheduler.queued}',
+                f'pda_scheduler_jobs{{state="running"}} {scheduler.running}',
+                f'pda_scheduler_jobs{{state="paused"}} {scheduler.paused}',
+                f'pda_scheduler_jobs{{state="retry_wait"}} {scheduler.retry_wait}',
+                f'pda_scheduler_jobs{{state="cancel_pending"}} {scheduler.cancel_pending}',
+                f'pda_scheduler_jobs{{state="cancelled"}} {scheduler.cancelled}',
+                f'pda_scheduler_jobs{{state="succeeded"}} {scheduler.succeeded}',
+                f'pda_scheduler_jobs{{state="failed"}} {scheduler.failed}',
+                f'pda_scheduler_jobs{{state="dead_letter"}} {scheduler.dead_letter}',
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -322,6 +353,9 @@ def create_app(
     app.state.knowledge_service = knowledge_service
     app.state.hybrid_search = hybrid_search
     app.state.embedding_provider_resolver = embedding_provider_resolver
+    app.state.job_repository = None
+    app.state.job_scheduler = None
+    app.state.job_owner_id = None
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Any) -> Response:
@@ -515,6 +549,7 @@ def create_app(
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.integrations import install_integrations
+    from pda_api.jobs import install_jobs
     from pda_api.mail import install_mail
     from pda_api.memories import install_memories
     from pda_api.notifications import install_notifications
@@ -529,6 +564,7 @@ def create_app(
     install_notifications(app, owner)
     install_mail(app, owner)
     install_integrations(app, owner)
+    install_jobs(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
@@ -585,6 +621,21 @@ def create_app(
             for slot in slots
             if slot.lifecycle_state == "unknown"
         )
+        scheduler = getattr(request.app.state, "job_scheduler", None)
+        scheduler_counts: SchedulerJobCounts | None = None
+        if scheduler is not None:
+            raw_counts = await asyncio.to_thread(scheduler.counts)
+            scheduler_counts = SchedulerJobCounts(
+                queued=raw_counts.get(JobState.QUEUED, 0),
+                running=raw_counts.get(JobState.RUNNING, 0),
+                paused=raw_counts.get(JobState.PAUSED, 0),
+                retry_wait=raw_counts.get(JobState.RETRY_WAIT, 0),
+                cancel_pending=raw_counts.get(JobState.CANCEL_PENDING, 0),
+                cancelled=raw_counts.get(JobState.CANCELLED, 0),
+                succeeded=raw_counts.get(JobState.SUCCEEDED, 0),
+                failed=raw_counts.get(JobState.FAILED, 0),
+                dead_letter=raw_counts.get(JobState.DEAD_LETTER, 0),
+            )
         _log_readiness_transition(
             request.app,
             mode=mode,
@@ -606,6 +657,7 @@ def create_app(
             ),
             jobs=JobCounts(**counts),
             slots=slots,
+            scheduler=scheduler_counts,
         )
 
     Owner = Annotated[UUID, Depends(owner)]
@@ -661,7 +713,7 @@ def create_app(
         )
         return JSONResponse(body.model_dump(mode="json"), status_code=503)
 
-    @app.get("/api/v1/ops/diagnostics")
+    @app.get("/api/v1/ops/diagnostics", response_model_exclude_none=True)
     async def ops_diagnostics(request: Request, owner_id: Owner) -> OpsDiagnostics:
         return await collect_diagnostics(request, owner_id)
 

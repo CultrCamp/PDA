@@ -1540,7 +1540,12 @@ class PostgresChat:
             return await self._conversation_by_id(session, owner_id, conversation_id)
 
     async def delete_conversation(
-        self, owner_id: UUID, conversation_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        conversation_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> None:
         """Manually delete a conversation original and propagate its tombstone."""
         async with self._connection() as session, session.begin():
@@ -1637,6 +1642,7 @@ class PostgresChat:
                     },
                     schema_version=1,
                     created_at=now,
+                    trace_id=trace_id or uuid4(),
                 )
             )
             if row["active"]:

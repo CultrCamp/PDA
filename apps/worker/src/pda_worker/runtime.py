@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
@@ -21,6 +27,7 @@ from pda_agent_runtime.provider_router import (
     UsageRecorder,
     compute_key_scope_hash,
 )
+from pda_agent_runtime.specialist.executor import RoleExecutor
 from pda_emotion import EmotionEngine
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import WidgetEngine
@@ -30,6 +37,7 @@ from pda_persistence.providers import (
     ProviderAdapterType,
     ProviderQueueSettings,
     ProviderRepository,
+    ProviderView,
     UsagePolicyConfig,
 )
 from pda_providers.adapters import AdapterContext, get_adapter
@@ -40,8 +48,16 @@ from pda_providers.vision import (
     VisionProvider,
     VisionProviderError,
 )
+from pda_scheduler import Priority, PriorityJobScheduler
 from pda_security.service import ToolService
 from pda_worker.chat import ChatWorker
+from pda_worker.reconciler import SlotReconciler
+from pda_worker.specialist import (
+    AgentRunRecorder,
+    SpecialistExecutor,
+    SpecialistWorker,
+    run_sync,
+)
 
 
 class ProviderRuntimeConfig(BaseModel):
@@ -246,7 +262,50 @@ async def build_vision_from_provider_store(
     return None
 
 
-async def build_router_from_provider_store(
+@dataclass(slots=True)
+class LLMBundle:
+    """Shared router, durable slot stores, model, and config signature for one owner."""
+
+    router: PolicyLLMRouter
+    slot_stores: tuple[LLMSlotStore, ...]
+    model: str
+    signature: str
+
+    async def aclose(self) -> None:
+        for slot_store in self.slot_stores:
+            await asyncio.to_thread(slot_store.close)
+
+
+def _bundle_signature(
+    llm_items: list[ProviderView],
+    key_scope_hashes: list[str],
+) -> str:
+    material = [
+        {
+            "provider_id": str(item.id),
+            "provider_key": item.provider_key,
+            "adapter_type": item.adapter_type,
+            "endpoint": item.endpoint,
+            "model": item.capability_models["llm"],
+            "key_scope_hash": key_scope_hash,
+            "timeout_seconds": item.timeout_seconds,
+            "policy_version": item.policy_version,
+            "allow_fallback": item.allow_fallback,
+            "usage_policy": item.usage_policy.model_dump(mode="json"),
+        }
+        for item, key_scope_hash in zip(llm_items, key_scope_hashes, strict=True)
+    ]
+    encoded = json.dumps(
+        material,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+async def build_llm_bundle_from_provider_store(
     provider_store: ProviderRepository,
     owner_id: UUID,
     *,
@@ -255,8 +314,8 @@ async def build_router_from_provider_store(
     initialize_missing_slots: bool = False,
     connect_timeout_seconds: float = 10.0,
     include_stream_usage: bool = True,
-) -> PolicyLLMRouter:
-    """Build a policy-checked router directly from persisted server-side provider records."""
+) -> LLMBundle:
+    """Build a shared policy-checked router and its durable slot stores."""
     items = await provider_store.list_providers(owner_id)
     llm_items = [
         item
@@ -272,6 +331,8 @@ async def build_router_from_provider_store(
 
     slot_root.mkdir(parents=True, exist_ok=True)
     routes: list[ProviderRoute] = []
+    slot_stores: list[LLMSlotStore] = []
+    key_scope_hashes: list[str] = []
     for item in llm_items:
         secret = await provider_store.read_secret(owner_id, item.id)
         slot_dir = slot_root / str(item.id)
@@ -279,6 +340,7 @@ async def build_router_from_provider_store(
             slot_store = LLMSlotStore.initialize(slot_dir, subscription_id=item.id)
         else:
             slot_store = LLMSlotStore(slot_dir, subscription_id=item.id)
+        slot_stores.append(slot_store)
         provider = get_adapter(item.adapter_type).create_llm(
             AdapterContext(
                 ProviderConnectionConfig(
@@ -299,12 +361,14 @@ async def build_router_from_provider_store(
         gateway = LLMGateway(
             provider, slot_store=slot_store, timeout_seconds=item.timeout_seconds
         )
+        key_scope_hash = compute_key_scope_hash(item.endpoint, secret)
+        key_scope_hashes.append(key_scope_hash)
         routes.append(
             ProviderRoute(
                 provider_id=item.id,
                 provider_key=item.provider_key,
                 model=item.capability_models["llm"],
-                key_scope_hash=compute_key_scope_hash(item.endpoint, secret),
+                key_scope_hash=key_scope_hash,
                 gateway=gateway,
                 policy=_to_runtime_policy(item.usage_policy),
                 enabled=True,
@@ -322,12 +386,41 @@ async def build_router_from_provider_store(
     async def record_usage(record: UsageRecord) -> None:
         await provider_store.record_usage(owner_id, record)
 
-    return PolicyLLMRouter(
+    router = PolicyLLMRouter(
         routes,
         allow_fallback=llm_items[0].allow_fallback,
         usage_reader=read_usage,
         usage_recorder=record_usage,
     )
+    return LLMBundle(
+        router=router,
+        slot_stores=tuple(slot_stores),
+        model=router.primary.model,
+        signature=_bundle_signature(llm_items, key_scope_hashes),
+    )
+
+
+async def build_router_from_provider_store(
+    provider_store: ProviderRepository,
+    owner_id: UUID,
+    *,
+    slot_root: Path,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    initialize_missing_slots: bool = False,
+    connect_timeout_seconds: float = 10.0,
+    include_stream_usage: bool = True,
+) -> PolicyLLMRouter:
+    """Build a policy-checked router directly from persisted server-side provider records."""
+    bundle = await build_llm_bundle_from_provider_store(
+        provider_store,
+        owner_id,
+        slot_root=slot_root,
+        transport=transport,
+        initialize_missing_slots=initialize_missing_slots,
+        connect_timeout_seconds=connect_timeout_seconds,
+        include_stream_usage=include_stream_usage,
+    )
+    return bundle.router
 
 
 async def build_worker_from_provider_store(
@@ -464,3 +557,199 @@ class DynamicProviderChatWorker:
             chat_logging=self._chat_logging,
         )
         return await worker.tick()
+
+
+class DynamicAgentWorker:
+    """Resolve one shared LLM bundle per tick and run chat plus specialist jobs."""
+
+    def __init__(
+        self,
+        chat_store: PostgresChat,
+        provider_store: ProviderRepository,
+        *,
+        slot_root: Path,
+        connect_timeout_seconds: float = 10.0,
+        include_stream_usage: bool = True,
+        transport: httpx2.AsyncBaseTransport | None = None,
+        emotion: EmotionEngine | None = None,
+        memory: MemoryEngine | None = None,
+        personality: PersonalityEngine | None = None,
+        widget_engine: WidgetEngine | None = None,
+        tool_service: ToolService | None = None,
+        mcp_manager: MCPManager | None = None,
+        principal_mode: Literal["enforce", "disabled"] = "enforce",
+        chat_logging: bool = False,
+        scheduler: PriorityJobScheduler | None = None,
+        bundle_builder: Callable[..., Awaitable[LLMBundle]] | None = None,
+        specialist_factory: Callable[[LLMBundle], SpecialistExecutor] | None = None,
+        agent_runs: AgentRunRecorder | None = None,
+        specialist_worker_id: str | None = None,
+    ) -> None:
+        self._chat_store = chat_store
+        self._provider_store = provider_store
+        self._slot_root = slot_root
+        self._connect_timeout_seconds = connect_timeout_seconds
+        self._include_stream_usage = include_stream_usage
+        self._transport = transport
+        self._emotion = emotion
+        self._memory = memory
+        self._personality = personality
+        self._widget_engine = widget_engine
+        self._tool_service = tool_service
+        self._mcp_manager = mcp_manager
+        self._principal_mode = principal_mode
+        self._chat_logging = chat_logging
+        self._scheduler = scheduler
+        self._bundle_builder = bundle_builder
+        self._specialist_factory = specialist_factory
+        self._agent_runs = agent_runs
+        self._specialist_worker_id = specialist_worker_id or f"specialist-{uuid4()}"
+        self._bundle: LLMBundle | None = None
+
+    @property
+    def bundle(self) -> LLMBundle | None:
+        return self._bundle
+
+    def set_scheduler(self, scheduler: PriorityJobScheduler | None) -> None:
+        self._scheduler = scheduler
+
+    async def aclose(self) -> None:
+        if self._bundle is not None:
+            await self._bundle.aclose()
+            self._bundle = None
+
+    async def _resolve_bundle(self, owner_id: UUID) -> LLMBundle:
+        builder = self._bundle_builder or build_llm_bundle_from_provider_store
+        bundle = await builder(
+            self._provider_store,
+            owner_id,
+            slot_root=self._slot_root,
+            transport=self._transport,
+            initialize_missing_slots=True,
+            connect_timeout_seconds=self._connect_timeout_seconds,
+            include_stream_usage=self._include_stream_usage,
+        )
+        if self._bundle is not None and self._bundle.signature == bundle.signature:
+            await bundle.aclose()
+            return self._bundle
+        if self._bundle is not None:
+            await self._bundle.aclose()
+        self._bundle = bundle
+        return bundle
+
+    async def _fail_unconfigured(self, owner_id: UUID) -> bool:
+        worker_id = uuid4()
+        async with self._chat_store.worker_lock() as acquired:
+            if not acquired:
+                return False
+            await self._chat_store.record_worker_heartbeat(worker_id, "ready")
+            claim = await self._chat_store.claim(owner_id, worker_id)
+            if claim is None:
+                return False
+            await self._chat_store.finish(
+                claim, "chat.failed", code="provider_unconfigured"
+            )
+            logging.getLogger(__name__).warning(
+                "chat_failed code=provider_unconfigured trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return True
+
+    async def tick_owner(self, owner_id: UUID) -> bool:
+        try:
+            bundle = await self._resolve_bundle(owner_id)
+        except ValueError:
+            return await self._fail_unconfigured(owner_id)
+
+        if self._scheduler is not None:
+            try:
+                await run_sync(
+                    SlotReconciler(self._scheduler, bundle.slot_stores).reconcile
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("slot_reconcile_failed")
+
+        vision = await build_vision_from_provider_store(
+            self._provider_store,
+            owner_id,
+            transport=self._transport,
+            connect_timeout_seconds=self._connect_timeout_seconds,
+        )
+        chat_worker = ChatWorker(
+            self._chat_store,
+            MainAgent(bundle.router, bundle.model),
+            owner_id,
+            emotion=self._emotion,
+            memory=self._memory,
+            personality=self._personality,
+            widget_engine=self._widget_engine,
+            tool_service=self._tool_service,
+            mcp_manager=self._mcp_manager,
+            vision=vision[0] if vision is not None else None,
+            vision_model=vision[1] if vision is not None else "",
+            principal_mode=self._principal_mode,
+            chat_logging=self._chat_logging,
+        )
+        specialist_worker: SpecialistWorker | None = None
+        if self._scheduler is not None:
+            scheduler = self._scheduler
+            executor: SpecialistExecutor = (
+                self._specialist_factory(bundle)
+                if self._specialist_factory is not None
+                else RoleExecutor(bundle.router, bundle.model)
+            )
+            holder: list[SpecialistWorker | None] = [None]
+
+            async def should_yield() -> bool:
+                worker = holder[0]
+                if worker is None:
+                    return False
+                current = worker.active_priority
+                if current is None:
+                    return False
+                pending = await run_sync(worker.next_priority)
+                if pending is not None and pending.rank < current.rank:
+                    return True
+                if current.rank >= Priority.P2.rank:
+                    counts = await self._chat_store.job_counts(owner_id)
+                    if counts.get("queued", 0) > 0:
+                        return True
+                return False
+
+            specialist_worker = SpecialistWorker(
+                scheduler,
+                owner_id,
+                executor,
+                worker_id=self._specialist_worker_id,
+                runs=self._agent_runs,
+                clock=scheduler.clock,
+                should_yield=should_yield,
+            )
+            holder[0] = specialist_worker
+
+        processed = False
+        if specialist_worker is not None:
+            while True:
+                priority = await run_sync(specialist_worker.next_priority)
+                if priority != Priority.P0:
+                    break
+                if not await specialist_worker.tick():
+                    break
+                processed = True
+
+        if await chat_worker.tick():
+            return True
+
+        if specialist_worker is not None:
+            pending_priority = await run_sync(specialist_worker.next_priority)
+            if pending_priority is None or pending_priority.rank > Priority.P1.rank:
+                # A pending chat turn that the chat worker could not claim
+                # (lock contention or blocked slot) must not let P2+ specialist
+                # jobs claim and immediately yield in a spin loop.
+                counts = await self._chat_store.job_counts(owner_id)
+                if counts.get("queued", 0) > 0:
+                    return processed
+            if await specialist_worker.tick():
+                processed = True
+        return processed

@@ -21,6 +21,7 @@ from sqlalchemy import (
     Integer,
     MetaData,
     PrimaryKeyConstraint,
+    Sequence,
     String,
     Table,
     Text,
@@ -1719,6 +1720,7 @@ outbox = Table(
     ),
     Column("published_at", DateTime(timezone=True), nullable=True),
     Column("retry_state", Text, nullable=False, server_default=text("'pending'")),
+    Column("trace_id", _uuid(), nullable=False),
 )
 
 Index(
@@ -1727,6 +1729,7 @@ Index(
     postgresql_where=text("published_at IS NULL"),
 )
 Index("outbox_entity", outbox.c.entity_type, outbox.c.entity_id)
+Index("outbox_trace", outbox.c.trace_id)
 
 # ---------------------------------------------------------------------------
 # 0017_knowledge_hybrid_search
@@ -2643,4 +2646,245 @@ character_speech_profile = Table(
         "AND profile->>'schema_version' = '1.0'",
         name="character_speech_profile_profile_check",
     ),
+)
+
+# ---------------------------------------------------------------------------
+# 0029_jobs_and_agent_runs
+# ---------------------------------------------------------------------------
+
+job_sequence_seq = Sequence("job_sequence_seq", metadata=metadata)
+
+job = Table(
+    "job",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("trace_id", Text, nullable=True),
+    Column("parent_job_id", _uuid(), ForeignKey("job.id"), nullable=True),
+    Column("origin_character_id", _uuid(), nullable=True),
+    Column("scope_kind", Text, nullable=False, server_default=text("'owner_shared'")),
+    Column("bundle_version", Integer, nullable=True),
+    Column("generation_id", _uuid(), nullable=True),
+    Column("priority_base", Integer, nullable=False),
+    Column("priority_effective", Integer, nullable=False),
+    Column("state", Text, nullable=False),
+    Column("idempotency_key", Text, nullable=False),
+    Column("request_hash", Text, nullable=False),
+    Column("due_at", DateTime(timezone=True), nullable=True),
+    Column("next_attempt_at", DateTime(timezone=True), nullable=True),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("max_attempts", Integer, nullable=False),
+    Column("lease_owner", Text, nullable=True),
+    Column("lease_epoch", BigInteger, nullable=False, server_default=text("0")),
+    Column("lease_until", DateTime(timezone=True), nullable=True),
+    Column("deadline", DateTime(timezone=True), nullable=True),
+    Column("budget", JSONB(none_as_null=True), nullable=True),
+    Column(
+        "usage",
+        JSONB,
+        nullable=False,
+        server_default=literal_column("""'{}'::jsonb"""),
+    ),
+    Column("checkpoint_ref", Text, nullable=True),
+    Column(
+        "payload",
+        JSONB,
+        nullable=False,
+        server_default=literal_column("""'{}'::jsonb"""),
+    ),
+    Column("payload_ref", Text, nullable=True),
+    Column("last_error_code", Text, nullable=True),
+    Column("request_id", Text, nullable=True),
+    Column("paused_reason", Text, nullable=True),
+    Column("cancel_reason", Text, nullable=True),
+    Column("result_ref", Text, nullable=True),
+    Column("sequence", BigInteger, nullable=False),
+    Column("version", BigInteger, nullable=False, server_default=text("1")),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column(
+        "updated_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint(
+        "owner_id", "idempotency_key", name="job_owner_id_idempotency_key_key"
+    ),
+    UniqueConstraint("sequence", name="job_sequence_key"),
+    CheckConstraint(
+        "scope_kind IN ('owner_shared', 'character')", name="job_scope_kind_check"
+    ),
+    CheckConstraint(
+        "state IN ('queued', 'running', 'paused', 'retry_wait', "
+        "'cancel_pending', 'cancelled', 'succeeded', 'failed', 'dead_letter')",
+        name="job_state_check",
+    ),
+    CheckConstraint("priority_base BETWEEN 0 AND 6", name="job_priority_base_check"),
+    CheckConstraint(
+        "priority_effective BETWEEN 0 AND 6", name="job_priority_effective_check"
+    ),
+    CheckConstraint(
+        "priority_effective <= priority_base", name="job_priority_order_check"
+    ),
+    CheckConstraint(
+        "priority_effective >= 1 OR priority_base = 0",
+        name="job_priority_aging_check",
+    ),
+    CheckConstraint(
+        "(state IN ('running', 'cancel_pending')) = "
+        "(lease_owner IS NOT NULL AND lease_until IS NOT NULL)",
+        name="job_lease_state_check",
+    ),
+    CheckConstraint("attempts >= 0", name="job_attempts_check"),
+    CheckConstraint("max_attempts >= 1", name="job_max_attempts_check"),
+    CheckConstraint("lease_epoch >= 0", name="job_lease_epoch_check"),
+    CheckConstraint("version > 0", name="job_version_check"),
+    CheckConstraint(
+        "budget IS NULL OR jsonb_typeof(budget) = 'object'", name="job_budget_check"
+    ),
+    CheckConstraint("jsonb_typeof(usage) = 'object'", name="job_usage_check"),
+    CheckConstraint("jsonb_typeof(payload) = 'object'", name="job_payload_check"),
+    CheckConstraint(
+        "parent_job_id IS NULL OR parent_job_id <> id",
+        name="job_parent_not_self_check",
+    ),
+)
+
+Index(
+    "job_claim",
+    job.c.owner_id,
+    job.c.state,
+    job.c.priority_effective,
+    job.c.sequence,
+    postgresql_where=text("state IN ('queued', 'retry_wait')"),
+)
+Index("job_owner_state", job.c.owner_id, job.c.state)
+Index(
+    "job_lease",
+    job.c.lease_until,
+    postgresql_where=text("state IN ('running', 'cancel_pending')"),
+)
+Index(
+    "job_parent",
+    job.c.parent_job_id,
+    postgresql_where=text("parent_job_id IS NOT NULL"),
+)
+
+job_attempt = Table(
+    "job_attempt",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "job_id",
+        _uuid(),
+        ForeignKey("job.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("attempt_no", Integer, nullable=False),
+    Column("worker_id", Text, nullable=False),
+    Column("lease_epoch", BigInteger, nullable=False),
+    Column("status", Text, nullable=False),
+    Column(
+        "started_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("ended_at", DateTime(timezone=True), nullable=True),
+    Column("error_code", Text, nullable=True),
+    Column(
+        "usage",
+        JSONB,
+        nullable=False,
+        server_default=literal_column("""'{}'::jsonb"""),
+    ),
+    UniqueConstraint("job_id", "attempt_no", name="job_attempt_job_id_attempt_no_key"),
+    CheckConstraint(
+        "status IN ('running', 'succeeded', 'failed', 'cancelled', 'paused', "
+        "'unknown')",
+        name="job_attempt_status_check",
+    ),
+    CheckConstraint(
+        "(status = 'running') = (ended_at IS NULL)", name="job_attempt_running_check"
+    ),
+    CheckConstraint("attempt_no >= 1", name="job_attempt_attempt_no_check"),
+    CheckConstraint("lease_epoch >= 1", name="job_attempt_lease_epoch_check"),
+    CheckConstraint("jsonb_typeof(usage) = 'object'", name="job_attempt_usage_check"),
+)
+
+agent_run = Table(
+    "agent_run",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column("trace_id", Text, nullable=False),
+    Column(
+        "job_id",
+        _uuid(),
+        ForeignKey("job.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("role", Text, nullable=False),
+    Column("prompt_version", Integer, nullable=False),
+    Column("prompt_hash", Text, nullable=False),
+    Column(
+        "input_refs",
+        JSONB,
+        nullable=False,
+        server_default=literal_column("""'[]'::jsonb"""),
+    ),
+    Column("sanitized_result", JSONB, nullable=True),
+    Column("status", Text, nullable=False),
+    Column("error_code", Text, nullable=True),
+    Column("provider_request_id", Text, nullable=True),
+    Column(
+        "started_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("ended_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint(
+        "role IN ('main', 'infrastructure', 'secretary', 'research', 'memory', "
+        "'emotion', 'proactive')",
+        name="agent_run_role_check",
+    ),
+    CheckConstraint(
+        "status IN ('started', 'succeeded', 'failed', 'cancelled')",
+        name="agent_run_status_check",
+    ),
+    CheckConstraint(
+        "(status = 'started') = (ended_at IS NULL)", name="agent_run_ended_check"
+    ),
+    CheckConstraint("prompt_version >= 1", name="agent_run_prompt_version_check"),
+    CheckConstraint(
+        "jsonb_typeof(input_refs) = 'array'", name="agent_run_input_refs_check"
+    ),
+)
+
+Index("agent_run_job", agent_run.c.job_id)
+Index("agent_run_trace", agent_run.c.trace_id)
+Index(
+    "agent_run_provider_request",
+    agent_run.c.provider_request_id,
+    postgresql_where=text("provider_request_id IS NOT NULL"),
+)
+
+inbox_consumption = Table(
+    "inbox_consumption",
+    metadata,
+    Column("consumer", Text, nullable=False),
+    Column("event_id", Text, nullable=False),
+    Column(
+        "processed_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    PrimaryKeyConstraint("consumer", "event_id"),
 )
