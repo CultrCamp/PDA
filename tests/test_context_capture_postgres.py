@@ -21,17 +21,27 @@ from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_api.main import create_app
+from pda_memory import MemoryEngine, MemoryProposal, MemorySource
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.context_capture import (
+    ContextCaptureMissing,
     ContextCaptureUnavailable,
     PostgresContextCapture,
+    soft_delete_captures_for_conversation,
+    soft_delete_captures_for_memory,
+    soft_delete_captures_for_turns,
 )
 from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.schema import (
     character_bundle,
     context_capture,
+    deletion_tombstone,
+    message,
     owner,
+    persona,
+    persona_traits,
     settings,
 )
 from pda_persistence.schema import conversation as conversation_table
@@ -42,6 +52,7 @@ from pda_providers.capture import (
     CaptureLocation,
     CaptureOutcome,
     CaptureStepRecord,
+    CaptureStreamKind,
     CaptureUsage,
 )
 from pda_providers.llm import (
@@ -93,12 +104,14 @@ def _components(
 def _step(
     owner_id: UUID,
     *,
+    stream_kind: CaptureStreamKind = "conversation",
     stream_id: UUID | None = None,
     turn_id: UUID | None = None,
     request_id: UUID | None = None,
     started_at: datetime,
     outcome: CaptureOutcome = "succeeded",
     error_code: str | None = None,
+    character_id: UUID | None = None,
     character_name: str | None = "Aria",
     bundle_version: int | None = 3,
     memory_ids: tuple[UUID, ...] = (),
@@ -140,7 +153,7 @@ def _step(
     return CaptureStepRecord(
         id=uuid4(),
         owner_id=owner_id,
-        stream_kind="conversation",
+        stream_kind=stream_kind,
         stream_id=stream_id,
         turn_id=turn_id,
         trace_id=uuid4(),
@@ -150,7 +163,11 @@ def _step(
         provider_key="synthetic-provider",
         core_prompt_version=1,
         prompt_hash="b" * 64,
-        character_id=uuid4() if character_name else None,
+        character_id=(
+            character_id
+            if character_id is not None
+            else (uuid4() if character_name else None)
+        ),
         character_name=character_name,
         bundle_version=bundle_version,
         outcome=outcome,
@@ -294,6 +311,79 @@ def _projection(document: dict[str, Any]) -> dict[str, Any]:
 async def _insert_owner(sessions, owner_id: UUID) -> None:
     async with sessions() as session, session.begin():
         await session.execute(insert(owner).values(id=owner_id))
+
+
+async def _capture_state(
+    sessions, owner_id: UUID
+) -> dict[UUID, tuple[datetime | None, bytes]]:
+    async with sessions() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(
+                        context_capture.c.id,
+                        context_capture.c.deleted_at,
+                        context_capture.c.components_cipher,
+                    ).where(context_capture.c.owner_id == owner_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return {row["id"]: (row["deleted_at"], row["components_cipher"]) for row in rows}
+
+
+async def _capture_tombstones(
+    sessions, entity_ids: list[UUID]
+) -> dict[UUID, dict[str, Any]]:
+    async with sessions() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(
+                        deletion_tombstone.c.entity_id,
+                        deletion_tombstone.c.scope_kind,
+                        deletion_tombstone.c.propagation_state,
+                        deletion_tombstone.c.deleted_at,
+                        deletion_tombstone.c.version,
+                    ).where(
+                        deletion_tombstone.c.entity_type == "context_capture",
+                        deletion_tombstone.c.entity_id.in_(entity_ids),
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return {row["entity_id"]: dict(row) for row in rows}
+
+
+def _assert_soft_deleted(
+    state: dict[UUID, tuple[datetime | None, bytes]],
+    step_id: UUID,
+    now: datetime,
+) -> None:
+    deleted_at, components_cipher = state[step_id]
+    assert deleted_at == now
+    assert components_cipher == b""
+
+
+def _assert_intact(
+    state: dict[UUID, tuple[datetime | None, bytes]],
+    step_id: UUID,
+) -> None:
+    deleted_at, components_cipher = state[step_id]
+    assert deleted_at is None
+    assert components_cipher != b""
+
+
+def _capture_app(store: PostgresContextCapture, owner_id: UUID):
+    async def authorize(_request: Request) -> UUID:
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    app.state.context_capture = store
+    return app
 
 
 def test_capture_store_encrypts_components_and_requires_data_key(
@@ -1167,6 +1257,800 @@ def test_api_exports_redacted_json_without_raw_bodies(
                     f"{stream_id}/export?redacted=true"
                 )
                 assert anonymous_export.status_code == 401
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_delete_conversation_soft_deletes_its_captures_and_keeps_others(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            chat = PostgresChat(sessions, cipher)
+            target = await chat.ensure_owner_conversation(owner_id)
+            other_conversation_id = uuid4()
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(conversation_table).values(
+                        id=other_conversation_id,
+                        owner_id=owner_id,
+                        persona_id=target.persona_id,
+                        active=False,
+                    )
+                )
+            now = datetime(2026, 12, 26, 4, 0, tzinfo=UTC)
+            base = now - timedelta(minutes=10)
+            target_character_step = _step(
+                owner_id,
+                stream_id=target.id,
+                turn_id=uuid4(),
+                started_at=base,
+                character_name="Aria",
+            )
+            target_shared_step = _step(
+                owner_id,
+                stream_id=target.id,
+                turn_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            other_conversation_step = _step(
+                owner_id,
+                stream_id=other_conversation_id,
+                started_at=base + timedelta(seconds=2),
+            )
+            agentic_step = _step(
+                owner_id,
+                stream_kind="agentic_task_run",
+                stream_id=target.id,
+                turn_id=target_character_step.turn_id,
+                started_at=base + timedelta(seconds=3),
+            )
+            for item in (
+                target_character_step,
+                target_shared_step,
+                other_conversation_step,
+                agentic_step,
+            ):
+                await store.record(item)
+
+            await chat.delete_conversation(owner_id, target.id, now)
+
+            state = await _capture_state(sessions, owner_id)
+            _assert_soft_deleted(state, target_character_step.id, now)
+            _assert_soft_deleted(state, target_shared_step.id, now)
+            _assert_intact(state, other_conversation_step.id)
+            _assert_intact(state, agentic_step.id)
+
+            tombstones = await _capture_tombstones(
+                sessions,
+                [target_character_step.id, target_shared_step.id],
+            )
+            assert set(tombstones) == {
+                target_character_step.id,
+                target_shared_step.id,
+            }
+            assert tombstones[target_character_step.id]["scope_kind"] == "character"
+            assert tombstones[target_shared_step.id]["scope_kind"] == "owner_shared"
+            for item in tombstones.values():
+                assert item["propagation_state"] == "propagated"
+                assert item["deleted_at"] == now
+                assert item["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [other_conversation_step.id, agentic_step.id],
+                )
+                == {}
+            )
+
+            streams = await store.streams(owner_id, kind="conversation")
+            assert [item.stream_id for item in streams.items] == [other_conversation_id]
+            with pytest.raises(ContextCaptureMissing):
+                await store.steps(owner_id, "conversation", target.id)
+            with pytest.raises(ContextCaptureMissing):
+                await store.step(
+                    owner_id,
+                    "conversation",
+                    target.id,
+                    target_character_step.id,
+                )
+            with pytest.raises(ContextCaptureMissing):
+                await store.export(owner_id, "conversation", target.id)
+            kept_steps = await store.steps(
+                owner_id, "conversation", other_conversation_id
+            )
+            assert [item.id for item in kept_steps.steps] == [
+                other_conversation_step.id
+            ]
+            agentic_steps = await store.steps(owner_id, "agentic_task_run", target.id)
+            assert [item.id for item in agentic_steps.steps] == [agentic_step.id]
+
+            app = _capture_app(store, owner_id)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+            ) as client:
+                listed = await client.get(
+                    "/api/v1/diagnostics/context/streams?kind=conversation"
+                )
+                assert listed.status_code == 200, listed.text
+                assert [item["stream_id"] for item in listed.json()["items"]] == [
+                    str(other_conversation_id)
+                ]
+                deleted_steps = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{target.id}/steps"
+                )
+                assert deleted_steps.status_code == 404
+                deleted_export = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{target.id}/export"
+                )
+                assert deleted_export.status_code == 404
+                kept_response = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{other_conversation_id}/steps"
+                )
+                assert kept_response.status_code == 200
+                assert [item["id"] for item in kept_response.json()["steps"]] == [
+                    str(other_conversation_step.id)
+                ]
+
+            other_app = _capture_app(store, uuid4())
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=other_app), base_url=ORIGIN
+            ) as other_client:
+                other_list = await other_client.get(
+                    "/api/v1/diagnostics/context/streams"
+                )
+                assert other_list.status_code == 200
+                assert other_list.json()["items"] == []
+                other_steps = await other_client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{other_conversation_id}/steps"
+                )
+                assert other_steps.status_code == 404
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_cleanup_expired_soft_deletes_captures_for_expired_turns_only(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            chat = PostgresChat(sessions, cipher)
+            conversation = await chat.ensure_owner_conversation(owner_id)
+
+            expired_turn = await chat.submit(
+                owner_id, uuid4(), "SYNTHETIC-EXPIRED", uuid4()
+            )
+            expired_claim = await chat.claim(owner_id, uuid4())
+            assert expired_claim is not None
+            await chat.finish(expired_claim, "chat.completed", reply="expired reply")
+
+            kept_turn = await chat.submit(owner_id, uuid4(), "SYNTHETIC-KEPT", uuid4())
+            kept_claim = await chat.claim(owner_id, uuid4())
+            assert kept_claim is not None
+            await chat.finish(kept_claim, "chat.completed", reply="kept reply")
+
+            now = datetime(2026, 12, 26, 5, 0, tzinfo=UTC)
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(message)
+                    .where(message.c.turn_id == expired_turn.id)
+                    .values(expires_at=now - timedelta(minutes=1))
+                )
+                await session.execute(
+                    update(message)
+                    .where(message.c.turn_id == kept_turn.id)
+                    .values(expires_at=now + timedelta(days=1))
+                )
+            base = now - timedelta(minutes=10)
+            expired_first = _step(
+                owner_id,
+                stream_id=conversation.id,
+                turn_id=expired_turn.id,
+                started_at=base,
+            )
+            expired_second = _step(
+                owner_id,
+                stream_id=conversation.id,
+                turn_id=expired_turn.id,
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            kept_step = _step(
+                owner_id,
+                stream_id=conversation.id,
+                turn_id=kept_turn.id,
+                started_at=base + timedelta(seconds=2),
+            )
+            agentic_step = _step(
+                owner_id,
+                stream_kind="agentic_task_run",
+                stream_id=conversation.id,
+                turn_id=expired_turn.id,
+                started_at=base + timedelta(seconds=3),
+            )
+            for item in (
+                expired_first,
+                expired_second,
+                kept_step,
+                agentic_step,
+            ):
+                await store.record(item)
+
+            result = await chat.cleanup_expired(owner_id, now)
+            assert result.messages_expired == 2
+
+            state = await _capture_state(sessions, owner_id)
+            _assert_soft_deleted(state, expired_first.id, now)
+            _assert_soft_deleted(state, expired_second.id, now)
+            _assert_intact(state, kept_step.id)
+            _assert_intact(state, agentic_step.id)
+
+            tombstones = await _capture_tombstones(
+                sessions, [expired_first.id, expired_second.id]
+            )
+            assert set(tombstones) == {expired_first.id, expired_second.id}
+            assert tombstones[expired_first.id]["scope_kind"] == "character"
+            assert tombstones[expired_second.id]["scope_kind"] == "owner_shared"
+            for item in tombstones.values():
+                assert item["propagation_state"] == "propagated"
+                assert item["deleted_at"] == now
+                assert item["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [kept_step.id, agentic_step.id],
+                )
+                == {}
+            )
+
+            steps = await store.steps(owner_id, "conversation", conversation.id)
+            assert [item.id for item in steps.steps] == [kept_step.id]
+            with pytest.raises(ContextCaptureMissing):
+                await store.step(
+                    owner_id,
+                    "conversation",
+                    conversation.id,
+                    expired_first.id,
+                )
+            agentic_steps = await store.steps(
+                owner_id, "agentic_task_run", conversation.id
+            )
+            assert [item.id for item in agentic_steps.steps] == [agentic_step.id]
+
+            app = _capture_app(store, owner_id)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+            ) as client:
+                listed = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{conversation.id}/steps"
+                )
+                assert listed.status_code == 200, listed.text
+                assert [item["id"] for item in listed.json()["steps"]] == [
+                    str(kept_step.id)
+                ]
+                deleted_detail = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{conversation.id}/steps/{expired_first.id}"
+                )
+                assert deleted_detail.status_code == 404
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_memory_delete_shared_soft_deletes_recalled_and_empty_list_captures(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            now = datetime(2026, 12, 26, 6, 0, tzinfo=UTC)
+            memory_engine = MemoryEngine(
+                PostgresMemoryStore(sessions), clock=lambda: now
+            )
+            created = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    type="semantic",
+                    area="personal",
+                    scope_kind="owner_shared",
+                    content="Synthetic shared memory.",
+                    sources=(MemorySource(source_kind="manual"),),
+                ),
+                actor="user",
+                now=now,
+            )
+            assert created.applied and created.memory is not None
+            memory_id = created.memory.id
+            base = now - timedelta(minutes=10)
+            explicit_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base,
+                character_name="Aria",
+                memory_ids=(memory_id,),
+            )
+            explicit_shared = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(memory_id,),
+            )
+            empty_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=2),
+                character_name="Aria",
+                memory_ids=(),
+            )
+            empty_shared = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=3),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(),
+            )
+            agentic_recall = _step(
+                owner_id,
+                stream_kind="agentic_task_run",
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=4),
+                memory_ids=(memory_id,),
+            )
+            explicit_other_memory = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=5),
+                character_name="Aria",
+                memory_ids=(uuid4(),),
+            )
+            for item in (
+                explicit_character,
+                explicit_shared,
+                empty_character,
+                empty_shared,
+                agentic_recall,
+                explicit_other_memory,
+            ):
+                await store.record(item)
+
+            delete_now = now + timedelta(seconds=1)
+            deleted = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    op="delete",
+                    type="semantic",
+                    area="personal",
+                    scope_kind="owner_shared",
+                    existing_id=memory_id,
+                    expected_version=created.memory.version,
+                ),
+                actor="user",
+                now=delete_now,
+            )
+            assert deleted.applied is True
+
+            state = await _capture_state(sessions, owner_id)
+            for item in (
+                explicit_character,
+                explicit_shared,
+                empty_character,
+                empty_shared,
+                agentic_recall,
+            ):
+                _assert_soft_deleted(state, item.id, delete_now)
+            _assert_intact(state, explicit_other_memory.id)
+
+            deleted_ids = [
+                explicit_character.id,
+                explicit_shared.id,
+                empty_character.id,
+                empty_shared.id,
+                agentic_recall.id,
+            ]
+            tombstones = await _capture_tombstones(sessions, deleted_ids)
+            assert set(tombstones) == set(deleted_ids)
+            expected_scopes = {
+                explicit_character.id: "character",
+                explicit_shared.id: "owner_shared",
+                empty_character.id: "character",
+                empty_shared.id: "owner_shared",
+                agentic_recall.id: "character",
+            }
+            for step_id, scope_kind in expected_scopes.items():
+                assert tombstones[step_id]["scope_kind"] == scope_kind
+                assert tombstones[step_id]["propagation_state"] == "propagated"
+                assert tombstones[step_id]["deleted_at"] == delete_now
+                assert tombstones[step_id]["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [explicit_other_memory.id],
+                )
+                == {}
+            )
+
+            with pytest.raises(ContextCaptureMissing):
+                await store.steps(owner_id, "conversation", explicit_shared.stream_id)
+            with pytest.raises(ContextCaptureMissing):
+                await store.steps(
+                    owner_id, "agentic_task_run", agentic_recall.stream_id
+                )
+            kept = await store.step(
+                owner_id,
+                "conversation",
+                explicit_other_memory.stream_id,
+                explicit_other_memory.id,
+            )
+            assert kept.id == explicit_other_memory.id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_memory_delete_character_soft_deletes_recalled_and_same_character_empty_captures(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            persona_id = uuid4()
+            character_id = uuid4()
+            other_character_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(persona).values(
+                        id=persona_id,
+                        owner_id=owner_id,
+                        name="Main",
+                        core_version=1,
+                    )
+                )
+                await session.execute(
+                    insert(persona_traits).values(persona_id=persona_id, tone="concise")
+                )
+                await session.execute(
+                    insert(character_bundle).values(
+                        id=character_id,
+                        owner_id=owner_id,
+                        persona_id=persona_id,
+                        name="Main",
+                        model_id="hanaka-haru",
+                        rig_path="/models/hanaka-haru/rig.json",
+                    )
+                )
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            now = datetime(2026, 12, 26, 7, 0, tzinfo=UTC)
+            memory_engine = MemoryEngine(
+                PostgresMemoryStore(sessions), clock=lambda: now
+            )
+            created = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    type="relational",
+                    area="self",
+                    scope_kind="character",
+                    character_id=character_id,
+                    content="Character prefers synthetic quiet.",
+                    sources=(MemorySource(source_kind="manual"),),
+                ),
+                actor="user",
+                now=now,
+            )
+            assert created.applied and created.memory is not None
+            memory_id = created.memory.id
+            base = now - timedelta(minutes=10)
+            explicit_matching = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base,
+                character_id=character_id,
+                character_name="Aria",
+                memory_ids=(memory_id,),
+            )
+            explicit_other_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_id=other_character_id,
+                character_name="Other",
+                memory_ids=(memory_id,),
+            )
+            explicit_no_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=2),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(memory_id,),
+            )
+            empty_matching = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=3),
+                character_id=character_id,
+                character_name="Aria",
+                memory_ids=(),
+            )
+            empty_other_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=4),
+                character_id=other_character_id,
+                character_name="Other",
+                memory_ids=(),
+            )
+            empty_no_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=5),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(),
+            )
+            explicit_non_matching = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=6),
+                character_id=character_id,
+                character_name="Aria",
+                memory_ids=(uuid4(),),
+            )
+            for item in (
+                explicit_matching,
+                explicit_other_character,
+                explicit_no_character,
+                empty_matching,
+                empty_other_character,
+                empty_no_character,
+                explicit_non_matching,
+            ):
+                await store.record(item)
+
+            delete_now = now + timedelta(seconds=1)
+            deleted = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    op="delete",
+                    type="relational",
+                    area="self",
+                    scope_kind="character",
+                    character_id=character_id,
+                    existing_id=memory_id,
+                    expected_version=created.memory.version,
+                ),
+                actor="user",
+                now=delete_now,
+            )
+            assert deleted.applied is True
+
+            state = await _capture_state(sessions, owner_id)
+            for item in (
+                explicit_matching,
+                explicit_other_character,
+                explicit_no_character,
+                empty_matching,
+            ):
+                _assert_soft_deleted(state, item.id, delete_now)
+            for item in (
+                empty_other_character,
+                empty_no_character,
+                explicit_non_matching,
+            ):
+                _assert_intact(state, item.id)
+
+            deleted_ids = [
+                explicit_matching.id,
+                explicit_other_character.id,
+                explicit_no_character.id,
+                empty_matching.id,
+            ]
+            tombstones = await _capture_tombstones(sessions, deleted_ids)
+            assert set(tombstones) == set(deleted_ids)
+            expected_scopes = {
+                explicit_matching.id: "character",
+                explicit_other_character.id: "character",
+                explicit_no_character.id: "owner_shared",
+                empty_matching.id: "character",
+            }
+            for step_id, scope_kind in expected_scopes.items():
+                assert tombstones[step_id]["scope_kind"] == scope_kind
+                assert tombstones[step_id]["propagation_state"] == "propagated"
+                assert tombstones[step_id]["deleted_at"] == delete_now
+                assert tombstones[step_id]["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [
+                        empty_other_character.id,
+                        empty_no_character.id,
+                        explicit_non_matching.id,
+                    ],
+                )
+                == {}
+            )
+
+            with pytest.raises(ContextCaptureMissing):
+                await store.step(
+                    owner_id,
+                    "conversation",
+                    explicit_matching.stream_id,
+                    explicit_matching.id,
+                )
+            kept = await store.step(
+                owner_id,
+                "conversation",
+                explicit_non_matching.stream_id,
+                explicit_non_matching.id,
+            )
+            assert kept.id == explicit_non_matching.id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_capture_soft_delete_helpers_are_idempotent_and_handle_empty_turns(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            base = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+            stream_id = uuid4()
+            step = _step(
+                owner_id,
+                stream_id=stream_id,
+                turn_id=uuid4(),
+                started_at=base,
+            )
+            shared_step = _step(
+                owner_id,
+                stream_id=uuid4(),
+                turn_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            await store.record(step)
+            await store.record(shared_step)
+            first_now = base + timedelta(minutes=1)
+            second_now = base + timedelta(minutes=2)
+            async with sessions() as session, session.begin():
+                assert (
+                    await soft_delete_captures_for_conversation(
+                        session,
+                        owner_id=uuid4(),
+                        conversation_id=stream_id,
+                        now=first_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_memory(
+                        session,
+                        owner_id=uuid4(),
+                        memory_id=uuid4(),
+                        scope_kind="owner_shared",
+                        character_id=None,
+                        now=first_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_memory(
+                        session,
+                        owner_id=owner_id,
+                        memory_id=uuid4(),
+                        scope_kind="character",
+                        character_id=None,
+                        now=first_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_conversation(
+                        session,
+                        owner_id=owner_id,
+                        conversation_id=stream_id,
+                        now=first_now,
+                    )
+                    == 1
+                )
+                assert (
+                    await soft_delete_captures_for_conversation(
+                        session,
+                        owner_id=owner_id,
+                        conversation_id=stream_id,
+                        now=second_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_turns(
+                        session,
+                        owner_id=owner_id,
+                        turn_ids=[],
+                        now=second_now,
+                    )
+                    == 0
+                )
+            state = await _capture_state(sessions, owner_id)
+            _assert_soft_deleted(state, step.id, first_now)
+            _assert_intact(state, shared_step.id)
+            tombstones = await _capture_tombstones(sessions, [step.id, shared_step.id])
+            assert set(tombstones) == {step.id}
+            assert tombstones[step.id]["deleted_at"] == first_now
+            assert tombstones[step.id]["scope_kind"] == "character"
+            assert tombstones[step.id]["propagation_state"] == "propagated"
+            async with sessions() as session, session.begin():
+                with pytest.raises(ValueError):
+                    await soft_delete_captures_for_memory(
+                        session,
+                        owner_id=owner_id,
+                        memory_id=uuid4(),
+                        scope_kind="unsupported",
+                        character_id=None,
+                        now=second_now,
+                    )
         finally:
             await engine.dispose()
 

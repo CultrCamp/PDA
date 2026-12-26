@@ -57,6 +57,7 @@ EXPECTED_ORDER = [
     "0031_context_capture.sql",
     "0032_active_character.sql",
     "0033_notification_channels.sql",
+    "0034_context_capture_tombstone.sql",
 ]
 
 
@@ -465,6 +466,68 @@ def test_active_character_migration_downgrade_restores_realtime_types(
                         )
                 finally:
                     await savepoint.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_tombstone_migration_accepts_and_removes_entity_type(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        insert_capture_tombstone = text(
+            "INSERT INTO deletion_tombstone "
+            "(entity_type, entity_id, deleted_at, scope_kind, version, "
+            "propagation_state) VALUES "
+            "('context_capture', gen_random_uuid(), now(), 'owner_shared', 1, "
+            "'propagated')"
+        )
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "b6f1d9a3c8e2")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(insert_capture_tombstone)
+                finally:
+                    await savepoint.rollback()
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(insert_capture_tombstone)
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "b6f1d9a3c8e2")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                remaining = (
+                    await connection.execute(
+                        text(
+                            "SELECT count(*) FROM deletion_tombstone "
+                            "WHERE entity_type = 'context_capture'"
+                        )
+                    )
+                ).scalar_one()
+                assert remaining == 0
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(insert_capture_tombstone)
+                finally:
+                    await savepoint.rollback()
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(insert_capture_tombstone)
         finally:
             await engine.dispose()
 
