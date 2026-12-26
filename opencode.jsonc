@@ -415,11 +415,6 @@
       "resource": "gh pr create *--base master*",
       "effect": "deny"
     },
-    {
-      "action": "shell",
-      "resource": "gh pr create *-B*",
-      "effect": "deny"
-    },
     // 파괴적 시스템 명령 차단
     {
       "action": "shell",
