@@ -379,7 +379,12 @@ def create_server_app(
             chat_store = _AutoProvisionRoutingChat(
                 sessions, chat_cipher, ephemeral_store
             )
-            context_capture_store = PostgresContextCapture(sessions, chat_cipher)
+            context_capture_store = PostgresContextCapture(
+                sessions,
+                chat_cipher,
+                step_max_bytes=config.context_capture_step_max_bytes,
+                total_max_bytes=config.context_capture_total_max_bytes,
+            )
             provider_store = PostgresProviderStore(sessions, provider_cipher)
             repaired = await provider_store.migrate_capability_settings()
             logger.info("provider_capability_config_ready repaired=%s", repaired)

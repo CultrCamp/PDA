@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ChatRequestError } from "../src/chat.ts";
 import {
   CAPTURE_KIND_LABELS,
   CAPTURE_OUTCOME_LABELS,
   captureKindLabel,
+  captureMissingReasonLabel,
   captureOutcomeLabel,
+  captureStepStatus,
+  captureTruncationReasonLabel,
+  captureUnavailableReasonLabel,
+  classifyDiagnosticsFailure,
   componentBodyText,
   downloadCaptureExport,
   exportFilename,
@@ -27,6 +33,11 @@ function step(overrides: Partial<CaptureStep> = {}): CaptureStep {
     ended_at: "2026-12-26T01:00:01Z",
     outcome: "succeeded",
     error_code: null,
+    capture_status: "captured",
+    missing_reason: null,
+    truncated: false,
+    truncation_reason: null,
+    stored_bytes: 128,
     model: "mock-text",
     provider_id: "provider-1",
     provider_key: "synthetic-provider",
@@ -80,6 +91,148 @@ test("capture labels cover every component kind and outcome", () => {
   assert.equal(captureKindLabel("tool_result"), "도구 결과");
   assert.equal(captureKindLabel("unknown"), "unknown");
   assert.equal(captureOutcomeLabel("failed"), "실패");
+});
+
+test("capture reason labels map known codes and fall back safely", () => {
+  assert.equal(captureMissingReasonLabel("write_failed"), "기록 실패");
+  assert.equal(captureMissingReasonLabel("store_unavailable"), "저장소 사용 불가");
+  assert.equal(captureMissingReasonLabel("unknown"), "사유 미상");
+  assert.equal(captureMissingReasonLabel(null), "사유 미상");
+
+  assert.equal(captureTruncationReasonLabel("step_size_limit"), "단계 크기 상한");
+  assert.equal(captureTruncationReasonLabel("unknown"), "크기 상한");
+  assert.equal(captureTruncationReasonLabel(null), "크기 상한");
+
+  assert.equal(captureUnavailableReasonLabel("store_not_configured"), "저장소 설정 없음");
+  assert.equal(captureUnavailableReasonLabel("database_unavailable"), "데이터베이스 연결 불가");
+  assert.equal(captureUnavailableReasonLabel("encryption_unavailable"), "암호화 키 사용 불가");
+  assert.equal(captureUnavailableReasonLabel("corrupt_payload"), "저장 데이터 손상");
+  assert.equal(captureUnavailableReasonLabel("unknown"), "저장소 사용 불가");
+  assert.equal(captureUnavailableReasonLabel(null), "저장소 사용 불가");
+});
+
+test("captureStepStatus reports captured, truncated, error, and missing states", () => {
+  assert.deepEqual(captureStepStatus(step()), {
+    primary: "성공",
+    truncation: null,
+  });
+  assert.deepEqual(
+    captureStepStatus(
+      step({
+        truncated: true,
+        truncation_reason: "step_size_limit",
+      }),
+    ),
+    {
+      primary: "성공",
+      truncation: "잘림 · 단계 크기 상한",
+    },
+  );
+  assert.deepEqual(
+    captureStepStatus(
+      step({
+        outcome: "failed",
+        error_code: "provider_timeout",
+      }),
+    ),
+    {
+      primary: "실패 · provider_timeout",
+      truncation: null,
+    },
+  );
+  assert.deepEqual(
+    captureStepStatus(
+      step({
+        capture_status: "missing",
+        missing_reason: "write_failed",
+        truncated: true,
+        truncation_reason: "step_size_limit",
+      }),
+    ),
+    {
+      primary: "캡처 없음 · 기록 실패",
+      truncation: null,
+    },
+  );
+  assert.deepEqual(
+    captureStepStatus(
+      step({
+        capture_status: "missing",
+        missing_reason: "store_unavailable",
+      }),
+    ),
+    {
+      primary: "캡처 없음 · 저장소 사용 불가",
+      truncation: null,
+    },
+  );
+});
+
+test("classifyDiagnosticsFailure distinguishes unavailable storage from generic errors", () => {
+  assert.deepEqual(
+    classifyDiagnosticsFailure(
+      new ChatRequestError(
+        503,
+        "진단 저장소를 사용할 수 없습니다.",
+        "storage_unavailable",
+        "store_not_configured",
+      ),
+      "fallback",
+    ),
+    {
+      kind: "unavailable",
+      reason: "store_not_configured",
+      label: "저장소 설정 없음",
+    },
+  );
+  assert.deepEqual(
+    classifyDiagnosticsFailure(
+      new ChatRequestError(
+        503,
+        "진단 저장소를 사용할 수 없습니다.",
+        "storage_unavailable",
+        "unexpected_reason",
+      ),
+      "fallback",
+    ),
+    {
+      kind: "unavailable",
+      reason: null,
+      label: "저장소 사용 불가",
+    },
+  );
+  assert.deepEqual(
+    classifyDiagnosticsFailure(
+      new ChatRequestError(404, "찾을 수 없습니다.", "not_found"),
+      "fallback",
+    ),
+    {
+      kind: "error",
+      message: "찾을 수 없습니다.",
+    },
+  );
+  assert.deepEqual(
+    classifyDiagnosticsFailure(
+      new ChatRequestError(500, "서버 오류", "internal_error"),
+      "fallback",
+    ),
+    {
+      kind: "error",
+      message: "서버 오류",
+    },
+  );
+  assert.deepEqual(classifyDiagnosticsFailure(new Error("network down"), "fallback"), {
+    kind: "error",
+    message: "network down",
+  });
+  assert.deepEqual(classifyDiagnosticsFailure(new Error(""), "fallback"), {
+    kind: "error",
+    message: "fallback",
+  });
+  assert.deepEqual(classifyDiagnosticsFailure("unexpected", "fallback"), {
+    kind: "error",
+    message: "fallback",
+  });
 });
 
 test("groupStepsByTurn keeps time order and groups steps of one turn", () => {
@@ -335,6 +488,92 @@ test("diagnostic readers request the context capture endpoints with no-store", a
     for (const call of calls) {
       assert.equal(call.init?.cache, "no-store");
     }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+  }
+});
+
+test("downloadCaptureExport preserves the unavailable reason on non-OK responses", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    cookie: "__Host-pda-csrf=synthetic-csrf",
+  } as Document;
+  let payload: unknown = {
+    code: "storage_unavailable",
+    message: "진단 저장소를 사용할 수 없습니다.",
+    trace_id: "trace-1",
+    reason: "store_not_configured",
+  };
+  globalThis.fetch = (async () =>
+    ({
+      ok: false,
+      status: 503,
+      json: async () => payload,
+    }) as Response) as typeof fetch;
+  try {
+    await assert.rejects(
+      () => downloadCaptureExport("conversation", "stream-1"),
+      (error: unknown) => {
+        assert.ok(error instanceof ChatRequestError);
+        assert.equal(error.status, 503);
+        assert.equal(error.code, "storage_unavailable");
+        assert.equal(error.message, "진단 저장소를 사용할 수 없습니다.");
+        assert.equal(error.reason, "store_not_configured");
+        return true;
+      },
+    );
+    payload = { code: "request_error", message: "내보내기 실패" };
+    await assert.rejects(
+      () => downloadCaptureExport("conversation", "stream-1"),
+      (error: unknown) => {
+        assert.ok(error instanceof ChatRequestError);
+        assert.equal(error.reason, null);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+  }
+});
+
+test("readCaptureStreams exposes the unavailable reason from chatRequest errors", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    cookie: "__Host-pda-csrf=synthetic-csrf",
+  } as Document;
+  globalThis.fetch = (async () =>
+    jsonResponse(
+      {
+        code: "storage_unavailable",
+        message: "진단 저장소를 사용할 수 없습니다.",
+        trace_id: "trace-1",
+        reason: "database_unavailable",
+      },
+      503,
+    )) as typeof fetch;
+  try {
+    await assert.rejects(
+      () => readCaptureStreams(new AbortController().signal),
+      (error: unknown) => {
+        assert.ok(error instanceof ChatRequestError);
+        assert.equal(error.status, 503);
+        assert.equal(error.code, "storage_unavailable");
+        assert.equal(error.reason, "database_unavailable");
+        return true;
+      },
+    );
   } finally {
     globalThis.fetch = originalFetch;
     if (originalDocument === undefined) {

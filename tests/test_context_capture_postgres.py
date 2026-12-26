@@ -22,6 +22,7 @@ from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_api.main import create_app
 from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.capture_limits import prepare_capture_payload
 from pda_persistence.context_capture import (
     ContextCaptureUnavailable,
     PostgresContextCapture,
@@ -617,6 +618,8 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                 response = await unavailable.get("/api/v1/diagnostics/context/streams")
                 assert response.status_code == 503
                 assert response.json()["code"] == "storage_unavailable"
+                assert response.json()["reason"] == "store_not_configured"
+                assert "reason" not in listed.json()
         finally:
             await engine.dispose()
 
@@ -1169,5 +1172,520 @@ def test_api_exports_redacted_json_without_raw_bodies(
                 assert anonymous_export.status_code == 401
         finally:
             await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_store_validates_size_limits() -> None:
+    cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+    with pytest.raises(ValueError):
+        PostgresContextCapture(None, cipher, step_max_bytes=63)
+    with pytest.raises(ValueError):
+        PostgresContextCapture(None, cipher, step_max_bytes=1024, total_max_bytes=512)
+    store = PostgresContextCapture(None, cipher, step_max_bytes=64, total_max_bytes=64)
+    assert store is not None
+
+
+def test_context_capture_truncates_oversized_step_and_exposes_flags(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(
+                sessions,
+                cipher,
+                step_max_bytes=700,
+                total_max_bytes=4096,
+            )
+            components = _components(
+                uuid4(),
+                [
+                    (
+                        "system",
+                        "core_prompt",
+                        "SMALL-CORE",
+                        {"turn_id": "t", "message_index": 0},
+                    ),
+                    (
+                        "messages",
+                        "conversation_history",
+                        "X" * 5_000,
+                        {"turn_id": "t", "message_index": 1},
+                    ),
+                ],
+            )
+            step = _step(
+                owner_id,
+                started_at=datetime(2026, 12, 27, 1, 0, tzinfo=UTC),
+                components=components,
+            )
+            await store.record(step)
+            async with sessions() as session:
+                row = (
+                    (
+                        await session.execute(
+                            select(context_capture).where(
+                                context_capture.c.id == step.id
+                            )
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+            assert row["capture_status"] == "captured"
+            assert row["missing_reason"] is None
+            assert row["truncated"] is True
+            assert row["truncation_reason"] == "step_size_limit"
+            assert 0 < row["stored_bytes"] <= 700
+            assert row["components_cipher"] is not None
+            assert row["key_version"] == 1
+
+            view = await store.step(
+                owner_id,
+                "conversation",
+                step.stream_id,
+                step.id,
+                include_bodies=True,
+            )
+            assert view.capture_status == "captured"
+            assert view.missing_reason is None
+            assert view.truncated is True
+            assert view.truncation_reason == "step_size_limit"
+            assert view.stored_bytes == row["stored_bytes"]
+            assert len(view.components) == 2
+            small, large = view.components
+            assert small.body == "SMALL-CORE"
+            assert small.truncated is False
+            assert small.chars == components[0].chars
+            assert small.tokens == components[0].tokens
+            assert small.token_offset == components[0].token_offset
+            assert large.truncated is True
+            assert isinstance(large.body, str)
+            original_large = components[1].body
+            assert isinstance(original_large, str)
+            assert large.body != original_large
+            assert original_large.startswith(large.body)
+            assert large.chars == components[1].chars
+            assert large.tokens == components[1].tokens
+            assert large.token_offset == components[1].token_offset
+
+            redacted = await store.export(
+                owner_id, "conversation", step.stream_id, redacted=True
+            )
+            assert redacted.redacted is True
+            assert redacted.stream.character is not None
+            assert redacted.stream.character.name is None
+            redacted_step = redacted.steps[0]
+            assert redacted_step.truncated is True
+            assert redacted_step.truncation_reason == "step_size_limit"
+            redacted_large = redacted_step.components[1]
+            assert redacted_large.truncated is True
+            stored_text = large.body
+            assert isinstance(stored_text, str)
+            body = redacted_large.body
+            assert isinstance(body, dict)
+            assert set(body) == {"length", "sha256"}
+            length = body["length"]
+            assert isinstance(length, int)
+            assert length < redacted_large.chars
+            assert length == len(stored_text)
+            assert (
+                body["sha256"]
+                == hashlib.sha256(stored_text.encode("utf-8")).hexdigest()
+            )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_missing_rows_round_trip_and_api_reason(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            base = datetime(2026, 12, 27, 2, 0, tzinfo=UTC)
+            stream_id = uuid4()
+            first = _step(
+                owner_id,
+                stream_id=stream_id,
+                started_at=base,
+            )
+            second = _step(
+                owner_id,
+                stream_id=stream_id,
+                started_at=base + timedelta(seconds=1),
+            )
+            await store.record_missing(first, reason="write_failed")
+            await store.record_missing(second, reason="store_unavailable")
+            await store.record_missing(first, reason="store_unavailable")
+
+            async with sessions() as session:
+                row = (
+                    (
+                        await session.execute(
+                            select(context_capture).where(
+                                context_capture.c.id == first.id
+                            )
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+            assert row["capture_status"] == "missing"
+            assert row["missing_reason"] == "write_failed"
+            assert row["components_cipher"] is None
+            assert row["key_version"] is None
+            assert row["truncated"] is False
+            assert row["truncation_reason"] is None
+            assert row["stored_bytes"] == 0
+
+            detail = await store.step(owner_id, "conversation", stream_id, first.id)
+            assert detail.capture_status == "missing"
+            assert detail.missing_reason == "write_failed"
+            assert detail.components == []
+            assert detail.truncated is False
+            assert detail.truncation_reason is None
+            assert detail.stored_bytes == 0
+            steps = await store.steps(
+                owner_id, "conversation", stream_id, include_bodies=True
+            )
+            assert [
+                (item.capture_status, item.missing_reason) for item in steps.steps
+            ] == [
+                ("missing", "write_failed"),
+                ("missing", "store_unavailable"),
+            ]
+            assert all(item.components == [] for item in steps.steps)
+
+            redacted = await store.export(
+                owner_id, "conversation", stream_id, redacted=True
+            )
+            assert redacted.redacted is True
+            assert redacted.stream.character is not None
+            assert redacted.stream.character.name is None
+            assert [
+                (
+                    item.capture_status,
+                    item.missing_reason,
+                    item.components,
+                    item.settings.character_name,
+                )
+                for item in redacted.steps
+            ] == [
+                ("missing", "write_failed", [], None),
+                ("missing", "store_unavailable", [], None),
+            ]
+
+            async def authorize(_request: Request) -> UUID:
+                return owner_id
+
+            app = create_app(authorize=authorize, origin=ORIGIN)
+            app.state.context_capture = store
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+            ) as client:
+                response = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/steps"
+                )
+                assert response.status_code == 200, response.text
+                document = response.json()
+                assert [
+                    (step["capture_status"], step["missing_reason"])
+                    for step in document["steps"]
+                ] == [
+                    ("missing", "write_failed"),
+                    ("missing", "store_unavailable"),
+                ]
+                assert document["steps"][0]["components"] == []
+                assert document["steps"][0]["truncated"] is False
+                assert document["steps"][0]["stored_bytes"] == 0
+                assert document["steps"][0]["missing_reason"] == "write_failed"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_evicts_oldest_active_captured_rows_over_total_limit(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            components = _components(
+                uuid4(),
+                [
+                    (
+                        "messages",
+                        "conversation_history",
+                        "A" * 100,
+                        {"turn_id": "t", "message_index": 0},
+                    )
+                ],
+            )
+            payload_size = prepare_capture_payload(
+                components, step_max_bytes=4096
+            ).stored_bytes
+            assert payload_size >= 64
+            store = PostgresContextCapture(
+                sessions,
+                cipher,
+                step_max_bytes=payload_size,
+                total_max_bytes=payload_size * 2,
+            )
+            base = datetime(2026, 12, 27, 3, 0, tzinfo=UTC)
+            missing = _step(
+                owner_id,
+                started_at=base - timedelta(seconds=1),
+                components=components,
+            )
+            await store.record_missing(missing, reason="store_unavailable")
+            first = _step(owner_id, started_at=base, components=components)
+            second = _step(
+                owner_id,
+                started_at=base + timedelta(seconds=1),
+                components=components,
+            )
+            third = _step(
+                owner_id,
+                started_at=base + timedelta(seconds=2),
+                components=components,
+            )
+            await store.record(first)
+            await store.record(second)
+            await store.record(third)
+            async with sessions() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            context_capture.c.id,
+                            context_capture.c.capture_status,
+                            context_capture.c.stored_bytes,
+                        ).where(context_capture.c.owner_id == owner_id)
+                    )
+                ).all()
+            remaining = {row.id: row for row in rows}
+            assert missing.id in remaining
+            assert remaining[missing.id].capture_status == "missing"
+            assert first.id not in remaining
+            assert {second.id, third.id} <= set(remaining)
+            total_captured = sum(
+                row.stored_bytes for row in rows if row.capture_status == "captured"
+            )
+            assert total_captured <= payload_size * 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_concurrent_record_respects_total_limit(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=8, pool_timeout=5.0, command_timeout=5.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            components = _components(
+                uuid4(),
+                [
+                    (
+                        "messages",
+                        "conversation_history",
+                        "C" * 100,
+                        {"turn_id": "t", "message_index": 0},
+                    )
+                ],
+            )
+            payload_size = prepare_capture_payload(
+                components, step_max_bytes=4096
+            ).stored_bytes
+            assert payload_size >= 64
+            total_max_bytes = payload_size * 2
+            store = PostgresContextCapture(
+                sessions,
+                cipher,
+                step_max_bytes=payload_size,
+                total_max_bytes=total_max_bytes,
+            )
+            base = datetime(2026, 12, 27, 3, 30, tzinfo=UTC)
+            steps = [
+                _step(
+                    owner_id,
+                    started_at=base + timedelta(seconds=index),
+                    components=components,
+                )
+                for index in range(4)
+            ]
+            await asyncio.gather(*(store.record(item) for item in steps))
+            async with sessions() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            context_capture.c.id,
+                            context_capture.c.capture_status,
+                            context_capture.c.stored_bytes,
+                        ).where(context_capture.c.owner_id == owner_id)
+                    )
+                ).all()
+            remaining = {row.id: row for row in rows}
+            assert steps[-1].id in remaining
+            total_captured = sum(
+                row.stored_bytes for row in rows if row.capture_status == "captured"
+            )
+            assert total_captured <= total_max_bytes
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_unavailable_reasons_are_classified(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            step = _step(
+                owner_id,
+                started_at=datetime(2026, 12, 27, 4, 0, tzinfo=UTC),
+            )
+            await store.record(step)
+
+            legacy_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "components": [
+                        {
+                            "location": "system",
+                            "kind": "core_prompt",
+                            "chars": 5,
+                            "tokens": 2,
+                            "token_measured": False,
+                            "token_offset": 0,
+                            "ref": None,
+                            "body": "LEGACY",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            legacy_cipher, legacy_version = cipher.encrypt(
+                legacy_payload, b"context-capture:" + step.id.bytes
+            )
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(context_capture)
+                    .where(context_capture.c.id == step.id)
+                    .values(
+                        components_cipher=legacy_cipher,
+                        key_version=legacy_version,
+                    )
+                )
+            legacy_view = await store.step(
+                owner_id, "conversation", step.stream_id, step.id
+            )
+            assert legacy_view.components[0].body == "LEGACY"
+            assert legacy_view.components[0].truncated is False
+            assert legacy_view.truncated is False
+            assert legacy_view.truncation_reason is None
+
+            wrong_store = PostgresContextCapture(
+                sessions, ChatCipher({1: token_bytes(32)}, active_version=1)
+            )
+            with pytest.raises(ContextCaptureUnavailable) as wrong_error:
+                await wrong_store.step(
+                    owner_id, "conversation", step.stream_id, step.id
+                )
+            assert wrong_error.value.reason == "encryption_unavailable"
+            assert wrong_error.value.code == "encryption_unavailable"
+
+            malformed_cipher, malformed_version = cipher.encrypt(
+                "not json", b"context-capture:" + step.id.bytes
+            )
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(context_capture)
+                    .where(context_capture.c.id == step.id)
+                    .values(
+                        components_cipher=malformed_cipher,
+                        key_version=malformed_version,
+                    )
+                )
+            with pytest.raises(ContextCaptureUnavailable) as corrupt_error:
+                await store.step(owner_id, "conversation", step.stream_id, step.id)
+            assert corrupt_error.value.reason == "corrupt_payload"
+            assert corrupt_error.value.code == "corrupt_payload"
+
+            def broken_factory():
+                raise OSError("synthetic-db-unavailable")
+
+            broken_store = PostgresContextCapture(broken_factory, cipher)
+            with pytest.raises(ContextCaptureUnavailable) as db_error:
+                await broken_store.enabled(owner_id)
+            assert db_error.value.reason == "database_unavailable"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_api_reports_context_capture_unavailable_reason_without_store() -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+
+        async def authorize(_request: Request) -> UUID:
+            return owner_id
+
+        app = create_app(authorize=authorize, origin=ORIGIN)
+        app.state.context_capture = None
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            response = await client.get("/api/v1/diagnostics/context/streams")
+        assert response.status_code == 503
+        assert response.json()["code"] == "storage_unavailable"
+        assert response.json()["reason"] == "store_not_configured"
 
     asyncio.run(exercise())

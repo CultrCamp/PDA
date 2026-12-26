@@ -117,12 +117,19 @@ export type RetentionSetting = {
 export class ChatRequestError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly reason: string | null;
 
-  constructor(status: number, message: string, code: string = "request_error") {
+  constructor(
+    status: number,
+    message: string,
+    code: string = "request_error",
+    reason: string | null = null,
+  ) {
     super(message);
     this.name = "ChatRequestError";
     this.status = status;
     this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -133,11 +140,16 @@ export async function chatRequest<T>(path: string, options?: RequestInit, timeou
   headers.set("X-CSRF-Token", csrfToken());
   const response = await fetch(`/api/v1${path}`, { cache: "no-store", ...options, headers, signal });
   if (!response.ok) {
-    const error = (await response.json().catch(() => ({}))) as { code?: string; message?: string };
+    const error = (await response.json().catch(() => ({}))) as {
+      code?: string;
+      message?: string;
+      reason?: string;
+    };
     throw new ChatRequestError(
       response.status,
       error.message ?? "대화 서비스에 연결할 수 없습니다.",
       error.code ?? "request_error",
+      typeof error.reason === "string" ? error.reason : null,
     );
   }
   return response.json() as Promise<T>;

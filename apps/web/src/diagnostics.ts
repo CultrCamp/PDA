@@ -3,6 +3,14 @@ import { ChatRequestError, chatRequest } from "./chat.ts";
 
 export type CaptureStreamKind = "conversation" | "agentic_task_run";
 export type CaptureOutcome = "succeeded" | "failed" | "cancelled";
+export type CaptureStatus = "captured" | "missing";
+export type CaptureMissingReason = "write_failed" | "store_unavailable";
+export type CaptureTruncationReason = "step_size_limit";
+export type CaptureUnavailableReason =
+  | "store_not_configured"
+  | "database_unavailable"
+  | "encryption_unavailable"
+  | "corrupt_payload";
 export type CaptureLocation = "system" | "tools" | "messages";
 export type CaptureKind =
   | "core_prompt"
@@ -37,6 +45,7 @@ export type CaptureComponent = {
   tokens: number;
   token_measured: boolean;
   token_offset: number;
+  truncated: boolean;
   ref: Record<string, unknown> | null;
   body: unknown;
 };
@@ -71,6 +80,11 @@ export type CaptureStep = {
   ended_at: string;
   outcome: CaptureOutcome;
   error_code: string | null;
+  capture_status: CaptureStatus;
+  missing_reason: CaptureMissingReason | null;
+  truncated: boolean;
+  truncation_reason: CaptureTruncationReason | null;
+  stored_bytes: number;
   model: string;
   provider_id: string | null;
   provider_key: string | null;
@@ -88,6 +102,10 @@ export type CaptureTurn = {
   readonly turnId: string;
   readonly steps: CaptureStep[];
 };
+
+export type DiagnosticsFailure =
+  | { kind: "unavailable"; reason: CaptureUnavailableReason | null; label: string }
+  | { kind: "error"; message: string };
 
 export const CAPTURE_KIND_LABELS: Record<CaptureKind, string> = {
   core_prompt: "핵심 프롬프트",
@@ -113,6 +131,89 @@ export function captureKindLabel(kind: string): string {
 
 export function captureOutcomeLabel(outcome: string): string {
   return CAPTURE_OUTCOME_LABELS[outcome as CaptureOutcome] ?? outcome;
+}
+
+export const CAPTURE_MISSING_REASON_LABELS: Record<CaptureMissingReason, string> = {
+  write_failed: "기록 실패",
+  store_unavailable: "저장소 사용 불가",
+};
+
+export const CAPTURE_TRUNCATION_REASON_LABELS: Record<CaptureTruncationReason, string> = {
+  step_size_limit: "단계 크기 상한",
+};
+
+export const CAPTURE_UNAVAILABLE_REASON_LABELS: Record<CaptureUnavailableReason, string> = {
+  store_not_configured: "저장소 설정 없음",
+  database_unavailable: "데이터베이스 연결 불가",
+  encryption_unavailable: "암호화 키 사용 불가",
+  corrupt_payload: "저장 데이터 손상",
+};
+
+export function captureMissingReasonLabel(reason: string | null): string {
+  if (reason === null) return "사유 미상";
+  return CAPTURE_MISSING_REASON_LABELS[reason as CaptureMissingReason] ?? "사유 미상";
+}
+
+export function captureTruncationReasonLabel(reason: string | null): string {
+  if (reason === null) return "크기 상한";
+  return CAPTURE_TRUNCATION_REASON_LABELS[reason as CaptureTruncationReason] ?? "크기 상한";
+}
+
+export function captureUnavailableReasonLabel(reason: string | null): string {
+  if (reason === null) return "저장소 사용 불가";
+  return (
+    CAPTURE_UNAVAILABLE_REASON_LABELS[reason as CaptureUnavailableReason] ??
+    "저장소 사용 불가"
+  );
+}
+
+export function captureStepStatus(
+  step: Pick<
+    CaptureStep,
+    | "capture_status"
+    | "missing_reason"
+    | "outcome"
+    | "error_code"
+    | "truncated"
+    | "truncation_reason"
+  >,
+): { primary: string; truncation: string | null } {
+  if (step.capture_status === "missing") {
+    return {
+      primary: `캡처 없음 · ${captureMissingReasonLabel(step.missing_reason)}`,
+      truncation: null,
+    };
+  }
+  const outcome = captureOutcomeLabel(step.outcome);
+  const primary = step.error_code ? `${outcome} · ${step.error_code}` : outcome;
+  const truncation = step.truncated
+    ? `잘림 · ${captureTruncationReasonLabel(step.truncation_reason)}`
+    : null;
+  return { primary, truncation };
+}
+
+function isKnownUnavailableReason(reason: string | null): reason is CaptureUnavailableReason {
+  return (
+    reason !== null &&
+    Object.prototype.hasOwnProperty.call(CAPTURE_UNAVAILABLE_REASON_LABELS, reason)
+  );
+}
+
+export function classifyDiagnosticsFailure(
+  error: unknown,
+  fallbackMessage: string,
+): DiagnosticsFailure {
+  if (error instanceof ChatRequestError && error.code === "storage_unavailable") {
+    return {
+      kind: "unavailable",
+      reason: isKnownUnavailableReason(error.reason) ? error.reason : null,
+      label: captureUnavailableReasonLabel(error.reason),
+    };
+  }
+  return {
+    kind: "error",
+    message: error instanceof Error && error.message ? error.message : fallbackMessage,
+  };
 }
 
 export function groupStepsByTurn(steps: readonly CaptureStep[]): CaptureTurn[] {
@@ -198,11 +299,13 @@ export async function downloadCaptureExport(
     const error = (await response.json().catch(() => ({}))) as {
       code?: string;
       message?: string;
+      reason?: string;
     };
     throw new ChatRequestError(
       response.status,
       error.message ?? "내보내기에 실패했습니다.",
       error.code ?? "request_error",
+      typeof error.reason === "string" ? error.reason : null,
     );
   }
   const filename = exportFilename(

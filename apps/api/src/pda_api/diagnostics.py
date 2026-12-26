@@ -38,7 +38,7 @@ def install_diagnostics(app: FastAPI, owner: Authorize) -> None:
     def store(request: Request) -> PostgresContextCapture:
         value = getattr(request.app.state, "context_capture", None)
         if value is None:
-            raise ContextCaptureUnavailable
+            raise ContextCaptureUnavailable("store_not_configured")
         return value
 
     @app.get("/api/v1/diagnostics/context/streams")

@@ -32,6 +32,7 @@ const test = base.extend<Record<string, never>, { harness: Harness }>({
           providerId,
           workdir: meta.workdir,
           context,
+          controlUrl: meta.controlUrl,
         });
       } finally {
         await context?.close().catch(() => {});
@@ -70,12 +71,19 @@ async function sendAndAwaitReply(page: Page, text: string): Promise<void> {
 type ExportComponent = {
   kind: string;
   chars: number;
+  truncated: boolean;
   body: unknown;
 };
 
 type ExportStep = {
   turn_id: string;
+  request_id: string;
   outcome: string;
+  capture_status: string;
+  missing_reason: string | null;
+  truncated: boolean;
+  truncation_reason: string | null;
+  stored_bytes: number;
   settings: {
     core_prompt_version: number;
     model: string;
@@ -220,7 +228,10 @@ test("owner inspects captured conversation context and exports raw and redacted 
       if (component.body === null) continue;
       const body = component.body as Record<string, unknown>;
       expect(Object.keys(body).sort()).toEqual(["length", "sha256"]);
-      expect(body.length).toBe(component.chars);
+      expect(body.length).toBeLessThanOrEqual(component.chars);
+      if (!component.truncated) {
+        expect(body.length).toBe(component.chars);
+      }
       expect(body.sha256).toMatch(/^[0-9a-f]{64}$/);
     }
   }

@@ -660,7 +660,11 @@
    "chat_outbox"
   ],
   [
-   "context_capture_components_cipher_not_null",
+   "context_capture_capture_status_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_capture_status_not_null",
    "context_capture"
   ],
   [
@@ -700,7 +704,7 @@
    "context_capture"
   ],
   [
-   "context_capture_key_version_not_null",
+   "context_capture_missing_reason_check",
    "context_capture"
   ],
   [
@@ -736,6 +740,10 @@
    "context_capture"
   ],
   [
+   "context_capture_payload_check",
+   "context_capture"
+  ],
+  [
    "context_capture_pkey",
    "context_capture"
   ],
@@ -760,6 +768,14 @@
    "context_capture"
   ],
   [
+   "context_capture_stored_bytes_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_stored_bytes_not_null",
+   "context_capture"
+  ],
+  [
    "context_capture_stream_id_not_null",
    "context_capture"
   ],
@@ -781,6 +797,14 @@
   ],
   [
    "context_capture_trace_id_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_truncated_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_truncation_check",
    "context_capture"
   ],
   [
@@ -4946,6 +4970,10 @@
    "context_capture"
   ],
   [
+   "context_capture_owner_active_started",
+   "context_capture"
+  ],
+  [
    "context_capture_owner_request",
    "context_capture"
   ],
@@ -6357,6 +6385,12 @@
   ],
   [
    "context_capture",
+   "capture_status",
+   "text",
+   "NO"
+  ],
+  [
+   "context_capture",
    "character_id",
    "uuid",
    "YES"
@@ -6371,7 +6405,7 @@
    "context_capture",
    "components_cipher",
    "bytea",
-   "NO"
+   "YES"
   ],
   [
    "context_capture",
@@ -6419,7 +6453,13 @@
    "context_capture",
    "key_version",
    "integer",
-   "NO"
+   "YES"
+  ],
+  [
+   "context_capture",
+   "missing_reason",
+   "text",
+   "YES"
   ],
   [
    "context_capture",
@@ -6489,6 +6529,12 @@
   ],
   [
    "context_capture",
+   "stored_bytes",
+   "integer",
+   "NO"
+  ],
+  [
+   "context_capture",
    "stream_id",
    "uuid",
    "NO"
@@ -6510,6 +6556,18 @@
    "trace_id",
    "uuid",
    "NO"
+  ],
+  [
+   "context_capture",
+   "truncated",
+   "boolean",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "truncation_reason",
+   "text",
+   "YES"
   ],
   [
    "context_capture",
@@ -10856,5 +10914,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "0aca31d18dfb37ee7534d541cdd4f6c7693e8ea2cc055b8da7b893f50d7252d7"
+ "definitions_digest": "675c8b167d210dada197d0045d1cca8b98745f97ffd1f194eb77d42116205251"
 }

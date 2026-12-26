@@ -2998,8 +2998,18 @@ context_capture = Table(
     Column("total_tokens", Integer, nullable=False, server_default=text("0")),
     Column("usage_measured", Boolean, nullable=False, server_default=text("true")),
     Column("pricing_version", Integer, nullable=True),
-    Column("components_cipher", _BYTEA, nullable=False),
-    Column("key_version", Integer, nullable=False),
+    Column("components_cipher", _BYTEA, nullable=True),
+    Column("key_version", Integer, nullable=True),
+    Column(
+        "capture_status",
+        Text,
+        nullable=False,
+        server_default=text("'captured'"),
+    ),
+    Column("missing_reason", Text, nullable=True),
+    Column("truncated", Boolean, nullable=False, server_default=text("false")),
+    Column("truncation_reason", Text, nullable=True),
+    Column("stored_bytes", Integer, nullable=False, server_default=text("0")),
     Column(
         "recalled_memory_ids",
         _uuid_array(),
@@ -3032,10 +3042,41 @@ context_capture = Table(
     CheckConstraint("input_tokens >= 0", name="context_capture_input_tokens_check"),
     CheckConstraint("output_tokens >= 0", name="context_capture_output_tokens_check"),
     CheckConstraint("total_tokens >= 0", name="context_capture_total_tokens_check"),
-    CheckConstraint("key_version > 0", name="context_capture_key_version_check"),
+    CheckConstraint(
+        "key_version IS NULL OR key_version > 0",
+        name="context_capture_key_version_check",
+    ),
     CheckConstraint(
         "error_code IS NULL OR length(error_code) > 0",
         name="context_capture_error_code_check",
+    ),
+    CheckConstraint(
+        "capture_status IN ('captured', 'missing')",
+        name="context_capture_capture_status_check",
+    ),
+    CheckConstraint(
+        "(capture_status = 'missing' AND missing_reason IS NOT NULL AND "
+        "missing_reason IN ('write_failed', 'store_unavailable')) OR "
+        "(capture_status = 'captured' AND missing_reason IS NULL)",
+        name="context_capture_missing_reason_check",
+    ),
+    CheckConstraint(
+        "(truncated = false AND truncation_reason IS NULL) OR "
+        "(truncated = true AND truncation_reason IS NOT NULL AND "
+        "truncation_reason = 'step_size_limit')",
+        name="context_capture_truncation_check",
+    ),
+    CheckConstraint(
+        "stored_bytes >= 0",
+        name="context_capture_stored_bytes_check",
+    ),
+    CheckConstraint(
+        "(capture_status = 'captured' AND components_cipher IS NOT NULL AND "
+        "key_version IS NOT NULL AND key_version > 0 AND stored_bytes > 0) OR "
+        "(capture_status = 'missing' AND components_cipher IS NULL AND "
+        "key_version IS NULL AND stored_bytes = 0 AND truncated = false AND "
+        "truncation_reason IS NULL)",
+        name="context_capture_payload_check",
     ),
 )
 
@@ -3060,6 +3101,13 @@ Index(
     "context_capture_memory_ids",
     context_capture.c.recalled_memory_ids,
     postgresql_using="gin",
+)
+Index(
+    "context_capture_owner_active_started",
+    context_capture.c.owner_id,
+    context_capture.c.started_at,
+    context_capture.c.id,
+    postgresql_where=text("deleted_at IS NULL"),
 )
 
 # ---------------------------------------------------------------------------

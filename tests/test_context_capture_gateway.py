@@ -21,7 +21,11 @@ from pda_agent_runtime.main_agent import MainAgent
 from pda_agent_runtime.neutral_calibration import NeutralCalibrationCaller
 from pda_persistence.chat import EventType, Turn
 from pda_persistence.postgres import Claim, PostgresChat
-from pda_providers.capture import CaptureStepRecord
+from pda_providers.capture import (
+    CaptureMissingReason,
+    CaptureStepRecord,
+    ContextCaptureUnavailable,
+)
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
@@ -49,21 +53,36 @@ class _RecordingWriter:
     def __init__(self, *, enabled: bool = True, fail: bool = False) -> None:
         self.enabled_value = enabled
         self.fail = fail
+        self.fail_with: BaseException | None = None
+        self.enabled_fail: BaseException | None = None
+        self.missing_fail = False
         self.steps: list[CaptureStepRecord] = []
+        self.missing: list[tuple[CaptureStepRecord, CaptureMissingReason]] = []
         self.slot_states: list[str] = []
         self.gateway: LLMGateway | None = None
         self.provider_id: UUID | None = None
 
     async def enabled(self, owner_id: UUID) -> bool:
         del owner_id
+        if self.enabled_fail is not None:
+            raise self.enabled_fail
         return self.enabled_value
 
     async def record(self, step: CaptureStepRecord) -> None:
         if self.gateway is not None:
             self.slot_states.append(self.gateway.slot_state().lifecycle_state)
+        if self.fail_with is not None:
+            raise self.fail_with
         if self.fail:
             raise RuntimeError("synthetic-capture-write-failure")
         self.steps.append(step)
+
+    async def record_missing(
+        self, step: CaptureStepRecord, *, reason: CaptureMissingReason
+    ) -> None:
+        if self.missing_fail:
+            raise RuntimeError("synthetic-missing-write-failure")
+        self.missing.append((step, reason))
 
 
 class _ScriptedProvider:
@@ -566,9 +585,12 @@ def test_capture_write_failure_does_not_break_chat(
         assert result is not None
         assert result.raw == "Hello."
         assert writer.steps == []
+        assert len(writer.missing) == 1
+        assert writer.missing[0][1] == "write_failed"
         assert gateway.slot_state().lifecycle_state == "idle"
         assert len(provider.requests) == 1
         assert "context_capture_write_failed" in caplog.text
+        assert "synthetic-capture-write-failure" not in caplog.text
         assert "synthetic hello" not in caplog.text
 
     asyncio.run(exercise())
@@ -731,5 +753,229 @@ def test_gateway_provider_error_without_capture_context_does_not_capture(
             async for _ in gateway.stream(request):
                 pass
         assert writer.steps == []
+
+    asyncio.run(exercise())
+
+
+def test_capture_check_failure_records_missing_store_unavailable(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        provider = _ScriptedProvider([{"deltas": ("Hello.",)}])
+        writer = _RecordingWriter()
+        writer.enabled_fail = RuntimeError("synthetic-enabled-secret")
+        gateway = _gateway(tmp_path, owner_id, provider, writer)
+        capture = _capture(owner_id, uuid4(), uuid4())
+        request = LLMRequest(
+            uuid4(),
+            MODEL,
+            (LLMMessage("user", "synthetic request"),),
+            capture=capture,
+        )
+        with caplog.at_level(logging.WARNING):
+            events = [event async for event in gateway.stream(request)]
+        assert len(events) == 2
+        assert writer.steps == []
+        assert len(writer.missing) == 1
+        step, reason = writer.missing[0]
+        assert reason == "store_unavailable"
+        assert step.request_id == request.request_id
+        assert step.outcome == "succeeded"
+        assert "context_capture_unavailable code=RuntimeError" in caplog.text
+        assert "synthetic-enabled-secret" not in caplog.text
+        assert gateway.slot_state().lifecycle_state == "idle"
+
+    asyncio.run(exercise())
+
+
+def test_capture_check_unavailable_reason_is_logged_safely(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        provider = _ScriptedProvider([{"deltas": ("Hello.",)}])
+        writer = _RecordingWriter()
+        writer.enabled_fail = ContextCaptureUnavailable("database_unavailable")
+        gateway = _gateway(tmp_path, owner_id, provider, writer)
+        request = LLMRequest(
+            uuid4(),
+            MODEL,
+            (LLMMessage("user", "synthetic request"),),
+            capture=_capture(owner_id, uuid4(), uuid4()),
+        )
+        with caplog.at_level(logging.WARNING):
+            events = [event async for event in gateway.stream(request)]
+        assert len(events) == 2
+        assert "context_capture_unavailable code=database_unavailable" in caplog.text
+        assert len(writer.missing) == 1
+        assert writer.missing[0][1] == "store_unavailable"
+
+    asyncio.run(exercise())
+
+
+def test_capture_store_unavailable_on_write_records_missing_store_unavailable(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        provider = _ScriptedProvider([{"deltas": ("Hello.",)}])
+        writer = _RecordingWriter()
+        writer.fail_with = ContextCaptureUnavailable("encryption_unavailable")
+        gateway = _gateway(tmp_path, owner_id, provider, writer)
+        request = LLMRequest(
+            uuid4(),
+            MODEL,
+            (LLMMessage("user", "synthetic request"),),
+            capture=_capture(owner_id, uuid4(), uuid4()),
+        )
+        with caplog.at_level(logging.WARNING):
+            events = [event async for event in gateway.stream(request)]
+        assert len(events) == 2
+        assert writer.steps == []
+        assert len(writer.missing) == 1
+        assert writer.missing[0][1] == "store_unavailable"
+        assert "context_capture_write_failed code=encryption_unavailable" in caplog.text
+        assert "synthetic request" not in caplog.text
+
+    asyncio.run(exercise())
+
+
+def test_capture_disabled_writes_no_step_or_missing_record(tmp_path) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        provider = _ScriptedProvider([{"deltas": ("Hello.",)}])
+        writer = _RecordingWriter(enabled=False)
+        gateway = _gateway(tmp_path, owner_id, provider, writer)
+        request = LLMRequest(
+            uuid4(),
+            MODEL,
+            (LLMMessage("user", "synthetic request"),),
+            capture=_capture(owner_id, uuid4(), uuid4()),
+        )
+        events = [event async for event in gateway.stream(request)]
+        assert len(events) == 2
+        assert writer.steps == []
+        assert writer.missing == []
+
+    asyncio.run(exercise())
+
+
+def test_missing_capture_write_failure_never_breaks_chat(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        provider = _ScriptedProvider([{"deltas": ("Hello.",)}])
+        writer = _RecordingWriter(fail=True)
+        writer.missing_fail = True
+        gateway = _gateway(tmp_path, owner_id, provider, writer)
+        agent = MainAgent(gateway, MODEL)
+        capture = _capture(owner_id, uuid4(), uuid4())
+        with caplog.at_level(logging.WARNING):
+            result = await agent.run_turn(
+                uuid4(),
+                1,
+                "concise",
+                [("user", "synthetic hello")],
+                _publish,
+                capture=capture,
+            )
+        assert result is not None
+        assert result.raw == "Hello."
+        assert writer.steps == []
+        assert writer.missing == []
+        assert "context_capture_missing_write_failed code=RuntimeError" in caplog.text
+        assert "synthetic-missing-write-failure" not in caplog.text
+        assert "synthetic hello" not in caplog.text
+
+    asyncio.run(exercise())
+
+
+def test_gateway_busy_does_not_record_missing_after_check_failure(tmp_path) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class _BlockingProvider:
+            async def capabilities(self) -> LLMCapabilities:
+                return LLMCapabilities(frozenset({MODEL}))
+
+            async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+                started.set()
+                await release.wait()
+                yield LLMCompleted(request.request_id)
+
+            async def cancel(self, request_id: UUID) -> CancelResult:
+                del request_id
+                return CancelResult.UNCONFIRMED
+
+        writer = _RecordingWriter()
+        writer.enabled_fail = RuntimeError("synthetic-enabled-secret")
+        gateway = _gateway(tmp_path, owner_id, _BlockingProvider(), writer)
+
+        async def consume(request: LLMRequest) -> list[LLMEvent]:
+            return [event async for event in gateway.stream(request)]
+
+        first = asyncio.create_task(
+            consume(
+                LLMRequest(
+                    uuid4(),
+                    MODEL,
+                    (LLMMessage("user", "synthetic prompt"),),
+                )
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        busy_request = LLMRequest(
+            uuid4(),
+            MODEL,
+            (LLMMessage("user", "synthetic prompt"),),
+            capture=_capture(owner_id, uuid4(), uuid4()),
+        )
+        with pytest.raises(LLMGatewayBusy):
+            await consume(busy_request)
+        release.set()
+        events = await asyncio.wait_for(first, timeout=1)
+        assert len(events) == 1
+        assert writer.steps == []
+        assert writer.missing == []
+
+    asyncio.run(exercise())
+
+
+def test_capture_write_timeout_is_recorded_as_write_failed(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from pda_agent_runtime import llm_gateway as llm_gateway_module
+
+    async def exercise() -> None:
+        monkeypatch.setattr(llm_gateway_module, "CAPTURE_WRITE_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(
+            llm_gateway_module, "CAPTURE_MISSING_WRITE_RESERVE_SECONDS", 0.02
+        )
+
+        class _SlowWriter(_RecordingWriter):
+            async def record(self, step: CaptureStepRecord) -> None:
+                del step
+                await asyncio.sleep(0.2)
+
+        owner_id = uuid4()
+        provider = _ScriptedProvider([{"deltas": ("Hello.",)}])
+        writer = _SlowWriter()
+        gateway = _gateway(tmp_path, owner_id, provider, writer)
+        request = LLMRequest(
+            uuid4(),
+            MODEL,
+            (LLMMessage("user", "synthetic request"),),
+            capture=_capture(owner_id, uuid4(), uuid4()),
+        )
+        with caplog.at_level(logging.WARNING):
+            events = [event async for event in gateway.stream(request)]
+        assert len(events) == 2
+        assert len(writer.missing) == 1
+        assert writer.missing[0][1] == "write_failed"
+        assert "context_capture_write_failed code=TimeoutError" in caplog.text
 
     asyncio.run(exercise())

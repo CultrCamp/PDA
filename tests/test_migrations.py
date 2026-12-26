@@ -57,6 +57,7 @@ EXPECTED_ORDER = [
     "0031_context_capture.sql",
     "0032_active_character.sql",
     "0033_notification_channels.sql",
+    "0034_context_capture_limits.sql",
 ]
 
 
@@ -854,3 +855,290 @@ def test_is_ignorable_migration_error_keeps_type_mismatch_sqlstate_fatal() -> No
         _is_ignorable_migration_error(TypeMismatchError("relation already exists"))
         is False
     )
+
+
+def test_context_capture_limits_migration_backfills_and_enforces_checks(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "b6f1d9a3c8e2")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                legacy_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO context_capture ("
+                            "id, owner_id, stream_kind, stream_id, turn_id, "
+                            "trace_id, request_id, model, core_prompt_version, "
+                            "prompt_hash, outcome, started_at, ended_at, "
+                            "components_cipher, key_version"
+                            ") VALUES ("
+                            "gen_random_uuid(), :owner, 'conversation', "
+                            "gen_random_uuid(), gen_random_uuid(), "
+                            "gen_random_uuid(), gen_random_uuid(), "
+                            "'synthetic-model', 1, repeat('a', 64), 'succeeded', "
+                            "now(), now(), :cipher, 1"
+                            ") RETURNING id"
+                        ),
+                        {"owner": owner_id, "cipher": b"\x01\x02\x03"},
+                    )
+                ).scalar_one()
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.begin() as connection:
+                row = (
+                    await connection.execute(
+                        text(
+                            "SELECT capture_status, missing_reason, truncated, "
+                            "truncation_reason, stored_bytes "
+                            "FROM context_capture WHERE id = :id"
+                        ),
+                        {"id": legacy_id},
+                    )
+                ).one()
+                assert row.capture_status == "captured"
+                assert row.missing_reason is None
+                assert row.truncated is False
+                assert row.truncation_reason is None
+                assert row.stored_bytes == 3
+
+                insert_sql = (
+                    "INSERT INTO context_capture ("
+                    "id, owner_id, stream_kind, stream_id, turn_id, trace_id, "
+                    "request_id, model, core_prompt_version, prompt_hash, "
+                    "outcome, started_at, ended_at, components_cipher, "
+                    "key_version, capture_status, missing_reason, truncated, "
+                    "truncation_reason, stored_bytes"
+                    ") VALUES ("
+                    "gen_random_uuid(), :owner, 'conversation', "
+                    "gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), "
+                    "gen_random_uuid(), 'synthetic-model', 1, repeat('b', 64), "
+                    "'succeeded', now(), now(), :cipher, :key_version, "
+                    ":capture_status, :missing_reason, :truncated, "
+                    ":truncation_reason, :stored_bytes)"
+                )
+
+                async def reject(values: dict[str, object]) -> None:
+                    params: dict[str, object] = {
+                        "owner": owner_id,
+                        "cipher": b"\x01",
+                        "key_version": 1,
+                        "capture_status": "captured",
+                        "missing_reason": None,
+                        "truncated": False,
+                        "truncation_reason": None,
+                        "stored_bytes": 1,
+                    }
+                    params.update(values)
+                    savepoint = await connection.begin_nested()
+                    try:
+                        with pytest.raises(IntegrityError):
+                            await connection.execute(text(insert_sql), params)
+                    finally:
+                        await savepoint.rollback()
+
+                await connection.execute(
+                    text(insert_sql),
+                    {
+                        "owner": owner_id,
+                        "cipher": None,
+                        "key_version": None,
+                        "capture_status": "missing",
+                        "missing_reason": "write_failed",
+                        "truncated": False,
+                        "truncation_reason": None,
+                        "stored_bytes": 0,
+                    },
+                )
+                await reject(
+                    {
+                        "capture_status": "missing",
+                        "cipher": None,
+                        "key_version": None,
+                        "stored_bytes": 0,
+                    }
+                )
+                await reject({"truncated": True})
+                await reject({"stored_bytes": 0})
+                await reject({"key_version": 0})
+                await reject(
+                    {
+                        "truncated": True,
+                        "truncation_reason": "other_reason",
+                    }
+                )
+                await reject(
+                    {
+                        "capture_status": "missing",
+                        "cipher": None,
+                        "key_version": None,
+                        "stored_bytes": 0,
+                        "truncated": True,
+                        "truncation_reason": "step_size_limit",
+                    }
+                )
+                await reject({"capture_status": "unknown"})
+                await reject(
+                    {
+                        "capture_status": "missing",
+                        "missing_reason": "write_failed",
+                        "cipher": b"\x01",
+                        "key_version": 1,
+                        "stored_bytes": 1,
+                    }
+                )
+                await connection.commit()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_limits_migration_downgrade_removes_missing_rows(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                captured_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO context_capture ("
+                            "id, owner_id, stream_kind, stream_id, turn_id, "
+                            "trace_id, request_id, model, core_prompt_version, "
+                            "prompt_hash, outcome, started_at, ended_at, "
+                            "components_cipher, key_version, capture_status, "
+                            "stored_bytes"
+                            ") VALUES ("
+                            "gen_random_uuid(), :owner, 'conversation', "
+                            "gen_random_uuid(), gen_random_uuid(), "
+                            "gen_random_uuid(), gen_random_uuid(), "
+                            "'synthetic-model', 1, repeat('c', 64), 'succeeded', "
+                            "now(), now(), :cipher, 1, 'captured', 3"
+                            ") RETURNING id"
+                        ),
+                        {"owner": owner_id, "cipher": b"\x01\x02\x03"},
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO context_capture ("
+                        "id, owner_id, stream_kind, stream_id, turn_id, "
+                        "trace_id, request_id, model, core_prompt_version, "
+                        "prompt_hash, outcome, started_at, ended_at, "
+                        "capture_status, missing_reason, stored_bytes"
+                        ") VALUES ("
+                        "gen_random_uuid(), :owner, 'conversation', "
+                        "gen_random_uuid(), gen_random_uuid(), "
+                        "gen_random_uuid(), gen_random_uuid(), "
+                        "'synthetic-model', 1, repeat('d', 64), 'succeeded', "
+                        "now(), now(), 'missing', 'store_unavailable', 0"
+                        ")"
+                    ),
+                    {"owner": owner_id},
+                )
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "b6f1d9a3c8e2")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                remaining = (
+                    (await connection.execute(text("SELECT id FROM context_capture")))
+                    .scalars()
+                    .all()
+                )
+                assert remaining == [captured_id]
+                columns = (
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema='public' "
+                                "AND table_name='context_capture'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for dropped in (
+                    "capture_status",
+                    "missing_reason",
+                    "truncated",
+                    "truncation_reason",
+                    "stored_bytes",
+                ):
+                    assert dropped not in columns
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(
+                            text(
+                                "INSERT INTO context_capture ("
+                                "id, owner_id, stream_kind, stream_id, turn_id, "
+                                "trace_id, request_id, model, core_prompt_version, "
+                                "prompt_hash, outcome, started_at, ended_at, "
+                                "components_cipher, key_version"
+                                ") VALUES ("
+                                "gen_random_uuid(), :owner, 'conversation', "
+                                "gen_random_uuid(), gen_random_uuid(), "
+                                "gen_random_uuid(), gen_random_uuid(), "
+                                "'synthetic-model', 1, repeat('e', 64), 'succeeded', "
+                                "now(), now(), NULL, NULL"
+                                ")"
+                            ),
+                            {"owner": owner_id},
+                        )
+                finally:
+                    await savepoint.rollback()
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(
+                            text(
+                                "INSERT INTO context_capture ("
+                                "id, owner_id, stream_kind, stream_id, turn_id, "
+                                "trace_id, request_id, model, core_prompt_version, "
+                                "prompt_hash, outcome, started_at, ended_at, "
+                                "components_cipher, key_version"
+                                ") VALUES ("
+                                "gen_random_uuid(), :owner, 'conversation', "
+                                "gen_random_uuid(), gen_random_uuid(), "
+                                "gen_random_uuid(), gen_random_uuid(), "
+                                "'synthetic-model', 1, repeat('f', 64), 'succeeded', "
+                                "now(), now(), :cipher, 0"
+                                ")"
+                            ),
+                            {"owner": owner_id, "cipher": b"\x01"},
+                        )
+                finally:
+                    await savepoint.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

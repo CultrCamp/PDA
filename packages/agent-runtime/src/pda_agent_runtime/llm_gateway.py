@@ -9,9 +9,11 @@ from uuid import UUID, uuid4
 from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable, SlotState
 from pda_providers.capture import (
     CaptureComponent,
+    CaptureMissingReason,
     CaptureOutcome,
     CaptureStepRecord,
     CaptureUsage,
+    ContextCaptureUnavailable,
     ContextCaptureWriter,
     build_capture_components,
     estimate_tokens,
@@ -41,10 +43,17 @@ from pda_providers.llm import (
 logger = logging.getLogger(__name__)
 CAPTURE_CHECK_TIMEOUT_SECONDS = 1.0
 CAPTURE_WRITE_TIMEOUT_SECONDS = 2.0
+CAPTURE_MISSING_WRITE_RESERVE_SECONDS = 0.5
 
 
 class LLMGatewayBusy(RuntimeError):
     """The scheduler must defer the request while the slot is held."""
+
+
+def _safe_capture_code(exc: BaseException) -> str:
+    if isinstance(exc, ContextCaptureUnavailable):
+        return exc.reason
+    return type(exc).__name__
 
 
 def _capture_usage(
@@ -140,17 +149,24 @@ class LLMGateway:
         model stream or the single-slot contract.
         """
         capture = request.capture
-        capture_active = False
+        capture_expected = capture is not None and self._capture is not None
+        capture_missing_reason: CaptureMissingReason | None = None
         started_at = datetime.now(UTC)
-        if capture is not None and self._capture is not None:
+        if capture_expected and capture is not None and self._capture is not None:
             try:
                 async with asyncio.timeout(CAPTURE_CHECK_TIMEOUT_SECONDS):
-                    capture_active = await self._capture.enabled(
+                    capture_enabled = await self._capture.enabled(
                         capture.stream.owner_id
                     )
-            except Exception:  # noqa: BLE001 - capture must never block chat.
-                logger.warning("context_capture_unavailable")
-                capture_active = False
+            except Exception as exc:  # noqa: BLE001 - capture must never block chat.
+                logger.warning(
+                    "context_capture_unavailable code=%s",
+                    _safe_capture_code(exc),
+                )
+                capture_missing_reason = "store_unavailable"
+            else:
+                if not capture_enabled:
+                    capture_expected = False
         outcome: CaptureOutcome = "succeeded"
         error_code: str | None = None
         completion: LLMCompleted | None = None
@@ -181,7 +197,8 @@ class LLMGateway:
                     yield event
         except LLMGatewayBusy:
             # Nothing reached the provider, so there is no model input to capture.
-            capture_active = False
+            capture_expected = False
+            capture_missing_reason = None
             raise
         except LLMRequestCancelled, asyncio.CancelledError, GeneratorExit:
             outcome, error_code = "cancelled", "cancelled"
@@ -194,7 +211,7 @@ class LLMGateway:
             outcome, error_code = "failed", "failed"
             raise
         finally:
-            if capture is not None and capture_active and self._capture is not None:
+            if capture_expected and capture is not None and self._capture is not None:
                 await self._record_capture(
                     request,
                     capture,
@@ -203,6 +220,7 @@ class LLMGateway:
                     outcome=outcome,
                     error_code=error_code,
                     received_chunks=received_chunks,
+                    unavailable_reason=capture_missing_reason,
                 )
         if completion is not None:
             yield completion
@@ -217,6 +235,7 @@ class LLMGateway:
         outcome: CaptureOutcome,
         error_code: str | None,
         received_chunks: list[str],
+        unavailable_reason: CaptureMissingReason | None = None,
     ) -> None:
         assert self._capture is not None
         try:
@@ -245,12 +264,59 @@ class LLMGateway:
                 components=components,
                 recalled_memory_ids=capture.recalled_memory_ids,
             )
-            async with asyncio.timeout(CAPTURE_WRITE_TIMEOUT_SECONDS):
+        except Exception as exc:  # noqa: BLE001 - capture is best effort debug data.
+            logger.warning(
+                "context_capture_write_failed code=%s",
+                _safe_capture_code(exc),
+            )
+            return
+        if unavailable_reason is not None:
+            await self._write_missing(
+                step,
+                reason=unavailable_reason,
+                timeout=CAPTURE_WRITE_TIMEOUT_SECONDS,
+            )
+            return
+        try:
+            async with asyncio.timeout(
+                CAPTURE_WRITE_TIMEOUT_SECONDS - CAPTURE_MISSING_WRITE_RESERVE_SECONDS
+            ):
                 await self._capture.record(step)
         except Exception as exc:  # noqa: BLE001 - capture is best effort debug data.
             logger.warning(
                 "context_capture_write_failed code=%s",
-                getattr(exc, "code", type(exc).__name__),
+                _safe_capture_code(exc),
+            )
+            reason: CaptureMissingReason = (
+                "store_unavailable"
+                if isinstance(exc, ContextCaptureUnavailable)
+                else "write_failed"
+            )
+            await self._write_missing(
+                step,
+                reason=reason,
+                timeout=CAPTURE_MISSING_WRITE_RESERVE_SECONDS,
+            )
+
+    async def _write_missing(
+        self,
+        step: CaptureStepRecord,
+        *,
+        reason: CaptureMissingReason,
+        timeout: float,
+    ) -> None:
+        if self._capture is None:
+            return
+        record_missing = getattr(self._capture, "record_missing", None)
+        if not callable(record_missing):
+            return
+        try:
+            async with asyncio.timeout(timeout):
+                await record_missing(step, reason=reason)
+        except Exception as exc:  # noqa: BLE001 - capture is best effort debug data.
+            logger.warning(
+                "context_capture_missing_write_failed code=%s",
+                _safe_capture_code(exc),
             )
 
     async def _stream_with_slot(

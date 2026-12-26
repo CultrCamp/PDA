@@ -266,6 +266,12 @@ def test_server_env_config_validates_connection_fields() -> None:
         {"redis_host": "redis.example.test", "redis_db": -1},
         {"redis_username": "app_user"},
         {"redis_password": "secret"},
+        {"context_capture_step_max_bytes": 63},
+        {"context_capture_total_max_bytes": 2_147_483_648},
+        {
+            "context_capture_step_max_bytes": 1024,
+            "context_capture_total_max_bytes": 512,
+        },
     ):
         with pytest.raises(ValueError):
             _server(**overrides)
@@ -283,3 +289,21 @@ def test_server_env_config_validates_connection_fields() -> None:
     assert config.redis_password == "redis-secret"
     assert config.redis_db == 2
     assert config.redis_tls is True
+
+
+def test_install_config_round_trips_capture_limits(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    config = InstallConfig(
+        schema_version=1,
+        server=_server(
+            context_capture_step_max_bytes=1024,
+            context_capture_total_max_bytes=8192,
+        ),
+        providers=(),
+    )
+    write_install_config(path, config)
+    loaded = load_install_config(path)
+    assert loaded == config
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["server"]["context_capture_step_max_bytes"] == 1024
+    assert raw["server"]["context_capture_total_max_bytes"] == 8192

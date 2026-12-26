@@ -3,6 +3,8 @@ import { formatLocalDateTime } from "./dateGroups";
 import {
   captureKindLabel,
   captureOutcomeLabel,
+  captureStepStatus,
+  classifyDiagnosticsFailure,
   componentBodyText,
   downloadCaptureExport,
   groupStepsByTurn,
@@ -14,21 +16,37 @@ import type {
   CaptureStep,
   CaptureStreamSummary,
   CaptureSteps,
+  DiagnosticsFailure,
 } from "./diagnostics";
 import { Button } from "./ui/primitives";
 
+function FailureNotice({ failure }: { failure: DiagnosticsFailure }) {
+  if (failure.kind === "unavailable") {
+    return (
+      <p role="alert" className="notice diagnostics-unavailable" data-state="unavailable">
+        <strong>사용 불가</strong> · {failure.label}
+      </p>
+    );
+  }
+  return (
+    <p role="alert" className="notice" data-state="error">
+      {failure.message}
+    </p>
+  );
+}
+
 export function DiagnosticsSettings() {
   const [streams, setStreams] = useState<CaptureStreamSummary[] | null>(null);
-  const [streamsError, setStreamsError] = useState<string | null>(null);
+  const [streamsError, setStreamsError] = useState<DiagnosticsFailure | null>(null);
   const [selectedStream, setSelectedStream] = useState<CaptureStreamSummary | null>(null);
   const [steps, setSteps] = useState<CaptureSteps | null>(null);
-  const [stepsError, setStepsError] = useState<string | null>(null);
+  const [stepsError, setStepsError] = useState<DiagnosticsFailure | null>(null);
   const [selectedStep, setSelectedStep] = useState<CaptureStep | null>(null);
-  const [stepError, setStepError] = useState<string | null>(null);
+  const [stepError, setStepError] = useState<DiagnosticsFailure | null>(null);
   const [stepLoading, setStepLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [redacted, setRedacted] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<DiagnosticsFailure | null>(null);
   const stepRequest = useRef<AbortController | null>(null);
 
   const loadStreams = useCallback(async (signal?: AbortSignal) => {
@@ -52,8 +70,11 @@ export function DiagnosticsSettings() {
     } catch (failure) {
       if (combined.aborted) return;
       setStreams(null);
+      setSelectedStream(null);
+      setSteps(null);
+      setSelectedStep(null);
       setStreamsError(
-        failure instanceof Error ? failure.message : "스트림을 불러올 수 없습니다.",
+        classifyDiagnosticsFailure(failure, "스트림을 불러올 수 없습니다."),
       );
     }
   }, []);
@@ -90,9 +111,7 @@ export function DiagnosticsSettings() {
       },
       (failure: unknown) => {
         if (controller.signal.aborted) return;
-        setStepsError(
-          failure instanceof Error ? failure.message : "단계를 불러올 수 없습니다.",
-        );
+        setStepsError(classifyDiagnosticsFailure(failure, "단계를 불러올 수 없습니다."));
       },
     );
     return () => {
@@ -121,9 +140,7 @@ export function DiagnosticsSettings() {
       if (!controller.signal.aborted) setSelectedStep(detail);
     } catch (failure) {
       if (controller.signal.aborted) return;
-      setStepError(
-        failure instanceof Error ? failure.message : "단계 본문을 불러올 수 없습니다.",
-      );
+      setStepError(classifyDiagnosticsFailure(failure, "단계 본문을 불러올 수 없습니다."));
     } finally {
       if (!controller.signal.aborted) setStepLoading(false);
     }
@@ -138,13 +155,13 @@ export function DiagnosticsSettings() {
         redacted,
       });
     } catch (failure) {
-      setExportError(
-        failure instanceof Error ? failure.message : "내보내기에 실패했습니다.",
-      );
+      setExportError(classifyDiagnosticsFailure(failure, "내보내기에 실패했습니다."));
     } finally {
       setExporting(false);
     }
   }
+
+  const selectedStatus = selectedStep ? captureStepStatus(selectedStep) : null;
 
   return (
     <div className="settings-grid diagnostics-settings">
@@ -155,14 +172,16 @@ export function DiagnosticsSettings() {
             새로고침
           </Button>
         </div>
-        {streamsError && (
-          <p role="alert" className="notice">
-            {streamsError}
+        {streamsError && <FailureNotice failure={streamsError} />}
+        {streams === null && !streamsError && (
+          <p role="status" data-state="loading">
+            스트림 불러오는 중
           </p>
         )}
-        {streams === null && !streamsError && <p role="status">스트림 불러오는 중</p>}
         {streams !== null && streams.length === 0 && (
-          <p role="status">캡처된 스트림이 없습니다.</p>
+          <p role="status" data-state="empty">
+            캡처된 스트림이 없습니다.
+          </p>
         )}
         {streams !== null && streams.length > 0 && (
           <ul className="diagnostics-stream-list">
@@ -232,19 +251,17 @@ export function DiagnosticsSettings() {
               </Button>
             </div>
           </div>
-          {exportError && (
-            <p role="alert" className="notice">
-              {exportError}
+          {exportError && <FailureNotice failure={exportError} />}
+          {stepsError && <FailureNotice failure={stepsError} />}
+          {steps === null && !stepsError && (
+            <p role="status" data-state="loading">
+              단계 불러오는 중
             </p>
           )}
-          {stepsError && (
-            <p role="alert" className="notice">
-              {stepsError}
-            </p>
-          )}
-          {steps === null && !stepsError && <p role="status">단계 불러오는 중</p>}
           {steps !== null && steps.steps.length === 0 && (
-            <p role="status">캡처된 단계가 없습니다.</p>
+            <p role="status" data-state="empty">
+              캡처된 단계가 없습니다.
+            </p>
           )}
           {steps !== null && steps.steps.length > 0 && (
             <div className="diagnostics-turns">
@@ -256,26 +273,42 @@ export function DiagnosticsSettings() {
                 >
                   <h3 className="diagnostics-turn-title">턴 {index + 1}</h3>
                   <ol className="diagnostics-step-list">
-                    {turn.steps.map((step) => (
-                      <li key={step.id}>
-                        <button
-                          type="button"
-                          className="diagnostics-step-item"
-                          aria-pressed={selectedStep?.id === step.id}
-                          onClick={() => void openStep(step)}
-                        >
-                          <strong>
-                            {captureOutcomeLabel(step.outcome)}
-                            {step.error_code ? ` · ${step.error_code}` : ""}
-                          </strong>
-                          <span className="diagnostics-meta">
-                            {formatLocalDateTime(step.started_at)} ·{" "}
-                            {step.usage.total_tokens} tokens ·{" "}
-                            {step.components.length}개 구성 요소
-                          </span>
-                        </button>
-                      </li>
-                    ))}
+                    {turn.steps.map((step) => {
+                      const status = captureStepStatus(step);
+                      return (
+                        <li key={step.id}>
+                          <button
+                            type="button"
+                            className="diagnostics-step-item"
+                            aria-pressed={selectedStep?.id === step.id}
+                            onClick={() => void openStep(step)}
+                          >
+                            <strong>{status.primary}</strong>
+                            <span className="diagnostics-meta">
+                              {step.capture_status === "missing" ? (
+                                <>
+                                  {formatLocalDateTime(step.started_at)} ·{" "}
+                                  {captureOutcomeLabel(step.outcome)}
+                                  {step.error_code ? ` · ${step.error_code}` : ""} ·{" "}
+                                  {step.usage.total_tokens} tokens
+                                </>
+                              ) : (
+                                <>
+                                  {formatLocalDateTime(step.started_at)} ·{" "}
+                                  {step.usage.total_tokens} tokens ·{" "}
+                                  {step.components.length}개 구성 요소
+                                </>
+                              )}
+                            </span>
+                            {step.capture_status === "captured" && status.truncation ? (
+                              <span className="diagnostics-badge" data-state="truncated">
+                                {status.truncation}
+                              </span>
+                            ) : null}
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ol>
                 </section>
               ))}
@@ -288,13 +321,13 @@ export function DiagnosticsSettings() {
         <section className="ui-card settings-card settings-grid-span diagnostics-detail-card">
           <div className="settings-card-head">
             <h2>구성 요소</h2>
-            {stepLoading && <span role="status">본문 불러오는 중</span>}
+            {stepLoading && (
+              <span role="status" data-state="loading">
+                본문 불러오는 중
+              </span>
+            )}
           </div>
-          {stepError && (
-            <p role="alert" className="notice">
-              {stepError}
-            </p>
-          )}
+          {stepError && <FailureNotice failure={stepError} />}
           <dl className="diagnostics-definition">
             <div>
               <dt>요청 ID</dt>
@@ -344,26 +377,44 @@ export function DiagnosticsSettings() {
               </dd>
             </div>
           </dl>
-          <ol className="diagnostics-component-list">
-            {selectedStep.components.map((component, index) => (
-              <li key={`${selectedStep.id}:${index}`} className="diagnostics-component">
-                <div className="diagnostics-component-head">
-                  <strong>{index + 1}</strong>
-                  <span>{captureKindLabel(component.kind)}</span>
-                  <code>{component.location}</code>
-                  <span>{component.chars}자</span>
-                  <span>{component.tokens} tokens</span>
-                  <span>offset {component.token_offset}</span>
-                  {component.ref?.tool_call_id ? (
-                    <code>{String(component.ref.tool_call_id)}</code>
-                  ) : null}
-                </div>
-                <pre className="diagnostics-component-body">
-                  {componentBodyText(component.body)}
-                </pre>
-              </li>
-            ))}
-          </ol>
+          {selectedStep.capture_status === "missing" ? (
+            <p className="diagnostics-status" data-state="missing">
+              {selectedStatus?.primary}
+            </p>
+          ) : (
+            <>
+              {selectedStatus?.truncation ? (
+                <p className="diagnostics-status" data-state="truncated">
+                  {selectedStatus.truncation}
+                </p>
+              ) : null}
+              <ol className="diagnostics-component-list">
+                {selectedStep.components.map((component, index) => (
+                  <li key={`${selectedStep.id}:${index}`} className="diagnostics-component">
+                    <div className="diagnostics-component-head">
+                      <strong>{index + 1}</strong>
+                      <span>{captureKindLabel(component.kind)}</span>
+                      <code>{component.location}</code>
+                      <span>{component.chars}자</span>
+                      <span>{component.tokens} tokens</span>
+                      <span>offset {component.token_offset}</span>
+                      {component.ref?.tool_call_id ? (
+                        <code>{String(component.ref.tool_call_id)}</code>
+                      ) : null}
+                      {component.truncated ? (
+                        <span className="diagnostics-badge" data-state="truncated">
+                          잘림
+                        </span>
+                      ) : null}
+                    </div>
+                    <pre className="diagnostics-component-body">
+                      {componentBodyText(component.body)}
+                    </pre>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
         </section>
       )}
     </div>
