@@ -92,9 +92,10 @@ def install_diagnostics(app: FastAPI, owner: Authorize) -> None:
         stream_kind: CaptureStreamKind,
         stream_id: UUID,
         owner_id: Owner,
+        redacted: bool = False,
     ) -> Response:
         export: CaptureExportView = await store(request).export(
-            owner_id, stream_kind, stream_id
+            owner_id, stream_kind, stream_id, redacted=redacted
         )
         filename = _export_filename(
             stream_kind,

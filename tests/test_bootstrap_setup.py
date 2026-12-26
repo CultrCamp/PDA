@@ -47,6 +47,28 @@ def _input(postgres_dsn: str, redis_url: str | None) -> dict[str, object]:
     }
 
 
+def test_bootstrap_shell_marks_bootstrap_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text(
+        '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+        encoding="utf-8",
+    )
+    app = create_bootstrap_setup_app(
+        config_path=tmp_path / "config.yaml",
+        dist_path=dist,
+        models_path=tmp_path / "models",
+    )
+    _read_setup_token(capsys)
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert '<meta name="pda-bootstrap" content="true" />' in response.text
+        assert response.headers["cache-control"] == "no-cache"
+
+
 def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
     tmp_path: Path,
     postgres_dsn: str,

@@ -174,5 +174,6 @@ def create_bootstrap_setup_app(
         dist_path=resolved_dist,
         models_path=resolved_models,
         public_fallback_dir=ROOT / "apps/web/public",
+        bootstrap_shell=True,
     )
     return app

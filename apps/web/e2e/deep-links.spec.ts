@@ -95,6 +95,20 @@ test("agentic task and infra deep links render their screens and support back na
   await expect(page).toHaveURL(/\/app\/infra$/);
   await expect(page.locator("#infra-heading")).toHaveText("서버");
   await expect(infraView).toHaveAttribute("data-view", "list");
+
+  await page.goto("/app/infra/targets/target-1");
+  await expect(page).toHaveURL(/\/app\/infra\/targets\/target-1$/);
+  await expect(page.locator("#infra-heading")).toHaveText("대상 상세");
+  await expect(infraView).toHaveAttribute("data-view", "detail");
+  await expect(infraView).toHaveAttribute("data-target-id", "target-1");
+  await expect(infraView).toHaveAttribute("data-async-state", "empty");
+  await expect(page.getByText("대상 정보를 아직 사용할 수 없습니다.")).toBeVisible();
+  const targetBack = page.locator(".mobile-back-link");
+  await expect(targetBack).toHaveAttribute("aria-label", "서버");
+  await targetBack.click();
+  await expect(page).toHaveURL(/\/app\/infra$/);
+  await expect(page.locator("#infra-heading")).toHaveText("서버");
+  await expect(infraView).toHaveAttribute("data-view", "list");
 });
 
 test("jobs view renders list, empty, error with retry, and denied states", async ({ page }) => {

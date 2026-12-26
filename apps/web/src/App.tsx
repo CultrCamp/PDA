@@ -1188,9 +1188,10 @@ export function App() {
             online={online}
             backendMode={backendMode}
           />
-        ) : route.kind === "infra" || route.kind === "incident" ? (
+        ) : route.kind === "infra" || route.kind === "incident" || route.kind === "infra-target" ? (
           <InfraView
             incidentId={route.kind === "incident" ? route.incidentId : undefined}
+            targetId={route.kind === "infra-target" ? route.targetId : undefined}
             online={online}
             backendMode={backendMode}
           />
