@@ -107,7 +107,9 @@ def _service(
     if events is None:
         return ToolService(store, ToolRegistry(tools)), store
     return (
-        _SpyService(store, ToolRegistry(tools), policy=_SpyPolicy(events), events=events),
+        _SpyService(
+            store, ToolRegistry(tools), policy=_SpyPolicy(events), events=events
+        ),
         store,
     )
 
@@ -135,7 +137,9 @@ def _manifest(role: AgentRole = AgentRole.SECRETARY) -> AgentManifest:
     return AgentManifestRegistry.load_default().get(role)
 
 
-def _call(alias: str, *, call_id: str = "call-1", arguments: str = '{"value":"x"}') -> LLMToolCall:
+def _call(
+    alias: str, *, call_id: str = "call-1", arguments: str = '{"value":"x"}'
+) -> LLMToolCall:
     return LLMToolCall(id=call_id, name=alias, arguments=arguments)
 
 
@@ -196,7 +200,9 @@ def test_principal_role_is_fixed_to_child_role_without_parent_inheritance() -> N
         source="user",
     )
     tools = [
-        _registered("cal.read", Effect.CALENDAR_READ, roles=frozenset({"secretary"}))[0],
+        _registered("cal.read", Effect.CALENDAR_READ, roles=frozenset({"secretary"}))[
+            0
+        ],
         _registered("owner.only", Effect.CALENDAR_READ, roles=frozenset({"owner"}))[0],
     ]
     service, _ = _service(tools)
@@ -239,7 +245,9 @@ def test_model_injected_resource_id_is_denied_with_audit() -> None:
             step_index=0,
         )
         same_resource = await bridge.execute(
-            _call(alias, call_id="call-2", arguments='{"resource_id":"cal-1","value":"x"}'),
+            _call(
+                alias, call_id="call-2", arguments='{"resource_id":"cal-1","value":"x"}'
+            ),
             request_id=uuid4(),
             step_index=0,
         )
@@ -287,9 +295,7 @@ def test_policy_wrapper_receipt_checkpoint_then_emit_order() -> None:
         )
         alias = role_tool_alias("cal.read")
 
-        content = await bridge.execute(
-            _call(alias), request_id=uuid4(), step_index=2
-        )
+        content = await bridge.execute(_call(alias), request_id=uuid4(), step_index=2)
 
         assert calls
         assert len(emitted) == 1
@@ -500,8 +506,12 @@ def test_temporary_mode_blocks_persistent_write_effects() -> None:
         assert {definition.name for definition in bridge.definitions} == {
             role_tool_alias("cal.read")
         }
-        assert bridge.denied[role_tool_alias("cal.write")].code == "temporary_mode_denied"
-        assert bridge.denied[role_tool_alias("mail.send")].code == "temporary_mode_denied"
+        assert (
+            bridge.denied[role_tool_alias("cal.write")].code == "temporary_mode_denied"
+        )
+        assert (
+            bridge.denied[role_tool_alias("mail.send")].code == "temporary_mode_denied"
+        )
 
         blocked = await bridge.execute(
             _call(role_tool_alias("cal.write")), request_id=uuid4(), step_index=0

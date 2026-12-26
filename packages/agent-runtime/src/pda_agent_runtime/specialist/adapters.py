@@ -62,7 +62,7 @@ class _MemorySearchEngine(Protocol):
 def _parse_uuid(value: str) -> UUID | None:
     try:
         return UUID(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -150,9 +150,7 @@ class MemoryRoleAdapter:
                 conflicts=[],
                 skip_reason=None,
             )
-        validated = validate_role_output(
-            AgentRole.MEMORY, output.model_dump_json()
-        )
+        validated = validate_role_output(AgentRole.MEMORY, output.model_dump_json())
         return RoleExecutionResult(
             status=RoleExecutionStatus.SUCCEEDED,
             role=AgentRole.MEMORY,
@@ -229,9 +227,7 @@ class EmotionRoleAdapter:
                 ),
                 reason_summary=proposal.reason,
             )
-        validated = validate_role_output(
-            AgentRole.EMOTION, output.model_dump_json()
-        )
+        validated = validate_role_output(AgentRole.EMOTION, output.model_dump_json())
         return RoleExecutionResult(
             status=RoleExecutionStatus.SUCCEEDED,
             role=AgentRole.EMOTION,
@@ -254,9 +250,7 @@ class MemoryEngineContextSource:
         self.engine = engine
         self.limit = limit
 
-    async def search(
-        self, scope: MemorySearchScope
-    ) -> tuple[MemoryContextItem, ...]:
+    async def search(self, scope: MemorySearchScope) -> tuple[MemoryContextItem, ...]:
         areas = cast(
             "tuple[MemoryArea, ...]",
             tuple(area for area in scope.areas if area in MEMORY_AREAS),
@@ -302,9 +296,7 @@ class EmotionEngineContextSource:
     def __init__(self, engine: EmotionEngine) -> None:
         self.engine = engine
 
-    async def snapshot(
-        self, scope: EmotionContextScope
-    ) -> EmotionContextItem | None:
+    async def snapshot(self, scope: EmotionContextScope) -> EmotionContextItem | None:
         if scope.persona_id is not None:
             snapshot = await self.engine.snapshot(scope.persona_id)
         else:

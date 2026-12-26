@@ -164,9 +164,7 @@ def test_idle_slot_retries_expired_lease_and_cancels_pending_job(
 ) -> None:
     clock = _FakeClock()
     scheduler = _scheduler(clock)
-    slot_store = LLMSlotStore.initialize(
-        tmp_path / "slot", subscription_id=uuid4()
-    )
+    slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=uuid4())
     assert slot_store.inspect().lifecycle_state == "idle"
 
     idle_job = scheduler.enqueue(
@@ -229,7 +227,5 @@ def test_idle_slot_retries_expired_lease_and_cancels_pending_job(
 def test_reconciler_accepts_mapping_of_slot_stores(tmp_path: Path) -> None:
     clock = _FakeClock()
     scheduler = _scheduler(clock)
-    slot_store = LLMSlotStore.initialize(
-        tmp_path / "slot", subscription_id=uuid4()
-    )
+    slot_store = LLMSlotStore.initialize(tmp_path / "slot", subscription_id=uuid4())
     assert SlotReconciler(scheduler, {uuid4(): slot_store}).reconcile().retried == ()

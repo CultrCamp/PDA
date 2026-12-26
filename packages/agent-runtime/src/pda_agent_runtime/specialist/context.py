@@ -24,9 +24,7 @@ DEFAULT_TOKEN_BUDGET = 2048
 
 
 class MemoryContextSource(Protocol):
-    async def search(
-        self, scope: MemorySearchScope
-    ) -> Sequence[MemoryContextItem]: ...
+    async def search(self, scope: MemorySearchScope) -> Sequence[MemoryContextItem]: ...
 
 
 class EmotionContextSource(Protocol):
@@ -202,8 +200,7 @@ class ContextAssembler:
                 snapshot is not None
                 and snapshot.character_id == metadata.origin_character_id
                 and (
-                    expected_persona is None
-                    or snapshot.persona_id == expected_persona
+                    expected_persona is None or snapshot.persona_id == expected_persona
                 )
             ):
                 content = _format_emotion(snapshot)

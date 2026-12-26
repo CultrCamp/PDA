@@ -73,9 +73,7 @@ OUTPUT_FIXTURES: dict[AgentRole, dict[str, object]] = {
                 "description": "cpu high",
             }
         ],
-        "hypotheses": [
-            {"cause": "load", "confidence": 0.6, "evidence": ["ev-1"]}
-        ],
+        "hypotheses": [{"cause": "load", "confidence": 0.6, "evidence": ["ev-1"]}],
         "impact": "api latency",
         "suggested_actions": ["check logs"],
         "severity_suggestion": "warning",
@@ -211,15 +209,17 @@ class _RecordingGateway:
         del request_id
         return CancelResult.UNCONFIRMED
 
+    async def confirm_termination(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
 
 class _FakeMemorySource:
     def __init__(self, items: Sequence[MemoryContextItem]) -> None:
         self.items = tuple(items)
         self.scopes: list[MemorySearchScope] = []
 
-    async def search(
-        self, scope: MemorySearchScope
-    ) -> Sequence[MemoryContextItem]:
+    async def search(self, scope: MemorySearchScope) -> Sequence[MemoryContextItem]:
         self.scopes.append(scope)
         return self.items
 
@@ -395,9 +395,7 @@ def test_timezone_and_stale_context_timestamps_are_passed_to_the_model() -> None
             ]
         )
         fixed = datetime(2026, 12, 26, 3, 0, tzinfo=UTC)
-        executor = RoleExecutor(
-            gateway, MODEL, registry=registry, clock=lambda: fixed
-        )
+        executor = RoleExecutor(gateway, MODEL, registry=registry, clock=lambda: fixed)
         result = await executor.execute(
             SpecialistRequest(
                 intake=research_metadata,
@@ -446,9 +444,7 @@ def test_tool_result_prompt_injection_cannot_change_policy_or_tools() -> None:
             tool_class="research_read",
             roles=frozenset({"research"}),
         )
-        service = ToolService(
-            MemoryToolStore(), ToolRegistry([registered, shell])
-        )
+        service = ToolService(MemoryToolStore(), ToolRegistry([registered, shell]))
         manifest = AgentManifestRegistry.load_default().get(AgentRole.RESEARCH)
         intake = _intake(AgentRole.RESEARCH)
         bridge = RoleToolBridge(
@@ -529,9 +525,7 @@ def test_cross_character_memory_never_leaks_into_role_context() -> None:
         context = await ContextAssembler(
             registry=AgentManifestRegistry.load_default(),
             memory_source=source,
-        ).assemble(
-            _intake(AgentRole.MEMORY, origin_character_id=character_a)
-        )
+        ).assemble(_intake(AgentRole.MEMORY, origin_character_id=character_a))
 
         assert [item.content for item in context.memory.items] == [
             "character A secret",
@@ -655,9 +649,7 @@ def test_role_dispatch_and_invalid_output_fallback() -> None:
                 {"deltas": ("still-bad-secretary",)},
             ]
         )
-        executor = RoleExecutor(
-            gateway, MODEL, registry=registry, max_output_retries=1
-        )
+        executor = RoleExecutor(gateway, MODEL, registry=registry, max_output_retries=1)
 
         # Deterministic roles dispatch without any LLM call.
         memory_result = await executor.execute(_request(AgentRole.MEMORY))
@@ -665,9 +657,7 @@ def test_role_dispatch_and_invalid_output_fallback() -> None:
         assert gateway.requests == []
 
         # Read-only role falls back to safe text after invalid output.
-        infra_result = await executor.execute(
-            _request(AgentRole.INFRASTRUCTURE)
-        )
+        infra_result = await executor.execute(_request(AgentRole.INFRASTRUCTURE))
         assert infra_result.status is RoleExecutionStatus.FALLBACK
         assert gateway.requests
 
@@ -700,9 +690,7 @@ def test_emotion_snapshot_context_is_character_scoped() -> None:
                     expression="happy",
                 )
             ),
-        ).assemble(
-            _intake(AgentRole.EMOTION, origin_character_id=character)
-        )
+        ).assemble(_intake(AgentRole.EMOTION, origin_character_id=character))
         assert len(good.emotion.items) == 1
         assert good.emotion.items[0].untrusted is True
 
@@ -715,9 +703,7 @@ def test_emotion_snapshot_context_is_character_scoped() -> None:
                     expression="happy",
                 )
             ),
-        ).assemble(
-            _intake(AgentRole.EMOTION, origin_character_id=character)
-        )
+        ).assemble(_intake(AgentRole.EMOTION, origin_character_id=character))
         assert bad.emotion.items == ()
 
     asyncio.run(exercise())

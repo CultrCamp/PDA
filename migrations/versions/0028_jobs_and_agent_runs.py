@@ -270,7 +270,9 @@ def upgrade() -> None:
             "(status = 'started') = (ended_at IS NULL)",
             name="agent_run_ended_check",
         ),
-        sa.CheckConstraint("prompt_version >= 1", name="agent_run_prompt_version_check"),
+        sa.CheckConstraint(
+            "prompt_version >= 1", name="agent_run_prompt_version_check"
+        ),
         sa.CheckConstraint(
             "jsonb_typeof(input_refs) = 'array'", name="agent_run_input_refs_check"
         ),

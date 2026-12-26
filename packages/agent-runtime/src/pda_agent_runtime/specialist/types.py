@@ -78,9 +78,7 @@ class MemorySearchScope:
         if not isinstance(self.temporary, bool):
             raise TypeError("temporary must be a boolean")
         object.__setattr__(self, "areas", tuple(self.areas))
-        object.__setattr__(
-            self, "owner_shared_areas", tuple(self.owner_shared_areas)
-        )
+        object.__setattr__(self, "owner_shared_areas", tuple(self.owner_shared_areas))
         object.__setattr__(self, "character_areas", tuple(self.character_areas))
 
 
@@ -205,8 +203,7 @@ class ContextSection:
                 details.append("sources=" + ",".join(item.source_ids))
             if item.observed_at is not None:
                 details.append(
-                    "observed_at="
-                    + item.observed_at.astimezone(UTC).isoformat()
+                    "observed_at=" + item.observed_at.astimezone(UTC).isoformat()
                 )
             prefix = f"- ({'; '.join(details)}) " if details else "- "
             lines.append(prefix + item.content)
@@ -228,8 +225,6 @@ class AssembledContext:
 
     def render(self) -> str:
         sections = [
-            section.render()
-            for section in (self.memory, self.emotion)
-            if section.items
+            section.render() for section in (self.memory, self.emotion) if section.items
         ]
         return "\n\n".join(sections)

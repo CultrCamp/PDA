@@ -99,9 +99,7 @@ OUTPUT_SAMPLES = {
                 "description": "cpu high",
             }
         ],
-        "hypotheses": [
-            {"cause": "load", "confidence": 0.6, "evidence": ["ev-1"]}
-        ],
+        "hypotheses": [{"cause": "load", "confidence": 0.6, "evidence": ["ev-1"]}],
         "impact": "api latency",
         "suggested_actions": ["check logs"],
         "severity_suggestion": "warning",
@@ -202,10 +200,15 @@ def test_all_roles_load_and_prompt_hash_matches() -> None:
     assert set(SPECIALIST_ROLES) == set(AgentRole) - {AgentRole.MAIN}
 
     for role in SPECIALIST_ROLES:
-        expected = "deterministic" if role in {
-            AgentRole.MEMORY,
-            AgentRole.EMOTION,
-        } else "llm"
+        expected = (
+            "deterministic"
+            if role
+            in {
+                AgentRole.MEMORY,
+                AgentRole.EMOTION,
+            }
+            else "llm"
+        )
         assert registry.get(role).execution_mode == expected
 
 
@@ -331,13 +334,9 @@ def test_strict_input_output_schemas() -> None:
         assert input_model.model_config["extra"] == "forbid"
         assert output_model.model_config["extra"] == "forbid"
 
-        parsed_input = input_model.model_validate_json(
-            json.dumps(INPUT_SAMPLES[role])
-        )
+        parsed_input = input_model.model_validate_json(json.dumps(INPUT_SAMPLES[role]))
         assert type(parsed_input) is input_model
-        parsed_output = validate_role_output(
-            role, json.dumps(OUTPUT_SAMPLES[role])
-        )
+        parsed_output = validate_role_output(role, json.dumps(OUTPUT_SAMPLES[role]))
         assert type(parsed_output) is output_model
 
         with pytest.raises(RoleOutputInvalid):

@@ -117,8 +117,7 @@ class EffectPolicySpec(_ManifestModel):
     @model_validator(mode="after")
     def _no_immutable_deny(self) -> EffectPolicySpec:
         if any(
-            effect.immutable and effect.decision == "deny"
-            for effect in self.effects
+            effect.immutable and effect.decision == "deny" for effect in self.effects
         ):
             raise ValueError(
                 "immutable deny effects belong to server policy, not manifests"
@@ -168,9 +167,7 @@ class ManifestDocument(_ManifestModel):
 
     @field_validator("priority_overrides")
     @classmethod
-    def _override_keys(
-        cls, value: dict[str, PriorityName]
-    ) -> dict[str, PriorityName]:
+    def _override_keys(cls, value: dict[str, PriorityName]) -> dict[str, PriorityName]:
         if any(not key.strip() for key in value):
             raise ValueError("priority override keys must not be blank")
         return value

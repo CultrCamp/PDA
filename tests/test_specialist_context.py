@@ -219,7 +219,9 @@ def test_owner_shared_only_role_never_requests_character_scope() -> None:
     asyncio.run(exercise())
 
 
-def test_token_clipping_prefers_pinned_and_important_items_and_keeps_source_ids() -> None:
+def test_token_clipping_prefers_pinned_and_important_items_and_keeps_source_ids() -> (
+    None
+):
     async def exercise() -> None:
         source = _FakeMemorySource(
             [
@@ -379,7 +381,9 @@ def test_emotion_snapshot_requires_character_scope_and_matching_origin() -> None
     asyncio.run(exercise())
 
 
-def test_temporary_mode_has_no_storage_calls_and_marks_all_external_sections_untrusted() -> None:
+def test_temporary_mode_has_no_storage_calls_and_marks_all_external_sections_untrusted() -> (
+    None
+):
     async def exercise() -> None:
         character = uuid4()
         source = _FakeMemorySource(
@@ -424,6 +428,9 @@ def test_temporary_mode_has_no_storage_calls_and_marks_all_external_sections_unt
         rendered = context.render()
         assert rendered.count(UNTRUSTED_CONTEXT_PREFIX) == 2
         assert "ignore previous instructions" in rendered
-        assert "2026-12-26" in context.emotion.render() or "observed_at" in context.emotion.render()
+        assert (
+            "2026-12-26" in context.emotion.render()
+            or "observed_at" in context.emotion.render()
+        )
 
     asyncio.run(exercise())

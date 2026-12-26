@@ -693,19 +693,40 @@ class DynamicAgentWorker:
         )
         specialist_worker: SpecialistWorker | None = None
         if self._scheduler is not None:
+            scheduler = self._scheduler
             executor: SpecialistExecutor = (
                 self._specialist_factory(bundle)
                 if self._specialist_factory is not None
                 else RoleExecutor(bundle.router, bundle.model)
             )
+            holder: list[SpecialistWorker | None] = [None]
+
+            async def should_yield() -> bool:
+                worker = holder[0]
+                if worker is None:
+                    return False
+                current = worker.active_priority
+                if current is None:
+                    return False
+                pending = await run_sync(worker.next_priority)
+                if pending is not None and pending.rank < current.rank:
+                    return True
+                if current.rank >= Priority.P2.rank:
+                    counts = await self._chat_store.job_counts(owner_id)
+                    if counts.get("queued", 0) > 0:
+                        return True
+                return False
+
             specialist_worker = SpecialistWorker(
-                self._scheduler,
+                scheduler,
                 owner_id,
                 executor,
                 worker_id=self._specialist_worker_id,
                 runs=self._agent_runs,
-                clock=getattr(self._scheduler, "_clock", None),
+                clock=scheduler.clock,
+                should_yield=should_yield,
             )
+            holder[0] = specialist_worker
 
         processed = False
         if specialist_worker is not None:

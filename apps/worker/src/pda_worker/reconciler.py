@@ -24,9 +24,7 @@ class SlotInspector(Protocol):
     def inspect(self) -> SlotState: ...
 
 
-type SlotStoreCollection = (
-    Iterable[SlotInspector] | Mapping[UUID, SlotInspector]
-)
+type SlotStoreCollection = Iterable[SlotInspector] | Mapping[UUID, SlotInspector]
 
 
 class SlotReconciler:
@@ -46,9 +44,7 @@ class SlotReconciler:
     ) -> None:
         self._scheduler = scheduler
         if isinstance(slot_stores, Mapping):
-            self._slot_stores: tuple[SlotInspector, ...] = tuple(
-                slot_stores.values()
-            )
+            self._slot_stores: tuple[SlotInspector, ...] = tuple(slot_stores.values())
         else:
             self._slot_stores = tuple(slot_stores)
 
@@ -69,9 +65,7 @@ class SlotReconciler:
 
     def reconcile(self, *, now: datetime | None = None) -> ReconcileReport:
         blocked = self.blocked_request_ids()
-        report = self._scheduler.recover_expired(
-            now=now, blocked_request_ids=blocked
-        )
+        report = self._scheduler.recover_expired(now=now, blocked_request_ids=blocked)
         with self._scheduler.repository.transaction():
             pending = self._scheduler.repository.list_jobs(
                 states=(JobState.CANCEL_PENDING,)

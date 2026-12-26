@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -65,12 +66,15 @@ class RoleExecutionStatus(StrEnum):
     CANCELLED = "cancelled"
     CANCEL_PENDING = "cancel_pending"
     FALLBACK = "fallback"
+    YIELDED = "yielded"
 
 
 class RoleGateway(Protocol):
     def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]: ...
 
     async def cancel_active(self, request_id: UUID) -> CancelResult: ...
+
+    async def confirm_termination(self, request_id: UUID) -> CancelResult: ...
 
 
 class RoleBackend(Protocol):
@@ -236,7 +240,9 @@ class RoleExecutor:
             separators=(",", ":"),
             allow_nan=False,
         )
-        messages.append(LLMMessage("user", "Role input (server-supplied JSON): " + payload_json))
+        messages.append(
+            LLMMessage("user", "Role input (server-supplied JSON): " + payload_json)
+        )
         return messages
 
     async def _stream_step(
@@ -262,9 +268,7 @@ class RoleExecutor:
         if completion is None:
             raise LLMProviderError("Role stream ended before completion")
         try:
-            calls = assembler.finish(
-                completion.tool_calls, completion.finish_reason
-            )
+            calls = assembler.finish(completion.tool_calls, completion.finish_reason)
         except ToolCallAssemblyError as error:
             raise ToolLoopError("malformed_tool_call") from error
         return "".join(raw_parts), calls, completion
@@ -275,8 +279,21 @@ class RoleExecutor:
         try:
             result = await self.gateway.cancel_active(request_id)
         except Exception:  # noqa: BLE001 - unknown termination is not confirmed.
+            result = CancelResult.UNCONFIRMED
+        if isinstance(result, CancelResult) and result is CancelResult.CONFIRMED:
+            return result
+        confirm = getattr(self.gateway, "confirm_termination", None)
+        if not callable(confirm):
             return CancelResult.UNCONFIRMED
-        return result if isinstance(result, CancelResult) else CancelResult.UNCONFIRMED
+        try:
+            confirmed = await confirm(request_id)
+        except Exception:  # noqa: BLE001 - unknown termination is not confirmed.
+            return CancelResult.UNCONFIRMED
+        return (
+            confirmed
+            if isinstance(confirmed, CancelResult)
+            else CancelResult.UNCONFIRMED
+        )
 
     async def _cancel_result(
         self,
@@ -317,6 +334,7 @@ class RoleExecutor:
         steps: int,
         tool_calls: int,
         checkpoint_ref: str | None,
+        cancel_confirmed: bool | None = None,
     ) -> RoleExecutionResult:
         return RoleExecutionResult(
             status=RoleExecutionStatus.FAILED,
@@ -327,8 +345,75 @@ class RoleExecutor:
             tool_calls=tool_calls,
             usage=usage,
             checkpoint_ref=checkpoint_ref,
+            cancel_confirmed=cancel_confirmed,
+        )
+
+    def _yielded(
+        self,
+        role: AgentRole,
+        *,
+        usage: JobUsage,
+        attempts: int,
+        steps: int,
+        tool_calls: int,
+        checkpoint_ref: str,
+    ) -> RoleExecutionResult:
+        return RoleExecutionResult(
+            status=RoleExecutionStatus.YIELDED,
+            role=role,
+            error_code="yielded",
+            attempts=attempts,
+            steps=steps,
+            tool_calls=tool_calls,
+            usage=usage,
+            checkpoint_ref=checkpoint_ref,
             cancel_confirmed=None,
         )
+
+    async def _timeout_result(
+        self,
+        role: AgentRole,
+        *,
+        request_id: UUID,
+        usage: JobUsage,
+        attempts: int,
+        steps: int,
+        tool_calls: int,
+        checkpoint_ref: str,
+    ) -> RoleExecutionResult:
+        outcome = await self._cancel(request_id)
+        if outcome is CancelResult.CONFIRMED:
+            return self._failed(
+                role,
+                "provider_timeout",
+                usage=usage,
+                attempts=attempts,
+                steps=steps,
+                tool_calls=tool_calls,
+                checkpoint_ref=checkpoint_ref,
+                cancel_confirmed=True,
+            )
+        return RoleExecutionResult(
+            status=RoleExecutionStatus.CANCEL_PENDING,
+            role=role,
+            error_code="cancel_pending",
+            attempts=attempts,
+            steps=steps,
+            tool_calls=tool_calls,
+            usage=usage,
+            checkpoint_ref=checkpoint_ref,
+            cancel_confirmed=False,
+        )
+
+    async def _should_yield_now(
+        self, should_yield: Callable[[], Awaitable[bool]] | None
+    ) -> bool:
+        if should_yield is None:
+            return False
+        outcome = should_yield()
+        if inspect.isawaitable(outcome):
+            outcome = await outcome
+        return bool(outcome)
 
     def _paused(
         self,
@@ -359,6 +444,8 @@ class RoleExecutor:
         context: AssembledContext | None = None,
         tools: RoleToolBridge | None = None,
         backend: RoleBackend | None = None,
+        should_yield: Callable[[], Awaitable[bool]] | None = None,
+        on_provider_request: Callable[[str], Awaitable[None]] | None = None,
     ) -> RoleExecutionResult:
         if not isinstance(request, SpecialistRequest):
             raise TypeError("request must be a SpecialistRequest")
@@ -393,7 +480,7 @@ class RoleExecutor:
                 allow_nan=False,
             )
             input_data = input_model.model_validate_json(encoded_payload)
-        except (ValidationError, TypeError, ValueError):
+        except ValidationError, TypeError, ValueError:
             return self._failed(
                 role,
                 "invalid_input",
@@ -411,8 +498,7 @@ class RoleExecutor:
         steps = 0
         tool_calls = 0
         checkpoint_ref = (
-            request.checkpoint_ref
-            or f"role:{metadata.job_id}:{metadata.trace_id}"
+            request.checkpoint_ref or f"role:{metadata.job_id}:{metadata.trace_id}"
         )
 
         def elapsed_ms() -> int:
@@ -488,6 +574,15 @@ class RoleExecutor:
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
                 )
+            if await self._should_yield_now(should_yield):
+                return self._yielded(
+                    role,
+                    usage=next_usage(usage),
+                    attempts=attempts,
+                    steps=steps,
+                    tool_calls=tool_calls,
+                    checkpoint_ref=checkpoint_ref,
+                )
             if steps >= manifest.max_steps:
                 return self._failed(
                     role,
@@ -503,6 +598,10 @@ class RoleExecutor:
             attempts += 1
             usage = next_usage(usage, calls=1)
             request_id = uuid4()
+            if on_provider_request is not None:
+                notification = on_provider_request(str(request_id))
+                if inspect.isawaitable(notification):
+                    await notification
             llm_request = LLMRequest(
                 request_id,
                 self.model,
@@ -510,9 +609,10 @@ class RoleExecutor:
                 tools=definitions,
             )
             try:
-                raw, calls, completion = await self._stream_step(llm_request)
-            except LLMTimeout:
-                return await self._cancel_result(
+                async with asyncio.timeout(manifest.timeout_seconds):
+                    raw, calls, completion = await self._stream_step(llm_request)
+            except LLMTimeout, TimeoutError:
+                return await self._timeout_result(
                     role,
                     request_id=request_id,
                     usage=next_usage(usage),
@@ -532,15 +632,8 @@ class RoleExecutor:
                     checkpoint_ref=checkpoint_ref,
                 )
             except asyncio.CancelledError:
-                return await self._cancel_result(
-                    role,
-                    request_id=request_id,
-                    usage=next_usage(usage),
-                    attempts=attempts,
-                    steps=steps,
-                    tool_calls=tool_calls,
-                    checkpoint_ref=checkpoint_ref,
-                )
+                await self._cancel(request_id)
+                raise
             except ToolLoopError as error:
                 return self._failed(
                     role,
@@ -576,6 +669,16 @@ class RoleExecutor:
                     checkpoint_ref=checkpoint_ref,
                 )
 
+            if await self._should_yield_now(should_yield):
+                return self._yielded(
+                    role,
+                    usage=usage,
+                    attempts=attempts,
+                    steps=steps,
+                    tool_calls=tool_calls,
+                    checkpoint_ref=checkpoint_ref,
+                )
+
             if calls:
                 if steps >= manifest.max_steps:
                     return self._failed(
@@ -587,9 +690,7 @@ class RoleExecutor:
                         tool_calls=tool_calls,
                         checkpoint_ref=checkpoint_ref,
                     )
-                messages.append(
-                    LLMMessage("assistant", raw, tool_calls=tuple(calls))
-                )
+                messages.append(LLMMessage("assistant", raw, tool_calls=tuple(calls)))
                 for call in calls:
                     if budget_exhausted(request.budget, usage):
                         return self._paused(
@@ -627,9 +728,18 @@ class RoleExecutor:
                     )
                     tool_calls += 1
                     usage = next_usage(usage, calls=1)
-                    messages.append(
-                        LLMMessage("tool", content, tool_call_id=call.id)
-                    )
+                    receipts = getattr(tools, "receipts", ())
+                    if receipts and receipts[-1].status == "unknown":
+                        return self._failed(
+                            role,
+                            "tool_effect_unknown",
+                            usage=usage,
+                            attempts=attempts,
+                            steps=steps,
+                            tool_calls=tool_calls,
+                            checkpoint_ref=checkpoint_ref,
+                        )
+                    messages.append(LLMMessage("tool", content, tool_call_id=call.id))
                     if budget_exhausted(request.budget, usage):
                         return self._paused(
                             role,

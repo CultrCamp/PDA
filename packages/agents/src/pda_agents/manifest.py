@@ -74,8 +74,7 @@ def load_manifest(
         document = ManifestDocument.model_validate(raw)
     except ValidationError as error:
         raise ManifestInvalid(
-            f"invalid manifest for role {resolved.value}: "
-            f"{error.error_count()} errors",
+            f"invalid manifest for role {resolved.value}: {error.error_count()} errors",
             role=resolved,
         ) from error
 
@@ -88,8 +87,7 @@ def load_manifest(
     expected_input, expected_output = ROLE_SCHEMAS[resolved]
     if document.input_schema != expected_input:
         raise ManifestInvalid(
-            f"unknown input schema for role {resolved.value}: "
-            f"{document.input_schema}",
+            f"unknown input schema for role {resolved.value}: {document.input_schema}",
             role=resolved,
         )
     if document.output_schema != expected_output:

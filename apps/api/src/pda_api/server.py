@@ -503,9 +503,7 @@ def create_server_app(
                 return scheduler
 
             initial_scheduler = (
-                create_job_scheduler(owner_exists)
-                if owner_exists is not None
-                else None
+                create_job_scheduler(owner_exists) if owner_exists is not None else None
             )
 
             worker = DynamicAgentWorker(

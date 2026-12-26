@@ -2725,9 +2725,7 @@ job = Table(
         "'cancel_pending', 'cancelled', 'succeeded', 'failed', 'dead_letter')",
         name="job_state_check",
     ),
-    CheckConstraint(
-        "priority_base BETWEEN 0 AND 6", name="job_priority_base_check"
-    ),
+    CheckConstraint("priority_base BETWEEN 0 AND 6", name="job_priority_base_check"),
     CheckConstraint(
         "priority_effective BETWEEN 0 AND 6", name="job_priority_effective_check"
     ),
@@ -2817,9 +2815,7 @@ job_attempt = Table(
     ),
     CheckConstraint("attempt_no >= 1", name="job_attempt_attempt_no_check"),
     CheckConstraint("lease_epoch >= 1", name="job_attempt_lease_epoch_check"),
-    CheckConstraint(
-        "jsonb_typeof(usage) = 'object'", name="job_attempt_usage_check"
-    ),
+    CheckConstraint("jsonb_typeof(usage) = 'object'", name="job_attempt_usage_check"),
 )
 
 agent_run = Table(
