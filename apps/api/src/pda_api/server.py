@@ -42,6 +42,7 @@ from pda_api.provider_service import (
     apply_install_providers,
 )
 from pda_api.providers import install_providers
+from pda_api.server_timezone import ServerTimezoneService
 from pda_api.setup import SetupSettings, backfill_setup_completion, install_setup
 from pda_api.setup_token import announce_setup_token
 from pda_api.source_tools import source_runtime
@@ -115,6 +116,10 @@ from pda_persistence.resources import Wakeup
 from pda_persistence.retention import PostgresRetentionStore
 from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import owner
+from pda_persistence.server_timezone import (
+    PostgresServerTimezoneStore,
+    ServerTimezoneResolver,
+)
 from pda_persistence.setup_state import PostgresSetupStateStore
 from pda_persistence.tools import PostgresToolStore
 from pda_providers.adapters import AdapterContext, get_adapter
@@ -269,6 +274,42 @@ def create_server_app(
         )
         sessions = create_sessionmaker(engine)
         try:
+            timezone_store = PostgresServerTimezoneStore(sessions)
+            timezone_resolver = ServerTimezoneResolver(
+                timezone_store,
+                resolved_config_path,
+                fallback_timezone=config.timezone,
+            )
+            await timezone_resolver.initialize()
+
+            async def reconcile_bundled_timezone(timezone: str) -> None:
+                manager = getattr(app.state, "mcp_manager", None)
+                bundled_command = getattr(app.state, "bundled_mcp_command", None)
+                if manager is None or bundled_command is None:
+                    return
+                async with sessions() as session:
+                    owner_id = (
+                        await session.execute(select(owner.c.id).limit(1))
+                    ).scalar_one_or_none()
+                if owner_id is None:
+                    return
+                await seed_bundled_integrations(
+                    manager,
+                    owner_id,
+                    command=bundled_command,
+                    schedule_data_dir=config.mcp_schedule_data_dir,
+                    timezone=timezone,
+                )
+
+            timezone_service = ServerTimezoneService(
+                timezone_store,
+                timezone_resolver,
+                resolved_config_path,
+                on_changed=reconcile_bundled_timezone,
+            )
+            app.state.server_timezone_store = timezone_store
+            app.state.server_timezone_resolver = timezone_resolver
+            app.state.server_timezone_service = timezone_service
             setup_state = PostgresSetupStateStore(sessions)
             app.state.setup_state = setup_state
             auth_store = PostgresAuthStore(sessions)
@@ -549,7 +590,7 @@ def create_server_app(
                     owner_exists,
                     command=bundled_command,
                     schedule_data_dir=config.mcp_schedule_data_dir,
-                    timezone=config.timezone,
+                    timezone=timezone_resolver.timezone_name,
                 )
                 runtime = getattr(app.state, "decision_runtime", None)
                 if runtime is not None:
@@ -559,10 +600,13 @@ def create_server_app(
                         logger.exception("decision_provider_runtime_sync_failed")
                 await backfill_setup_completion(
                     config_path=resolved_config_path,
-                    server=config,
+                    server=config.model_copy(
+                        update={"timezone": timezone_resolver.timezone_name}
+                    ),
                     state=setup_state,
                     repository=provider_store,
                     owner_id=owner_exists,
+                    timezone_service=timezone_service,
                 )
 
             redis_ok = await wakeup.reachable()
@@ -747,6 +791,9 @@ def create_server_app(
                 app.state.recent_activity = None
                 app.state.proactive_runtime = None
                 app.state.setup_state = None
+                app.state.server_timezone_service = None
+                app.state.server_timezone_resolver = None
+                app.state.server_timezone_store = None
         finally:
             await engine.dispose()
             if redis_client is not None:
