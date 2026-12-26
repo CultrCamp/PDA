@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -29,6 +29,7 @@ from pda_emotion.model import (
     StoredEmotion,
 )
 from pda_persistence.db import session_scope
+from pda_persistence.realtime import append_owner_event
 from pda_persistence.schema import (
     conversation,
     emotion_engine_owner,
@@ -218,6 +219,7 @@ class PostgresEmotionStore:
         limits: EmotionLimits,
         instance_id: UUID,
         now: datetime,
+        trace_id: UUID | None = None,
     ) -> ApplyOutcome:
         async with self._connection() as session, session.begin():
             if temporary:
@@ -354,10 +356,33 @@ class PostgresEmotionStore:
                     owner_epoch=epoch,
                 )
             )
+            snapshot = build_snapshot(persona_id, updated, limits, now=now)
+            owner_id = await session.scalar(
+                select(persona.c.owner_id).where(persona.c.id == persona_id).limit(1)
+            )
+            if owner_id is None:
+                raise EmotionUnavailable
+            await append_owner_event(
+                session,
+                owner_id,
+                "emotion.updated",
+                stream_id=owner_id,
+                payload={
+                    "persona_id": str(persona_id),
+                    "version": snapshot.version,
+                    "updated_at": snapshot.updated_at.isoformat(),
+                    "emotion": snapshot.emotion.model_dump(mode="json"),
+                    "relationship": snapshot.relationship.model_dump(mode="json"),
+                    "expression": snapshot.expression.model_dump(mode="json"),
+                },
+                trace_id=trace_id or uuid4(),
+                occurred_at=now,
+                dedup_key=f"emotion.updated:{event_id}",
+            )
             return ApplyOutcome(
                 applied=True,
                 reason="applied",
-                snapshot=build_snapshot(persona_id, updated, limits, now=now),
+                snapshot=snapshot,
             )
 
     async def get_expression_intensity(self, owner_id: UUID) -> float:

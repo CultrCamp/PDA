@@ -72,8 +72,15 @@ owner = Table(
         nullable=False,
         server_default=func.now(),
     ),
+    Column(
+        "event_sequence",
+        BigInteger,
+        nullable=False,
+        server_default=text("0"),
+    ),
     UniqueConstraint("singleton", name="owner_singleton_key"),
     CheckConstraint("singleton", name="owner_singleton_check"),
+    CheckConstraint("event_sequence >= 0", name="owner_event_sequence_check"),
 )
 
 # ---------------------------------------------------------------------------
@@ -2887,4 +2894,67 @@ inbox_consumption = Table(
         server_default=func.now(),
     ),
     PrimaryKeyConstraint("consumer", "event_id"),
+)
+
+# ---------------------------------------------------------------------------
+# 0030_realtime_event_stream
+# ---------------------------------------------------------------------------
+
+realtime_event = Table(
+    "realtime_event",
+    metadata,
+    Column("event_id", _uuid(), primary_key=True),
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("seq", BigInteger, nullable=False),
+    Column("schema_version", Integer, nullable=False, server_default=text("1")),
+    Column("type", Text, nullable=False),
+    Column("stream_id", _uuid(), nullable=False),
+    Column("trace_id", _uuid(), nullable=False),
+    Column(
+        "occurred_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column(
+        "payload",
+        JSONB,
+        nullable=False,
+        server_default=literal_column("""'{}'::jsonb"""),
+    ),
+    Column("dedup_key", Text, nullable=True),
+    UniqueConstraint("owner_id", "seq", name="realtime_event_owner_id_seq_key"),
+    CheckConstraint("schema_version = 1", name="realtime_event_schema_version_check"),
+    CheckConstraint(
+        "type IN ('emotion.updated', 'notification.created', "
+        "'notification.read', 'notification.ack', 'conversation.changed')",
+        name="realtime_event_type_check",
+    ),
+    CheckConstraint("seq >= 1", name="realtime_event_seq_check"),
+    CheckConstraint(
+        "jsonb_typeof(payload) = 'object'", name="realtime_event_payload_check"
+    ),
+    CheckConstraint(
+        "dedup_key IS NULL OR length(dedup_key) > 0",
+        name="realtime_event_dedup_key_check",
+    ),
+)
+
+Index(
+    "realtime_event_owner_dedup",
+    realtime_event.c.owner_id,
+    realtime_event.c.type,
+    realtime_event.c.dedup_key,
+    unique=True,
+    postgresql_where=text("dedup_key IS NOT NULL"),
+)
+Index(
+    "realtime_event_owner_occurred",
+    realtime_event.c.owner_id,
+    realtime_event.c.occurred_at,
 )
