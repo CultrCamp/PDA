@@ -163,9 +163,7 @@ def test_frame_post_enforces_body_and_image_limits() -> None:
         assert too_large_body.json()["code"] == "frame_too_large"
 
         oversized_image = PNG + b"\x00" * (MAX_FRAME_BYTES + 1)
-        too_large_image = post_frame(
-            client, payload(image_base64=b64(oversized_image))
-        )
+        too_large_image = post_frame(client, payload(image_base64=b64(oversized_image)))
         assert too_large_image.status_code == 413
         assert too_large_image.json()["code"] == "frame_too_large"
 
@@ -183,27 +181,19 @@ def test_frame_post_enforces_body_and_image_limits() -> None:
         assert unsupported.status_code == 415
         assert unsupported.json()["code"] == "unsupported_frame_type"
 
-        wide = post_frame(
-            client, payload(image_base64=b64(png_bytes(1281, 2)))
-        )
+        wide = post_frame(client, payload(image_base64=b64(png_bytes(1281, 2))))
         assert wide.status_code == 413
         assert wide.json()["code"] == "frame_dimensions_too_large"
 
-        pixels = post_frame(
-            client, payload(image_base64=b64(png_bytes(1000, 1001)))
-        )
+        pixels = post_frame(client, payload(image_base64=b64(png_bytes(1000, 1001))))
         assert pixels.status_code == 413
         assert pixels.json()["code"] == "frame_too_large"
 
 
 def test_frame_post_returns_metadata_without_analysis_text() -> None:
-    provider = MockVisionProvider(
-        model="mock-vision", response="SECRET FRAME OCR TEXT"
-    )
+    provider = MockVisionProvider(model="mock-vision", response="SECRET FRAME OCR TEXT")
     store = FrameAnalysisStore(clock=lambda: 1000.0)
-    client, owner_id = make_client(
-        provider=provider, model="mock-vision", store=store
-    )
+    client, owner_id = make_client(provider=provider, model="mock-vision", store=store)
     session_id, conversation_id, turn_key = uuid4(), uuid4(), uuid4()
     body = payload(
         capture_session_id=str(session_id),
@@ -288,9 +278,7 @@ def test_frame_post_maps_vision_errors_and_unavailable_provider() -> None:
 def test_delete_session_discards_stored_analysis_for_turn() -> None:
     now = [100.0]
     store = FrameAnalysisStore(clock=lambda: now[0])
-    provider = MockVisionProvider(
-        model="mock-vision", response="SECRET FRAME ANALYSIS"
-    )
+    provider = MockVisionProvider(model="mock-vision", response="SECRET FRAME ANALYSIS")
     client, owner_id = make_client(provider=provider, store=store)
     session_id, conversation_id, turn_key = uuid4(), uuid4(), uuid4()
     other_session, other_key = uuid4(), uuid4()
@@ -362,9 +350,7 @@ def test_frame_session_gate_and_delete_cancels_session() -> None:
         assert out_of_order.status_code == 409
         assert out_of_order.json()["code"] == "frame_out_of_order"
 
-        no_origin_delete = client.delete(
-            f"/api/v1/vision/frames/sessions/{session_id}"
-        )
+        no_origin_delete = client.delete(f"/api/v1/vision/frames/sessions/{session_id}")
         assert no_origin_delete.status_code == 403
 
         deleted = client.delete(

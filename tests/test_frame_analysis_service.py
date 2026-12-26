@@ -300,13 +300,9 @@ def test_cancel_session_deletes_stored_analysis_records_immediately() -> None:
         text="other owner text",
         model="vision-model",
     )
-    assert any(
-        record.text == "SECRET FRAME TEXT" for record in store._records.values()
-    )
+    assert any(record.text == "SECRET FRAME TEXT" for record in store._records.values())
     store.cancel_session(owner_id, session_id)
-    assert all(
-        record.text != "SECRET FRAME TEXT" for record in store._records.values()
-    )
+    assert all(record.text != "SECRET FRAME TEXT" for record in store._records.values())
     assert store.consume_for_turn(owner_id, conversation_id, key_1) is None
     assert store.consume_for_turn(owner_id, conversation_id, key_2) == (
         "other session text",

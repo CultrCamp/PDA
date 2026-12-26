@@ -95,8 +95,9 @@ class FrameAnalysisRecord:
     source: Literal["vision"] = "vision"
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     expires_at: datetime = field(
-        default_factory=lambda: datetime.now(UTC)
-        + timedelta(seconds=FRAME_ANALYSIS_TTL_SECONDS)
+        default_factory=lambda: (
+            datetime.now(UTC) + timedelta(seconds=FRAME_ANALYSIS_TTL_SECONDS)
+        )
     )
 
     def __repr__(self) -> str:
@@ -200,7 +201,11 @@ class FrameAnalysisStore:
 
     def _now(self) -> tuple[datetime, float]:
         if self._time_clock is not None:
-            wall = self._wall_clock() if self._wall_clock is not None else datetime.now(UTC)
+            wall = (
+                self._wall_clock()
+                if self._wall_clock is not None
+                else datetime.now(UTC)
+            )
             if wall.tzinfo is None:
                 wall = wall.replace(tzinfo=UTC)
             return wall, float(self._time_clock())
@@ -210,7 +215,9 @@ class FrameAnalysisStore:
                 wall = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
                 return wall, wall.timestamp()
             wall = (
-                self._wall_clock() if self._wall_clock is not None else datetime.now(UTC)
+                self._wall_clock()
+                if self._wall_clock is not None
+                else datetime.now(UTC)
             )
             if wall.tzinfo is None:
                 wall = wall.replace(tzinfo=UTC)
@@ -244,9 +251,7 @@ class FrameAnalysisStore:
             if state is not None and state.task is not None and not state.task.done():
                 state.task.cancel()
 
-    def _evict_owner_sessions(
-        self, owner_id: UUID, now_seconds: float
-    ) -> None:
+    def _evict_owner_sessions(self, owner_id: UUID, now_seconds: float) -> None:
         self._purge_expired_sessions(owner_id, now_seconds)
         owner_total = sum(1 for key in self._sessions if key[0] == owner_id)
         if owner_total < self._max_sessions_per_owner:
@@ -372,9 +377,7 @@ class FrameAnalysisStore:
     async def aclose(self) -> None:
         self.close()
 
-    async def _watch_disconnect(
-        self, check: Callable[[], Awaitable[bool]]
-    ) -> bool:
+    async def _watch_disconnect(self, check: Callable[[], Awaitable[bool]]) -> bool:
         try:
             while True:
                 if await check():
@@ -560,7 +563,7 @@ def decode_frame_image(
         raise FrameAnalysisError("invalid_frame", 422)
     try:
         raw = base64.b64decode(image_base64, validate=True)
-    except (binascii.Error, ValueError):
+    except binascii.Error, ValueError:
         raise FrameAnalysisError("invalid_frame", 422) from None
     if not raw:
         raise FrameAnalysisError("invalid_frame", 422)
@@ -610,7 +613,7 @@ async def read_limited_body(
 def parse_frame_input(body: bytes) -> FrameInput:
     try:
         data = json.loads(body)
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+    except json.JSONDecodeError, UnicodeDecodeError, ValueError:
         raise FrameAnalysisError("invalid_request", 422) from None
     if not isinstance(data, dict):
         raise FrameAnalysisError("invalid_request", 422)

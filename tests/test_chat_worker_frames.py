@@ -263,18 +263,14 @@ def test_worker_injects_single_use_frame_context_only_into_latest_user_message(
         in latest_user.text
     )
     assert "Frame shows SECRET-42" in latest_user.text
-    assert all(
-        "Frame shows SECRET-42" not in item.text for item in messages[:-1]
-    )
+    assert all("Frame shows SECRET-42" not in item.text for item in messages[:-1])
     assert store.finished == [("chat.completed", "done", None)]
     # Memory extraction sees only the original user message.
     assert [proposal.content for proposal in memory.proposals] == [
         "What is on the screen?"
     ]
     # The frame analysis was consumed once.
-    assert (
-        frame_store.consume_for_turn(owner_id, conversation_id, turn_key) is None
-    )
+    assert frame_store.consume_for_turn(owner_id, conversation_id, turn_key) is None
 
     # A second turn with the same binding no longer receives the frame text.
     store2 = _FakeStore(
@@ -324,9 +320,7 @@ def test_worker_uses_uploaded_frame_mime_in_attachment_context(
             c.owner_id, c.turn.conversation_id, c.idempotency_key
         )
 
-    store = _FakeStore(
-        claim=claim, history=[("user", "What is in this frame?")]
-    )
+    store = _FakeStore(claim=claim, history=[("user", "What is in this frame?")])
     worker, provider = _worker(
         tmp_path, store, owner_id=owner_id, frame_context=frame_context
     )
@@ -405,9 +399,7 @@ def test_worker_ignores_missing_empty_and_failing_frame_resolver(
     for resolver in (None, missing, empty, failing):
         owner_id = uuid4()
         claim = _claim(owner_id=owner_id, idempotency_key=uuid4())
-        store = _FakeStore(
-            claim=claim, history=[("user", "Plain question")]
-        )
+        store = _FakeStore(claim=claim, history=[("user", "Plain question")])
         worker, provider = _worker(
             tmp_path, store, owner_id=owner_id, frame_context=resolver
         )
@@ -449,9 +441,7 @@ def test_dynamic_agent_worker_passes_frame_context_to_chat_worker(
 
     monkeypatch.setattr(worker_runtime, "ChatWorker", _FakeChatWorker)
     monkeypatch.setattr(worker_runtime, "MainAgent", lambda *a, **k: object())
-    monkeypatch.setattr(
-        worker_runtime, "build_vision_from_provider_store", fake_vision
-    )
+    monkeypatch.setattr(worker_runtime, "build_vision_from_provider_store", fake_vision)
     worker = DynamicAgentWorker(
         cast(Any, object()),
         cast(Any, object()),

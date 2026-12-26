@@ -192,7 +192,10 @@ def _start_synthetic_provider() -> tuple[_LoopbackServer, int]:
 def _start_pglite() -> tuple[subprocess.Popen[str], int]:
     node = shutil.which("node")
     script = ROOT / "tests" / "pglite-server.mjs"
-    if node is None or not (ROOT / "tests" / "node_modules" / "@electric-sql" / "pglite").is_dir():
+    if (
+        node is None
+        or not (ROOT / "tests" / "node_modules" / "@electric-sql" / "pglite").is_dir()
+    ):
         raise RuntimeError("PGlite requires Node.js and npm ci --prefix tests")
     process = subprocess.Popen(
         [node, str(script)],
@@ -260,13 +263,17 @@ def _write_config(
     return path
 
 
-def _wait_ready(origin: str, process: subprocess.Popen[str], timeout: float = 90.0) -> None:
+def _wait_ready(
+    origin: str, process: subprocess.Popen[str], timeout: float = 90.0
+) -> None:
     context = ssl._create_unverified_context()
     deadline = time.monotonic() + timeout
     last_error = ""
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise RuntimeError(f"pda_api.server exited early with code {process.returncode}")
+            raise RuntimeError(
+                f"pda_api.server exited early with code {process.returncode}"
+            )
         try:
             with urllib.request.urlopen(
                 origin + "/api/v1/auth/status", context=context, timeout=2
