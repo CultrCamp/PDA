@@ -1,4 +1,4 @@
-# Architecture Decision Record — AI Companion
+# Architecture Decision Record — PDA
 
 ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. `ADR-NNN` ID는 유지하며, 요구사항 ID는 [SRS](srs/README.md)와 대응한다.
 

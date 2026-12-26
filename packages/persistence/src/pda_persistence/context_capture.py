@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -29,6 +30,22 @@ from pda_providers.capture import (
 )
 
 _BINDING_PREFIX = b"context-capture:"
+
+
+def _canonical_body_text(body: object) -> str:
+    if isinstance(body, str):
+        return body
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+def _redacted_body(body: JsonValue | None) -> JsonValue | None:
+    if body is None:
+        return None
+    text = _canonical_body_text(body)
+    return {
+        "length": len(text),
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
 
 
 class ContextCaptureUnavailable(Exception):
@@ -259,12 +276,24 @@ class PostgresContextCapture:
             components.append(CaptureComponentView.model_validate(item))
         return components
 
-    def _step_view(self, row, *, include_bodies: bool) -> CaptureStepView:
+    def _step_view(
+        self,
+        row,
+        *,
+        include_bodies: bool,
+        redact_bodies: bool = False,
+    ) -> CaptureStepView:
         components = self._decrypt_components(row)
-        if not include_bodies:
+        if redact_bodies:
+            components = [
+                component.model_copy(update={"body": _redacted_body(component.body)})
+                for component in components
+            ]
+        elif not include_bodies:
             components = [
                 component.model_copy(update={"body": None}) for component in components
             ]
+        character_name = None if redact_bodies else row["character_name"]
         return CaptureStepView(
             id=row["id"],
             request_id=row["request_id"],
@@ -290,7 +319,7 @@ class PostgresContextCapture:
                 core_prompt_version=row["core_prompt_version"],
                 prompt_hash=row["prompt_hash"],
                 character_id=row["character_id"],
-                character_name=row["character_name"],
+                character_name=character_name,
                 bundle_version=row["bundle_version"],
                 model=row["model"],
                 provider_id=row["provider_id"],
@@ -518,9 +547,17 @@ class PostgresContextCapture:
         owner_id: UUID,
         kind: CaptureStreamKind,
         stream_id: UUID,
+        *,
+        redacted: bool = False,
     ) -> CaptureExportView:
         async with self._connection() as session:
             summary = await self._stream_summary(session, owner_id, kind, stream_id)
+            if redacted and summary.character is not None:
+                summary = summary.model_copy(
+                    update={
+                        "character": summary.character.model_copy(update={"name": None})
+                    }
+                )
             rows = (
                 (
                     await session.execute(
@@ -543,7 +580,14 @@ class PostgresContextCapture:
             return CaptureExportView(
                 format_version=1,
                 exported_at=datetime.now(UTC),
-                redacted=False,
+                redacted=redacted,
                 stream=summary,
-                steps=[self._step_view(row, include_bodies=True) for row in rows],
+                steps=[
+                    self._step_view(
+                        row,
+                        include_bodies=True,
+                        redact_bodies=redacted,
+                    )
+                    for row in rows
+                ],
             )

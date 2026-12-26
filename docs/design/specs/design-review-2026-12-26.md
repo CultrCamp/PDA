@@ -1,4 +1,4 @@
-# AI Companion — 디자인 정합성 검토 및 수정 스펙 (2026-12-26)
+# PDA — 디자인 정합성 검토 및 수정 스펙 (2026-12-26)
 
 본 문서는 기존 프론트엔드 구현을 참조하지 않고 [IA.md](../../IA.md), [COLOR_SCHEME.md](../../COLOR_SCHEME.md), [ADR-018](../../adrs/ADR-018.md), [ADR-019](../../adrs/ADR-019.md), [ADR-020](../../adrs/ADR-020.md), [ADR-027](../../adrs/ADR-027.md), [FR-13](../../srs/FR-13.md), [AGENTS.md §0.2](../../../AGENTS.md), 기존 화면 스펙([chat.md](chat.md), [setting.md](setting.md), [history.md](history.md), [inbox.md](inbox.md), [auth-public.md](auth-public.md))을 기준으로 Penpot `PDA` 파일의 현재 디자인을 검토하고 Desktop · Fold · Mobile의 불일치를 수정한 결과를 기록한다.
 

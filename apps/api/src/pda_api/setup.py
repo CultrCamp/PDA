@@ -1,6 +1,8 @@
 """Initial setup wizard API (ADR-026): server connection, providers, install YAML."""
 
 import logging
+import os
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from pda_api.integrations import seed_bundled_integrations
+from pda_api.server_timezone import ServerTimezoneError, ServerTimezoneService
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.env_config import ServerEnvConfig, build_redis_client
 from pda_persistence.install_config import (
@@ -30,6 +33,10 @@ from pda_persistence.providers import (
     ProviderNotFound,
     ProviderRepository,
     ProviderUnavailable,
+)
+from pda_persistence.server_timezone import (
+    ServerTimezoneResolver,
+    ServerTimezoneUnavailable,
 )
 from pda_persistence.setup_state import (
     InMemorySetupStateStore,
@@ -377,6 +384,26 @@ def _file_valid(path: Path) -> bool:
     return True
 
 
+def _restore_raw_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            descriptor = -1
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        if descriptor >= 0:
+            os.close(descriptor)
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 async def backfill_setup_completion(
     *,
     config_path: Path,
@@ -384,6 +411,7 @@ async def backfill_setup_completion(
     state: SetupStateStore,
     repository: ProviderRepository,
     owner_id: UUID | None,
+    timezone_service: ServerTimezoneService | None = None,
 ) -> bool:
     """Complete setup for an existing installation created before the state marker."""
     if owner_id is None or not _file_valid(config_path):
@@ -395,6 +423,10 @@ async def backfill_setup_completion(
             return False
         install_config = await _build_install_config(repository, owner_id, server)
         write_install_config(config_path, install_config)
+        if timezone_service is not None:
+            await timezone_service.sync_after_setup_write(
+                install_config.server.timezone
+            )
         await state.mark_completed()
     except (
         InstallConfigError,
@@ -403,6 +435,8 @@ async def backfill_setup_completion(
         OSError,
         ProviderNotFound,
         ProviderUnavailable,
+        ServerTimezoneError,
+        ServerTimezoneUnavailable,
         SetupStateUnavailable,
         ValidationError,
     ) as exc:
@@ -413,6 +447,21 @@ async def backfill_setup_completion(
         return False
     logger.info("setup_completion_backfilled")
     return True
+
+
+def _effective_timezone(request: Request, fallback: str) -> str:
+    resolver = getattr(request.app.state, "server_timezone_resolver", None)
+    if isinstance(resolver, ServerTimezoneResolver) and resolver.initialized:
+        return resolver.timezone_name
+    return fallback
+
+
+def _server_with_effective_timezone(
+    request: Request, server: ServerEnvConfig
+) -> ServerEnvConfig:
+    return server.model_copy(
+        update={"timezone": _effective_timezone(request, server.timezone)}
+    )
 
 
 def _server_prefill(server: ServerEnvConfig) -> ServerPrefill:
@@ -528,7 +577,9 @@ def install_setup(
             config_file=cfg.config_path.name,
             config_error=config_error,
             provider_ready=ready,
-            server=_server_prefill(cfg.server),
+            server=_server_prefill(
+                _server_with_effective_timezone(request, cfg.server)
+            ),
         )
 
     @app.post("/api/v1/setup/server/validate")
@@ -563,7 +614,7 @@ def install_setup(
                 "초기 설정이 이미 완료되었습니다.",
             )
         if body is None:
-            server = cfg.server
+            server = _server_with_effective_timezone(request, cfg.server)
         else:
             server, errors = await validate_server_connection(cfg.server, body)
             if server is None or errors:
@@ -595,6 +646,18 @@ def install_setup(
                 "install_config_invalid",
                 "설치용 설정을 검증하지 못했습니다.",
             ) from None
+        had_config_file = cfg.config_path.exists()
+        previous_config: InstallConfig | None = None
+        previous_raw_bytes: bytes | None = None
+        if had_config_file:
+            try:
+                previous_config = load_install_config(cfg.config_path)
+            except InstallConfigError:
+                previous_config = None
+                try:
+                    previous_raw_bytes = cfg.config_path.read_bytes()
+                except OSError:
+                    previous_raw_bytes = None
         try:
             write_install_config(cfg.config_path, install_config)
         except InstallConfigError as exc:
@@ -611,6 +674,35 @@ def install_setup(
                 "install_config_write_failed",
                 "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
             ) from None
+        timezone_service = getattr(request.app.state, "server_timezone_service", None)
+        if timezone_service is not None:
+            try:
+                await timezone_service.sync_after_setup_write(server.timezone)
+            except ServerTimezoneError as exc:
+                if previous_config is not None:
+                    try:
+                        write_install_config(cfg.config_path, previous_config)
+                    except InstallConfigError, OSError:
+                        logger.exception("setup_timezone_yaml_restore_failed")
+                elif previous_raw_bytes is not None:
+                    try:
+                        _restore_raw_bytes(cfg.config_path, previous_raw_bytes)
+                    except OSError:
+                        logger.exception("setup_timezone_yaml_restore_failed")
+                elif not had_config_file:
+                    try:
+                        cfg.config_path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.exception("setup_timezone_yaml_remove_failed")
+                logger.error(
+                    "setup_timezone_sync_failed code=%s",
+                    getattr(exc, "code", type(exc).__name__),
+                )
+                raise SetupError(
+                    503,
+                    "storage_unavailable",
+                    "서버 시간대 저장소에 연결할 수 없습니다.",
+                ) from None
         try:
             await state.mark_completed()
         except SetupStateUnavailable:

@@ -67,7 +67,53 @@ async function sendAndAwaitReply(page: Page, text: string): Promise<void> {
   });
 }
 
-test("owner inspects captured conversation context and exports raw JSON", async ({
+type ExportComponent = {
+  kind: string;
+  chars: number;
+  body: unknown;
+};
+
+type ExportStep = {
+  turn_id: string;
+  outcome: string;
+  settings: {
+    core_prompt_version: number;
+    model: string;
+    character_name?: string | null;
+  };
+  components: ExportComponent[];
+};
+
+type ExportDocument = {
+  format_version: number;
+  exported_at: string;
+  redacted: boolean;
+  stream: {
+    kind: string;
+    stream_id: string;
+    step_count: number;
+    character?: { name: string | null } | null;
+  };
+  steps: ExportStep[];
+};
+
+function projectExport(document: ExportDocument): unknown {
+  const projected = JSON.parse(JSON.stringify(document)) as ExportDocument;
+  delete (projected as { exported_at?: string }).exported_at;
+  delete (projected as { redacted?: boolean }).redacted;
+  if (projected.stream.character) {
+    delete (projected.stream.character as { name?: string | null }).name;
+  }
+  for (const step of projected.steps) {
+    delete (step.settings as { character_name?: string | null }).character_name;
+    for (const component of step.components) {
+      delete (component as { body?: unknown }).body;
+    }
+  }
+  return projected;
+}
+
+test("owner inspects captured conversation context and exports raw and redacted JSON", async ({
   harness,
 }) => {
   const page = await openApp(harness);
@@ -104,39 +150,79 @@ test("owner inspects captured conversation context and exports raw JSON", async 
     contentType: "image/png",
   });
 
-  const downloadPromise = page.waitForEvent("download");
+  const rawRadio = page.getByRole("radio", { name: "원본" });
+  await expect(rawRadio).toBeChecked();
+
+  const rawDownloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "JSON 내보내기" }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(
+  const rawDownload = await rawDownloadPromise;
+  expect(rawDownload.suggestedFilename()).toMatch(
     /^context-conversation-[0-9a-f-]+-\d{8}-raw\.json$/,
   );
-  const downloadedPath = await download.path();
-  expect(downloadedPath).not.toBeNull();
-  if (!downloadedPath) throw new Error("download path is unavailable");
-  const document = JSON.parse(readFileSync(downloadedPath, "utf8")) as {
-    format_version: number;
-    exported_at: string;
-    redacted: boolean;
-    stream: { kind: string; stream_id: string; step_count: number };
-    steps: Array<{
-      turn_id: string;
-      outcome: string;
-      settings: { core_prompt_version: number; model: string };
-      components: Array<{ kind: string; body: unknown }>;
-    }>;
-  };
-  expect(document.format_version).toBe(1);
-  expect(document.redacted).toBe(false);
-  expect(document.exported_at).toMatch(/Z$/);
-  expect(document.stream.kind).toBe("conversation");
-  expect(document.stream.step_count).toBe(1);
-  expect(document.steps[0].outcome).toBe("succeeded");
-  expect(document.steps[0].settings.core_prompt_version).toBe(1);
-  expect(document.steps[0].settings.model).toBe(LLM_MODEL);
+  const rawDownloadedPath = await rawDownload.path();
+  expect(rawDownloadedPath).not.toBeNull();
+  if (!rawDownloadedPath) throw new Error("download path is unavailable");
+  const rawDocument = JSON.parse(
+    readFileSync(rawDownloadedPath, "utf8"),
+  ) as ExportDocument;
+  expect(rawDocument.format_version).toBe(1);
+  expect(rawDocument.redacted).toBe(false);
+  expect(rawDocument.exported_at).toMatch(/Z$/);
+  expect(rawDocument.stream.kind).toBe("conversation");
+  expect(rawDocument.stream.step_count).toBe(1);
+  expect(rawDocument.steps[0].outcome).toBe("succeeded");
+  expect(rawDocument.steps[0].settings.core_prompt_version).toBe(1);
+  expect(rawDocument.steps[0].settings.model).toBe(LLM_MODEL);
   expect(
-    document.steps[0].components.some(
+    rawDocument.steps[0].components.some(
       (component) =>
         component.kind === "conversation_history" && component.body === userText,
     ),
   ).toBe(true);
+
+  const redactedRadio = page.getByRole("radio", { name: "본문 가림" });
+  await redactedRadio.focus();
+  await page.keyboard.press("Space");
+  await expect(redactedRadio).toBeChecked();
+
+  await page.screenshot({
+    path: "test-results/diagnostics-settings-redacted.png",
+    fullPage: true,
+  });
+  await test.info().attach("diagnostics-redacted-export", {
+    body: await page.screenshot({ fullPage: true }),
+    contentType: "image/png",
+  });
+
+  const redactedDownloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "JSON 내보내기" }).click();
+  const redactedDownload = await redactedDownloadPromise;
+  const redactedFilename = redactedDownload.suggestedFilename();
+  expect(redactedFilename).toMatch(
+    /^context-conversation-[0-9a-f-]+-\d{8}-redacted\.json$/,
+  );
+  expect(redactedFilename).not.toContain(userText);
+  const redactedDownloadedPath = await redactedDownload.path();
+  expect(redactedDownloadedPath).not.toBeNull();
+  if (!redactedDownloadedPath) throw new Error("download path is unavailable");
+  const redactedText = readFileSync(redactedDownloadedPath, "utf8");
+  expect(redactedText).not.toContain(userText);
+  const redactedDocument = JSON.parse(redactedText) as ExportDocument;
+  expect(redactedDocument.format_version).toBe(1);
+  expect(redactedDocument.redacted).toBe(true);
+  expect(redactedDocument.exported_at).toMatch(/Z$/);
+  expect(redactedDocument.stream.kind).toBe("conversation");
+  expect(redactedDocument.stream.step_count).toBe(1);
+  expect(redactedDocument.stream.character?.name ?? null).toBeNull();
+  for (const step of redactedDocument.steps) {
+    expect(step.settings.character_name).toBeNull();
+    for (const component of step.components) {
+      if (component.body === null) continue;
+      const body = component.body as Record<string, unknown>;
+      expect(Object.keys(body).sort()).toEqual(["length", "sha256"]);
+      expect(body.length).toBe(component.chars);
+      expect(body.sha256).toMatch(/^[0-9a-f]{64}$/);
+    }
+  }
+  expect(projectExport(redactedDocument)).toEqual(projectExport(rawDocument));
 });

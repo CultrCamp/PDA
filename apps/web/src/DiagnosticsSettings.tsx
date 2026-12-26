@@ -27,6 +27,7 @@ export function DiagnosticsSettings() {
   const [stepError, setStepError] = useState<string | null>(null);
   const [stepLoading, setStepLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [redacted, setRedacted] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const stepRequest = useRef<AbortController | null>(null);
 
@@ -133,7 +134,9 @@ export function DiagnosticsSettings() {
     setExportError(null);
     setExporting(true);
     try {
-      await downloadCaptureExport(selectedStream.kind, selectedStream.stream_id);
+      await downloadCaptureExport(selectedStream.kind, selectedStream.stream_id, {
+        redacted,
+      });
     } catch (failure) {
       setExportError(
         failure instanceof Error ? failure.message : "내보내기에 실패했습니다.",
@@ -193,14 +196,41 @@ export function DiagnosticsSettings() {
         <section className="ui-card settings-card diagnostics-steps-card">
           <div className="settings-card-head">
             <h2>단계</h2>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={exporting || !steps || steps.steps.length === 0}
-              onClick={() => void exportStream()}
-            >
-              {exporting ? "내보내는 중" : "JSON 내보내기"}
-            </Button>
+            <div className="diagnostics-export-controls">
+              <fieldset className="diagnostics-export-mode">
+                <legend className="sr-only">내보내기 모드</legend>
+                <label className="diagnostics-export-option">
+                  <input
+                    type="radio"
+                    name="diagnostics-export-mode"
+                    value="raw"
+                    checked={!redacted}
+                    disabled={exporting}
+                    onChange={() => setRedacted(false)}
+                  />
+                  원본
+                </label>
+                <label className="diagnostics-export-option">
+                  <input
+                    type="radio"
+                    name="diagnostics-export-mode"
+                    value="redacted"
+                    checked={redacted}
+                    disabled={exporting}
+                    onChange={() => setRedacted(true)}
+                  />
+                  본문 가림
+                </label>
+              </fieldset>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={exporting || !steps || steps.steps.length === 0}
+                onClick={() => void exportStream()}
+              >
+                {exporting ? "내보내는 중" : "JSON 내보내기"}
+              </Button>
+            </div>
           </div>
           {exportError && (
             <p role="alert" className="notice">

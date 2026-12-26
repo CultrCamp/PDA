@@ -2,18 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { AutomationSettings } from "./AutomationSettings";
-import { BootstrapSetup } from "./BootstrapSetup";
 import { CharacterSettings } from "./CharacterSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
+import { NotificationSettings } from "./NotificationSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { SecuritySettings } from "./SecuritySettings";
 import { ServerSettings } from "./ServerSettings";
 import { SettingsFrame } from "./SettingsFrame";
 import { SettingsHub } from "./SettingsHub";
 import { SetupWizard } from "./SetupWizard";
-import { readBootstrapStatus } from "./setupApi";
-import type { BootstrapStatus, SetupStatus } from "./setupApi";
+import type { SetupStatus } from "./setupApi";
 import { command, passkey } from "./authApi";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
 import {
@@ -48,7 +47,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [code, setCode] = useState("");
   const [page, setPage] = useState(location.pathname);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null | undefined>(undefined);
-  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [online, setOnline] = useState(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
@@ -69,15 +67,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const bootstrap = await readBootstrapStatus();
-      if (bootstrap?.required) {
-        setBootstrapStatus(bootstrap);
-        setLegacy(false);
-        setUnavailable(false);
-        setStatus(undefined);
-        return;
-      }
-      setBootstrapStatus(null);
       const response = await fetch("/api/v1/auth/status", { cache: "no-store" });
       // Existing isolated chat fixtures do not install the authentication module.
       if (response.status === 404) { setLegacy(true); return; }
@@ -138,21 +127,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return value === "" ? undefined : value;
   }
 
-  if (bootstrapStatus?.required) {
-    return (
-      <AuthLayout label="초기 설정" wide>
-        <AuthSteps current={1} />
-        <h1>초기 설정</h1>
-        <BootstrapSetup status={bootstrapStatus} onRestart={refresh} />
-      </AuthLayout>
-    );
-  }
-
   const settingsPath = isSettingsPath(page);
   const security = page === "/settings/security";
   const server = page === "/settings/server";
   const providers = page === "/settings/providers";
   const integrations = page === "/settings/integrations";
+  const notifications = page === "/settings/notifications";
   const diagnostics = page === "/settings/diagnostics";
   const character = page === "/settings/character" || page.startsWith("/settings/character/");
   const appearance = page === "/settings/appearance";
@@ -165,7 +145,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return (
         <AuthLayout label={settingsPageTitle(page)} wide>
           <h1>{settingsPageTitle(page)}</h1>
-          {appearance ? <AppearanceSettings /> : character ? <CharacterSettings /> : (
+          {appearance ? (
+            <AppearanceSettings />
+          ) : character ? (
+            <CharacterSettings />
+          ) : notifications ? (
+            <NotificationSettings />
+          ) : (
             <ReadySoonView title={settingsPageTitle(page)} />
           )}
           <Button onClick={() => navigate("/app")}>돌아가기</Button>
@@ -221,6 +207,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
           <ProviderSettings />
         ) : integrations ? (
           <IntegrationsSettings />
+        ) : notifications ? (
+          <NotificationSettings />
         ) : server ? (
           <ServerSettings status={setupStatus} onRefresh={refresh} />
         ) : security ? (

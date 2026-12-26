@@ -28,6 +28,7 @@ test("isAllowlistedDeepLink only allows same-origin /app paths", () => {
   assert.equal(isAllowlistedDeepLink("/app/inbox"), true);
   assert.equal(isAllowlistedDeepLink("/app/inbox/notifications/abc?tab=1#top"), true);
   assert.equal(isAllowlistedDeepLink("/app/chat/abc?q=.."), true);
+  assert.equal(isAllowlistedDeepLink("/app/infra/targets/t-1"), true);
   assert.equal(isAllowlistedDeepLink(`/app/${"a".repeat(2043)}`), true);
 
   // Rejected non-/app paths.
@@ -61,6 +62,7 @@ test("safeReturnPath preserves query and hash for allowlisted paths and falls ba
     "/app/inbox/notifications/abc?tab=1#top",
   );
   assert.equal(safeReturnPath("/app/inbox", "?filter=unread", ""), "/app/inbox?filter=unread");
+  assert.equal(safeReturnPath("/app/infra/targets/t-1", "", ""), "/app/infra/targets/t-1");
   assert.equal(safeReturnPath("/app", "", ""), "/app");
   assert.equal(safeReturnPath("/login", "?x=1", "#y"), "/app");
   assert.equal(safeReturnPath("/settings/appearance", "", ""), "/app");
@@ -82,6 +84,7 @@ test("service worker safeDeepLink enforces the /app allowlist", () => {
   assert.equal(safeDeepLink("/app/inbox/notifications/abc"), "/app/inbox/notifications/abc");
   assert.equal(safeDeepLink("/app"), "/app");
   assert.equal(safeDeepLink("/app/inbox?tab=1#top"), "/app/inbox?tab=1#top");
+  assert.equal(safeDeepLink("/app/infra/targets/t-1"), "/app/infra/targets/t-1");
 
   assert.equal(safeDeepLink("/"), "/app/inbox");
   assert.equal(safeDeepLink("/login"), "/app/inbox");
