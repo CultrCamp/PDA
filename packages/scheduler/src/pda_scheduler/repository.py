@@ -24,7 +24,11 @@ class JobRepository(Protocol):
     def put(self, job: Job, /) -> Job: ...
 
     def list_jobs(
-        self, states: Collection[JobState] | None = None, *, for_update: bool = False
+        self,
+        states: Collection[JobState] | None = None,
+        *,
+        for_update: bool = False,
+        kinds: Collection[str] | None = None,
     ) -> list[Job]: ...
 
     def counts(self) -> dict[JobState, int]: ...

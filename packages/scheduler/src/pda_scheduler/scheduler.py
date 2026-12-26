@@ -231,14 +231,20 @@ class PriorityJobScheduler:
             return EnqueueResult(job=stored, created=True)
 
     def claim(
-        self, owner: str, *, now: datetime | None = None
+        self,
+        owner: str,
+        *,
+        now: datetime | None = None,
+        kinds: Collection[str] | None = None,
     ) -> tuple[Job, JobLease] | None:
         _require_non_empty(owner, "owner")
         resolved_now = self._now(now)
         with self._repo.transaction():
             candidates: list[tuple[int, int, Job, Priority]] = []
             for job in self._repo.list_jobs(
-                states=(JobState.QUEUED, JobState.RETRY_WAIT), for_update=True
+                states=(JobState.QUEUED, JobState.RETRY_WAIT),
+                for_update=True,
+                kinds=kinds,
             ):
                 if (
                     job.next_attempt_at is not None

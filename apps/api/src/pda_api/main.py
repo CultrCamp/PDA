@@ -592,6 +592,7 @@ def create_app(
     from pda_api.memories import install_memories
     from pda_api.notifications import install_notifications
     from pda_api.personality import install_personality
+    from pda_api.proactive import install_proactive
 
     install_attachments(app, owner)
     install_frames(app, owner)
@@ -601,6 +602,7 @@ def create_app(
     install_knowledge(app, owner)
     install_personality(app, owner)
     install_notifications(app, owner)
+    install_proactive(app, owner)
     install_mail(app, owner)
     install_integrations(app, owner)
     install_jobs(app, owner)

@@ -12,6 +12,7 @@ from uuid import UUID
 import httpx2
 
 from pda_notifications.model import DeliveryStatus, PushSubscription
+from pda_notifications.policy import RoutingDecision
 from pda_notifications.service import (
     PERMANENT_PUSH_STATUSES,
     NotificationService,
@@ -37,6 +38,7 @@ class PushOutcome:
     sent: int = 0
     failed: int = 0
     deactivated: int = 0
+    timeout: int = 0
 
 
 def _decode_b64url(value: str) -> bytes:
@@ -81,11 +83,20 @@ class PushDispatcher:
     def configured(self) -> bool:
         return self._vapid is not None
 
-    async def deliver(self, owner_id: UUID, notification_id: UUID) -> PushOutcome:
+    async def deliver(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        *,
+        routing: RoutingDecision | None = None,
+    ) -> PushOutcome:
         if self._vapid is None:
             return PushOutcome()
         notification = await self._service.get(owner_id, notification_id)
-        routing = self._service.routing(notification.severity)
+        if routing is None:
+            routing = self._service.routing(notification.severity)
+        elif routing.severity != notification.severity:
+            raise ValueError("routing severity does not match notification severity")
         if not routing.push_allowed:
             return PushOutcome()
         subscriptions = await self._service.active_subscriptions(owner_id)
@@ -98,7 +109,7 @@ class PushDispatcher:
             payload, separators=(",", ":"), ensure_ascii=False
         ).encode("utf-8")
 
-        sent = failed = deactivated = 0
+        sent = failed = deactivated = timeout = 0
         async with httpx2.AsyncClient(
             transport=self._transport, timeout=self._timeout_seconds
         ) as client:
@@ -116,6 +127,8 @@ class PushDispatcher:
                         deactivated += 1
                 else:
                     failed += 1
+                    if status == "timeout":
+                        timeout += 1
                 await self._service.record_delivery(
                     owner_id,
                     notification_id,
@@ -125,7 +138,9 @@ class PushDispatcher:
                     provider_id=subscription.device_id,
                     error=error,
                 )
-        return PushOutcome(sent=sent, failed=failed, deactivated=deactivated)
+        return PushOutcome(
+            sent=sent, failed=failed, deactivated=deactivated, timeout=timeout
+        )
 
     async def _send_one(
         self,

@@ -6,8 +6,9 @@ recorded only after the push service returns a 2xx response.
 
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -30,6 +31,14 @@ _ROUTING: dict[Severity, tuple[tuple[Channel, ...], bool, bool, int | None]] = {
 _DEFAULT_QUIET_EXEMPT: frozenset[Severity] = frozenset({"CRITICAL", "HIGH"})
 
 
+def _resolve_tz(timezone: tzinfo | str | None) -> tzinfo | None:
+    if timezone is None:
+        return None
+    if isinstance(timezone, str):
+        return ZoneInfo(timezone)
+    return timezone
+
+
 class QuietHours(BaseModel):
     """Local-time quiet window; supports wrap-around (e.g. 22:00–07:00)."""
 
@@ -39,15 +48,47 @@ class QuietHours(BaseModel):
     start: time = time(22, 0)
     end: time = time(7, 0)
 
-    def contains(self, moment: datetime) -> bool:
+    def contains(self, moment: datetime, timezone: tzinfo | str | None = None) -> bool:
         if not self.enabled:
             return False
-        current = moment.timetz().replace(tzinfo=None)
         if self.start == self.end:
             return False
+        if timezone is None:
+            current = moment.timetz().replace(tzinfo=None)
+        else:
+            if moment.tzinfo is None:
+                raise ValueError("moment must be timezone-aware when timezone is set")
+            tz = _resolve_tz(timezone)
+            assert tz is not None
+            current = moment.astimezone(tz).time()
         if self.start < self.end:
             return self.start <= current < self.end
         return current >= self.start or current < self.end
+
+
+def quiet_hours_end(
+    moment: datetime,
+    quiet_hours: QuietHours,
+    *,
+    timezone: tzinfo | str | None = None,
+) -> datetime:
+    """Return the UTC instant at which the current quiet window ends."""
+    if moment.tzinfo is None:
+        raise ValueError("moment must be timezone-aware")
+    instant = moment.astimezone(UTC)
+    if not quiet_hours.enabled or quiet_hours.start == quiet_hours.end:
+        return instant
+    tz = _resolve_tz(timezone) or moment.tzinfo
+    local_date = moment.astimezone(tz).date()
+    for offset in range(3):
+        day = local_date + timedelta(days=offset)
+        candidate = datetime.combine(day, quiet_hours.end, tzinfo=tz)
+        # ZoneInfo round-trip normalizes a DST gap to its first valid instant;
+        # fold defaults to 0, selecting the earlier fall-back occurrence.
+        candidate_utc = candidate.astimezone(UTC).astimezone(tz).astimezone(UTC)
+        if candidate_utc > instant:
+            return candidate_utc
+    raise RuntimeError("no valid quiet-hours end found")
 
 
 class NotificationPolicy(BaseModel):
@@ -97,6 +138,7 @@ def decide_routing(
     policy: NotificationPolicy,
     *,
     now: datetime | None = None,
+    timezone: tzinfo | str | None = None,
 ) -> RoutingDecision:
     if severity not in _ROUTING:
         raise ValueError(f"unknown severity: {severity}")
@@ -105,7 +147,7 @@ def decide_routing(
     in_quiet = (
         now is not None
         and policy.quiet_hours.enabled
-        and policy.quiet_hours.contains(now)
+        and policy.quiet_hours.contains(now, timezone)
         and not exempt
     )
     wants_push = "push" in channels or severity in policy.push_opt_in
