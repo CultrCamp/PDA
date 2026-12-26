@@ -38,6 +38,12 @@ from pda_mail.policy import (
 )
 from pda_mail.redaction import REDACTED, redact_address, redact_text
 from pda_mail.service import MailAccountService
+from pda_mail.sidechannel import (
+    SidechannelDeliveryRecorder,
+    SidechannelDeliveryStatus,
+    SidechannelMailDispatcher,
+    SidechannelMailOutcome,
+)
 from pda_mail.transport import (
     AioimaplibMailReader,
     AiosmtplibMailSender,
@@ -85,6 +91,10 @@ __all__ = [
     "MailUsage",
     "RawMailMessage",
     "RecipientWhitelist",
+    "SidechannelDeliveryRecorder",
+    "SidechannelDeliveryStatus",
+    "SidechannelMailDispatcher",
+    "SidechannelMailOutcome",
     "SmtpEndpoint",
     "normalize_recipient",
     "redact_address",

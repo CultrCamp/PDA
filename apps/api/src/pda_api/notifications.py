@@ -15,8 +15,9 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pda_mail.sidechannel import SidechannelMailDispatcher, SidechannelMailOutcome
 from pda_notifications.model import (
     DeliveryRecord,
     Notification,
@@ -173,12 +174,25 @@ class NotificationTestInput(_Input):
     severity: Severity = "NORMAL"
     summary: str = Field(default="테스트 알림입니다.", min_length=1, max_length=2000)
     deep_link: str | None = None
+    mail_account_id: UUID | None = None
+    mail_to: list[str] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _mail_delivery_pair(self) -> NotificationTestInput:
+        if (self.mail_account_id is None) != (not self.mail_to):
+            raise ValueError("mail_account_id and mail_to must be provided together")
+        return self
 
 
 class NotificationTestResult(_Input):
     notification: Notification
     routing: RoutingDecision
     push: dict[str, int]
+    mail: SidechannelMailOutcome | None = None
+
+
+class NotificationMailUnavailable(RuntimeError):
+    """Sidechannel mail delivery was requested but is not configured."""
 
 
 def _parse_time(value: str) -> time:
@@ -278,6 +292,10 @@ def install_notifications(
         value = getattr(request.app.state, "push_dispatcher", None)
         return value if isinstance(value, PushDispatcher) else None
 
+    def sidechannel_mail(request: Request) -> SidechannelMailDispatcher | None:
+        value = getattr(request.app.state, "sidechannel_mail", None)
+        return value if isinstance(value, SidechannelMailDispatcher) else None
+
     def vapid_keys(request: Request) -> VapidKeys | None:
         value = getattr(request.app.state, "vapid_keys", None)
         return value if isinstance(value, VapidKeys) else None
@@ -313,6 +331,17 @@ def install_notifications(
             409,
             "notification_policy_conflict",
             "알림 설정 버전을 확인해 주세요.",
+        )
+
+    @app.exception_handler(NotificationMailUnavailable)
+    async def notification_mail_unavailable(
+        request: Request, _exc: NotificationMailUnavailable
+    ):
+        return error_response(
+            request,
+            503,
+            "mail_unavailable",
+            "메일 발송 경로를 사용할 수 없습니다.",
         )
 
     Owner = Annotated[UUID, Depends(authorize)]
@@ -473,6 +502,9 @@ def install_notifications(
             validate_deep_link(body.deep_link)
         except ValueError:
             raise HTTPException(422) from None
+        mail_dispatcher = sidechannel_mail(request)
+        if body.mail_account_id is not None and mail_dispatcher is None:
+            raise NotificationMailUnavailable
         svc = service(request)
         notification = await svc.create(
             owner_id,
@@ -505,10 +537,23 @@ def install_notifications(
                 "deactivated": outcome.deactivated,
             }
             notification = await svc.get(owner_id, notification.id)
+        mail_outcome = None
+        if mail_dispatcher is not None and body.mail_account_id is not None:
+            mail_outcome = await mail_dispatcher.deliver(
+                owner_id,
+                notification.id,
+                account_id=body.mail_account_id,
+                recipients=body.mail_to,
+                subject=f"[PDA] {notification.severity} 알림",
+                body=notification.summary,
+                correlation_id=getattr(request.state, "trace_id", None),
+            )
+            notification = await svc.get(owner_id, notification.id)
         return NotificationTestResult(
             notification=notification,
             routing=routing,
             push=push_counts,
+            mail=mail_outcome,
         )
 
     @app.get("/api/v1/notifications/{notification_id}/deliveries")
