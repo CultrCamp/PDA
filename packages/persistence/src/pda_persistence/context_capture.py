@@ -8,18 +8,18 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, insert, select, tuple_
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_persistence.db import session_scope
-from pda_persistence.schema import context_capture, settings
+from pda_persistence.schema import auth_audit, context_capture, settings
 from pda_persistence.settings import ChatCipher
 from pda_providers.capture import (
     CaptureKind,
@@ -46,6 +46,13 @@ def _redacted_body(body: JsonValue | None) -> JsonValue | None:
         "length": len(text),
         "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
+
+
+def _export_target_id(
+    kind: CaptureStreamKind, stream_id: UUID, *, redacted: bool
+) -> str:
+    mode = "redacted" if redacted else "raw"
+    return f"context_capture:{kind}:{stream_id}:{mode}"
 
 
 class ContextCaptureUnavailable(Exception):
@@ -542,6 +549,30 @@ class PostgresContextCapture:
                 raise ContextCaptureMissing
             return self._step_view(row, include_bodies=include_bodies)
 
+    async def _audit_export(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        kind: CaptureStreamKind,
+        stream_id: UUID,
+        *,
+        redacted: bool,
+        trace_id: UUID,
+    ) -> None:
+        await session.execute(
+            insert(auth_audit).values(
+                event="diagnostics.context_exported",
+                outcome="ok",
+                trace_id=trace_id,
+                occurred_at=func.clock_timestamp(),
+                actor_id=owner_id,
+                session_id=None,
+                target_id=_export_target_id(kind, stream_id, redacted=redacted),
+                status_code=200,
+                error_code=None,
+            )
+        )
+
     async def export(
         self,
         owner_id: UUID,
@@ -549,8 +580,9 @@ class PostgresContextCapture:
         stream_id: UUID,
         *,
         redacted: bool = False,
+        trace_id: UUID | None = None,
     ) -> CaptureExportView:
-        async with self._connection() as session:
+        async with self._connection() as session, session.begin():
             summary = await self._stream_summary(session, owner_id, kind, stream_id)
             if redacted and summary.character is not None:
                 summary = summary.model_copy(
@@ -577,7 +609,7 @@ class PostgresContextCapture:
                 .mappings()
                 .all()
             )
-            return CaptureExportView(
+            view = CaptureExportView(
                 format_version=1,
                 exported_at=datetime.now(UTC),
                 redacted=redacted,
@@ -591,3 +623,12 @@ class PostgresContextCapture:
                     for row in rows
                 ],
             )
+            await self._audit_export(
+                session,
+                owner_id,
+                kind,
+                stream_id,
+                redacted=view.redacted,
+                trace_id=trace_id or uuid4(),
+            )
+            return view
