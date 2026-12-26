@@ -1,6 +1,9 @@
 """Character aggregate: components belong to one stable character, never a filename."""
 
+import json
 from collections.abc import Mapping
+from datetime import datetime
+from hashlib import sha256
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
@@ -27,6 +30,49 @@ class StrictModel(BaseModel):
 
 class CharacterConflict(ChatConflict):
     """A character mutation or explicit legacy mapping conflicts with stored state."""
+
+
+class CharacterBundleInvalid(Exception):
+    """The target character bundle cannot be activated as stored."""
+
+    def __init__(self, code: str, message: str | None = None) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(code)
+
+
+class CharacterActivate(StrictModel):
+    expected_version: Annotated[int, Field(ge=1)]
+    expected_epoch: Annotated[int, Field(ge=1)]
+    expected_bundle_version: Annotated[int, Field(ge=1)] | None = None
+
+
+class ActiveCharacterMeta(StrictModel):
+    character_id: UUID
+    bundle_version: Annotated[int, Field(ge=1)]
+    generation_id: UUID
+    epoch: Annotated[int, Field(ge=1)]
+    version: Annotated[int, Field(ge=1)]
+    updated_at: datetime
+
+
+class ActiveCharacterState(StrictModel):
+    character: CharacterBundle
+    active: ActiveCharacterMeta
+
+
+def activation_request_hash(character_id: UUID, body: CharacterActivate) -> bytes:
+    """Return the stable 32-byte request digest used for activation idempotency."""
+    canonical = json.dumps(
+        {
+            "character_id": str(character_id),
+            **body.model_dump(mode="json"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    return sha256(canonical).digest()
 
 
 class CharacterCreate(StrictModel):

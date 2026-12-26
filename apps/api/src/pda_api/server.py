@@ -30,6 +30,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
+from pda_api.character_activation import (
+    CharacterActivationService,
+    CharacterActivationValidator,
+)
 from pda_api.character_card import CharacterCardService
 from pda_api.frames import FrameAnalysisStore
 from pda_api.integrations import seed_bundled_integrations
@@ -528,6 +532,17 @@ def create_server_app(
             app.state.retention = PostgresRetentionStore(sessions)
             app.state.characters = PostgresCharacters(chat_store)
             app.state.speech_profiles = PostgresSpeechProfiles(sessions)
+            app.state.character_activation_validator = CharacterActivationValidator(
+                models_path=models_path,
+                characters=app.state.characters,
+                speech_profiles=app.state.speech_profiles,
+                providers_store=provider_store,
+            )
+            app.state.character_activation_service = CharacterActivationService(
+                app=app,
+                characters=app.state.characters,
+                validator=app.state.character_activation_validator,
+            )
             app.state.diagnostics = chat_store
             app.state.emotion = emotion_engine
             app.state.memory = memory_engine
@@ -767,6 +782,8 @@ def create_server_app(
                 app.state.retention = None
                 app.state.characters = None
                 app.state.speech_profiles = None
+                app.state.character_activation_validator = None
+                app.state.character_activation_service = None
                 app.state.diagnostics = None
                 app.state.emotion = None
                 app.state.memory = None
@@ -799,7 +816,10 @@ def create_server_app(
             if redis_client is not None:
                 await redis_client.aclose()
 
-    app = create_app(origin=config.origin, lifespan=lifespan)
+    app = create_app(
+        origin=config.origin, lifespan=lifespan, models_path=models_path
+    )
+    app.state.models_path = models_path
     auth_service = install_auth(app, auth_settings, store=None)
     install_tools(app, auth_service, store=None)
     install_providers(

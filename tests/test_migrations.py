@@ -55,6 +55,7 @@ EXPECTED_ORDER = [
     "0029_jobs_and_agent_runs.sql",
     "0030_realtime_event_stream.sql",
     "0031_context_capture.sql",
+    "0032_active_character.sql",
 ]
 
 
@@ -213,6 +214,260 @@ def _upgrade_to(sync_connection, revision: str) -> None:
     cfg = migration_config()
     cfg.attributes["connection"] = sync_connection
     command.upgrade(cfg, revision)
+
+
+def _downgrade_to(sync_connection, revision: str) -> None:
+    cfg = migration_config()
+    cfg.attributes["connection"] = sync_connection
+    command.downgrade(cfg, revision)
+
+
+def test_active_character_migration_backfills_and_guards_invariants(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "c1f4a7d2e9b3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                persona_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO persona (id, owner_id, name, core_version) "
+                            "VALUES (gen_random_uuid(), :owner, 'Main', 1) RETURNING id"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO persona_traits (persona_id, tone) "
+                        "VALUES (:persona, 'kind')"
+                    ),
+                    {"persona": persona_id},
+                )
+                character_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO character_bundle "
+                            "(id, owner_id, persona_id, name, model_id, rig_path) "
+                            "VALUES (gen_random_uuid(), :owner, :persona, 'First', "
+                            "'iruka', '/models/iruka/rig.json') RETURNING id"
+                        ),
+                        {"owner": owner_id, "persona": persona_id},
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO conversation "
+                        "(id, owner_id, persona_id, character_id, active) "
+                        "VALUES (gen_random_uuid(), :owner, :persona, :character, true)"
+                    ),
+                    {
+                        "owner": owner_id,
+                        "persona": persona_id,
+                        "character": character_id,
+                    },
+                )
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.connect() as connection:
+                row = (
+                    await connection.execute(
+                        text(
+                            "SELECT character_id, bundle_version, generation_id, "
+                            "epoch, version FROM active_character "
+                            "WHERE owner_id = :owner"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).one()
+                assert row.character_id == character_id
+                assert row.bundle_version == 1
+                assert row.generation_id is not None
+                assert row.epoch == 1
+                assert row.version == 1
+
+                # character.changed is now an accepted durable owner event type.
+                await connection.execute(
+                    text(
+                        "INSERT INTO realtime_event "
+                        "(event_id, owner_id, seq, type, stream_id, trace_id) "
+                        "VALUES (gen_random_uuid(), :owner, 1, 'character.changed', "
+                        "gen_random_uuid(), gen_random_uuid())"
+                    ),
+                    {"owner": owner_id},
+                )
+                await connection.commit()
+
+                async def reject(sql: str, params: dict[str, object]) -> None:
+                    savepoint = await connection.begin_nested()
+                    try:
+                        with pytest.raises(IntegrityError):
+                            await connection.execute(text(sql), params)
+                    finally:
+                        await savepoint.rollback()
+
+                await reject(
+                    "UPDATE active_character SET epoch = 0 WHERE owner_id = :owner",
+                    {"owner": owner_id},
+                )
+                await reject(
+                    "UPDATE active_character SET bundle_version = 0 "
+                    "WHERE owner_id = :owner",
+                    {"owner": owner_id},
+                )
+                await reject(
+                    "INSERT INTO character_activation "
+                    "(owner_id, idempotency_key, request_hash, character_id, "
+                    "bundle_version, generation_id, epoch, active_version) "
+                    "VALUES (:owner, gen_random_uuid(), 'short', :character, 1, "
+                    "gen_random_uuid(), 1, 1)",
+                    {"owner": owner_id, "character": character_id},
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_active_character_migration_downgrade_restores_realtime_types(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO realtime_event "
+                        "(event_id, owner_id, seq, type, stream_id, trace_id) "
+                        "VALUES (gen_random_uuid(), :owner, 1, 'character.changed', "
+                        "gen_random_uuid(), gen_random_uuid())"
+                    ),
+                    {"owner": owner_id},
+                )
+                persona_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO persona (id, owner_id, name, core_version) "
+                            "VALUES (gen_random_uuid(), :owner, 'Main', 1) RETURNING id"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO persona_traits (persona_id, tone) "
+                        "VALUES (:persona, 'kind')"
+                    ),
+                    {"persona": persona_id},
+                )
+                conversation_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO conversation "
+                            "(id, owner_id, persona_id, active) "
+                            "VALUES (gen_random_uuid(), :owner, :persona, true) "
+                            "RETURNING id"
+                        ),
+                        {"owner": owner_id, "persona": persona_id},
+                    )
+                ).scalar_one()
+                job_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO chat_job "
+                            "(id, conversation_id, input_sequence, idempotency_key, "
+                            "trace_id, state) "
+                            "VALUES (gen_random_uuid(), :conversation, 1, "
+                            "gen_random_uuid(), gen_random_uuid(), 'cancelled') "
+                            "RETURNING id"
+                        ),
+                        {"conversation": conversation_id},
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO chat_outbox "
+                        "(event_id, conversation_id, stream_id, seq, type, "
+                        "trace_id, error_code) "
+                        "VALUES (gen_random_uuid(), :conversation, :job, 1, "
+                        "'chat.cancelled', gen_random_uuid(), "
+                        "'character_switched')"
+                    ),
+                    {"conversation": conversation_id, "job": job_id},
+                )
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "c1f4a7d2e9b3")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                tables = await connection.run_sync(
+                    lambda sync: set(inspect(sync).get_table_names())
+                )
+                assert "active_character" not in tables
+                assert "character_activation" not in tables
+                remaining = (
+                    await connection.execute(
+                        text(
+                            "SELECT count(*) FROM realtime_event "
+                            "WHERE type = 'character.changed'"
+                        )
+                    )
+                ).scalar_one()
+                assert remaining == 0
+                cleared = (
+                    await connection.execute(
+                        text(
+                            "SELECT error_code FROM chat_outbox "
+                            "WHERE type = 'chat.cancelled'"
+                        )
+                    )
+                ).scalar_one()
+                assert cleared is None
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(
+                            text(
+                                "INSERT INTO realtime_event "
+                                "(event_id, owner_id, seq, type, stream_id, trace_id) "
+                                "VALUES (gen_random_uuid(), :owner, 2, "
+                                "'character.changed', gen_random_uuid(), "
+                                "gen_random_uuid())"
+                            ),
+                            {"owner": owner_id},
+                        )
+                finally:
+                    await savepoint.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
 
 
 def test_require_head_rejects_legacy_schema_without_alembic_history(

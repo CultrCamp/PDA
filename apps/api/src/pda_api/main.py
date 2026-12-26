@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
@@ -23,6 +24,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_api.character_activation import CharacterActivationService
 from pda_api.frames import (
     FrameAnalysisError,
     FrameAnalysisStore,
@@ -32,6 +34,7 @@ from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.realtime import owner_events_from, parse_last_event_id, sse_event_id
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
+from pda_api.voice import VoiceSessionRegistry
 from pda_attachments import (
     ATTACHMENT_ERROR_MESSAGES,
     DEFAULT_LIMITS,
@@ -355,6 +358,7 @@ def create_app(
     hybrid_search: HybridSearchEngine | None = None,
     embedding_provider_resolver: EmbeddingProviderResolver | None = None,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
+    models_path: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan_with_speech(target: FastAPI) -> AsyncGenerator[None]:
@@ -385,6 +389,9 @@ def create_app(
     )
     speech_output = SpeechOutputService(app)
     app.state.speech_output = speech_output
+    app.state.models_path = models_path
+    app.state.voice_sessions = VoiceSessionRegistry()
+    app.state.character_activation_service = CharacterActivationService(app=app)
     app.state.frame_analysis = FrameAnalysisStore()
     app.state.knowledge_service = knowledge_service
     app.state.hybrid_search = hybrid_search
@@ -1169,7 +1176,7 @@ def create_app(
                     for event in batch:
                         if isinstance(event, OwnerEvent):
                             owner_cursor = event.seq
-                            if event.type == "conversation.changed":
+                            if event.type in {"conversation.changed", "character.changed"}:
                                 chat_cursor = _conversation_event_seq(event.payload)
                         else:
                             chat_cursor = event.seq
@@ -1186,7 +1193,10 @@ def create_app(
                     if transient_subscription is not None:
                         for item in transient_subscription.drain():
                             had_events = True
-                            if item.get("type") == "conversation.changed":
+                            if item.get("type") in {
+                                "conversation.changed",
+                                "character.changed",
+                            }:
                                 payload = item.get("payload")
                                 if isinstance(payload, dict):
                                     chat_cursor = _conversation_event_seq(payload)
@@ -1260,7 +1270,7 @@ def create_app(
                 for event in batch:
                     if isinstance(event, OwnerEvent):
                         owner_cursor = event.seq
-                        if event.type == "conversation.changed":
+                        if event.type in {"conversation.changed", "character.changed"}:
                             chat_cursor = _conversation_event_seq(event.payload)
                     else:
                         chat_cursor = event.seq
@@ -1271,7 +1281,10 @@ def create_app(
                 if transient_subscription is not None:
                     for item in transient_subscription.drain():
                         ephemeral.append(item)
-                        if item.get("type") == "conversation.changed":
+                        if item.get("type") in {
+                            "conversation.changed",
+                            "character.changed",
+                        }:
                             payload = item.get("payload")
                             if isinstance(payload, dict):
                                 chat_cursor = _conversation_event_seq(payload)

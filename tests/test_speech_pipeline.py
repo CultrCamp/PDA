@@ -36,7 +36,11 @@ from pda_emotion import (
 )
 from pda_emotion.canonical import CanonicalEmotion
 from pda_persistence.character_speech import InMemorySpeechProfiles
-from pda_persistence.characters import CharacterBundle
+from pda_persistence.characters import (
+    ActiveCharacterMeta,
+    ActiveCharacterState,
+    CharacterBundle,
+)
 from pda_providers.speech import (
     SpeechCapabilities,
     SpeechProviderError,
@@ -260,7 +264,7 @@ def _manual_snapshot(
 
     targets: list[SpeechProviderTarget | None] = [
         SpeechProviderTarget(
-            provider=tts,  # type: ignore[arg-type]
+            provider=tts,  # type: ignore
             adapter_type="injected",
             model="",
             voice=None,
@@ -292,7 +296,7 @@ def _manual_snapshot(
             fallback_caps = _sync_capabilities(fallback_tts)
             targets.append(
                 SpeechProviderTarget(
-                    provider=fallback_tts,  # type: ignore[arg-type]
+                    provider=fallback_tts,  # type: ignore
                     adapter_type="injected",
                     model=fallback.model_id,
                     voice=fallback.voice,
@@ -1119,5 +1123,189 @@ def test_runner_blocks_backpressure_while_provider_is_slow() -> None:
         tts.release.set()
         await asyncio.wait_for(task, timeout=3)
         assert sum(1 for kind, _ in emitted if kind == "speech.completed") == 1
+
+    asyncio.run(run())
+
+
+class _ActiveStateCharacters:
+    def __init__(self, character: CharacterBundle, generation: UUID, epoch: int = 2):
+        self.character = character
+        self.generation = generation
+        self.epoch = epoch
+
+    async def active_state(self, owner_id: UUID) -> ActiveCharacterState:
+        assert owner_id == OWNER_ID
+        return ActiveCharacterState(
+            character=self.character,
+            active=ActiveCharacterMeta(
+                character_id=self.character.id,
+                bundle_version=self.character.version,
+                generation_id=self.generation,
+                epoch=self.epoch,
+                version=1,
+                updated_at=NOW,
+            ),
+        )
+
+    async def active(self, owner_id: UUID) -> CharacterBundle:
+        assert owner_id == OWNER_ID
+        return self.character
+
+
+def test_snapshot_and_payloads_include_character_generation_and_epoch() -> None:
+    character = _character()
+    generation = uuid4()
+    tts = RecordingTTS()
+    app = _app_with_tts(tts)
+    app.state.characters = _ActiveStateCharacters(character, generation, epoch=3)
+    app.state.chat = FakeChat(
+        [
+            _chat_event(1, "chat.voice", text="안녕하세요. "),
+            _chat_event(2, "chat.completed"),
+        ]
+    )
+    snapshot = asyncio.run(
+        snapshot_utterance(app, OWNER_ID, generation_id=GENERATION_ID)
+    )
+    assert snapshot.character_generation_id == generation
+    assert snapshot.character_epoch == 3
+    events = _run_runner(app)
+    assert all(
+        payload["character_generation_id"] == str(generation)
+        and payload["character_epoch"] == 3
+        for kind, payload in events
+        if kind
+        in {
+            "voice.plan",
+            "speech.chunk",
+            "speech.completed",
+            "speech.stopped",
+            "voice.failed",
+        }
+    )
+
+
+def test_runner_stops_when_active_character_generation_changes_mid_synthesis() -> None:
+    from pda_api.speech_pipeline import SpeechUtteranceRunner
+
+    tts = BlockingTTS()
+    character = _character()
+    generation = uuid4()
+    characters = _ActiveStateCharacters(character, generation)
+    app = _app_with_tts(tts)
+    app.state.characters = characters
+    app.state.chat = FakeChat(
+        [
+            _chat_event(1, "chat.voice", text="안녕하세요. "),
+            _chat_event(2, "chat.completed"),
+        ]
+    )
+
+    async def run() -> None:
+        emitted: list[tuple[str, dict[str, Any]]] = []
+
+        async def emit(kind: str, payload: dict[str, Any]) -> None:
+            emitted.append((kind, payload))
+
+        runner = SpeechUtteranceRunner(
+            app,
+            OWNER_ID,
+            GENERATION_ID,
+            generation_id=GENERATION_ID,
+            emit=emit,
+            poll_interval=0.005,
+        )
+        task = asyncio.create_task(runner.run())
+        await asyncio.wait_for(tts.started.wait(), timeout=2)
+        characters.generation = uuid4()
+        await asyncio.wait_for(task, timeout=2)
+        assert [kind for kind, _ in emitted].count("speech.stopped") == 1
+        assert not any(kind == "speech.completed" for kind, _ in emitted)
+        assert any(
+            payload.get("character_generation_id") == str(generation)
+            for kind, payload in emitted
+            if kind == "speech.stopped"
+        )
+
+    asyncio.run(run())
+
+
+def test_voice_failure_payloads_include_character_context_when_present() -> None:
+    tts = RecordingTTS(failure="invalid_request")
+    character = _character()
+    generation = uuid4()
+    app = _app_with_tts(tts)
+    app.state.characters = _ActiveStateCharacters(character, generation, epoch=4)
+    app.state.chat = FakeChat(
+        [
+            _chat_event(1, "chat.voice", text="안녕하세요. "),
+            _chat_event(2, "chat.completed"),
+        ]
+    )
+    events = _run_runner(app)
+    failures = [payload for kind, payload in events if kind == "voice.failed"]
+    assert failures == [
+        {
+            "stage": "tts",
+            "code": "invalid_request",
+            "character_generation_id": str(generation),
+            "character_epoch": 4,
+        }
+    ]
+
+
+class _GenerationOnlyCharacters:
+    def __init__(self, generation: UUID) -> None:
+        self.generation = generation
+        self.generation_calls = 0
+        self.active_state_calls = 0
+
+    async def active_generation_id(self, owner_id: UUID) -> UUID | None:
+        assert owner_id == OWNER_ID
+        self.generation_calls += 1
+        return self.generation
+
+    async def active_state(self, owner_id: UUID) -> ActiveCharacterState:
+        assert owner_id == OWNER_ID
+        self.active_state_calls += 1
+        raise AssertionError("active_state must not be polled for staleness")
+
+
+def test_character_staleness_prefers_lightweight_active_generation_lookup() -> None:
+    from pda_api.speech_pipeline import (
+        CHARACTER_WATCH_INTERVAL_SECONDS,
+        SpeechUtteranceRunner,
+    )
+
+    assert CHARACTER_WATCH_INTERVAL_SECONDS == 0.25
+    character = _character()
+    generation = uuid4()
+
+    async def run() -> None:
+        app = _app_with_tts(RecordingTTS())
+        app.state.characters = _ActiveStateCharacters(character, generation)
+        snapshot = await snapshot_utterance(
+            app, OWNER_ID, generation_id=GENERATION_ID
+        )
+        watcher = _GenerationOnlyCharacters(generation)
+        app.state.characters = watcher
+
+        async def emit(kind: str, payload: dict[str, Any]) -> None:
+            del kind, payload
+
+        runner = SpeechUtteranceRunner(
+            app,
+            OWNER_ID,
+            GENERATION_ID,
+            generation_id=GENERATION_ID,
+            emit=emit,
+            snapshot=snapshot,
+        )
+        assert runner._watch_interval == CHARACTER_WATCH_INTERVAL_SECONDS
+        assert await runner._character_stale() is False
+        watcher.generation = uuid4()
+        assert await runner._character_stale() is True
+        assert watcher.generation_calls == 2
+        assert watcher.active_state_calls == 0
 
     asyncio.run(run())

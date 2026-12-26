@@ -764,7 +764,8 @@ chat_outbox = Table(
         name="chat_outbox_key_check",
     ),
     CheckConstraint(
-        "(type = 'chat.failed') = (error_code IS NOT NULL)",
+        "(type = 'chat.failed') = (error_code IS NOT NULL) OR "
+        "(type = 'chat.cancelled' AND error_code IS NOT NULL)",
         name="chat_outbox_error_check",
     ),
 )
@@ -2932,7 +2933,8 @@ realtime_event = Table(
     CheckConstraint("schema_version = 1", name="realtime_event_schema_version_check"),
     CheckConstraint(
         "type IN ('emotion.updated', 'notification.created', "
-        "'notification.read', 'notification.ack', 'conversation.changed')",
+        "'notification.read', 'notification.ack', 'conversation.changed', "
+        "'character.changed')",
         name="realtime_event_type_check",
     ),
     CheckConstraint("seq >= 1", name="realtime_event_seq_check"),
@@ -3057,4 +3059,78 @@ Index(
     "context_capture_memory_ids",
     context_capture.c.recalled_memory_ids,
     postgresql_using="gin",
+)
+
+# ---------------------------------------------------------------------------
+# 0032_active_character (CSI-07 / issue #50)
+# ---------------------------------------------------------------------------
+
+active_character = Table(
+    "active_character",
+    metadata,
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", name="active_character_owner_id_fkey"),
+        primary_key=True,
+    ),
+    Column("character_id", _uuid(), nullable=False),
+    Column("bundle_version", Integer, nullable=False),
+    Column("generation_id", _uuid(), nullable=False),
+    Column("epoch", BigInteger, nullable=False),
+    Column("version", BigInteger, nullable=False),
+    Column(
+        "updated_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    ForeignKeyConstraint(
+        ["character_id", "owner_id"],
+        ["character_bundle.id", "character_bundle.owner_id"],
+        name="active_character_character_id_owner_id_fkey",
+    ),
+    CheckConstraint(
+        "bundle_version > 0", name="active_character_bundle_version_check"
+    ),
+    CheckConstraint("epoch >= 1", name="active_character_epoch_check"),
+    CheckConstraint("version >= 1", name="active_character_version_check"),
+)
+
+character_activation = Table(
+    "character_activation",
+    metadata,
+    Column("owner_id", _uuid(), nullable=False),
+    Column("idempotency_key", _uuid(), nullable=False),
+    Column("request_hash", _BYTEA, nullable=False),
+    Column("character_id", _uuid(), nullable=False),
+    Column("bundle_version", Integer, nullable=False),
+    Column("generation_id", _uuid(), nullable=False),
+    Column("epoch", BigInteger, nullable=False),
+    Column("active_version", BigInteger, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    PrimaryKeyConstraint(
+        "owner_id", "idempotency_key", name="character_activation_pkey"
+    ),
+    ForeignKeyConstraint(
+        ["character_id", "owner_id"],
+        ["character_bundle.id", "character_bundle.owner_id"],
+        name="character_activation_character_id_owner_id_fkey",
+    ),
+    CheckConstraint(
+        "octet_length(request_hash) = 32",
+        name="character_activation_request_hash_check",
+    ),
+    CheckConstraint(
+        "bundle_version > 0", name="character_activation_bundle_version_check"
+    ),
+    CheckConstraint("epoch >= 1", name="character_activation_epoch_check"),
+    CheckConstraint(
+        "active_version >= 1", name="character_activation_active_version_check"
+    ),
 )

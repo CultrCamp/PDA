@@ -36,11 +36,14 @@ function redactLogs(lines: string[]): string {
     .replace(/setup_token=\S+/g, "setup_token=<redacted>");
 }
 
-export async function startHarnessServer(): Promise<{
+export async function startHarnessServer(
+  script = "tests/capture_e2e_server.py",
+  markerPrefix = "capture_e2e",
+): Promise<{
   child: ChildProcess;
   meta: HarnessMeta;
 }> {
-  const child = spawn("uv", ["run", "--locked", "python", "tests/capture_e2e_server.py"], {
+  const child = spawn("uv", ["run", "--locked", "python", script], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -85,20 +88,20 @@ export async function startHarnessServer(): Promise<{
       const line = raw.replace(/\r$/, "");
       logs.push(line);
       if (logs.length > 300) logs.shift();
-      if (line.startsWith("capture_e2e_origin=")) {
-        origin = line.slice("capture_e2e_origin=".length);
-      } else if (line.startsWith("capture_e2e_provider=")) {
-        providerEndpoint = line.slice("capture_e2e_provider=".length);
-      } else if (line.startsWith("capture_e2e_workdir=")) {
-        workdir = line.slice("capture_e2e_workdir=".length);
+      if (line.startsWith(`${markerPrefix}_origin=`)) {
+        origin = line.slice(`${markerPrefix}_origin=`.length);
+      } else if (line.startsWith(`${markerPrefix}_provider=`)) {
+        providerEndpoint = line.slice(`${markerPrefix}_provider=`.length);
+      } else if (line.startsWith(`${markerPrefix}_workdir=`)) {
+        workdir = line.slice(`${markerPrefix}_workdir=`.length);
       } else if (line.startsWith("setup_token=")) {
         setupToken = line.slice("setup_token=".length);
-      } else if (line === "capture_e2e_ready=1") {
+      } else if (line === `${markerPrefix}_ready=1`) {
         ready = true;
-      } else if (line.startsWith("capture_e2e_error=")) {
+      } else if (line.startsWith(`${markerPrefix}_error=`)) {
         fail(line);
         return;
-      } else if (line.startsWith("capture_e2e_server_exit=")) {
+      } else if (line.startsWith(`${markerPrefix}_server_exit=`)) {
         fail(line);
         return;
       }

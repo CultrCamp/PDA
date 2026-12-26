@@ -15,10 +15,33 @@ const STUB_CHARACTER_ID = "11111111-1111-4111-8111-000000000001";
 
 async function stubStandaloneChatApi(page: Page) {
   await page.route("**/api/v1/auth/status", (route) => route.fulfill({ status: 404, json: {} }));
+  await page.route("**/api/v1/setup/bootstrap/status", (route) =>
+    route.fulfill({ status: 404, json: {} }),
+  );
   let nextId = 0;
   const bundles: Record<string, Record<string, unknown>> = {};
   let activeId: string | null = null;
+  let activeVersion = 1;
+  let activeEpoch = 1;
+  let activeBundleVersion = 1;
+  let generationSeq = 0;
+  let activeGeneration = "gen-0";
+  const activations = new Map<string, { body: string; response: Record<string, unknown> }>();
   const current = () => (activeId ? bundles[activeId] ?? null : null);
+  const activeView = () => {
+    const active = current();
+    if (!active) return null;
+    return {
+      ...active,
+      active: {
+        character_id: activeId,
+        bundle_version: activeBundleVersion,
+        generation_id: activeGeneration,
+        epoch: activeEpoch,
+        version: activeVersion,
+      },
+    };
+  };
   const newId = () => `11111111-1111-4111-8111-${String(++nextId).padStart(12, "0")}`;
   let memories: Record<string, unknown>[] = [];
   await page.route("**/api/v1/providers", (route) => route.fulfill({ json: { items: [] } }));
@@ -69,15 +92,68 @@ async function stubStandaloneChatApi(page: Page) {
         personality: { character_id: id, core_version: 1, tone: input.tone },
         voice: { character_id: id, provider_id: null, voice: null, style: null } };
       bundles[id] = created;
-      if (activeId === null) activeId = id;
+      if (activeId === null) {
+        activeId = id;
+        activeVersion = 1;
+        activeEpoch = 1;
+        activeBundleVersion = Number(created.version ?? 1);
+        activeGeneration = `gen-${++generationSeq}`;
+      }
       await route.fulfill({ status: 201, json: created });
     } else await route.fulfill({ json: Object.values(bundles) });
   });
   await page.route("**/api/v1/characters/*/activate", async (route) => {
     const id = route.request().url().split("/characters/")[1].split("/")[0];
-    if (!bundles[id]) return route.fulfill({ status: 404, json: { code: "not_found", message: "요청한 항목을 찾을 수 없습니다." } });
+    const target = bundles[id];
+    if (!target) return route.fulfill({ status: 404, json: { code: "not_found", message: "요청한 항목을 찾을 수 없습니다." } });
+    const idempotencyKey = route.request().headers()["idempotency-key"];
+    if (!idempotencyKey || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      return route.fulfill({ status: 422, json: { code: "validation_error", message: "Idempotency-Key 헤더가 필요합니다." } });
+    }
+    const bodyText = route.request().postData() ?? "";
+    let input: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(bodyText);
+      input = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      input = null;
+    }
+    if (
+      !input ||
+      typeof input.expected_version !== "number" ||
+      typeof input.expected_epoch !== "number" ||
+      typeof input.expected_bundle_version !== "number"
+    ) {
+      return route.fulfill({ status: 422, json: { code: "validation_error", message: "전환 본문이 올바르지 않습니다." } });
+    }
+    const prior = activations.get(idempotencyKey);
+    if (prior) {
+      if (prior.body !== bodyText) {
+        return route.fulfill({ status: 409, json: { code: "character_request_conflict", message: "같은 요청 키에 다른 본문을 사용할 수 없습니다." } });
+      }
+      return route.fulfill({ json: prior.response });
+    }
+    if (input.expected_version !== activeVersion || input.expected_epoch !== activeEpoch) {
+      return route.fulfill({ status: 409, json: { code: "active_character_conflict", message: "활성 캐릭터 상태가 변경되었습니다." } });
+    }
+    if (input.expected_bundle_version !== Number(target.version ?? 1)) {
+      return route.fulfill({ status: 409, json: { code: "character_version_conflict", message: "캐릭터 묶음 버전이 변경되었습니다." } });
+    }
+    if (activeId === id && activeBundleVersion === Number(target.version ?? 1)) {
+      const response = activeView() ?? {};
+      activations.set(idempotencyKey, { body: bodyText, response });
+      return route.fulfill({ json: response });
+    }
     activeId = id;
-    await route.fulfill({ json: bundles[id] });
+    activeVersion += 1;
+    activeEpoch += 1;
+    activeBundleVersion = Number(target.version ?? 1);
+    activeGeneration = `gen-${++generationSeq}`;
+    const response = activeView() ?? {};
+    activations.set(idempotencyKey, { body: bodyText, response });
+    await route.fulfill({ json: response });
   });
   await page.route("**/api/v1/characters/*/personality/traits", (route) =>
     route.fulfill({
@@ -136,6 +212,14 @@ async function stubStandaloneChatApi(page: Page) {
   await page.route("**/api/v1/characters/*", (route) => {
     const id = route.request().url().split("/characters/")[1].split("/")[0];
     return route.fulfill({ json: bundles[id] ?? {} });
+  });
+  // Registered after the wildcard detail route so /characters/active wins.
+  await page.route("**/api/v1/characters/active", (route) => {
+    const view = activeView();
+    if (!view) {
+      return route.fulfill({ status: 409, json: { code: "character_mapping_required", message: "활성 캐릭터가 없습니다." } });
+    }
+    return route.fulfill({ json: view });
   });
   // Expose a helper to seed memories for the memory-view tests.
   (page as Page & { __seedMemories?: (items: Record<string, unknown>[]) => void }).__seedMemories = (items) => {

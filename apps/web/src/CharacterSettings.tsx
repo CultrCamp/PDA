@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { AvatarAdapterError, preloadAvatarModel } from "@pda/live2d-adapter";
 import { USER_AVATAR_MODELS } from "./avatarModels";
+import { resolveCharacterAvatarModel } from "./avatarPreferences";
+import {
+  characterChangedPayloadFromBundle,
+  characterIdentityFromBundle,
+  normalizeActiveCharacterBundle,
+  notifyCharacterChanged,
+  useActiveCharacter,
+} from "./activeCharacter";
+import type { ActiveCharacterBundle } from "./activeCharacter";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import { useExpressionIntensity } from "./useExpressionIntensity";
 import { chatRequest, ChatRequestError } from "./chat";
@@ -11,7 +21,7 @@ import type { CharacterDraft } from "./characterDraft";
 import { MemoryPanel } from "./MemoryView";
 import { CharacterSpeechPanel } from "./CharacterSpeechPanel";
 import { SpeechPreviewPanel } from "./SpeechPreviewPanel";
-import { Badge, Button } from "./ui/primitives";
+import { Button } from "./ui/primitives";
 
 type Source = { id: string; provider_key: string; enabled: boolean; capabilities: string[]; voices: string[]; tts_model: string };
 type PersonalityTraits = {
@@ -95,10 +105,11 @@ function CharacterThumbnail({ character }: { character: CharacterBundle }) {
 export function CharacterSettings() {
   const { reducedMotion, setReducedMotion } = useAvatarPreferences();
   const { intensity, setIntensity, saving, error: expressionError } = useExpressionIntensity();
+  const activeCharacterState = useActiveCharacter(true);
+  const activeId = activeCharacterState.bundle?.id;
   const [items, setItems] = useState<CharacterBundle[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [legacy, setLegacy] = useState<Conversation>();
-  const [activeId, setActiveId] = useState<string>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState("");
@@ -147,6 +158,8 @@ export function CharacterSettings() {
   const [editPlayfulness, setEditPlayfulness] = useState(0.3);
   const [editFormality, setEditFormality] = useState(0.5);
   const registration = useRef<{ body: string; key: string } | null>(null);
+  const activation = useRef<{ targetId: string; body: string; key: string } | null>(null);
+  const conversationIdRef = useRef<string | undefined>(undefined);
   const detailRef = useRef<CharacterBundle | undefined>(undefined);
   useEffect(() => { detailRef.current = detail; }, [detail]);
 
@@ -220,14 +233,15 @@ export function CharacterSettings() {
     setCalibrations(calibrationPage.items);
   }
   async function refresh() {
+    void activeCharacterState.refresh();
     const [characters, conversation, providers] = await Promise.all([
       chatRequest<CharacterBundle[]>("/characters"),
       chatRequest<Conversation>("/conversations/active"),
       chatRequest<{ items: (Omit<Source, "voices" | "tts_model"> & { capability: { voices?: string[] }; capability_models?: Record<string, string> })[] }>("/providers"),
     ]);
+    conversationIdRef.current = conversation.id;
     setItems(characters);
     setLegacy(conversation.character_id ? undefined : conversation);
-    setActiveId(conversation.character_id ?? undefined);
     setSources(providers.items
       .filter((p) => p.enabled && p.capabilities.includes("tts"))
       .map((p) => ({
@@ -316,17 +330,74 @@ export function CharacterSettings() {
       const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/model`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, model_id: nextModel, rig_path: nextPath }) });
       loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), modelId: item.live2d.model_id, rigPath: item.live2d.rig_path });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
+      void activeCharacterState.refresh();
     } catch (reason) { setModalError(failureMessage(reason)); } finally { setBusy(false); }
   }
   async function activateCharacter() {
     if (!detail) return;
+    const target = detail;
+    const expectedActive = activeCharacterState.bundle;
     setBusy(true); setModalError(""); setFeedback("");
     try {
-      await chatRequest<CharacterBundle>(`/characters/${detail.id}/activate`, { method: "POST", headers: { "Content-Type": "application/json" } });
-      setActiveId(detail.id);
-      await refresh();
+      await preloadAvatarModel(resolveCharacterAvatarModel(target));
+    } catch (reason) {
+      setModalError(
+        reason instanceof AvatarAdapterError
+          ? `아바타를 미리 불러오지 못했습니다. (${reason.code})`
+          : "아바타를 미리 불러오지 못했습니다.",
+      );
+      setBusy(false);
+      return;
+    }
+    try {
+      const body = JSON.stringify({
+        expected_version: expectedActive?.active.version ?? 1,
+        expected_epoch: expectedActive?.active.epoch ?? 1,
+        expected_bundle_version: target.version,
+      });
+      if (!activation.current || activation.current.targetId !== target.id || activation.current.body !== body) {
+        activation.current = { targetId: target.id, body, key: crypto.randomUUID() };
+      }
+      const idempotencyKey = activation.current.key;
+      const response = await chatRequest<ActiveCharacterBundle>(`/characters/${target.id}/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+        body,
+      });
+      activation.current = null;
+      const normalized = normalizeActiveCharacterBundle(response);
+      if (normalized) {
+        notifyCharacterChanged(characterChangedPayloadFromBundle(
+          normalized,
+          expectedActive ? characterIdentityFromBundle(expectedActive) : null,
+          0,
+          conversationIdRef.current ?? "",
+        ));
+      }
+      try {
+        await activeCharacterState.refresh();
+        await refresh();
+      } catch {
+        // A post-switch refresh failure must not be reported as an activation failure.
+      }
       setFeedback("활성 캐릭터로 설정했습니다. 대화 화면에서 새 캐릭터가 표시됩니다.");
-    } catch (reason) { setModalError(failureMessage(reason)); } finally { setBusy(false); }
+    } catch (reason) {
+      if (reason instanceof ChatRequestError) {
+        if (reason.status === 400) {
+          activation.current = null;
+          setModalError(failureMessage(reason));
+        } else if (reason.status === 409) {
+          activation.current = null;
+          await activeCharacterState.refresh();
+          await refresh().catch(() => {});
+          setModalError(failureMessage(reason));
+        } else {
+          setModalError(failureMessage(reason));
+        }
+      } else {
+        setModalError("전환 결과를 확인할 수 없습니다. 다시 시도해 주세요.");
+      }
+    } finally { setBusy(false); }
   }
   async function fillFromCard(target: "create" | "edit") {
     const card = target === "create" ? systemPrompt : editSystemPrompt;
@@ -353,6 +424,7 @@ export function CharacterSettings() {
       loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), tone: item.personality.tone, systemPrompt: item.personality.system_prompt ?? "" });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
       setFeedback("성격 설정을 저장했습니다.");
+      void activeCharacterState.refresh();
       void loadPersonality(item.id).catch(failure);
     } catch (reason) { setModalError(failureMessage(reason)); } finally { setBusy(false); }
   }
@@ -373,6 +445,7 @@ export function CharacterSettings() {
       });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
       setFeedback("음성 설정을 저장했습니다.");
+      void activeCharacterState.refresh();
     } catch (reason) { setModalError(failureMessage(reason)); } finally { setBusy(false); }
   }
   async function saveTraits(event: FormEvent) {

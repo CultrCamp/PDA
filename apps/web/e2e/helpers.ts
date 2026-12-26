@@ -9,12 +9,32 @@ export async function assertSubtitlePlacement(page: Page): Promise<void> {
   if (!response || !user || !workspace) {
     throw new Error("Both messages and the chat workspace must be visible");
   }
+  // Long messages scroll inside the drawer; use the scroll viewport as the clip
+  // region so overflowing text is checked where it is actually visible.
+  const clip = await page.locator(".chat-drawer").evaluate((drawer) => {
+    let node: HTMLElement | null = drawer;
+    while (node) {
+      const style = window.getComputedStyle(node);
+      const scrolls =
+        (style.overflowY === "auto" || style.overflowY === "scroll") &&
+        node.scrollHeight > node.clientHeight + 1;
+      if (scrolls) {
+        const rect = node.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      }
+      node = node.parentElement;
+    }
+    const rect = drawer.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  });
   for (const box of [response, user]) {
     expect(box.x).toBeGreaterThanOrEqual(workspace.x - 1);
-    expect(box.y).toBeGreaterThanOrEqual(workspace.y - 1);
     expect(box.x + box.width).toBeLessThanOrEqual(workspace.x + workspace.width + 1);
-    expect(box.y + box.height).toBeLessThanOrEqual(workspace.y + workspace.height + 1);
+    expect(box.x).toBeGreaterThanOrEqual(clip.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(clip.x + clip.width + 1);
   }
+  expect(clip.y).toBeGreaterThanOrEqual(workspace.y - 1);
+  expect(clip.y + clip.height).toBeLessThanOrEqual(workspace.y + workspace.height + 1);
   expect(user.y).toBeLessThanOrEqual(response.y + response.height + 1);
 }
 

@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
-import { chatRequest, readDiagnostics } from "./chat";
-import type { Conversation } from "./chat";
-import type { CharacterBundle } from "./characters";
+import { useActiveCharacter } from "./activeCharacter";
+import { readDiagnostics } from "./chat";
 import {
   linkClickHandler,
   navigateTo,
@@ -21,7 +20,7 @@ export function SettingsHub({
   readonly online: boolean;
 }) {
   const { skinId } = useAppearance();
-  const [character, setCharacter] = useState<CharacterBundle | null>(null);
+  const { bundle: character } = useActiveCharacter(true);
   const [gatewayLabel, setGatewayLabel] = useState<string | null>(null);
 
   useEffect(() => {
@@ -32,23 +31,6 @@ export function SettingsHub({
 
   useEffect(() => {
     const controller = new AbortController();
-    const loadActiveCharacter = async () => {
-      const active = await chatRequest<Conversation>("/conversations/active", {
-        signal: controller.signal,
-      });
-      if (active.character) return active.character;
-      if (!active.character_id) return null;
-      const characters = await chatRequest<CharacterBundle[]>("/characters", {
-        signal: controller.signal,
-      });
-      return characters.find((item) => item.id === active.character_id) ?? null;
-    };
-    void loadActiveCharacter().then(
-      (item) => {
-        if (!controller.signal.aborted) setCharacter(item);
-      },
-      () => {},
-    );
     void readDiagnostics(controller.signal).then(
       (diagnostics) => {
         if (controller.signal.aborted || !diagnostics) return;

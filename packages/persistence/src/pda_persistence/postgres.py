@@ -75,6 +75,7 @@ from pda_persistence.realtime import (
 from pda_persistence.realtime import append_owner_event as append_realtime_event
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.schema import (
+    active_character,
     character_bundle,
     chat_attempt,
     chat_job,
@@ -1050,12 +1051,21 @@ class PostgresChat:
         attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
         async with self._connection() as session, session.begin():
-            active = await self._active(session, owner_id)
-            await session.execute(
-                select(conversation.c.id)
-                .where(conversation.c.id == active.id)
-                .with_for_update()
-            )
+            while True:
+                active = await self._active(session, owner_id)
+                locked = (
+                    await session.execute(
+                        select(conversation.c.id, conversation.c.active)
+                        .where(conversation.c.id == active.id)
+                        .with_for_update()
+                    )
+                ).first()
+                if locked is None:
+                    raise ChatMissing
+                if locked[1]:
+                    break
+                # A concurrent character switch made this conversation inactive
+                # between the lookup and the lock; re-query the new active one.
             prior = (
                 (
                     await session.execute(
@@ -1081,6 +1091,11 @@ class PostgresChat:
                 .mappings()
                 .first()
             )
+            generation_id = await session.scalar(
+                select(active_character.c.generation_id).where(
+                    active_character.c.owner_id == owner_id
+                )
+            )
             if prior is not None:
                 if self._read_text(prior, prior["message_id"]) != text:
                     raise ChatConflict
@@ -1089,7 +1104,9 @@ class PostgresChat:
                 )
                 if set(prior_attachments) != set(attachment_ids):
                     raise ChatConflict
-                return Turn.model_validate(dict(prior))
+                return Turn.model_validate(dict(prior)).model_copy(
+                    update={"character_generation_id": generation_id}
+                )
 
             pending = await session.scalar(
                 select(func.count())
@@ -1123,7 +1140,9 @@ class PostgresChat:
                 .first()
             )
             assert row is not None
-            turn = Turn.model_validate(dict(row))
+            turn = Turn.model_validate(dict(row)).model_copy(
+                update={"character_generation_id": generation_id}
+            )
             message_id = await self._message(
                 session, turn, sequence, "user", text, owner_id=owner_id
             )
@@ -1139,16 +1158,19 @@ class PostgresChat:
 
     async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn:
         async with self._connection() as session, session.begin():
-            active = await self._active(session, owner_id)
             row = (
                 (
                     await session.execute(
                         select(chat_job)
+                        .join(
+                            conversation,
+                            conversation.c.id == chat_job.c.conversation_id,
+                        )
                         .where(
                             chat_job.c.id == turn_id,
-                            chat_job.c.conversation_id == active.id,
+                            conversation.c.owner_id == owner_id,
                         )
-                        .with_for_update()
+                        .with_for_update(of=chat_job)
                     )
                 )
                 .mappings()
@@ -1178,6 +1200,58 @@ class PostgresChat:
                 assert row is not None
                 return Turn.model_validate(dict(row))
             return turn
+
+    async def cancel_for_character_switch(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        *,
+        now: datetime,
+        trace_id: UUID | None = None,
+    ) -> None:
+        """Stop owner chat turns on a character switch inside the caller's tx.
+
+        Queued turns become terminal cancellations; running turns only receive a
+        durable cancel request. Leases and LLM slots are never released here and
+        specialist/background ``job`` rows are never touched.
+        """
+        del now, trace_id
+        rows = (
+            (
+                await session.execute(
+                    select(chat_job)
+                    .join(
+                        conversation,
+                        conversation.c.id == chat_job.c.conversation_id,
+                    )
+                    .where(
+                        conversation.c.owner_id == owner_id,
+                        chat_job.c.state.in_(("queued", "running")),
+                    )
+                    .with_for_update(of=chat_job)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in rows:
+            turn = Turn.model_validate(dict(row))
+            if turn.state == "queued":
+                await self._finish(
+                    session,
+                    turn,
+                    "chat.cancelled",
+                    code="character_switched",
+                )
+            else:
+                await session.execute(
+                    update(chat_job)
+                    .where(chat_job.c.id == turn.id)
+                    .values(
+                        cancel_requested=True,
+                        version=chat_job.c.version + 1,
+                    )
+                )
 
     @asynccontextmanager
     async def worker_lock(self) -> AsyncGenerator[bool]:
@@ -1565,6 +1639,7 @@ class PostgresChat:
         *,
         now: datetime,
         trace_id: UUID | None = None,
+        event_seq: int = 0,
     ) -> None:
         await append_realtime_event(
             session,
@@ -1575,10 +1650,42 @@ class PostgresChat:
                 "conversation_id": str(conversation_id),
                 "active": True,
                 "ephemeral": False,
-                "event_seq": 0,
+                "event_seq": event_seq,
             },
             trace_id=trace_id if trace_id is not None else uuid4(),
             occurred_at=now,
+        )
+
+    async def _ensure_active_character(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        character_id: UUID | None,
+        now: datetime,
+    ) -> None:
+        """Keep the active character row present without changing its epoch/generation."""
+        if character_id is None:
+            return
+        version = await session.scalar(
+            select(character_bundle.c.version).where(
+                character_bundle.c.id == character_id,
+                character_bundle.c.owner_id == owner_id,
+            )
+        )
+        if version is None:
+            return
+        await session.execute(
+            insert(active_character)
+            .values(
+                owner_id=owner_id,
+                character_id=character_id,
+                bundle_version=int(version),
+                generation_id=uuid4(),
+                epoch=1,
+                version=1,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["owner_id"])
         )
 
     async def _conversation_by_id(
@@ -1654,6 +1761,9 @@ class PostgresChat:
                 )
                 new_id = await self._insert_active(
                     session, owner_id, row["persona_id"], row["character_id"]
+                )
+                await self._ensure_active_character(
+                    session, owner_id, row["character_id"], now
                 )
                 await self._append_conversation_changed(
                     session, owner_id, new_id, now=now, trace_id=trace_id
@@ -1779,6 +1889,9 @@ class PostgresChat:
             if row["active"]:
                 new_id = await self._insert_active(
                     session, owner_id, row["persona_id"], row["character_id"]
+                )
+                await self._ensure_active_character(
+                    session, owner_id, row["character_id"], now
                 )
                 await self._append_conversation_changed(
                     session, owner_id, new_id, now=now, trace_id=trace_id
@@ -1979,6 +2092,9 @@ class PostgresChat:
                         owner_id,
                         stale_active["persona_id"],
                         stale_active["character_id"],
+                    )
+                    await self._ensure_active_character(
+                        session, owner_id, stale_active["character_id"], now
                     )
                     await self._append_conversation_changed(
                         session, owner_id, new_id, now=now

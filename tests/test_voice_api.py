@@ -1084,3 +1084,163 @@ def test_voice_plan_is_not_emitted_for_failed_tts(tmp_path):
         for event in events
     )
     assert events[-1]["payload"]["text_fallback"] is True
+
+
+def test_voice_session_registry_stops_only_owner_sessions() -> None:
+    from pda_api.voice import VoiceSessionRegistry
+
+    class Session:
+        def __init__(self, owner_id: UUID) -> None:
+            self.owner_id = owner_id
+            self.stops = 0
+
+        async def stop(self) -> None:
+            self.stops += 1
+
+    registry = VoiceSessionRegistry()
+    owner = uuid4()
+    other = uuid4()
+    first = Session(owner)
+    second = Session(owner)
+    foreign = Session(other)
+    for item in (first, second, foreign):
+        registry.register(item)
+    asyncio.run(registry.stop_owner(owner, "character_switched"))
+    assert first.stops == second.stops == 1
+    assert foreign.stops == 0
+    registry.unregister(first)
+    registry.unregister(second)
+    asyncio.run(registry.stop_owner(owner, "character_switched"))
+    assert first.stops == 1
+
+
+def test_voice_registry_stop_owner_stops_active_session_and_drops_late_frames() -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from pda_api.voice import VoiceSession, VoiceSessionRegistry
+
+    owner = uuid4()
+
+    class Socket:
+        def __init__(self, app) -> None:
+            self.app = app
+            self.sent: list[dict[str, object]] = []
+
+        async def send_json(self, data: dict[str, object]) -> None:
+            self.sent.append(data)
+
+    class Auth:
+        async def authorize(self, request, *, revalidate=False):
+            del request, revalidate
+            return owner
+
+    class Chat:
+        async def cancel(self, owner_id, turn_id):
+            raise AssertionError("idle stopped session must not cancel a turn")
+
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            auth=Auth(),
+            characters=None,
+            providers_store=None,
+            chat=Chat(),
+        )
+    )
+    socket = Socket(app)
+    session = VoiceSession(cast(Any, socket), owner)
+    registry = VoiceSessionRegistry()
+    registry.register(session)
+    old_generation = uuid4()
+    new_generation = uuid4()
+
+    async def exercise() -> None:
+        await session.handle(
+            json.dumps(frame("voice.start", str(old_generation), 0, sample_rate=24000))
+        )
+        assert session.generation == old_generation
+        await registry.stop_owner(owner, "character_switched")
+        assert session.generation is None
+        assert session.stage == "idle"
+        # Late input frames for the stopped generation are ignored.
+        await session.handle(
+            json.dumps(
+                frame(
+                    "voice.audio",
+                    str(old_generation),
+                    1,
+                    audio=base64.b64encode(b"\x01\x00" * 240).decode(),
+                )
+            )
+        )
+        await session.handle(
+            json.dumps(frame("voice.commit", str(old_generation), 2))
+        )
+        assert session.turn_id is None
+        # Late output frames from the previous generation are dropped.
+        await session.emit(old_generation, "speech.chunk", audio="late")
+        # The socket remains usable for a fresh generation after the stop.
+        await session.handle(
+            json.dumps(frame("voice.start", str(new_generation), 0, sample_rate=24000))
+        )
+        assert session.generation == new_generation
+
+    asyncio.run(exercise())
+    assert [event["type"] for event in socket.sent] == ["voice.ready", "voice.ready"]
+
+
+def test_voice_events_include_active_character_generation_and_epoch(tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from pda_persistence.characters import ActiveCharacterMeta, ActiveCharacterState
+
+    app, auth, store, _requests = speech_registry(
+        tmp_path, speech_handler(speech_response=pcm_audio_response)
+    )
+    provider_id = register_speech_provider(store, auth.state.owner_id)
+    attach_character(app, auth.state.owner_id, provider_id, voice="custom-voice")
+    base = app.state.characters
+    original = asyncio.run(base.active(auth.state.owner_id))
+    generation = uuid4()
+    state = ActiveCharacterState(
+        character=original,
+        active=ActiveCharacterMeta(
+            character_id=original.id,
+            bundle_version=original.version,
+            generation_id=generation,
+            epoch=3,
+            version=2,
+            updated_at=datetime(2026, 12, 26, 12, 0, tzinfo=UTC),
+        ),
+    )
+
+    class ActiveStorage:
+        async def active(self, owner_id):
+            assert owner_id == auth.state.owner_id
+            return original
+
+        async def active_state(self, owner_id):
+            assert owner_id == auth.state.owner_id
+            return state
+
+    app.state.characters = ActiveStorage()
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, str(uuid4()))
+        events = collect_voice_events(socket)
+    relevant = [
+        event
+        for event in events
+        if event["type"]
+        in {"voice.plan", "speech.chunk", "speech.completed", "speech.stopped", "voice.failed"}
+    ]
+    assert relevant
+    assert all(
+        event["payload"]["character_generation_id"] == str(generation)
+        and event["payload"]["character_epoch"] == 3
+        for event in relevant
+    )
