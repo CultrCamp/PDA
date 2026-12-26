@@ -74,6 +74,7 @@ type ExportComponent = {
 };
 
 type ExportStep = {
+  id: string;
   turn_id: string;
   outcome: string;
   settings: {
@@ -117,6 +118,32 @@ test("owner inspects captured conversation context and exports raw and redacted 
   harness,
 }) => {
   const page = await openApp(harness);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("service worker ready timed out")),
+          15_000,
+        );
+        navigator.serviceWorker.ready.then(
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          (error: unknown) => {
+            clearTimeout(timer);
+            reject(error);
+          },
+        );
+      }),
+  );
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 30_000 });
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null), {
+      timeout: 15_000,
+    })
+    .toBe(true);
   const userText = `합성 진단 메시지 ${crypto.randomUUID()}`;
   await sendAndAwaitReply(page, userText);
 
@@ -153,8 +180,18 @@ test("owner inspects captured conversation context and exports raw and redacted 
   const rawRadio = page.getByRole("radio", { name: "원본" });
   await expect(rawRadio).toBeChecked();
 
+  const rawExportResponsePromise = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname.endsWith("/export") && url.searchParams.get("redacted") === "false"
+    );
+  });
   const rawDownloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "JSON 내보내기" }).click();
+  const rawExportResponse = await rawExportResponsePromise;
+  expect(rawExportResponse.status()).toBe(200);
+  expect(rawExportResponse.headers()["cache-control"]).toBe("no-store");
+  const rawExportUrl = rawExportResponse.url();
   const rawDownload = await rawDownloadPromise;
   expect(rawDownload.suggestedFilename()).toMatch(
     /^context-conversation-[0-9a-f-]+-\d{8}-raw\.json$/,
@@ -180,6 +217,18 @@ test("owner inspects captured conversation context and exports raw and redacted 
     ),
   ).toBe(true);
 
+  const exportPathMatch =
+    /^\/api\/v1\/diagnostics\/context\/streams\/conversation\/([^/]+)\/export$/.exec(
+      new URL(rawExportUrl).pathname,
+    );
+  expect(exportPathMatch).not.toBeNull();
+  const streamId = exportPathMatch?.[1] ?? "";
+  expect(streamId).toBe(rawDocument.stream.stream_id);
+  const stepId = rawDocument.steps[0].id;
+  expect(stepId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
+
   const redactedRadio = page.getByRole("radio", { name: "본문 가림" });
   await redactedRadio.focus();
   await page.keyboard.press("Space");
@@ -194,8 +243,17 @@ test("owner inspects captured conversation context and exports raw and redacted 
     contentType: "image/png",
   });
 
+  const redactedExportResponsePromise = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname.endsWith("/export") && url.searchParams.get("redacted") === "true"
+    );
+  });
   const redactedDownloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "JSON 내보내기" }).click();
+  const redactedExportResponse = await redactedExportResponsePromise;
+  expect(redactedExportResponse.status()).toBe(200);
+  expect(redactedExportResponse.headers()["cache-control"]).toBe("no-store");
   const redactedDownload = await redactedDownloadPromise;
   const redactedFilename = redactedDownload.suggestedFilename();
   expect(redactedFilename).toMatch(
@@ -225,4 +283,89 @@ test("owner inspects captured conversation context and exports raw and redacted 
     }
   }
   expect(projectExport(redactedDocument)).toEqual(projectExport(rawDocument));
+
+  const apiRequests = [
+    {
+      url: "/api/v1/diagnostics/context/streams?kind=conversation",
+      expectedStatus: 200,
+    },
+    {
+      url: `/api/v1/diagnostics/context/streams/conversation/${streamId}/steps`,
+      expectedStatus: 200,
+    },
+    {
+      url: `/api/v1/diagnostics/context/streams/conversation/${streamId}/steps?include_bodies=true`,
+      expectedStatus: 200,
+    },
+    {
+      url: `/api/v1/diagnostics/context/streams/conversation/${streamId}/steps/${stepId}`,
+      expectedStatus: 200,
+    },
+    {
+      url: "/api/v1/diagnostics/context/streams/conversation/00000000-0000-4000-8000-000000000000/export",
+      expectedStatus: 404,
+    },
+    {
+      url: `/api/v1/diagnostics/context/streams/bogus/${streamId}/export`,
+      expectedStatus: 422,
+    },
+  ];
+  const apiResults = await page.evaluate(async (requests) => {
+    const results: Array<{
+      url: string;
+      status: number;
+      cacheControl: string | null;
+    }> = [];
+    for (const request of requests) {
+      const response = await fetch(request.url);
+      await response.arrayBuffer();
+      results.push({
+        url: request.url,
+        status: response.status,
+        cacheControl: response.headers.get("cache-control"),
+      });
+    }
+    return results;
+  }, apiRequests);
+  expect(apiResults).toHaveLength(apiRequests.length);
+  for (let index = 0; index < apiRequests.length; index += 1) {
+    const expected = apiRequests[index];
+    const actual = apiResults[index];
+    expect(actual.url, expected.url).toBe(expected.url);
+    expect(actual.status, expected.url).toBe(expected.expectedStatus);
+    expect(actual.cacheControl, expected.url).toBe("no-store");
+  }
+
+  const cacheState = await page.evaluate(async () => {
+    const names = await caches.keys();
+    const urls: string[] = [];
+    for (const name of names) {
+      const cache = await caches.open(name);
+      const requests = await cache.keys();
+      for (const request of requests) {
+        urls.push(request.url);
+      }
+    }
+    return { names, urls };
+  });
+  expect(cacheState.names.some((name) => name.startsWith("pda-shell-"))).toBe(true);
+  const cachedPathnames = cacheState.urls.map((url) => new URL(url).pathname);
+  expect(cachedPathnames.filter((pathname) => pathname.startsWith("/api/"))).toEqual([]);
+  expect(cacheState.urls.filter((url) => url.includes("/diagnostics/context/"))).toEqual([]);
+
+  try {
+    await harness.context.setOffline(true);
+    const offlineExport = await page.evaluate(async (url) => {
+      try {
+        const response = await fetch(url);
+        await response.arrayBuffer();
+        return { served: true, status: response.status };
+      } catch {
+        return { served: false };
+      }
+    }, rawExportUrl);
+    expect(offlineExport.served).toBe(false);
+  } finally {
+    await harness.context.setOffline(false);
+  }
 });
