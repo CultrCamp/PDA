@@ -79,8 +79,9 @@ import {
   RealtimeEventTracker,
 } from "./realtime";
 import type { RealtimeTransport, SpeechEvent, TransportPreference } from "./realtime";
-import { speechChunkAudio, voiceFailedMessage } from "./voice";
 import { VoicePlayer } from "./voicePlayer";
+import { SpeechPerformance } from "./speechPerformance";
+import { publishSpeechCue } from "./speechSync";
 import { ChatTopBar, PdaShell, ReadySoonView } from "./ui/shell";
 import { Badge, Button } from "./ui/primitives";
 import { ChevronRightIcon } from "./ui/icons";
@@ -201,8 +202,12 @@ export function App() {
   const trackerRef = useRef(new RealtimeEventTracker());
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
+  const chatModeRef = useRef<ChatMode>(chatMode);
+  chatModeRef.current = chatMode;
   const speechOutputRef = useRef(true);
   const textPlayerRef = useRef<VoicePlayer | null>(null);
+  const textPerformanceRef = useRef<SpeechPerformance | null>(null);
+  const cancelledTurnIdsRef = useRef<Set<string>>(new Set());
   const pending = useRef<{ text: string; key: string; attachmentIds: string[] } | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
@@ -229,6 +234,13 @@ export function App() {
   function changeChatMode(mode: ChatMode) {
     setChatMode(mode);
     writeChatMode(mode);
+    chatModeRef.current = mode;
+    if (mode === "sfw") {
+      const hadPlayback = textPerformanceRef.current?.stop("sfw") ?? false;
+      if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+    } else {
+      textPerformanceRef.current?.resume();
+    }
   }
 
   function toggleSidebar() {
@@ -630,25 +642,33 @@ export function App() {
     return textPlayerRef.current;
   }
 
-  function handleSpeechEvent(speech: SpeechEvent) {
-    const player = textPlayerRef.current;
-    if (!player) return;
-    if (speech.type === "speech.chunk") {
-      const chunk = speechChunkAudio(speech.payload);
-      if (chunk !== null) player.play(chunk.audio, chunk.sampleRate);
-    } else if (speech.type === "speech.completed") {
-      if (speech.payload.skipped !== true) player.complete();
-    } else if (speech.type === "speech.stopped") {
-      player.stop("음성 재생 중지됨");
-    } else if (speech.type === "voice.failed") {
-      player.stop(voiceFailedMessage(speech.payload));
+  function textPerformance(): SpeechPerformance {
+    if (!textPerformanceRef.current) {
+      textPerformanceRef.current = new SpeechPerformance({
+        player: textPlayer(),
+        owner: "text",
+        onStatus: (status) => setVoiceStatus(status),
+        publishCue: publishSpeechCue,
+      });
     }
+    return textPerformanceRef.current;
+  }
+
+  function handleSpeechEvent(speech: SpeechEvent) {
+    if (chatModeRef.current === "sfw") return;
+    textPerformance().handleEvent({
+      type: speech.type,
+      payload: speech.payload,
+    });
   }
 
   function resetConversationView() {
     trackerRef.current.reset();
     conversationEpochRef.current += 1;
     pending.current = null;
+    cancelledTurnIdsRef.current.clear();
+    const hadPlayback = textPerformanceRef.current?.stop("conversation_reset") ?? false;
+    if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     setLastEventSeq(0);
     setMessages([]);
     setPartials({});
@@ -701,13 +721,18 @@ export function App() {
     speechOutputRef.current = enabled;
     setSpeechOutput(enabled);
     if (!enabled) {
-      const hadPlayback = textPlayerRef.current?.stop() ?? false;
+      const performance = textPerformanceRef.current;
+      const hadPlayback = performance
+        ? performance.stop("speech_disabled")
+        : (textPlayerRef.current?.stop() ?? false);
       if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
       void chatRequest("/speech/output", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: false }),
       }).catch(() => {});
+    } else {
+      textPerformanceRef.current?.resume();
     }
   }
 
@@ -762,8 +787,11 @@ export function App() {
     const text = draft.trim();
     if (!text || sending || awaitingTurnId || attaching || !conversation) return;
     setVoiceCancel(value => value + 1);
+    const performance = textPerformance();
     const player = textPlayer();
+    performance.beginTurn();
     player.begin();
+    if (chatModeRef.current === "sfw") performance.stop("sfw");
     const speechRequested = chatMode === "normal" && speechOutputRef.current;
     if (speechRequested) player.prepare();
     const attachmentIds = attachments.map((item) => item.id);
@@ -811,10 +839,15 @@ export function App() {
           text,
           speech: speechRequested,
           attachment_ids: submission.attachmentIds,
+          mode: chatMode,
         }),
       });
       pending.current = null;
       if (epoch !== conversationEpochRef.current) return;
+      if (cancelledTurnIdsRef.current.has(turn.id)) return;
+      if (chatModeRef.current === "normal" && speechOutputRef.current) {
+        performance.beginGeneration(turn.id);
+      }
       if (fallbackNotice) setNotice(fallbackNotice);
       scrollNearEnd.current = true;
       catchUpRef.current(false);
@@ -857,7 +890,12 @@ export function App() {
 
   async function cancel(turn: string) {
     setVoiceCancel(value => value + 1);
-    const hadPlayback = textPlayerRef.current?.stop() ?? false;
+    cancelledTurnIdsRef.current.add(turn);
+    if (awaitingTurnId) cancelledTurnIdsRef.current.add(awaitingTurnId);
+    const performance = textPerformance();
+    if (awaitingTurnId) performance.discardGeneration(awaitingTurnId);
+    if (turn !== awaitingTurnId) performance.discardGeneration(turn);
+    const hadPlayback = performance.stop("cancelled");
     if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     setCancelling((previous) => [...previous, turn]);
     try {
@@ -1085,15 +1123,17 @@ export function App() {
 
             <div className="chat-workspace" data-mode={chatMode}>
               <section className="companion-stage" aria-label="캐릭터 스테이지">
-                <AvatarStage
-                  character={conversation?.character}
-                  motionState={avatarMotion}
-                  expressionPlan={emotion?.expression ?? null}
-                  expressionIntensity={expressionIntensity}
-                  voiceAvailable={voiceAvailable && chatMode === "normal"}
-                  personaName={conversation?.persona_name ?? "Main"}
-                  externalGaze={captureGaze}
-                />
+                {chatMode === "normal" && (
+                  <AvatarStage
+                    character={conversation?.character}
+                    motionState={avatarMotion}
+                    expressionPlan={emotion?.expression ?? null}
+                    expressionIntensity={expressionIntensity}
+                    voiceAvailable={voiceAvailable && chatMode === "normal"}
+                    personaName={conversation?.persona_name ?? "Main"}
+                    externalGaze={captureGaze}
+                  />
+                )}
               </section>
               <div className="chat-pane">
                 <header className="drawer-header">
@@ -1163,6 +1203,7 @@ export function App() {
                     disabled: !online || authDenied || !conversation || chatMode === "sfw",
                     cancelSignal: voiceCancel,
                     speechEnabled: speechEnabledEffective,
+                    mode: chatMode,
                     status: voiceStatus,
                     onStatus: setVoiceStatus,
                   }}

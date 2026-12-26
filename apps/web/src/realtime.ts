@@ -137,12 +137,14 @@ export function isChatEvent(value: unknown): value is ChatEvent {
 }
 
 export type SpeechEventType =
+  | "voice.plan"
   | "speech.chunk"
   | "speech.completed"
   | "speech.stopped"
   | "voice.failed";
 
 const SPEECH_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "voice.plan",
   "speech.chunk",
   "speech.completed",
   "speech.stopped",

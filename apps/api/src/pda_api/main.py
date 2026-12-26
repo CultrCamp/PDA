@@ -19,7 +19,7 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from starlette.exceptions import HTTPException
 
 from pda_api.frames import (
@@ -155,7 +155,13 @@ class TurnInput(BaseModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
     ]
     speech: bool = True
+    mode: Literal["normal", "sfw"] = "normal"
     attachment_ids: list[UUID] = Field(default_factory=list)
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: object) -> str:
+        return value if isinstance(value, str) and value in {"normal", "sfw"} else "normal"
 
 
 class SpeechOutputInput(BaseModel):
@@ -997,7 +1003,12 @@ def create_app(
             request.state.trace_id,
             attachment_ids=tuple(body.attachment_ids),
         )
-        speech_output.start_turn(owner_id, turn.id, enabled=body.speech)
+        speech_output.start_turn(
+            owner_id,
+            turn.id,
+            enabled=body.speech and body.mode == "normal",
+            mode=body.mode,
+        )
         wakeup = getattr(request.app.state, "wakeup", None)
         if wakeup is not None:
             await wakeup.signal()

@@ -43,6 +43,7 @@ export interface ComposerVoiceState {
   readonly disabled: boolean;
   readonly cancelSignal: number;
   readonly speechEnabled: boolean;
+  readonly mode?: "normal" | "sfw";
   readonly status: string;
   readonly onStatus: (status: string) => void;
 }
@@ -304,6 +305,7 @@ export function ChatComposer({
               disabled={voice.disabled}
               cancelSignal={voice.cancelSignal}
               speechEnabled={voice.speechEnabled}
+              mode={voice.mode}
               status={voice.status}
               onStatus={voice.onStatus}
             />
