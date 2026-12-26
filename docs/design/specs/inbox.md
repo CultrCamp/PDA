@@ -1,4 +1,4 @@
-# AI Companion — 인박스 · 알림 상세 화면 UI/UX 디자인 스펙 (v1.0)
+# PDA — 인박스 · 알림 상세 화면 UI/UX 디자인 스펙 (v1.0)
 
 본 문서는 기존 프론트엔드 구현을 참조하지 않고 [IA.md](../../IA.md), [SRS.md](../../SRS.md), [FR-13](../../srs/FR-13.md), [FR-18](../../srs/FR-18.md), [FR-28](../../srs/FR-28.md), [ADR-007](../../adrs/ADR-007.md), [ADR-015](../../adrs/ADR-015.md), [ADR-016](../../adrs/ADR-016.md), [ADR-017](../../adrs/ADR-017.md), [ADR-019](../../adrs/ADR-019.md), [ADR-027](../../adrs/ADR-027.md), [ADR-029](../../adrs/ADR-029.md), [COLOR_SCHEME.md](../../COLOR_SCHEME.md), [US-04](../../user_story/US-04.md), [history.md](history.md), [chat.md](chat.md), [setting.md](setting.md) 및 Penpot `PDA` 파일의 기존 디자인 언어를 기반으로 `/app/inbox`와 `/app/inbox/notifications/:id` 화면을 Desktop · Fold · Mobile PWA 3종 폼팩터로 구체화한 디자인 스펙이다.
 

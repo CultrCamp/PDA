@@ -1,4 +1,4 @@
-# PDA (AI Companion) — Core Map
+# PDA — Core Map
 
 Monorepo for a single-user personal AI companion. Python 3.15 (`uv` workspace) backend + React/TS/Vite web client + Live2D adapter.
 
