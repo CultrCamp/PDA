@@ -1819,3 +1819,22 @@ def test_preview_survives_usage_record_failure(caplog) -> None:
         assert "SECRET_RECORD_SENTINEL" not in caplog.text
         assert "RuntimeError" in caplog.text
     assert asyncio.run(store.usage_summary(owner)).total_requests == 0
+
+
+def test_preview_reuses_shared_helpers_without_emitting_voice_plan() -> None:
+    app, owner, character, _characters, _profiles, _engine = _app(
+        tts=MockTTSProvider()
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        subscription = app.state.speech_output.hub.subscribe(owner)
+        response = _preview(client, character.id, {"text": "안녕하세요."})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["text_fallback"] is False
+        assert body["loss_report"]["features"]["text"] == "applied"
+        assert body["compiled"]["template_family"] == "basic"
+        assert character_speech.ALLOWED_PRESETS == frozenset(
+            {"normal", "happy", "sad", "angry", "whisper", "toneup", "tonedown"}
+        )
+        assert subscription.drain() == []
+        app.state.speech_output.hub.unsubscribe(owner, subscription)

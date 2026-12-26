@@ -16,6 +16,7 @@ dependencies = [
     "pda-mcp",
     "pda-memory",
     "pda-notifications",
+    "pda-providers",
     "pda-request-queue",
     "pda-scheduler",
     "pda-security",
@@ -36,6 +37,7 @@ pda-mail = { workspace = true }
 pda-mcp = { workspace = true }
 pda-memory = { workspace = true }
 pda-notifications = { workspace = true }
+pda-providers = { workspace = true }
 pda-request-queue = { workspace = true }
 pda-scheduler = { workspace = true }
 pda-security = { workspace = true }

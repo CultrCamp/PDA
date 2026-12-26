@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from pda_agents import (
     AGENT_ROLES,
@@ -15,6 +16,8 @@ from pda_agents import (
     AgentManifestRegistry,
     AgentRole,
     ManifestInvalid,
+    ProactiveInput,
+    ProactiveOutput,
     ResearchOutput,
     RoleOutputInvalid,
     UnknownAgentRole,
@@ -80,10 +83,10 @@ INPUT_SAMPLES = {
         "snapshot_version": 1,
     },
     AgentRole.PROACTIVE: {
-        "trigger": "reminder",
+        "trigger": "schedule_reminder",
         "due_at": "2026-12-26T00:00:00Z",
         "quiet_hours": False,
-        "severity": "info",
+        "severity": "NORMAL",
         "recent_interactions": 2,
         "cap_counters": {"daily": 1},
     },
@@ -160,8 +163,8 @@ OUTPUT_SAMPLES = {
         "decision": "send",
         "reason_code": "due",
         "proposed_content": "time to stretch",
-        "severity": "info",
-        "channel": "web_push",
+        "severity": "NORMAL",
+        "channel": "push",
         "next_review_at": None,
         "candidate_job": None,
     },
@@ -376,3 +379,180 @@ def test_confidence_bounds_are_enforced() -> None:
     parsed = validate_role_output(AgentRole.RESEARCH, json.dumps(boundary))
     assert isinstance(parsed, ResearchOutput)
     assert parsed.confidence == 1.0
+
+
+def test_proactive_legacy_aliases_normalize() -> None:
+    parsed_input = ProactiveInput.model_validate_json(
+        json.dumps({**INPUT_SAMPLES[AgentRole.PROACTIVE], "severity": "info"})
+    )
+    assert parsed_input.severity == "NORMAL"
+
+    parsed_output = validate_role_output(
+        AgentRole.PROACTIVE,
+        json.dumps(
+            {
+                **OUTPUT_SAMPLES[AgentRole.PROACTIVE],
+                "severity": "info",
+                "channel": "web_push",
+            }
+        ),
+    )
+    assert isinstance(parsed_output, ProactiveOutput)
+    assert parsed_output.severity == "NORMAL"
+    assert parsed_output.channel == "push"
+
+
+def test_proactive_rejects_high_critical_and_unknown_enum() -> None:
+    base_input = INPUT_SAMPLES[AgentRole.PROACTIVE]
+
+    for severity in ("HIGH", "CRITICAL"):
+        with pytest.raises(ValidationError):
+            ProactiveInput.model_validate_json(
+                json.dumps({**base_input, "severity": severity})
+            )
+
+    for trigger in ("reminder", "hourly"):
+        with pytest.raises(ValidationError):
+            ProactiveInput.model_validate_json(
+                json.dumps({**base_input, "trigger": trigger})
+            )
+
+    for due_at in ("2026-12-26T00:00:00", "not-a-datetime", ""):
+        with pytest.raises(ValidationError):
+            ProactiveInput.model_validate_json(
+                json.dumps({**base_input, "due_at": due_at})
+            )
+
+    with pytest.raises(ValidationError):
+        ProactiveInput.model_validate_json(
+            json.dumps({**base_input, "cap_counters": {"daily": -1}})
+        )
+    with pytest.raises(ValidationError):
+        ProactiveInput.model_validate_json(
+            json.dumps({**base_input, "recent_interactions": -1})
+        )
+
+    base_output = OUTPUT_SAMPLES[AgentRole.PROACTIVE]
+    for severity in ("HIGH", "CRITICAL"):
+        with pytest.raises(RoleOutputInvalid):
+            validate_role_output(
+                AgentRole.PROACTIVE,
+                json.dumps({**base_output, "severity": severity}),
+            )
+    with pytest.raises(RoleOutputInvalid):
+        validate_role_output(
+            AgentRole.PROACTIVE,
+            json.dumps({**base_output, "reason_code": "unknown_reason"}),
+        )
+    with pytest.raises(RoleOutputInvalid):
+        validate_role_output(
+            AgentRole.PROACTIVE,
+            json.dumps({**base_output, "channel": "sms"}),
+        )
+
+    naive_defer = {
+        "decision": "defer",
+        "reason_code": "quiet_hours",
+        "proposed_content": None,
+        "severity": None,
+        "channel": None,
+        "next_review_at": "2026-12-26T00:00:00",
+        "candidate_job": None,
+    }
+    with pytest.raises(RoleOutputInvalid):
+        validate_role_output(AgentRole.PROACTIVE, json.dumps(naive_defer))
+
+
+def test_proactive_output_cross_field_rules() -> None:
+    send_sample = OUTPUT_SAMPLES[AgentRole.PROACTIVE]
+
+    for field, value in (
+        ("proposed_content", None),
+        ("proposed_content", "   "),
+        ("severity", None),
+        ("channel", None),
+        ("next_review_at", "2026-12-26T01:00:00Z"),
+    ):
+        with pytest.raises(RoleOutputInvalid):
+            validate_role_output(
+                AgentRole.PROACTIVE,
+                json.dumps({**send_sample, field: value}),
+            )
+
+    send_with_job = {**send_sample, "candidate_job": "job-1"}
+    parsed_send = validate_role_output(AgentRole.PROACTIVE, json.dumps(send_with_job))
+    assert isinstance(parsed_send, ProactiveOutput)
+    assert parsed_send.candidate_job == "job-1"
+
+    defer_template = {
+        "decision": "defer",
+        "reason_code": "quiet_hours",
+        "proposed_content": None,
+        "severity": None,
+        "channel": None,
+        "next_review_at": "2026-12-26T08:00:00+09:00",
+        "candidate_job": None,
+    }
+    with pytest.raises(RoleOutputInvalid):
+        validate_role_output(
+            AgentRole.PROACTIVE,
+            json.dumps({**defer_template, "next_review_at": None}),
+        )
+    with pytest.raises(RoleOutputInvalid):
+        validate_role_output(
+            AgentRole.PROACTIVE,
+            json.dumps({**defer_template, "candidate_job": "job-1"}),
+        )
+    parsed_defer = validate_role_output(AgentRole.PROACTIVE, json.dumps(defer_template))
+    assert isinstance(parsed_defer, ProactiveOutput)
+
+    skip_template = {
+        "decision": "skip",
+        "reason_code": "cap_reached",
+        "proposed_content": None,
+        "severity": None,
+        "channel": None,
+        "next_review_at": None,
+        "candidate_job": None,
+    }
+    parsed_skip = validate_role_output(AgentRole.PROACTIVE, json.dumps(skip_template))
+    assert isinstance(parsed_skip, ProactiveOutput)
+
+    for field, value in (
+        ("proposed_content", "hello"),
+        ("severity", "NORMAL"),
+        ("channel", "push"),
+        ("next_review_at", "2026-12-26T08:00:00+09:00"),
+        ("candidate_job", "job-1"),
+    ):
+        with pytest.raises(RoleOutputInvalid):
+            validate_role_output(
+                AgentRole.PROACTIVE,
+                json.dumps({**skip_template, field: value}),
+            )
+    with pytest.raises(RoleOutputInvalid):
+        validate_role_output(
+            AgentRole.PROACTIVE,
+            json.dumps({**skip_template, "unexpected": 1}),
+        )
+
+
+def test_proactive_prompt_documents_canonical_contract() -> None:
+    prompt = AgentManifestRegistry.load_default().prompt(AgentRole.PROACTIVE)
+    for token in (
+        "morning_briefing",
+        "evening_briefing",
+        "schedule_reminder",
+        "interest_update",
+        "greeting",
+        "suggestion",
+        "NORMAL",
+        "LOW",
+        "SILENT",
+        "inbox",
+        "push",
+        "HIGH",
+        "CRITICAL",
+        "llm_fallback",
+    ):
+        assert token in prompt, token

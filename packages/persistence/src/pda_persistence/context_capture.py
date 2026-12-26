@@ -1,0 +1,593 @@
+"""Encrypted debug context capture storage (ADR-032 / FR-13)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Literal
+from uuid import UUID
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
+from pydantic import BaseModel, ConfigDict, JsonValue
+from sqlalchemy import func, select, tuple_
+from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pda_persistence.db import session_scope
+from pda_persistence.schema import context_capture, settings
+from pda_persistence.settings import ChatCipher
+from pda_providers.capture import (
+    CaptureKind,
+    CaptureLocation,
+    CaptureOutcome,
+    CaptureStepRecord,
+    CaptureStreamKind,
+)
+
+_BINDING_PREFIX = b"context-capture:"
+
+
+def _canonical_body_text(body: object) -> str:
+    if isinstance(body, str):
+        return body
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+def _redacted_body(body: JsonValue | None) -> JsonValue | None:
+    if body is None:
+        return None
+    text = _canonical_body_text(body)
+    return {
+        "length": len(text),
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
+
+
+class ContextCaptureUnavailable(Exception):
+    """The capture store or its encryption keys are unavailable."""
+
+
+class ContextCaptureMissing(Exception):
+    """The requested stream or step does not exist for the owner."""
+
+
+class CaptureCharacterView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    name: str | None = None
+    bundle_version: int | None = None
+
+
+class CaptureStreamSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: CaptureStreamKind
+    stream_id: UUID
+    character: CaptureCharacterView | None = None
+    step_count: int
+    first_captured_at: datetime
+    last_captured_at: datetime
+
+
+class CaptureStreamPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[CaptureStreamSummary]
+    next_cursor: int | None = None
+
+
+class CaptureComponentView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    location: CaptureLocation
+    kind: CaptureKind
+    chars: int
+    tokens: int
+    token_measured: bool
+    token_offset: int
+    ref: dict[str, JsonValue] | None = None
+    body: JsonValue | None = None
+
+
+class CaptureUsageView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    measured: bool
+    pricing_version: int | None = None
+
+
+class CaptureSettingsView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    core_prompt_version: int
+    prompt_hash: str
+    character_id: UUID | None = None
+    character_name: str | None = None
+    bundle_version: int | None = None
+    model: str
+    provider_id: UUID | None = None
+    provider_key: str | None = None
+
+
+class CaptureStepView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    request_id: UUID
+    trace_id: UUID
+    turn_id: UUID
+    stream_kind: CaptureStreamKind
+    stream_id: UUID
+    started_at: datetime
+    ended_at: datetime
+    outcome: CaptureOutcome
+    error_code: str | None = None
+    model: str
+    provider_id: UUID | None = None
+    provider_key: str | None = None
+    usage: CaptureUsageView
+    settings: CaptureSettingsView
+    components: list[CaptureComponentView]
+
+
+class CaptureStepsView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stream: CaptureStreamSummary
+    steps: list[CaptureStepView]
+
+
+class CaptureExportView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format_version: Literal[1] = 1
+    exported_at: datetime
+    redacted: bool = False
+    stream: CaptureStreamSummary
+    steps: list[CaptureStepView]
+
+
+class PostgresContextCapture:
+    """Owner-scoped encrypted context capture repository."""
+
+    SETTINGS_SCOPE = "diagnostics"
+    SETTINGS_KEY = "context_capture"
+
+    def __init__(self, session_factory, cipher: ChatCipher) -> None:
+        self._sessions = session_factory
+        self._cipher = cipher
+
+    @asynccontextmanager
+    async def _connection(self) -> AsyncGenerator[AsyncSession]:
+        try:
+            async with session_scope(self._sessions) as session:
+                yield session
+        except (
+            SQLAlchemyError,
+            OSError,
+            TimeoutError,
+            InvalidTag,
+            InvalidUnwrap,
+            KeyError,
+            ValueError,
+        ):
+            raise ContextCaptureUnavailable from None
+
+    @staticmethod
+    def _binding(step_id: UUID) -> bytes:
+        return _BINDING_PREFIX + step_id.bytes
+
+    async def enabled(self, owner_id: UUID) -> bool:
+        """Capture is enabled by default; a stored owner setting can turn it off."""
+        del owner_id  # single-owner product; settings scope is global
+        async with self._connection() as session:
+            raw = await session.scalar(
+                select(settings.c.value).where(
+                    settings.c.scope == self.SETTINGS_SCOPE,
+                    settings.c.key == self.SETTINGS_KEY,
+                )
+            )
+        if raw is None:
+            return True
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+        if isinstance(payload, dict):
+            value = payload.get("enabled")
+            if isinstance(value, bool):
+                return value
+        return True
+
+    async def record(self, step: CaptureStepRecord) -> None:
+        payload = {
+            "schema_version": 1,
+            "components": [
+                {
+                    "location": component.location,
+                    "kind": component.kind,
+                    "chars": component.chars,
+                    "tokens": component.tokens,
+                    "token_measured": component.token_measured,
+                    "token_offset": component.token_offset,
+                    "ref": component.ref,
+                    "body": component.body,
+                }
+                for component in step.components
+            ],
+        }
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        cipher, key_version = self._cipher.encrypt(encoded, self._binding(step.id))
+        async with self._connection() as session, session.begin():
+            await session.execute(
+                context_capture.insert().values(
+                    id=step.id,
+                    owner_id=step.owner_id,
+                    stream_kind=step.stream_kind,
+                    stream_id=step.stream_id,
+                    turn_id=step.turn_id,
+                    trace_id=step.trace_id,
+                    request_id=step.request_id,
+                    model=step.model,
+                    provider_id=step.provider_id,
+                    provider_key=step.provider_key,
+                    core_prompt_version=step.core_prompt_version,
+                    prompt_hash=step.prompt_hash,
+                    character_id=step.character_id,
+                    character_name=step.character_name,
+                    bundle_version=step.bundle_version,
+                    outcome=step.outcome,
+                    error_code=step.error_code,
+                    started_at=step.started_at,
+                    ended_at=step.ended_at,
+                    input_tokens=step.usage.input_tokens,
+                    output_tokens=step.usage.output_tokens,
+                    total_tokens=step.usage.total_tokens,
+                    usage_measured=step.usage.measured,
+                    pricing_version=step.usage.pricing_version,
+                    components_cipher=cipher,
+                    key_version=key_version,
+                    recalled_memory_ids=list(step.recalled_memory_ids),
+                )
+            )
+
+    def _decrypt_components(self, row) -> list[CaptureComponentView]:
+        raw = self._cipher.decrypt(
+            row["components_cipher"],
+            row["key_version"],
+            self._binding(row["id"]),
+        )
+        payload = json.loads(raw)
+        if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+            raise ContextCaptureUnavailable
+        items = payload.get("components")
+        if not isinstance(items, list):
+            raise ContextCaptureUnavailable
+        components: list[CaptureComponentView] = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ContextCaptureUnavailable
+            components.append(CaptureComponentView.model_validate(item))
+        return components
+
+    def _step_view(
+        self,
+        row,
+        *,
+        include_bodies: bool,
+        redact_bodies: bool = False,
+    ) -> CaptureStepView:
+        components = self._decrypt_components(row)
+        if redact_bodies:
+            components = [
+                component.model_copy(update={"body": _redacted_body(component.body)})
+                for component in components
+            ]
+        elif not include_bodies:
+            components = [
+                component.model_copy(update={"body": None}) for component in components
+            ]
+        character_name = None if redact_bodies else row["character_name"]
+        return CaptureStepView(
+            id=row["id"],
+            request_id=row["request_id"],
+            trace_id=row["trace_id"],
+            turn_id=row["turn_id"],
+            stream_kind=row["stream_kind"],
+            stream_id=row["stream_id"],
+            started_at=row["started_at"],
+            ended_at=row["ended_at"],
+            outcome=row["outcome"],
+            error_code=row["error_code"],
+            model=row["model"],
+            provider_id=row["provider_id"],
+            provider_key=row["provider_key"],
+            usage=CaptureUsageView(
+                input_tokens=row["input_tokens"],
+                output_tokens=row["output_tokens"],
+                total_tokens=row["total_tokens"],
+                measured=row["usage_measured"],
+                pricing_version=row["pricing_version"],
+            ),
+            settings=CaptureSettingsView(
+                core_prompt_version=row["core_prompt_version"],
+                prompt_hash=row["prompt_hash"],
+                character_id=row["character_id"],
+                character_name=character_name,
+                bundle_version=row["bundle_version"],
+                model=row["model"],
+                provider_id=row["provider_id"],
+                provider_key=row["provider_key"],
+            ),
+            components=components,
+        )
+
+    async def _latest_characters(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        keys: list[tuple[str, UUID]],
+    ) -> dict[tuple[str, UUID], CaptureCharacterView]:
+        if not keys:
+            return {}
+        rows = (
+            (
+                await session.execute(
+                    select(
+                        context_capture.c.stream_kind,
+                        context_capture.c.stream_id,
+                        context_capture.c.character_id,
+                        context_capture.c.character_name,
+                        context_capture.c.bundle_version,
+                    )
+                    .where(
+                        context_capture.c.owner_id == owner_id,
+                        context_capture.c.deleted_at.is_(None),
+                        tuple_(
+                            context_capture.c.stream_kind,
+                            context_capture.c.stream_id,
+                        ).in_(keys),
+                    )
+                    .ext(
+                        distinct_on(
+                            context_capture.c.stream_kind,
+                            context_capture.c.stream_id,
+                        )
+                    )
+                    .order_by(
+                        context_capture.c.stream_kind,
+                        context_capture.c.stream_id,
+                        context_capture.c.started_at.desc(),
+                        context_capture.c.id.desc(),
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+        result: dict[tuple[str, UUID], CaptureCharacterView] = {}
+        for row in rows:
+            if row["character_id"] is None:
+                continue
+            result[(row["stream_kind"], row["stream_id"])] = CaptureCharacterView(
+                id=row["character_id"],
+                name=row["character_name"],
+                bundle_version=row["bundle_version"],
+            )
+        return result
+
+    async def _stream_summary(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        kind: CaptureStreamKind,
+        stream_id: UUID,
+    ) -> CaptureStreamSummary:
+        row = (
+            (
+                await session.execute(
+                    select(
+                        func.count().label("step_count"),
+                        func.min(context_capture.c.started_at).label(
+                            "first_captured_at"
+                        ),
+                        func.max(context_capture.c.ended_at).label("last_captured_at"),
+                    ).where(
+                        context_capture.c.owner_id == owner_id,
+                        context_capture.c.stream_kind == kind,
+                        context_capture.c.stream_id == stream_id,
+                        context_capture.c.deleted_at.is_(None),
+                    )
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None or int(row["step_count"]) == 0:
+            raise ContextCaptureMissing
+        characters = await self._latest_characters(
+            session, owner_id, [(kind, stream_id)]
+        )
+        return CaptureStreamSummary(
+            kind=kind,
+            stream_id=stream_id,
+            character=characters.get((kind, stream_id)),
+            step_count=int(row["step_count"]),
+            first_captured_at=row["first_captured_at"],
+            last_captured_at=row["last_captured_at"],
+        )
+
+    async def streams(
+        self,
+        owner_id: UUID,
+        *,
+        kind: CaptureStreamKind | None = None,
+        limit: int = 50,
+        after: int = 0,
+    ) -> CaptureStreamPage:
+        async with self._connection() as session:
+            query = (
+                select(
+                    context_capture.c.stream_kind,
+                    context_capture.c.stream_id,
+                    func.count().label("step_count"),
+                    func.min(context_capture.c.started_at).label("first_captured_at"),
+                    func.max(context_capture.c.ended_at).label("last_captured_at"),
+                )
+                .where(
+                    context_capture.c.owner_id == owner_id,
+                    context_capture.c.deleted_at.is_(None),
+                )
+                .group_by(context_capture.c.stream_kind, context_capture.c.stream_id)
+                .order_by(
+                    func.max(context_capture.c.ended_at).desc(),
+                    context_capture.c.stream_id.desc(),
+                )
+                .offset(after)
+                .limit(limit + 1)
+            )
+            if kind is not None:
+                query = query.where(context_capture.c.stream_kind == kind)
+            rows = (await session.execute(query)).mappings().all()
+            page_rows = rows[:limit]
+            characters = await self._latest_characters(
+                session,
+                owner_id,
+                [(row["stream_kind"], row["stream_id"]) for row in page_rows],
+            )
+            items = [
+                CaptureStreamSummary(
+                    kind=row["stream_kind"],
+                    stream_id=row["stream_id"],
+                    character=characters.get((row["stream_kind"], row["stream_id"])),
+                    step_count=int(row["step_count"]),
+                    first_captured_at=row["first_captured_at"],
+                    last_captured_at=row["last_captured_at"],
+                )
+                for row in page_rows
+            ]
+            return CaptureStreamPage(
+                items=items,
+                next_cursor=after + limit if len(rows) > limit else None,
+            )
+
+    async def steps(
+        self,
+        owner_id: UUID,
+        kind: CaptureStreamKind,
+        stream_id: UUID,
+        *,
+        include_bodies: bool = False,
+    ) -> CaptureStepsView:
+        async with self._connection() as session:
+            summary = await self._stream_summary(session, owner_id, kind, stream_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(context_capture)
+                        .where(
+                            context_capture.c.owner_id == owner_id,
+                            context_capture.c.stream_kind == kind,
+                            context_capture.c.stream_id == stream_id,
+                            context_capture.c.deleted_at.is_(None),
+                        )
+                        .order_by(
+                            context_capture.c.started_at,
+                            context_capture.c.id,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            return CaptureStepsView(
+                stream=summary,
+                steps=[
+                    self._step_view(row, include_bodies=include_bodies) for row in rows
+                ],
+            )
+
+    async def step(
+        self,
+        owner_id: UUID,
+        kind: CaptureStreamKind,
+        stream_id: UUID,
+        step_id: UUID,
+        *,
+        include_bodies: bool = True,
+    ) -> CaptureStepView:
+        async with self._connection() as session:
+            row = (
+                (
+                    await session.execute(
+                        select(context_capture).where(
+                            context_capture.c.owner_id == owner_id,
+                            context_capture.c.stream_kind == kind,
+                            context_capture.c.stream_id == stream_id,
+                            context_capture.c.id == step_id,
+                            context_capture.c.deleted_at.is_(None),
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise ContextCaptureMissing
+            return self._step_view(row, include_bodies=include_bodies)
+
+    async def export(
+        self,
+        owner_id: UUID,
+        kind: CaptureStreamKind,
+        stream_id: UUID,
+        *,
+        redacted: bool = False,
+    ) -> CaptureExportView:
+        async with self._connection() as session:
+            summary = await self._stream_summary(session, owner_id, kind, stream_id)
+            if redacted and summary.character is not None:
+                summary = summary.model_copy(
+                    update={
+                        "character": summary.character.model_copy(update={"name": None})
+                    }
+                )
+            rows = (
+                (
+                    await session.execute(
+                        select(context_capture)
+                        .where(
+                            context_capture.c.owner_id == owner_id,
+                            context_capture.c.stream_kind == kind,
+                            context_capture.c.stream_id == stream_id,
+                            context_capture.c.deleted_at.is_(None),
+                        )
+                        .order_by(
+                            context_capture.c.started_at,
+                            context_capture.c.id,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            return CaptureExportView(
+                format_version=1,
+                exported_at=datetime.now(UTC),
+                redacted=redacted,
+                stream=summary,
+                steps=[
+                    self._step_view(
+                        row,
+                        include_bodies=True,
+                        redact_bodies=redacted,
+                    )
+                    for row in rows
+                ],
+            )

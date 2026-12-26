@@ -49,6 +49,7 @@ import {
   testNotificationChannel,
 } from "./notifications.ts";
 import type { ChannelTestResult } from "./notifications.ts";
+import { PushSubscriptionsSection } from "./PushSubscriptionsSection";
 import { Badge, Button } from "./ui/primitives";
 
 const ROUTING_FIELDS = Object.keys(ROUTING_FIELD_RULES) as RoutingField[];
@@ -971,6 +972,13 @@ export function NotificationSettings() {
 
   return (
     <div className="notification-settings" data-async-state={asyncState}>
+      <section
+        className="ui-card notification-settings-section"
+        aria-labelledby="notification-push-heading"
+      >
+        <h2 id="notification-push-heading">알림 및 Web Push</h2>
+        <PushSubscriptionsSection />
+      </section>
       {loading && (
         <div className="state-box" role="status">
           <p>알림 설정을 불러오는 중입니다.</p>

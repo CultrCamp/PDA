@@ -1186,3 +1186,59 @@ async def _concurrent_lock_exercise(dsn: str) -> None:
             run_case(action)
     finally:
         await _cleanup(repo, db_engine)
+
+
+def test_postgres_list_jobs_filters_kinds(postgres_dsn: str) -> None:
+    asyncio.run(_kinds_filter_exercise(postgres_dsn))
+
+
+async def _kinds_filter_exercise(dsn: str) -> None:
+    owner_id, repo, sessions, db_engine = await _prepare(dsn)
+    del owner_id, sessions
+    try:
+        scheduler = PriorityJobScheduler(
+            repo, policy=_policy(), clock=FakeClock(), rng=lambda: 0.0
+        )
+        chat = scheduler.enqueue(
+            NewJob(kind="chat", idempotency_key="kind-chat", priority=Priority.P2)
+        ).job
+        research = scheduler.enqueue(
+            NewJob(
+                kind="research", idempotency_key="kind-research", priority=Priority.P2
+            )
+        ).job
+        proactive = scheduler.enqueue(
+            NewJob(
+                kind="proactive", idempotency_key="kind-proactive", priority=Priority.P2
+            )
+        ).job
+
+        assert [item.id for item in repo.list_jobs()] == [
+            chat.id,
+            research.id,
+            proactive.id,
+        ]
+        assert [item.id for item in repo.list_jobs(kinds=None)] == [
+            chat.id,
+            research.id,
+            proactive.id,
+        ]
+        assert [
+            item.id for item in repo.list_jobs(kinds=("research", "proactive"))
+        ] == [research.id, proactive.id]
+        assert repo.list_jobs(kinds=()) == []
+        assert repo.list_jobs(kinds={"missing"}) == []
+        assert [item.id for item in repo.list_jobs(kinds={"chat"})] == [chat.id]
+        assert [
+            item.id
+            for item in repo.list_jobs(
+                states=(JobState.QUEUED,), kinds=("chat", "research")
+            )
+        ] == [chat.id, research.id]
+
+        claimed = scheduler.claim("worker-1", now=T0, kinds=("proactive",))
+        assert claimed is not None
+        assert claimed[0].id == proactive.id
+        assert scheduler.claim("worker-1", now=T0, kinds=("proactive",)) is None
+    finally:
+        await _cleanup(repo, db_engine)

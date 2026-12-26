@@ -1,7 +1,7 @@
-"""0031_notification_channels.sql
+"""0033_notification_channels.sql
 
 Revision ID: b6f1d9a3c8e2
-Revises: e7c4a9b2d1f6
+Revises: a4d7e2c9f1b6
 Create Date: 2026-12-26
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "b6f1d9a3c8e2"
-down_revision = "e7c4a9b2d1f6"
+down_revision = "a4d7e2c9f1b6"
 branch_labels = None
 depends_on = None
 

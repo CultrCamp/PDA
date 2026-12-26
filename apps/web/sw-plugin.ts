@@ -14,7 +14,7 @@ function hashVersion(input: string): string {
 }
 
 export function renderServiceWorker(version: string, precacheUrls: readonly string[]): string {
-  return `/* AI Companion Static-Shell-Only Service Worker (ADR-007 / NFR-02).
+  return `/* PDA Static-Shell-Only Service Worker (ADR-007 / NFR-02).
  * Sensitive /api/* and /health/* responses and any Cache-Control: no-store
  * responses are strictly bypassed and never written to Cache Storage.
  */

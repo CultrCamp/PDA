@@ -6,6 +6,15 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from pda_worker.proactive import (
+        BriefingItem,
+        BriefingSourceCollector,
+        DeterministicFallbackComposer,
+        ProactiveJobPayload,
+        ProactiveRuntime,
+        ProactiveSpecialistExecutor,
+        cancel_pending_proactive_jobs,
+    )
     from pda_worker.reconciler import SlotReconciler
     from pda_worker.runtime import (
         DynamicAgentWorker,
@@ -15,22 +24,45 @@ if TYPE_CHECKING:
     from pda_worker.specialist import SpecialistWorker
 
 _EXPORTS: dict[str, tuple[str, str]] = {
+    "BriefingItem": ("pda_worker.proactive", "BriefingItem"),
+    "BriefingSourceCollector": ("pda_worker.proactive", "BriefingSourceCollector"),
+    "DeterministicFallbackComposer": (
+        "pda_worker.proactive",
+        "DeterministicFallbackComposer",
+    ),
     "DynamicAgentWorker": ("pda_worker.runtime", "DynamicAgentWorker"),
     "LLMBundle": ("pda_worker.runtime", "LLMBundle"),
+    "ProactiveJobPayload": ("pda_worker.proactive", "ProactiveJobPayload"),
+    "ProactiveRuntime": ("pda_worker.proactive", "ProactiveRuntime"),
+    "ProactiveSpecialistExecutor": (
+        "pda_worker.proactive",
+        "ProactiveSpecialistExecutor",
+    ),
     "SlotReconciler": ("pda_worker.reconciler", "SlotReconciler"),
     "SpecialistWorker": ("pda_worker.specialist", "SpecialistWorker"),
     "build_llm_bundle_from_provider_store": (
         "pda_worker.runtime",
         "build_llm_bundle_from_provider_store",
     ),
+    "cancel_pending_proactive_jobs": (
+        "pda_worker.proactive",
+        "cancel_pending_proactive_jobs",
+    ),
 }
 
 __all__ = [
+    "BriefingItem",
+    "BriefingSourceCollector",
+    "DeterministicFallbackComposer",
     "DynamicAgentWorker",
     "LLMBundle",
+    "ProactiveJobPayload",
+    "ProactiveRuntime",
+    "ProactiveSpecialistExecutor",
     "SlotReconciler",
     "SpecialistWorker",
     "build_llm_bundle_from_provider_store",
+    "cancel_pending_proactive_jobs",
 ]
 
 

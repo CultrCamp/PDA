@@ -44,7 +44,7 @@ import { MemoryView } from "./MemoryView";
 import { KnowledgeView, useKnowledgeCharacter } from "./KnowledgeView";
 import { AgenticTasksView } from "./AgenticTasksView";
 import { InfraView } from "./InfraView";
-import { idleMotionFromPlan, mergeEmotionSnapshot } from "./emotion.ts";
+import { emotionMatchesPersona, idleMotionFromPlan, mergeEmotionSnapshot } from "./emotion.ts";
 import { readEmotionState } from "./emotionApi.ts";
 import type { EmotionSnapshot } from "./emotion.ts";
 import { useExpressionIntensity } from "./useExpressionIntensity";
@@ -86,9 +86,27 @@ import type {
   SpeechEvent,
   TransportPreference,
 } from "./realtime";
-import { speechChunkAudio, voiceFailedMessage } from "./voice";
 import { VoicePlayer } from "./voicePlayer";
-import type { ConversationChangedPayload } from "./events.ts";
+import { SpeechPerformance } from "./speechPerformance";
+import { publishSpeechCue } from "./speechSync";
+import type { CharacterChangedPayload, ConversationChangedPayload } from "./events.ts";
+import {
+  characterChangedPayloadFromBundle,
+  characterGenerationChanged,
+  characterIdentityFromBundle,
+  characterIdentityFromPayload,
+  collectStaleStreamIds,
+  lastCharacterChangedIndex,
+  MAX_STALE_STREAM_IDS,
+  notifyCharacterChanged,
+  parseCharacterChangedPayload,
+  readActiveCharacter,
+  subscribeCharacterChanged,
+} from "./activeCharacter.ts";
+import type {
+  ActiveCharacterBundle,
+  CharacterIdentity,
+} from "./activeCharacter.ts";
 import { ChatTopBar, PdaShell, ReadySoonView } from "./ui/shell";
 import { Badge, Button } from "./ui/primitives";
 import { ChevronRightIcon } from "./ui/icons";
@@ -163,6 +181,8 @@ export function App() {
   const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
   const [gatewayLabel, setGatewayLabel] = useState<string | null>(null);
   const [emotion, setEmotion] = useState<EmotionSnapshot | null>(null);
+  const [activeCharacterBundle, setActiveCharacterBundle] =
+    useState<ActiveCharacterBundle | null>(null);
   const [voiceAvailable, setVoiceAvailable] = useState(true);
   const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
   const [ephemeralBusy, setEphemeralBusy] = useState(false);
@@ -210,8 +230,12 @@ export function App() {
   const trackerRef = useRef(new RealtimeEventTracker());
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
+  const chatModeRef = useRef<ChatMode>(chatMode);
+  chatModeRef.current = chatMode;
   const speechOutputRef = useRef(true);
   const textPlayerRef = useRef<VoicePlayer | null>(null);
+  const textPerformanceRef = useRef<SpeechPerformance | null>(null);
+  const cancelledTurnIdsRef = useRef<Set<string>>(new Set());
   const pending = useRef<{ text: string; key: string; attachmentIds: string[] } | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
@@ -219,11 +243,19 @@ export function App() {
   const diagnosticsIssueRef = useRef<string | null>(null);
   const catchUpRef = useRef<(fullSync: boolean) => void>(() => {});
   const conversationEpochRef = useRef(0);
-  const chatModeRef = useRef<ChatMode>(chatMode);
-  chatModeRef.current = chatMode;
   const expressionIntensityRef = useRef(expressionIntensity);
   expressionIntensityRef.current = expressionIntensity;
   const activeIdentityRef = useRef<string | null>(null);
+  const activeCharacterRef = useRef<ActiveCharacterBundle | null>(null);
+  const activeCharacterIdentityRef = useRef<CharacterIdentity | null>(null);
+  const activePersonaIdRef = useRef<string | null>(null);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const staleStreamIdsRef = useRef<Set<string>>(new Set());
+  const pendingConversationResumeSeqRef = useRef<number | null>(null);
+  const characterGenerationRef = useRef<{ id: string | null; epoch: number | null }>({
+    id: null,
+    epoch: null,
+  });
   const visionRefreshIdRef = useRef(0);
 
   const refreshVisionCapabilities = useCallback(async (): Promise<boolean> => {
@@ -243,9 +275,16 @@ export function App() {
   function changeChatMode(mode: ChatMode) {
     setChatMode(mode);
     writeChatMode(mode);
+    chatModeRef.current = mode;
     if (mode === "sfw") {
       setVoiceCancel((value) => value + 1);
-      textPlayerRef.current?.stop();
+      const performance = textPerformanceRef.current;
+      const hadPlayback = performance
+        ? performance.stop("sfw")
+        : (textPlayerRef.current?.stop() ?? false);
+      if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+    } else {
+      textPerformanceRef.current?.resume();
     }
   }
 
@@ -373,6 +412,14 @@ export function App() {
       streamHandle?.close();
       trackerRef.current.reset();
       activeIdentityRef.current = null;
+      activeCharacterRef.current = null;
+      activeCharacterIdentityRef.current = null;
+      activePersonaIdRef.current = null;
+      activeConversationIdRef.current = null;
+      staleStreamIdsRef.current.clear();
+      characterGenerationRef.current = { id: null, epoch: null };
+      textPerformanceRef.current?.setCharacterGeneration(null, null);
+      setActiveCharacterBundle(null);
       setLastEventSeq(0);
       setConversation(undefined);
       setMessages([]);
@@ -425,6 +472,44 @@ export function App() {
         });
     };
 
+    const refreshActiveCharacter = async (): Promise<ActiveCharacterBundle | null> => {
+      if (controller.signal.aborted) return null;
+      try {
+        const bundle = await readActiveCharacter(controller.signal);
+        if (controller.signal.aborted) return null;
+        const nextIdentity = characterIdentityFromBundle(bundle);
+        const currentIdentity = activeCharacterIdentityRef.current;
+        if (
+          currentIdentity &&
+          nextIdentity &&
+          nextIdentity.epoch < currentIdentity.epoch
+        ) {
+          return null;
+        }
+        activeCharacterRef.current = bundle;
+        activeCharacterIdentityRef.current = nextIdentity;
+        activePersonaIdRef.current = bundle.persona_id;
+        setActiveCharacterBundle(bundle);
+        return bundle;
+      } catch (error: unknown) {
+        if (controller.signal.aborted) return null;
+        if (error instanceof ChatRequestError && error.status === 401) {
+          handleUnauthorized(error.message);
+        }
+        return null;
+      }
+    };
+
+    const rememberStaleStreamIds = (ids: readonly string[]) => {
+      const stale = staleStreamIdsRef.current;
+      for (const id of ids) stale.add(id);
+      while (stale.size > MAX_STALE_STREAM_IDS) {
+        const oldest = stale.values().next().value;
+        if (oldest === undefined) break;
+        stale.delete(oldest);
+      }
+    };
+
     const catchUpMessages = (fullSync: boolean) => {
       clearTimeout(refreshTimer);
       const current = ++generation;
@@ -460,9 +545,14 @@ export function App() {
       const identity = `${active.id}:${active.ephemeral ? "1" : "0"}`;
       const previousIdentity = activeIdentityRef.current;
       activeIdentityRef.current = identity;
+      activeConversationIdRef.current = active.id;
+      activePersonaIdRef.current =
+        active.character?.persona_id ?? active.persona_id ?? activePersonaIdRef.current;
       setConversation(active);
       if (previousIdentity === null || previousIdentity === identity) return false;
-      trackerRef.current.resetConversation(0);
+      const resumeSeq = pendingConversationResumeSeqRef.current ?? 0;
+      pendingConversationResumeSeqRef.current = null;
+      trackerRef.current.resetConversation(resumeSeq);
       conversationEpochRef.current += 1;
       pending.current = null;
       setLastEventSeq(0);
@@ -496,6 +586,59 @@ export function App() {
       }
     };
 
+    const performCharacterSwitch = (
+      payload: CharacterChangedPayload,
+      knownBundle?: ActiveCharacterBundle | null,
+    ) => {
+      if (controller.signal.aborted) return;
+      const stale = collectStaleStreamIds(
+        trackerRef.current,
+        messagesRef.current
+          .filter((message) => message.state === "queued" || message.state === "running")
+          .map((message) => message.turn_id),
+      );
+      rememberStaleStreamIds(stale);
+
+      activePersonaIdRef.current = payload.persona_id;
+      if (payload.conversation_id) activeConversationIdRef.current = payload.conversation_id;
+      activeCharacterIdentityRef.current = characterIdentityFromPayload(payload);
+      if (knownBundle) {
+        activeCharacterRef.current = knownBundle;
+        activeCharacterIdentityRef.current = characterIdentityFromBundle(knownBundle);
+        activePersonaIdRef.current = knownBundle.persona_id;
+        setActiveCharacterBundle(knownBundle);
+      }
+      notifyCharacterChanged(payload);
+
+      const hadPlayback = textPerformanceRef.current?.stop("character_switched") ?? false;
+      textPlayerRef.current?.stop();
+      if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+      setVoiceCancel((value) => value + 1);
+      characterGenerationRef.current = { id: payload.generation_id, epoch: payload.epoch };
+      textPerformanceRef.current?.setCharacterGeneration(
+        payload.generation_id,
+        payload.epoch,
+      );
+
+      pendingConversationResumeSeqRef.current = payload.event_seq ?? 0;
+      trackerRef.current.resetConversation(payload.event_seq ?? 0);
+      setLastEventSeq(trackerRef.current.lastSeq);
+      setPartials({});
+      setPartialWidgets({});
+      setWidgetRailParts([]);
+      setEmotion(null);
+      setAwaitingTurnId(null);
+      setCancelling([]);
+      pending.current = null;
+      conversationEpochRef.current += 1;
+
+      if (!knownBundle) void refreshActiveCharacter();
+      void refreshActiveConversation();
+      void catchUpEvents();
+      refreshDiagnostics();
+      refreshEmotion();
+    };
+
     const matchesCurrentActiveConversation = (payload: ConversationChangedPayload): boolean => {
       const identity = activeIdentityRef.current;
       const conversationId = payload.conversation_id;
@@ -514,6 +657,7 @@ export function App() {
       if (controller.signal.aborted) return;
       if (event.kind === "chat") {
         const chatEvent = event.event;
+        if (staleStreamIdsRef.current.has(chatEvent.stream_id)) return;
         const result = trackerRef.current.apply(chatEvent);
         if (!result.applied) return;
         setLastEventSeq(trackerRef.current.lastSeq);
@@ -538,6 +682,7 @@ export function App() {
       const ownerEvent = event.event;
       if (!trackerRef.current.applyOwner(ownerEvent)) return;
       if (ownerEvent.type === "emotion.updated") {
+        if (!emotionMatchesPersona(activePersonaIdRef.current, ownerEvent.payload)) return;
         setEmotion((previous) =>
           mergeEmotionSnapshot(previous, ownerEvent.payload, expressionIntensityRef.current),
         );
@@ -547,6 +692,18 @@ export function App() {
         ownerEvent.type === "notification.ack"
       ) {
         setInboxSyncRevision((value) => value + 1);
+      } else if (ownerEvent.type === "character.changed") {
+        const payload = parseCharacterChangedPayload(ownerEvent.payload);
+        if (!payload) return;
+        const current = activeCharacterIdentityRef.current;
+        if (current) {
+          const next = characterIdentityFromPayload(payload);
+          if (current.generationId === next.generationId && current.epoch === next.epoch) {
+            return;
+          }
+          if (current.epoch > next.epoch) return;
+        }
+        performCharacterSwitch(payload);
       } else if (ownerEvent.type === "conversation.changed") {
         if (matchesCurrentActiveConversation(ownerEvent.payload)) return;
         trackerRef.current.resetConversation(ownerEvent.payload.event_seq ?? 0);
@@ -568,6 +725,7 @@ export function App() {
         if (missed.chat.length === 0 && missed.owner.length === 0) return;
         let sawLifecycle = false;
         for (const event of missed.chat) {
+          if (staleStreamIdsRef.current.has(event.stream_id)) continue;
           const result = trackerRef.current.apply(event);
           if (!result.applied) continue;
           if (result.terminal) {
@@ -591,11 +749,19 @@ export function App() {
             lastConversationChanged = index;
           }
         }
+        const lastCharacterChanged = lastCharacterChangedIndex(missed.owner);
         for (let index = 0; index < missed.owner.length; index += 1) {
           const ownerEvent = missed.owner[index];
           if (
             ownerEvent.type === "conversation.changed" &&
             index !== lastConversationChanged
+          ) {
+            trackerRef.current.applyOwner(ownerEvent);
+            continue;
+          }
+          if (
+            ownerEvent.type === "character.changed" &&
+            index !== lastCharacterChanged
           ) {
             trackerRef.current.applyOwner(ownerEvent);
             continue;
@@ -651,6 +817,71 @@ export function App() {
         });
     };
 
+    const checkCharacterGeneration = async () => {
+      if (controller.signal.aborted) return;
+      try {
+        const latest = await readActiveCharacter(controller.signal);
+        if (controller.signal.aborted) return;
+        const nextIdentity = characterIdentityFromBundle(latest);
+        const previousIdentity = activeCharacterIdentityRef.current;
+        if (
+          previousIdentity &&
+          nextIdentity &&
+          nextIdentity.epoch < previousIdentity.epoch
+        ) {
+          return;
+        }
+        if (
+          previousIdentity &&
+          nextIdentity &&
+          characterGenerationChanged(previousIdentity, nextIdentity)
+        ) {
+          const payload = characterChangedPayloadFromBundle(
+            latest,
+            previousIdentity,
+            0,
+            activeConversationIdRef.current ?? "",
+          );
+          performCharacterSwitch(payload, latest);
+          return;
+        }
+        activeCharacterRef.current = latest;
+        activeCharacterIdentityRef.current = nextIdentity;
+        activePersonaIdRef.current = latest.persona_id;
+        setActiveCharacterBundle(latest);
+      } catch (error: unknown) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ChatRequestError && error.status === 401) {
+          handleUnauthorized(error.message);
+        }
+      }
+    };
+
+    const unsubscribeCharacterChanged = subscribeCharacterChanged((payload) => {
+      if (controller.signal.aborted) return;
+      const current = activeCharacterIdentityRef.current;
+      if (current) {
+        const next = characterIdentityFromPayload(payload);
+        if (current.generationId === next.generationId && current.epoch === next.epoch) {
+          return;
+        }
+        if (current.epoch > next.epoch) return;
+      }
+      performCharacterSwitch(payload);
+    });
+    const onCharacterVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void checkCharacterGeneration();
+    };
+    const onCharacterOnline = () => {
+      void checkCharacterGeneration();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onCharacterVisibilityChange);
+    }
+    window.addEventListener("online", onCharacterOnline);
+
+    void checkCharacterGeneration();
     void chatRequest<Conversation>("/conversations/active", { signal: controller.signal })
       .then((active) => {
         if (controller.signal.aborted) return;
@@ -672,6 +903,7 @@ export function App() {
             setActiveTransport(transport);
             setConnection("연결됨");
             setInboxSyncRevision((value) => value + 1);
+            void checkCharacterGeneration();
             void refreshActiveConversation();
             refreshEphemeral();
             catchUpMessages(false);
@@ -745,6 +977,11 @@ export function App() {
     return () => {
       controller.abort();
       streamHandle?.close();
+      unsubscribeCharacterChanged();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onCharacterVisibilityChange);
+      }
+      window.removeEventListener("online", onCharacterOnline);
       catchUpRef.current = () => {};
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
@@ -774,20 +1011,32 @@ export function App() {
     return textPlayerRef.current;
   }
 
+  function textPerformance(): SpeechPerformance {
+    if (!textPerformanceRef.current) {
+      const player = textPlayer();
+      const performance = new SpeechPerformance({
+        player,
+        owner: "text",
+        onStatus: (status) => setVoiceStatus(status),
+        publishCue: publishSpeechCue,
+      });
+      const generation = characterGenerationRef.current;
+      if (generation.id !== null || generation.epoch !== null) {
+        performance.setCharacterGeneration(generation.id, generation.epoch);
+        player.begin();
+      }
+      textPerformanceRef.current = performance;
+    }
+    return textPerformanceRef.current;
+  }
+
   function handleSpeechEvent(speech: SpeechEvent) {
     if (chatModeRef.current === "sfw") return;
-    const player = textPlayerRef.current;
-    if (!player) return;
-    if (speech.type === "speech.chunk") {
-      const chunk = speechChunkAudio(speech.payload);
-      if (chunk !== null) player.play(chunk.audio, chunk.sampleRate);
-    } else if (speech.type === "speech.completed") {
-      if (speech.payload.skipped !== true) player.complete();
-    } else if (speech.type === "speech.stopped") {
-      player.stop("음성 재생 중지됨");
-    } else if (speech.type === "voice.failed") {
-      player.stop(voiceFailedMessage(speech.payload));
-    }
+    if (staleStreamIdsRef.current.has(speech.stream_id)) return;
+    textPerformance().handleEvent({
+      type: speech.type,
+      payload: speech.payload,
+    });
   }
 
   function resetConversationView() {
@@ -795,6 +1044,9 @@ export function App() {
     activeIdentityRef.current = null;
     conversationEpochRef.current += 1;
     pending.current = null;
+    cancelledTurnIdsRef.current.clear();
+    const hadPlayback = textPerformanceRef.current?.stop("conversation_reset") ?? false;
+    if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     setLastEventSeq(0);
     setMessages([]);
     setPartials({});
@@ -847,13 +1099,18 @@ export function App() {
     speechOutputRef.current = enabled;
     setSpeechOutput(enabled);
     if (!enabled) {
-      const hadPlayback = textPlayerRef.current?.stop() ?? false;
+      const performance = textPerformanceRef.current;
+      const hadPlayback = performance
+        ? performance.stop("speech_disabled")
+        : (textPlayerRef.current?.stop() ?? false);
       if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
       void chatRequest("/speech/output", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: false }),
       }).catch(() => {});
+    } else {
+      textPerformanceRef.current?.resume();
     }
   }
 
@@ -908,8 +1165,11 @@ export function App() {
     const text = draft.trim();
     if (!text || sending || awaitingTurnId || attaching || !conversation) return;
     setVoiceCancel(value => value + 1);
+    const performance = textPerformance();
     const player = textPlayer();
+    performance.beginTurn();
     player.begin();
+    if (chatModeRef.current === "sfw") performance.stop("sfw");
     const speechRequested = chatMode === "normal" && speechOutputRef.current;
     if (speechRequested) player.prepare();
     const attachmentIds = attachments.map((item) => item.id);
@@ -962,6 +1222,10 @@ export function App() {
       });
       pending.current = null;
       if (epoch !== conversationEpochRef.current) return;
+      if (cancelledTurnIdsRef.current.has(turn.id)) return;
+      if (chatModeRef.current === "normal" && speechOutputRef.current) {
+        performance.beginGeneration(turn.id);
+      }
       if (fallbackNotice) setNotice(fallbackNotice);
       scrollNearEnd.current = true;
       catchUpRef.current(false);
@@ -1004,7 +1268,12 @@ export function App() {
 
   async function cancel(turn: string) {
     setVoiceCancel(value => value + 1);
-    const hadPlayback = textPlayerRef.current?.stop() ?? false;
+    cancelledTurnIdsRef.current.add(turn);
+    if (awaitingTurnId) cancelledTurnIdsRef.current.add(awaitingTurnId);
+    const performance = textPerformance();
+    if (awaitingTurnId) performance.discardGeneration(awaitingTurnId);
+    if (turn !== awaitingTurnId) performance.discardGeneration(turn);
+    const hadPlayback = performance.stop("cancelled");
     if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     setCancelling((previous) => [...previous, turn]);
     try {
@@ -1154,9 +1423,10 @@ export function App() {
             online={online}
             backendMode={backendMode}
           />
-        ) : route.kind === "infra" || route.kind === "incident" ? (
+        ) : route.kind === "infra" || route.kind === "incident" || route.kind === "infra-target" ? (
           <InfraView
             incidentId={route.kind === "incident" ? route.incidentId : undefined}
+            targetId={route.kind === "infra-target" ? route.targetId : undefined}
             online={online}
             backendMode={backendMode}
           />
@@ -1247,12 +1517,12 @@ export function App() {
               {chatMode === "normal" && (
                 <section className="companion-stage" aria-label="캐릭터 스테이지">
                   <AvatarStage
-                    character={conversation?.character}
+                    character={activeCharacterBundle ?? conversation?.character}
                     motionState={avatarMotion}
                     expressionPlan={emotion?.expression ?? null}
                     expressionIntensity={expressionIntensity}
                     voiceAvailable={voiceAvailable && chatMode === "normal"}
-                    personaName={conversation?.persona_name ?? "Main"}
+                    personaName={activeCharacterBundle?.name ?? conversation?.persona_name ?? "Main"}
                     externalGaze={captureGaze}
                   />
                 </section>
@@ -1325,6 +1595,7 @@ export function App() {
                     disabled: !online || authDenied || !conversation || chatMode === "sfw",
                     cancelSignal: voiceCancel,
                     speechEnabled: speechEnabledEffective,
+                    mode: chatMode,
                     status: voiceStatus,
                     onStatus: setVoiceStatus,
                   }}

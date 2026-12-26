@@ -7,7 +7,11 @@ dependencies = [
     "cryptography>=49,<50",
     "httpx2>=2,<3",
     "pydantic>=2.13,<3",
+    "pda-scheduler",
 ]
+
+[tool.uv.sources]
+pda-scheduler = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.14,<0.15"]

@@ -6,9 +6,13 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from pda_api.character_activation import CharacterValidationUnavailable
 from pda_api.character_card import CharacterCardService, CharacterCardServiceError
 from pda_persistence.characters import (
+    ActiveCharacterMeta,
+    CharacterActivate,
     CharacterBundle,
+    CharacterBundleInvalid,
     CharacterConflict,
     CharacterCreate,
     ModelUpdate,
@@ -16,6 +20,10 @@ from pda_persistence.characters import (
     VoiceUpdate,
 )
 from pda_persistence.chat import ChatUnavailable
+
+
+class ActiveCharacterView(CharacterBundle):
+    active: ActiveCharacterMeta
 
 
 class CharacterCardFillRequest(BaseModel):
@@ -57,8 +65,9 @@ def install_characters(
     @app.get("/api/v1/characters/active")
     async def active(
         request: Request, owner: Annotated[UUID, Depends(authorize)]
-    ) -> CharacterBundle:
-        return await store(request).active(owner)
+    ) -> ActiveCharacterView:
+        state = await store(request).active_state(owner)
+        return ActiveCharacterView(**state.character.model_dump(), active=state.active)
 
     @app.post("/api/v1/characters/card-fill")
     async def fill_character_card(
@@ -81,11 +90,23 @@ def install_characters(
 
     @app.post("/api/v1/characters/{character_id}/activate")
     async def activate(
-        request: Request, character_id: UUID, owner: Annotated[UUID, Depends(authorize)]
-    ) -> CharacterBundle:
-        return await store(request).activate(
-            owner, character_id, trace_id=request.state.trace_id
+        request: Request,
+        character_id: UUID,
+        body: CharacterActivate,
+        owner: Annotated[UUID, Depends(authorize)],
+        idempotency_key: Annotated[UUID, Header()],
+    ) -> ActiveCharacterView:
+        service = getattr(request.app.state, "character_activation_service", None)
+        if service is None:
+            raise ChatUnavailable
+        state = await service.activate(
+            owner,
+            character_id,
+            body,
+            idempotency_key=idempotency_key,
+            trace_id=request.state.trace_id,
         )
+        return ActiveCharacterView(**state.character.model_dump(), active=state.active)
 
     @app.post("/api/v1/characters", status_code=201)
     async def create(
@@ -150,6 +171,30 @@ def install_characters(
             content={
                 "code": code,
                 "message": "구성 연결·버전 또는 처리 중인 대화를 확인해 주세요.",
+                "trace_id": str(request.state.trace_id),
+            },
+        )
+
+    @app.exception_handler(CharacterBundleInvalid)
+    async def bundle_invalid(request: Request, exc: CharacterBundleInvalid):
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": exc.code,
+                "message": exc.message or "캐릭터 묶음을 활성화할 수 없습니다.",
+                "trace_id": str(request.state.trace_id),
+            },
+        )
+
+    @app.exception_handler(CharacterValidationUnavailable)
+    async def validation_unavailable(
+        request: Request, exc: CharacterValidationUnavailable
+    ):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": exc.code,
+                "message": exc.message,
                 "trace_id": str(request.state.trace_id),
             },
         )

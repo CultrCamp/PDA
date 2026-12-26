@@ -81,6 +81,40 @@ class LLMMessage:
 
 
 @dataclass(frozen=True, slots=True)
+class LLMStreamRef:
+    """Optional execution stream reference for debug context capture."""
+
+    kind: Literal["conversation", "agentic_task_run"]
+    stream_id: UUID
+    owner_id: UUID
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"conversation", "agentic_task_run"}:
+            raise ValueError("Unsupported LLM stream kind")
+
+
+@dataclass(frozen=True, slots=True)
+class LLMCaptureContext:
+    """Metadata attached by the caller when a model request belongs to a stream."""
+
+    stream: LLMStreamRef
+    trace_id: UUID
+    turn_id: UUID
+    core_prompt_version: int
+    prompt_hash: str
+    character_id: UUID | None = None
+    character_name: str | None = None
+    bundle_version: int | None = None
+    recalled_memory_ids: tuple[UUID, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.core_prompt_version < 1:
+            raise ValueError("Core prompt version must be positive")
+        if not self.prompt_hash.strip():
+            raise ValueError("Prompt hash is required")
+
+
+@dataclass(frozen=True, slots=True)
 class LLMRequest:
     """Use a new request ID for each provider execution attempt."""
 
@@ -90,12 +124,15 @@ class LLMRequest:
     tools: tuple[LLMToolDefinition, ...] = ()
     tool_choice: LLMToolChoice | None = None
     parallel_tool_calls: bool | None = None
+    capture: LLMCaptureContext | None = None
 
     def __post_init__(self) -> None:
         if not self.model.strip():
             raise ValueError("An LLM model ID is required")
         if not self.messages:
             raise ValueError("At least one LLM message is required")
+        if self.capture is not None and not isinstance(self.capture, LLMCaptureContext):
+            raise ValueError("LLM capture context must be an LLMCaptureContext")
         if not isinstance(self.tools, tuple):
             raise ValueError("LLM tools must be a tuple")  # noqa: TRY004
         tool_names: list[str] = []

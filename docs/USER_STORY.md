@@ -1,4 +1,4 @@
-# User Stories — AI Companion
+# User Stories — PDA
 
 사용자 스토리는 [docs/user_story/](user_story/README.md)에 묶음별 파일로 분산되어 있다. 이 문서는 전체 목록과 진입점이다.
 

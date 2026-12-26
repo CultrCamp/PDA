@@ -23,6 +23,7 @@ type OwnerEventType = Literal[
     "notification.read",
     "notification.ack",
     "conversation.changed",
+    "character.changed",
 ]
 
 OWNER_EVENT_TYPES: frozenset[str] = frozenset(
@@ -32,6 +33,7 @@ OWNER_EVENT_TYPES: frozenset[str] = frozenset(
         "notification.read",
         "notification.ack",
         "conversation.changed",
+        "character.changed",
     }
 )
 

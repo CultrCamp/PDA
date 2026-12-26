@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -166,6 +166,7 @@ class SpecialistWorker:
         clock: Callable[[], datetime] | None = None,
         should_yield: Callable[[], Awaitable[bool]] | None = None,
         lease_renew_interval_seconds: float | None = None,
+        kinds: Collection[str | AgentRole] | None = None,
     ) -> None:
         self._scheduler = scheduler
         self._owner_id = owner_id
@@ -174,6 +175,14 @@ class SpecialistWorker:
         self._runs = runs if runs is not None else _discover_runs(scheduler.repository)
         self._clock = clock or (lambda: datetime.now(UTC))
         self._should_yield = should_yield
+        self._kinds: frozenset[str] | None = (
+            None
+            if kinds is None
+            else frozenset(
+                item.value if isinstance(item, AgentRole) else str(item)
+                for item in kinds
+            )
+        )
         if lease_renew_interval_seconds is None:
             lease_renew_interval_seconds = max(0.05, scheduler.policy.lease_seconds / 3)
         if lease_renew_interval_seconds <= 0:
@@ -200,7 +209,8 @@ class SpecialistWorker:
         resolved_now = self._now(now)
         with self._scheduler.repository.transaction():
             jobs = self._scheduler.repository.list_jobs(
-                states=(JobState.QUEUED, JobState.RETRY_WAIT)
+                states=(JobState.QUEUED, JobState.RETRY_WAIT),
+                kinds=self._kinds,
             )
         best: Priority | None = None
         for job in jobs:
@@ -217,7 +227,9 @@ class SpecialistWorker:
         return best
 
     async def tick(self) -> bool:
-        claimed = await run_sync(self._scheduler.claim, self._worker_id)
+        claimed = await run_sync(
+            self._scheduler.claim, self._worker_id, kinds=self._kinds
+        )
         if claimed is None:
             return False
         job, lease = claimed
@@ -364,21 +376,18 @@ class SpecialistWorker:
     ) -> None:
         if run_id is None or self._runs is None:
             return
-        if result.status in {
-            RoleExecutionStatus.SUCCEEDED,
-            RoleExecutionStatus.FALLBACK,
-        }:
-            status = AgentRunStatus.SUCCEEDED
-            sanitized = (
-                result.sanitized_result
-                if result.status is RoleExecutionStatus.SUCCEEDED
-                else None
-            )
-            error_code = (
-                result.error_code
+        if result.status is RoleExecutionStatus.FALLBACK or result.llm_failed:
+            status = AgentRunStatus.FAILED
+            sanitized = None
+            error_code = result.error_code or (
+                "llm_fallback"
                 if result.status is RoleExecutionStatus.FALLBACK
-                else None
+                else "llm_failed"
             )
+        elif result.status is RoleExecutionStatus.SUCCEEDED:
+            status = AgentRunStatus.SUCCEEDED
+            sanitized = result.sanitized_result
+            error_code = None
         elif result.status in {
             RoleExecutionStatus.CANCELLED,
             RoleExecutionStatus.CANCEL_PENDING,

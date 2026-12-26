@@ -1,8 +1,9 @@
+import inspect
 import json
 import logging
 import time
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -24,7 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from pda_attachments import ParsedAttachment
 from pda_persistence.attachments import (
@@ -58,7 +59,7 @@ from pda_persistence.chat import (
     WorkerHealth,
     WorkerStatus,
 )
-from pda_persistence.db import affected_rows, session_scope
+from pda_persistence.db import affected_rows, connection_scope, session_scope
 from pda_persistence.parts import (
     MessagePart,
     StoredPart,
@@ -74,6 +75,8 @@ from pda_persistence.realtime import (
 from pda_persistence.realtime import append_owner_event as append_realtime_event
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.schema import (
+    active_character,
+    character_bundle,
     chat_attempt,
     chat_job,
     chat_outbox,
@@ -110,6 +113,8 @@ class Claim:
     temporary: bool = False
     recall_existing_memories: bool = False
     idempotency_key: UUID | None = None
+    character_name: str | None = None
+    bundle_version: int | None = None
 
 
 def make_interval(*, days: int | None = None, secs: int | None = None):
@@ -169,6 +174,13 @@ def _conversation_select():
 
 
 logger = logging.getLogger(__name__)
+
+
+async def _invalidate_connection(connection: AsyncConnection) -> None:
+    """Discard a connection whose advisory lock state is uncertain."""
+    result = connection.invalidate()
+    if inspect.isawaitable(result):
+        await result
 
 
 class PostgresChat:
@@ -1039,12 +1051,21 @@ class PostgresChat:
         attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
         async with self._connection() as session, session.begin():
-            active = await self._active(session, owner_id)
-            await session.execute(
-                select(conversation.c.id)
-                .where(conversation.c.id == active.id)
-                .with_for_update()
-            )
+            while True:
+                active = await self._active(session, owner_id)
+                locked = (
+                    await session.execute(
+                        select(conversation.c.id, conversation.c.active)
+                        .where(conversation.c.id == active.id)
+                        .with_for_update()
+                    )
+                ).first()
+                if locked is None:
+                    raise ChatMissing
+                if locked[1]:
+                    break
+                # A concurrent character switch made this conversation inactive
+                # between the lookup and the lock; re-query the new active one.
             prior = (
                 (
                     await session.execute(
@@ -1070,6 +1091,11 @@ class PostgresChat:
                 .mappings()
                 .first()
             )
+            generation_id = await session.scalar(
+                select(active_character.c.generation_id).where(
+                    active_character.c.owner_id == owner_id
+                )
+            )
             if prior is not None:
                 if self._read_text(prior, prior["message_id"]) != text:
                     raise ChatConflict
@@ -1078,7 +1104,9 @@ class PostgresChat:
                 )
                 if set(prior_attachments) != set(attachment_ids):
                     raise ChatConflict
-                return Turn.model_validate(dict(prior))
+                return Turn.model_validate(dict(prior)).model_copy(
+                    update={"character_generation_id": generation_id}
+                )
 
             pending = await session.scalar(
                 select(func.count())
@@ -1112,7 +1140,9 @@ class PostgresChat:
                 .first()
             )
             assert row is not None
-            turn = Turn.model_validate(dict(row))
+            turn = Turn.model_validate(dict(row)).model_copy(
+                update={"character_generation_id": generation_id}
+            )
             message_id = await self._message(
                 session, turn, sequence, "user", text, owner_id=owner_id
             )
@@ -1128,16 +1158,19 @@ class PostgresChat:
 
     async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn:
         async with self._connection() as session, session.begin():
-            active = await self._active(session, owner_id)
             row = (
                 (
                     await session.execute(
                         select(chat_job)
+                        .join(
+                            conversation,
+                            conversation.c.id == chat_job.c.conversation_id,
+                        )
                         .where(
                             chat_job.c.id == turn_id,
-                            chat_job.c.conversation_id == active.id,
+                            conversation.c.owner_id == owner_id,
                         )
-                        .with_for_update()
+                        .with_for_update(of=chat_job)
                     )
                 )
                 .mappings()
@@ -1168,15 +1201,89 @@ class PostgresChat:
                 return Turn.model_validate(dict(row))
             return turn
 
+    async def cancel_for_character_switch(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        *,
+        now: datetime,
+        trace_id: UUID | None = None,
+    ) -> None:
+        """Stop owner chat turns on a character switch inside the caller's tx.
+
+        Queued turns become terminal cancellations; running turns only receive a
+        durable cancel request. Leases and LLM slots are never released here and
+        specialist/background ``job`` rows are never touched.
+        """
+        del now, trace_id
+        rows = (
+            (
+                await session.execute(
+                    select(chat_job)
+                    .join(
+                        conversation,
+                        conversation.c.id == chat_job.c.conversation_id,
+                    )
+                    .where(
+                        conversation.c.owner_id == owner_id,
+                        chat_job.c.state.in_(("queued", "running")),
+                    )
+                    .with_for_update(of=chat_job)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in rows:
+            turn = Turn.model_validate(dict(row))
+            if turn.state == "queued":
+                await self._finish(
+                    session,
+                    turn,
+                    "chat.cancelled",
+                    code="character_switched",
+                )
+            else:
+                await session.execute(
+                    update(chat_job)
+                    .where(chat_job.c.id == turn.id)
+                    .values(
+                        cancel_requested=True,
+                        version=chat_job.c.version + 1,
+                    )
+                )
+
     @asynccontextmanager
     async def worker_lock(self) -> AsyncGenerator[bool]:
-        async with self._connection() as session:
-            # The pool resets session locks on release and PostgreSQL releases them on death.
-            acquired = await session.scalar(select(func.pg_try_advisory_lock(8162291)))
-            # Session-level advisory locks survive COMMIT. Closing the implicit
-            # transaction keeps the connection idle while the lock is held so
-            # other pool connections are not blocked behind an open snapshot.
-            await session.commit()
+        async with AsyncExitStack() as stack:
+            try:
+                connection = await stack.enter_async_context(
+                    connection_scope(self._sessions)
+                )
+            except SQLAlchemyError, OSError, TimeoutError:
+                raise ChatUnavailable from None
+            # Session-level advisory locks survive COMMIT/ROLLBACK and belong
+            # to the PostgreSQL session (pooled connection), so the same
+            # dedicated connection must acquire, commit the acquire
+            # transaction, run the body, unlock, and commit the unlock
+            # transaction. Pool reset only rolls back and would not release
+            # a lock left on a different pooled connection.
+            acquired = False
+            try:
+                acquired = bool(
+                    await connection.scalar(select(func.pg_try_advisory_lock(8162291)))
+                )
+                await connection.commit()
+            except SQLAlchemyError, OSError, TimeoutError:
+                if acquired:
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                raise ChatUnavailable from None
+            except BaseException:
+                if acquired:
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                raise
             if not acquired:
                 now = time.monotonic()
                 if (
@@ -1185,12 +1292,30 @@ class PostgresChat:
                 ):
                     self._last_lock_warning = now
                     logger.warning("chat_worker_lock_unavailable lock=8162291")
+                yield False
+                return
             try:
-                yield bool(acquired)
+                yield True
             finally:
-                if acquired:
-                    await session.scalar(select(func.pg_advisory_unlock(8162291)))
-                    await session.commit()
+                try:
+                    unlocked = bool(
+                        await connection.scalar(
+                            select(func.pg_advisory_unlock(8162291))
+                        )
+                    )
+                    await connection.commit()
+                except SQLAlchemyError, OSError, TimeoutError:
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                    raise ChatUnavailable from None
+                except BaseException:
+                    # Never return a connection to the pool while it may
+                    # still hold the session-level advisory lock.
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                    raise
+                if not unlocked:
+                    logger.warning("chat_worker_lock_release_failed lock=8162291")
 
     async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
         async with self._connection() as session, session.begin():
@@ -1236,6 +1361,8 @@ class PostgresChat:
                             persona_traits.c.base_system_prompt_key_version,
                             conversation.c.persona_id,
                             conversation.c.character_id,
+                            character_bundle.c.name.label("character_name"),
+                            character_bundle.c.version.label("bundle_version"),
                             personality_state.c.tone_tags,
                             personality_state.c.tastes,
                             personality_state.c.habits,
@@ -1251,6 +1378,10 @@ class PostgresChat:
                         .join(
                             persona_traits,
                             persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .outerjoin(
+                            character_bundle,
+                            character_bundle.c.id == conversation.c.character_id,
                         )
                         .outerjoin(
                             personality_state,
@@ -1310,6 +1441,8 @@ class PostgresChat:
                 _personality_expression(row),
                 owner_id=owner_id,
                 idempotency_key=row["idempotency_key"],
+                character_name=row["character_name"],
+                bundle_version=row["bundle_version"],
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
@@ -1506,6 +1639,7 @@ class PostgresChat:
         *,
         now: datetime,
         trace_id: UUID | None = None,
+        event_seq: int = 0,
     ) -> None:
         await append_realtime_event(
             session,
@@ -1516,10 +1650,42 @@ class PostgresChat:
                 "conversation_id": str(conversation_id),
                 "active": True,
                 "ephemeral": False,
-                "event_seq": 0,
+                "event_seq": event_seq,
             },
             trace_id=trace_id if trace_id is not None else uuid4(),
             occurred_at=now,
+        )
+
+    async def _ensure_active_character(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        character_id: UUID | None,
+        now: datetime,
+    ) -> None:
+        """Keep the active character row present without changing its epoch/generation."""
+        if character_id is None:
+            return
+        version = await session.scalar(
+            select(character_bundle.c.version).where(
+                character_bundle.c.id == character_id,
+                character_bundle.c.owner_id == owner_id,
+            )
+        )
+        if version is None:
+            return
+        await session.execute(
+            insert(active_character)
+            .values(
+                owner_id=owner_id,
+                character_id=character_id,
+                bundle_version=int(version),
+                generation_id=uuid4(),
+                epoch=1,
+                version=1,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["owner_id"])
         )
 
     async def _conversation_by_id(
@@ -1595,6 +1761,9 @@ class PostgresChat:
                 )
                 new_id = await self._insert_active(
                     session, owner_id, row["persona_id"], row["character_id"]
+                )
+                await self._ensure_active_character(
+                    session, owner_id, row["character_id"], now
                 )
                 await self._append_conversation_changed(
                     session, owner_id, new_id, now=now, trace_id=trace_id
@@ -1720,6 +1889,9 @@ class PostgresChat:
             if row["active"]:
                 new_id = await self._insert_active(
                     session, owner_id, row["persona_id"], row["character_id"]
+                )
+                await self._ensure_active_character(
+                    session, owner_id, row["character_id"], now
                 )
                 await self._append_conversation_changed(
                     session, owner_id, new_id, now=now, trace_id=trace_id
@@ -1920,6 +2092,9 @@ class PostgresChat:
                         owner_id,
                         stale_active["persona_id"],
                         stale_active["character_id"],
+                    )
+                    await self._ensure_active_character(
+                        session, owner_id, stale_active["character_id"], now
                     )
                     await self._append_conversation_changed(
                         session, owner_id, new_id, now=now

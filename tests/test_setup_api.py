@@ -4,10 +4,14 @@ import os
 import secrets
 import time
 from pathlib import Path
+from typing import cast
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
 import yaml
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from connection_fields import (
@@ -20,12 +24,34 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
-from pda_api.setup import SetupSettings, install_setup
+from pda_api.server_timezone import ServerTimezoneError, ServerTimezoneService
+from pda_api.setup import (
+    SetupSettings,
+    backfill_setup_completion,
+    install_setup,
+)
 from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.env_config import ServerEnvConfig
-from pda_persistence.install_config import load_install_config
-from pda_persistence.providers import InMemoryProviderStore
+from pda_persistence.install_config import (
+    InstallConfig,
+    load_install_config,
+    write_install_config,
+)
+from pda_persistence.providers import (
+    InMemoryProviderStore,
+    ProviderCapabilityView,
+    ProviderCreateRecord,
+    UsagePolicyConfig,
+)
+from pda_persistence.server_timezone import (
+    InMemoryServerTimezoneStore,
+    ServerTimezoneRecord,
+    ServerTimezoneResolver,
+    ServerTimezoneSnapshot,
+    ServerTimezoneUnavailable,
+)
 from pda_persistence.settings import ChatCipher
+from pda_persistence.setup_state import InMemorySetupStateStore
 from test_auth import Authenticator
 from test_auth import setup as register_owner
 from timezone_cases import INVALID_TIMEZONE_ERROR, INVALID_TIMEZONES
@@ -93,6 +119,29 @@ def _make_app(
     token = secrets.token_urlsafe(32)
     asyncio.run(service.bootstrap(token, time.time() + 600))
     return TestClient(app, base_url=ORIGIN), config_path, token
+
+
+def _attach_timezone(
+    client: TestClient,
+    config_path: Path,
+    *,
+    store: InMemoryServerTimezoneStore | None = None,
+    snapshot_timezone: str | None = None,
+) -> tuple[InMemoryServerTimezoneStore, ServerTimezoneResolver]:
+    tz_store = store if store is not None else InMemoryServerTimezoneStore()
+    resolver = ServerTimezoneResolver(
+        tz_store, config_path, fallback_timezone="Asia/Seoul"
+    )
+    if snapshot_timezone is not None:
+        resolver.set_snapshot(
+            ServerTimezoneSnapshot(snapshot_timezone, 0, ZoneInfo(snapshot_timezone))
+        )
+    service = ServerTimezoneService(tz_store, resolver, config_path)
+    app = cast(FastAPI, client.app)
+    app.state.server_timezone_store = tz_store
+    app.state.server_timezone_resolver = resolver
+    app.state.server_timezone_service = service
+    return tz_store, resolver
 
 
 def _server_input(postgres_dsn: str, redis_url: str | None) -> dict[str, object]:
@@ -508,3 +557,342 @@ def test_complete_preserves_existing_file_on_write_failure_and_retries(
         assert env_file.read_text(encoding="utf-8") == (
             "PDA_ORIGIN=https://ignored.example.test\n"
         )
+
+
+def test_setup_status_and_complete_without_body_use_effective_timezone(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    tz_store, resolver = _attach_timezone(
+        client, config_path, snapshot_timezone="Europe/Berlin"
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        status = client.get("/api/v1/setup/status")
+        assert status.status_code == 200
+        assert status.json()["server"]["timezone"] == "Europe/Berlin"
+
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        completed = client.post("/api/v1/setup/complete", headers=_headers(client))
+        assert completed.status_code == 200
+        config = load_install_config(config_path)
+        assert config.server.timezone == "Europe/Berlin"
+        assert asyncio.run(tz_store.get()) == ServerTimezoneRecord("Europe/Berlin", 1)
+        assert resolver.timezone_name == "Europe/Berlin"
+        assert resolver.snapshot.version == 1
+        assert (
+            client.get("/api/v1/setup/status").json()["server"]["timezone"]
+            == "Europe/Berlin"
+        )
+
+
+def test_setup_complete_with_body_updates_yaml_db_and_resolver_immediately(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    tz_store, resolver = _attach_timezone(
+        client, config_path, snapshot_timezone="Asia/Seoul"
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        body = _server_input(postgres_dsn, fake_redis_url)
+        body["timezone"] = "America/New_York"
+        completed = _post_setup(client, "/complete", body)
+        assert completed.status_code == 200
+        config = load_install_config(config_path)
+        assert config.server.timezone == "America/New_York"
+        assert asyncio.run(tz_store.get()) == ServerTimezoneRecord(
+            "America/New_York", 1
+        )
+        assert resolver.timezone_name == "America/New_York"
+        assert resolver.snapshot.version == 1
+        assert (
+            client.get("/api/v1/setup/status").json()["server"]["timezone"]
+            == "America/New_York"
+        )
+
+
+class _FailingTimezoneStore(InMemoryServerTimezoneStore):
+    def __init__(self, failures: int = 1) -> None:
+        super().__init__()
+        self.failures = failures
+
+    async def sync_from_yaml(self, timezone: str) -> ServerTimezoneRecord:
+        if self.failures > 0:
+            self.failures -= 1
+            raise ServerTimezoneUnavailable
+        return await super().sync_from_yaml(timezone)
+
+
+def test_setup_complete_sync_failure_removes_new_yaml_and_retries(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    tz_store = _FailingTimezoneStore()
+    _, resolver = _attach_timezone(
+        client,
+        config_path,
+        store=tz_store,
+        snapshot_timezone="Asia/Seoul",
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        body = _server_input(postgres_dsn, fake_redis_url)
+        body["timezone"] = "Europe/Berlin"
+
+        failed = _post_setup(client, "/complete", body)
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "storage_unavailable"
+        assert not config_path.exists()
+        assert client.get("/api/v1/setup/status").json()["completed"] is False
+        assert resolver.timezone_name == "Asia/Seoul"
+        assert resolver.snapshot.version == 0
+        assert asyncio.run(tz_store.get()) is None
+
+        retried = _post_setup(client, "/complete", body)
+        assert retried.status_code == 200
+        assert load_install_config(config_path).server.timezone == "Europe/Berlin"
+        assert asyncio.run(tz_store.get()) == ServerTimezoneRecord("Europe/Berlin", 1)
+        assert resolver.timezone_name == "Europe/Berlin"
+
+
+def test_setup_complete_sync_failure_restores_existing_yaml_and_retries(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    previous_config = InstallConfig(
+        server=ServerEnvConfig.model_validate(
+            {
+                **postgres_fields(postgres_dsn),
+                **redis_fields(fake_redis_url),
+                "origin": ORIGIN,
+                "timezone": "Asia/Seoul",
+            }
+        ),
+        providers=(),
+    )
+    write_install_config(config_path, previous_config)
+    previous_bytes = config_path.read_bytes()
+    tz_store = _FailingTimezoneStore()
+    _, resolver = _attach_timezone(
+        client,
+        config_path,
+        store=tz_store,
+        snapshot_timezone="Asia/Seoul",
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        body = _server_input(postgres_dsn, fake_redis_url)
+        body["timezone"] = "Europe/Berlin"
+
+        failed = _post_setup(client, "/complete", body)
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "storage_unavailable"
+        assert config_path.read_bytes() == previous_bytes
+        assert load_install_config(config_path) == previous_config
+        assert client.get("/api/v1/setup/status").json()["completed"] is False
+        assert resolver.timezone_name == "Asia/Seoul"
+        assert resolver.snapshot.version == 0
+
+        retried = _post_setup(client, "/complete", body)
+        assert retried.status_code == 200
+        config = load_install_config(config_path)
+        assert config.server.timezone == "Europe/Berlin"
+        assert len(config.providers) == 1
+        assert resolver.timezone_name == "Europe/Berlin"
+
+
+def test_setup_complete_sync_failure_restores_corrupt_existing_yaml(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_bytes = f"server: [unterminated\n# {SECRET}\n".encode()
+    config_path.write_bytes(corrupt_bytes)
+    tz_store = _FailingTimezoneStore()
+    _, resolver = _attach_timezone(
+        client,
+        config_path,
+        store=tz_store,
+        snapshot_timezone="Asia/Seoul",
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        body = _server_input(postgres_dsn, fake_redis_url)
+        body["timezone"] = "Europe/Berlin"
+
+        failed = _post_setup(client, "/complete", body)
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "storage_unavailable"
+        assert config_path.read_bytes() == corrupt_bytes
+        assert [item.name for item in config_path.parent.iterdir()] == ["config.yaml"]
+        assert client.get("/api/v1/setup/status").json()["completed"] is False
+        assert resolver.timezone_name == "Asia/Seoul"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ServerTimezoneError(503, "storage_unavailable", "unavailable"),
+        ServerTimezoneError(500, "invalid_config", "invalid"),
+    ],
+)
+def test_setup_complete_maps_direct_timezone_sync_errors(
+    error: Exception,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    _, resolver = _attach_timezone(client, config_path, snapshot_timezone="Asia/Seoul")
+    service = cast(FastAPI, client.app).state.server_timezone_service
+
+    async def fail_sync(_timezone: str) -> ServerTimezoneRecord:
+        raise error
+
+    monkeypatch.setattr(service, "sync_after_setup_write", fail_sync)
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        body = _server_input(postgres_dsn, fake_redis_url)
+        body["timezone"] = "Europe/Berlin"
+        failed = _post_setup(client, "/complete", body)
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "storage_unavailable"
+        assert not config_path.exists()
+        assert client.get("/api/v1/setup/status").json()["completed"] is False
+        assert resolver.timezone_name == "Asia/Seoul"
+
+
+def _offline_server(timezone: str = "Asia/Seoul") -> ServerEnvConfig:
+    return ServerEnvConfig.model_validate(
+        {
+            "postgres_host": "db.example.test",
+            "postgres_port": 5432,
+            "postgres_database": "pda",
+            "postgres_username": "owner",
+            "origin": ORIGIN,
+            "timezone": timezone,
+        }
+    )
+
+
+def _backfill_repository() -> tuple[InMemoryProviderStore, UUID]:
+    owner_id = uuid4()
+    store = InMemoryProviderStore(_cipher())
+    created = asyncio.run(
+        store.create_provider(
+            owner_id,
+            ProviderCreateRecord(
+                provider_key="primary",
+                adapter_type="openai_compatible",
+                endpoint="https://compat.example.test/v1",
+                capabilities=["llm"],
+                capability_models={"llm": "compat-model"},
+                api_key=SECRET,
+                key_scope_hash=None,
+                timeout_seconds=60.0,
+                is_default=True,
+                enabled=True,
+                allow_fallback=False,
+                fallback_order=0,
+                usage_policy=UsagePolicyConfig(),
+            ),
+        )
+    )
+    asyncio.run(
+        store.update_capability(
+            owner_id,
+            created.id,
+            ProviderCapabilityView(last_test_status="ok"),
+        )
+    )
+    return store, owner_id
+
+
+def test_backfill_setup_completion_syncs_timezone_service(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    server = _offline_server()
+    write_install_config(config_path, InstallConfig(server=server, providers=()))
+    state = InMemorySetupStateStore()
+    repository, owner_id = _backfill_repository()
+    tz_store = InMemoryServerTimezoneStore()
+    resolver = ServerTimezoneResolver(tz_store, config_path, fallback_timezone="UTC")
+    service = ServerTimezoneService(tz_store, resolver, config_path)
+    effective_server = server.model_copy(update={"timezone": "Europe/Berlin"})
+
+    result = asyncio.run(
+        backfill_setup_completion(
+            config_path=config_path,
+            server=effective_server,
+            state=state,
+            repository=repository,
+            owner_id=owner_id,
+            timezone_service=service,
+        )
+    )
+
+    assert result is True
+    assert state.completed is True
+    assert load_install_config(config_path).server.timezone == "Europe/Berlin"
+    assert asyncio.run(tz_store.get()) == ServerTimezoneRecord("Europe/Berlin", 1)
+    assert resolver.timezone_name == "Europe/Berlin"
+    assert resolver.snapshot.version == 1
+
+
+def test_backfill_setup_completion_returns_false_when_timezone_sync_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    server = _offline_server()
+    write_install_config(config_path, InstallConfig(server=server, providers=()))
+    state = InMemorySetupStateStore()
+    repository, owner_id = _backfill_repository()
+
+    class _UnavailableTimezoneStore(InMemoryServerTimezoneStore):
+        async def sync_from_yaml(self, timezone: str) -> ServerTimezoneRecord:
+            raise ServerTimezoneUnavailable
+
+    tz_store = _UnavailableTimezoneStore()
+    resolver = ServerTimezoneResolver(tz_store, config_path, fallback_timezone="UTC")
+    service = ServerTimezoneService(tz_store, resolver, config_path)
+    with caplog.at_level(logging.WARNING):
+        result = asyncio.run(
+            backfill_setup_completion(
+                config_path=config_path,
+                server=server,
+                state=state,
+                repository=repository,
+                owner_id=owner_id,
+                timezone_service=service,
+            )
+        )
+
+    assert result is False
+    assert state.completed is False
+    assert "setup_completion_backfill_failed code=storage_unavailable" in caplog.text
+    assert SECRET not in caplog.text
+    assert resolver.initialized is False

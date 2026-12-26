@@ -764,7 +764,8 @@ chat_outbox = Table(
         name="chat_outbox_key_check",
     ),
     CheckConstraint(
-        "(type = 'chat.failed') = (error_code IS NOT NULL)",
+        "(type = 'chat.failed') = (error_code IS NOT NULL) OR "
+        "(type = 'chat.cancelled' AND error_code IS NOT NULL)",
         name="chat_outbox_error_check",
     ),
 )
@@ -2933,7 +2934,8 @@ realtime_event = Table(
     CheckConstraint("schema_version = 1", name="realtime_event_schema_version_check"),
     CheckConstraint(
         "type IN ('emotion.updated', 'notification.created', "
-        "'notification.read', 'notification.ack', 'conversation.changed')",
+        "'notification.read', 'notification.ack', 'conversation.changed', "
+        "'character.changed')",
         name="realtime_event_type_check",
     ),
     CheckConstraint("seq >= 1", name="realtime_event_seq_check"),
@@ -2961,7 +2963,179 @@ Index(
 )
 
 # ---------------------------------------------------------------------------
-# 0031_notification_channels
+# 0031_context_capture (ADR-032 / FR-13)
+# ---------------------------------------------------------------------------
+
+context_capture = Table(
+    "context_capture",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("stream_kind", Text, nullable=False),
+    Column("stream_id", _uuid(), nullable=False),
+    Column("turn_id", _uuid(), nullable=False),
+    Column("trace_id", _uuid(), nullable=False),
+    Column("request_id", _uuid(), nullable=False),
+    Column("model", Text, nullable=False),
+    Column("provider_id", _uuid(), nullable=True),
+    Column("provider_key", Text, nullable=True),
+    Column("core_prompt_version", Integer, nullable=False),
+    Column("prompt_hash", Text, nullable=False),
+    Column("character_id", _uuid(), nullable=True),
+    Column("character_name", Text, nullable=True),
+    Column("bundle_version", Integer, nullable=True),
+    Column("outcome", Text, nullable=False),
+    Column("error_code", Text, nullable=True),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("ended_at", DateTime(timezone=True), nullable=False),
+    Column("input_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("output_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("total_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("usage_measured", Boolean, nullable=False, server_default=text("true")),
+    Column("pricing_version", Integer, nullable=True),
+    Column("components_cipher", _BYTEA, nullable=False),
+    Column("key_version", Integer, nullable=False),
+    Column(
+        "recalled_memory_ids",
+        _uuid_array(),
+        nullable=False,
+        server_default=text("'{}'::uuid[]"),
+    ),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("deleted_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint(
+        "stream_kind IN ('conversation', 'agentic_task_run')",
+        name="context_capture_stream_kind_check",
+    ),
+    CheckConstraint(
+        "outcome IN ('succeeded', 'failed', 'cancelled')",
+        name="context_capture_outcome_check",
+    ),
+    CheckConstraint(
+        "core_prompt_version > 0",
+        name="context_capture_core_prompt_version_check",
+    ),
+    CheckConstraint(
+        "length(prompt_hash) > 0", name="context_capture_prompt_hash_check"
+    ),
+    CheckConstraint("length(model) > 0", name="context_capture_model_check"),
+    CheckConstraint("input_tokens >= 0", name="context_capture_input_tokens_check"),
+    CheckConstraint("output_tokens >= 0", name="context_capture_output_tokens_check"),
+    CheckConstraint("total_tokens >= 0", name="context_capture_total_tokens_check"),
+    CheckConstraint("key_version > 0", name="context_capture_key_version_check"),
+    CheckConstraint(
+        "error_code IS NULL OR length(error_code) > 0",
+        name="context_capture_error_code_check",
+    ),
+)
+
+Index(
+    "context_capture_owner_stream",
+    context_capture.c.owner_id,
+    context_capture.c.stream_kind,
+    context_capture.c.stream_id,
+    context_capture.c.started_at,
+)
+Index(
+    "context_capture_owner_started",
+    context_capture.c.owner_id,
+    context_capture.c.started_at,
+)
+Index(
+    "context_capture_owner_request",
+    context_capture.c.owner_id,
+    context_capture.c.request_id,
+)
+Index(
+    "context_capture_memory_ids",
+    context_capture.c.recalled_memory_ids,
+    postgresql_using="gin",
+)
+
+# ---------------------------------------------------------------------------
+# 0032_active_character (CSI-07 / issue #50)
+# ---------------------------------------------------------------------------
+
+active_character = Table(
+    "active_character",
+    metadata,
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", name="active_character_owner_id_fkey"),
+        primary_key=True,
+    ),
+    Column("character_id", _uuid(), nullable=False),
+    Column("bundle_version", Integer, nullable=False),
+    Column("generation_id", _uuid(), nullable=False),
+    Column("epoch", BigInteger, nullable=False),
+    Column("version", BigInteger, nullable=False),
+    Column(
+        "updated_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    ForeignKeyConstraint(
+        ["character_id", "owner_id"],
+        ["character_bundle.id", "character_bundle.owner_id"],
+        name="active_character_character_id_owner_id_fkey",
+    ),
+    CheckConstraint("bundle_version > 0", name="active_character_bundle_version_check"),
+    CheckConstraint("epoch >= 1", name="active_character_epoch_check"),
+    CheckConstraint("version >= 1", name="active_character_version_check"),
+)
+
+character_activation = Table(
+    "character_activation",
+    metadata,
+    Column("owner_id", _uuid(), nullable=False),
+    Column("idempotency_key", _uuid(), nullable=False),
+    Column("request_hash", _BYTEA, nullable=False),
+    Column("character_id", _uuid(), nullable=False),
+    Column("bundle_version", Integer, nullable=False),
+    Column("generation_id", _uuid(), nullable=False),
+    Column("epoch", BigInteger, nullable=False),
+    Column("active_version", BigInteger, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    PrimaryKeyConstraint(
+        "owner_id", "idempotency_key", name="character_activation_pkey"
+    ),
+    ForeignKeyConstraint(
+        ["character_id", "owner_id"],
+        ["character_bundle.id", "character_bundle.owner_id"],
+        name="character_activation_character_id_owner_id_fkey",
+    ),
+    CheckConstraint(
+        "octet_length(request_hash) = 32",
+        name="character_activation_request_hash_check",
+    ),
+    CheckConstraint(
+        "bundle_version > 0", name="character_activation_bundle_version_check"
+    ),
+    CheckConstraint("epoch >= 1", name="character_activation_epoch_check"),
+    CheckConstraint(
+        "active_version >= 1", name="character_activation_active_version_check"
+    ),
+)
+
+# ---------------------------------------------------------------------------
+# 0033_notification_channels
 # ---------------------------------------------------------------------------
 
 notification_channel = Table(

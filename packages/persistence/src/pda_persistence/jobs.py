@@ -495,11 +495,16 @@ class PostgresJobRepository:
             )
 
     def list_jobs(
-        self, states: Collection[JobState] | None = None, *, for_update: bool = False
+        self,
+        states: Collection[JobState] | None = None,
+        *,
+        for_update: bool = False,
+        kinds: Collection[str] | None = None,
     ) -> list[Job]:
         selected = (
             [JobState(state).value for state in states] if states is not None else None
         )
+        selected_kinds = list(kinds) if kinds is not None else None
 
         async def operation(session: AsyncSession) -> list[Job]:
             statement = (
@@ -509,6 +514,8 @@ class PostgresJobRepository:
             )
             if selected is not None:
                 statement = statement.where(job.c.state.in_(selected))
+            if selected_kinds is not None:
+                statement = statement.where(job.c.kind.in_(selected_kinds))
             if for_update and getattr(self._local, "session", None) is not None:
                 statement = statement.with_for_update()
             rows = (await session.execute(statement)).mappings().all()

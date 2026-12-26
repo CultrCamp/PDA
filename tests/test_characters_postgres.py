@@ -10,7 +10,11 @@ from sqlalchemy.exc import IntegrityError
 from pda_api.main import create_app
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.character_store import PostgresCharacters
-from pda_persistence.characters import CharacterCreate, ModelUpdate
+from pda_persistence.characters import (
+    CharacterActivate,
+    CharacterCreate,
+    ModelUpdate,
+)
 from pda_persistence.chat import ChatConflict, ChatMissing
 from pda_persistence.db import (
     create_engine,
@@ -446,8 +450,14 @@ async def exercise_activation(dsn):
         )
         assert (await store.active(owner_id)).id == first.id
         # Switching rebinds the single active conversation to the target character.
-        switched = await store.activate(owner_id, second.id)
-        assert switched.id == second.id
+        switched = await store.activate(
+            owner_id,
+            second.id,
+            CharacterActivate(expected_version=1, expected_epoch=1),
+            idempotency_key=uuid4(),
+            trace_id=uuid4(),
+        )
+        assert switched.character.id == second.id
         assert (await store.active(owner_id)).id == second.id
         active_conversation = await chat.active(owner_id)
         assert active_conversation.character_id == second.id
@@ -464,22 +474,34 @@ async def exercise_activation(dsn):
             ).all()
         assert len(active_count) == 1
         # Re-activating the already active character is a no-op.
-        again = await store.activate(owner_id, second.id)
-        assert again.id == second.id
-        # Switching is rejected while the active conversation has a pending job.
-        await chat.submit(owner_id, uuid4(), "Pending activation", uuid4())
-        with pytest.raises(ChatConflict, match="conversation_busy"):
-            await store.activate(owner_id, first.id)
-        assert (await store.active(owner_id)).id == second.id
-        claim = await chat.claim(owner_id, uuid4())
-        assert claim is not None
-        await chat.finish(claim, "chat.failed", code="test_completed")
-        # After the turn finishes the switch succeeds.
-        back = await store.activate(owner_id, first.id)
-        assert back.id == first.id
+        again = await store.activate(
+            owner_id,
+            second.id,
+            CharacterActivate(expected_version=2, expected_epoch=2),
+            idempotency_key=uuid4(),
+        )
+        assert again.character.id == second.id
+        assert again.active.epoch == 2
+        # Switching while the active conversation has a pending job cancels it
+        # instead of rejecting the switch.
+        pending = await chat.submit(owner_id, uuid4(), "Pending activation", uuid4())
+        back = await store.activate(
+            owner_id,
+            first.id,
+            CharacterActivate(expected_version=2, expected_epoch=2),
+            idempotency_key=uuid4(),
+        )
+        assert back.character.id == first.id
         assert (await chat.active(owner_id)).character_id == first.id
+        cancelled = await chat.cancel(owner_id, pending.id)
+        assert cancelled.state == "cancelled"
         # Unknown character is rejected.
         with pytest.raises(ChatMissing):
-            await store.activate(owner_id, uuid4())
+            await store.activate(
+                owner_id,
+                uuid4(),
+                CharacterActivate(expected_version=3, expected_epoch=3),
+                idempotency_key=uuid4(),
+            )
     finally:
         await engine.dispose()

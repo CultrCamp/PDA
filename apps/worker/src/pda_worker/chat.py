@@ -44,7 +44,12 @@ from pda_persistence.parts import (
 )
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.resources import Wakeup
-from pda_providers.llm import LLMProviderError, classify_llm_error
+from pda_providers.llm import (
+    LLMCaptureContext,
+    LLMProviderError,
+    LLMStreamRef,
+    classify_llm_error,
+)
 from pda_providers.vision import VisionProvider, VisionRequest
 from pda_security.service import ToolService
 from pda_security.tools import Principal, ToolError
@@ -339,7 +344,30 @@ class ChatWorker:
                 if context_block
                 else history
             )
-            memory_context = await self._memory_context(claim)
+            memory_context, memory_ids = await self._memory_context(claim)
+            prompt_hash = getattr(self._main, "prompt_hash", "")
+            capture = (
+                LLMCaptureContext(
+                    stream=LLMStreamRef(
+                        "conversation",
+                        claim.turn.conversation_id,
+                        claim.owner_id,
+                    ),
+                    trace_id=claim.turn.trace_id,
+                    turn_id=claim.turn.id,
+                    core_prompt_version=claim.core_version,
+                    prompt_hash=prompt_hash,
+                    character_id=claim.character_id,
+                    character_name=claim.character_name,
+                    bundle_version=claim.bundle_version,
+                    recalled_memory_ids=memory_ids,
+                )
+                if claim.owner_id is not None
+                and not claim.ephemeral
+                and not claim.temporary
+                and prompt_hash
+                else None
+            )
             log_chat = self._chat_logging
             if log_chat:
                 request_text = next(
@@ -364,6 +392,7 @@ class ChatWorker:
                 memory_context=memory_context,
                 tools=tools,
                 check_cancelled=check_cancelled,
+                capture=capture,
             )
             if result is None:
                 return None
@@ -598,14 +627,12 @@ class ChatWorker:
             return None, VISION_FAILED_NOTE
         return text, ""
 
-    async def _memory_context(self, claim: Claim) -> str:
-        """Recall existing memories only when temporary mode allows it."""
-        if (
-            self._memory is None
-            or not claim.temporary
-            or not claim.recall_existing_memories
+    async def _memory_context(self, claim: Claim) -> tuple[str, tuple[UUID, ...]]:
+        """Recall allowed memories; temporary mode honors its recall toggle."""
+        if self._memory is None or (
+            claim.temporary and not claim.recall_existing_memories
         ):
-            return ""
+            return "", ()
         try:
             records = await self._memory.search(
                 self._owner_id,
@@ -618,8 +645,16 @@ class ChatWorker:
                 claim.turn.trace_id,
                 claim.turn.id,
             )
-            return ""
-        return "\n".join(f"- {record.content}" for record in records)
+            return "", ()
+        memory_ids = tuple(
+            record_id
+            for record in records
+            if isinstance((record_id := getattr(record, "id", None)), UUID)
+        )
+        return (
+            "\n".join(f"- {record.content}" for record in records),
+            memory_ids,
+        )
 
     async def _apply_emotion(
         self,

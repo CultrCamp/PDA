@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ChatRequestError, chatRequest } from "./chat";
+import { ChatRequestError } from "./chat";
 import { notifyAuthDenied } from "./navigation";
-import type { CharacterBundle } from "./characters";
+import { useActiveCharacter } from "./activeCharacter";
 import {
   areaLabels, formatIndexBannerState, formatProvenanceMeta, isExpiringSoon, knowledgeApi, scopeLabels,
   normalizeScopeForArea,
@@ -38,44 +38,35 @@ function failure(error: unknown, fallback: string): Failure {
 }
 
 export function useKnowledgeCharacter(enabled: boolean) {
+  const active = useActiveCharacter(enabled);
   const [context, setContext] = useState<{ id: string | null; error: Failure | null }>();
   useEffect(() => {
     if (!enabled) {
       setContext(undefined);
       return;
     }
-    const controller = new AbortController();
-    let refreshing = false;
-    async function refresh() {
-      if (refreshing || document.hidden) return;
-      refreshing = true;
-      try {
-        const character = await chatRequest<CharacterBundle>("/characters/active", { signal: controller.signal });
-        if (!controller.signal.aborted) setContext({ id: character.id, error: null });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        if (error instanceof ChatRequestError && (error.status === 404 || error.code === "character_mapping_required")) {
-          setContext({ id: null, error: null });
-        } else {
-          const problem = failure(error, "활성 캐릭터를 확인하지 못했습니다.");
-          if (problem.state === "permission_denied") notifyAuthDenied();
-          setContext({ id: null, error: problem });
-        }
-      } finally {
-        refreshing = false;
+    if (active.error) {
+      if (active.error instanceof ChatRequestError && (active.error.status === 404 || active.error.code === "character_mapping_required")) {
+        setContext({ id: null, error: null });
+        return;
       }
+      const problem = failure(active.error, "활성 캐릭터를 확인하지 못했습니다.");
+      if (problem.state === "permission_denied") {
+        notifyAuthDenied();
+        setContext({ id: active.bundle?.id ?? null, error: problem });
+      } else if (active.bundle) {
+        setContext({ id: active.bundle.id, error: null });
+      } else {
+        setContext({ id: null, error: problem });
+      }
+      return;
     }
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 4000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [enabled]);
+    if (active.bundle) {
+      setContext({ id: active.bundle.id, error: null });
+    } else if (!active.loading) {
+      setContext({ id: null, error: null });
+    }
+  }, [enabled, active.bundle, active.error, active.loading]);
   return context;
 }
 

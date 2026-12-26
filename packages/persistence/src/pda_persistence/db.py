@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
@@ -117,6 +118,23 @@ async def session_scope(
         yield session
     finally:
         await session.close()
+
+
+@asynccontextmanager
+async def connection_scope(
+    factory: async_sessionmaker[AsyncSession],
+) -> AsyncGenerator[AsyncConnection]:
+    """Hold one pooled connection across an operation.
+
+    Session-level PostgreSQL advisory locks belong to the underlying database
+    connection and survive COMMIT/ROLLBACK, so acquiring and releasing them
+    must use the same checked-out connection rather than separate sessions.
+    """
+    bind = factory.kw.get("bind")
+    if not isinstance(bind, AsyncEngine):
+        raise TypeError("connection_scope requires an AsyncEngine-bound factory")
+    async with bind.connect() as connection:
+        yield connection
 
 
 def affected_rows(result: Any) -> int:

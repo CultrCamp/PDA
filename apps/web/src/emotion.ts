@@ -194,6 +194,25 @@ export function mergeEmotionSnapshot(
   };
 }
 
+export function emotionPersonaId(payload: unknown): string | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const wrapped = asRecord(record.snapshot);
+  const incoming = wrapped ?? record;
+  return typeof incoming.persona_id === "string" && incoming.persona_id.length > 0
+    ? incoming.persona_id
+    : null;
+}
+
+export function emotionMatchesPersona(
+  activePersonaId: string | null | undefined,
+  payload: unknown,
+): boolean {
+  const personaId = emotionPersonaId(payload);
+  if (!activePersonaId || !personaId) return true;
+  return activePersonaId === personaId;
+}
+
 let memoryExpressionIntensity: number | null = null;
 
 function safeReadStorage(key: string): string | null {

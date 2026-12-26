@@ -1,4 +1,4 @@
-"""Provider contracts and adapters for AI Companion."""
+"""Provider contracts and adapters for PDA."""
 
 from pda_providers.adapters import OnDeviceAdapter as OnDeviceAdapter
 from pda_providers.embedding import EmbeddingAuthError as EmbeddingAuthError
