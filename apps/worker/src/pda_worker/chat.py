@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+from collections.abc import Awaitable, Callable
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -61,6 +62,22 @@ VISION_FAILED_NOTE = (
     "Tell the owner the image could not be read.]"
 )
 NO_TEXT_NOTE = "[No extractable text was found in this document.]"
+DEFAULT_FRAME_MIME = "image/jpeg"
+
+FrameContextResult = str | tuple[str, str]
+FrameContextResolver = Callable[[Claim], Awaitable[FrameContextResult | None]]
+
+
+def _split_frame_context(value: object) -> tuple[str, str]:
+    """Accept the legacy text-only resolver and the (text, mime) form."""
+    if isinstance(value, str):
+        return value, DEFAULT_FRAME_MIME
+    if isinstance(value, tuple) and len(value) == 2:
+        text, mime = value
+        if isinstance(text, str):
+            normalized = mime.strip() if isinstance(mime, str) else ""
+            return text, normalized or DEFAULT_FRAME_MIME
+    return "", DEFAULT_FRAME_MIME
 
 
 def with_attachment_context(
@@ -114,6 +131,7 @@ class ChatWorker:
         mcp_manager: MCPManager | None = None,
         vision: VisionProvider | None = None,
         vision_model: str = "",
+        frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
     ) -> None:
@@ -132,6 +150,7 @@ class ChatWorker:
         self._mcp_manager = mcp_manager
         self._vision = vision
         self._vision_model = vision_model
+        self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
         if (
@@ -312,9 +331,12 @@ class ChatWorker:
             history = await self._store.context(claim)
             captured.append(history)
             attachment_block = await self._attachment_context(claim)
+            frame_block = await self._frame_context_block(claim)
+            blocks = [block for block in (attachment_block, frame_block) if block]
+            context_block = "\n".join(blocks)
             model_history = (
-                with_attachment_context(history, attachment_block)
-                if attachment_block
+                with_attachment_context(history, context_block)
+                if context_block
                 else history
             )
             memory_context = await self._memory_context(claim)
@@ -462,6 +484,37 @@ class ChatWorker:
             else:
                 stored.insert(0, TextPart(text=prefix_text))
         return tuple(stored)
+
+    async def _frame_context_block(self, claim: Claim) -> str:
+        """Consume the single-use transient frame analysis for this turn, if any."""
+        if self._frame_context is None:
+            return ""
+        try:
+            value = await self._frame_context(claim)
+        except Exception:  # noqa: BLE001 - frame resolution must not break chat.
+            logger.warning(
+                "frame_context_failed trace_id=%s job_id=%s",
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            return ""
+        text, mime = _split_frame_context(value)
+        if not text.strip():
+            return ""
+        cleaned = clean_text(text, DEFAULT_LIMITS.max_extracted_chars)
+        if not cleaned.strip():
+            return ""
+        return build_attachment_context(
+            [
+                AttachmentContextItem(
+                    filename="capture-frame",
+                    kind="image",
+                    mime=mime,
+                    source="vision",
+                    content=cleaned,
+                )
+            ]
+        )
 
     async def _attachment_context(self, claim: Claim) -> str:
         """Build the untrusted attachment data block for the current user turn."""

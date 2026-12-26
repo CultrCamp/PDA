@@ -48,6 +48,17 @@ import { idleMotionFromPlan, mergeEmotionSnapshot } from "./emotion.ts";
 import { readEmotionState } from "./emotionApi.ts";
 import type { EmotionSnapshot } from "./emotion.ts";
 import { useExpressionIntensity } from "./useExpressionIntensity";
+import { useAvatarPreferences } from "./useAvatarPreferences";
+import { detectCaptureCapabilities } from "./capture/capabilities";
+import type { CaptureCapabilities, CaptureKind } from "./capture/capabilities";
+import {
+  readVisionCapabilities,
+  VISION_FAILURE_MESSAGE,
+  VISION_UNAVAILABLE_MESSAGE,
+} from "./capture/api";
+import { useCaptureController } from "./capture/useCaptureController";
+import type { CaptureStatus } from "./capture/controller";
+import type { GazePoint } from "./capture/faceTracker";
 import {
   navigateTo,
   navForRoute,
@@ -83,6 +94,36 @@ import { Badge, Button } from "./ui/primitives";
 import { ChevronRightIcon } from "./ui/icons";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
+
+function detectBrowserCaptureCapabilities(): CaptureCapabilities {
+  if (typeof window === "undefined" || typeof navigator === "undefined") {
+    return {
+      camera: { supported: false, reason: "user_media_unavailable" },
+      screen: { supported: false, reason: "display_media_unavailable" },
+      faceDetector: "fallback",
+    };
+  }
+  const mediaDevices = navigator.mediaDevices;
+  const nav = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+  const coarsePointer =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(pointer: coarse)").matches
+      : undefined;
+  return detectCaptureCapabilities({
+    isSecureContext: window.isSecureContext,
+    mediaDevices: mediaDevices
+      ? {
+          getUserMedia: mediaDevices.getUserMedia,
+          getDisplayMedia: mediaDevices.getDisplayMedia,
+        }
+      : null,
+    userAgentDataMobile: nav.userAgentData?.mobile,
+    userAgent: navigator.userAgent,
+    coarsePointer,
+    viewportWidth: window.innerWidth,
+    FaceDetector: (window as unknown as { FaceDetector?: unknown }).FaceDetector,
+  });
+}
 
 export function App() {
   const pathname = usePathname();
@@ -127,6 +168,21 @@ export function App() {
   const [ephemeralBusy, setEphemeralBusy] = useState(false);
   const [widgetRailParts, setWidgetRailParts] = useState<WidgetPart[]>([]);
   const { intensity: expressionIntensity } = useExpressionIntensity();
+  const { reducedMotion } = useAvatarPreferences();
+  const [captureCapabilities] = useState<CaptureCapabilities>(detectBrowserCaptureCapabilities);
+  const [visionAvailable, setVisionAvailable] = useState<boolean | null>(null);
+  const [captureGaze, setCaptureGaze] = useState<GazePoint | null>(null);
+  const [lastStoppedCaptureKind, setLastStoppedCaptureKind] = useState<CaptureKind | null>(null);
+  const captureVideoRef = useRef<HTMLVideoElement>(null);
+  const capture = useCaptureController({
+    videoRef: captureVideoRef,
+    conversationId: conversation?.id ?? null,
+    chatMode,
+    reducedMotion,
+    onGazeChange: setCaptureGaze,
+  });
+  const previousCaptureStatusRef = useRef<CaptureStatus>("idle");
+  const lastActiveCaptureKindRef = useRef<CaptureKind | null>(null);
 
   const {
     online,
@@ -168,6 +224,16 @@ export function App() {
   const expressionIntensityRef = useRef(expressionIntensity);
   expressionIntensityRef.current = expressionIntensity;
   const activeIdentityRef = useRef<string | null>(null);
+  const visionRefreshIdRef = useRef(0);
+
+  const refreshVisionCapabilities = useCallback(async (): Promise<boolean> => {
+    const id = ++visionRefreshIdRef.current;
+    const capabilities = await readVisionCapabilities(fetch);
+    if (id === visionRefreshIdRef.current) {
+      setVisionAvailable(capabilities.available);
+    }
+    return capabilities.available;
+  }, []);
 
   useEffect(() => {
     setChatMode(readChatMode());
@@ -208,6 +274,47 @@ export function App() {
       .catch(() => {});
     return () => controller.abort();
   }, []);
+
+  // Vision capability is re-queried non-blockingly whenever the chat screen is entered.
+  useEffect(() => {
+    if (route.kind !== "companion") return;
+    void refreshVisionCapabilities();
+  }, [route.kind, refreshVisionCapabilities]);
+
+  useEffect(() => {
+    if (capture.kind) lastActiveCaptureKindRef.current = capture.kind;
+    const previous = previousCaptureStatusRef.current;
+    if ((previous === "active" || previous === "requesting") && capture.status === "idle") {
+      setLastStoppedCaptureKind(lastActiveCaptureKindRef.current);
+    } else if (capture.status === "requesting" || capture.status === "active") {
+      setLastStoppedCaptureKind(null);
+    }
+    previousCaptureStatusRef.current = capture.status;
+  }, [capture.status, capture.kind]);
+
+  useEffect(() => {
+    if (capture.status !== "active") setCaptureGaze(null);
+  }, [capture.status]);
+
+  useEffect(() => {
+    if (capture.status !== "active") return;
+    const video = captureVideoRef.current;
+    if (video && video.paused) {
+      void video.play().catch(() => {});
+    }
+  }, [capture.status]);
+
+  useEffect(() => {
+    if (route.kind !== "companion") capture.stop("conversation_changed");
+  }, [route.kind, capture.stop]);
+
+  useEffect(() => {
+    if (authDenied) capture.stop("conversation_changed");
+  }, [authDenied, capture.stop]);
+
+  useEffect(() => {
+    if (!online) capture.stop("offline");
+  }, [online, capture.stop]);
 
   // Temporary conversation state is server-shared and non-persistent.
   useEffect(() => {
@@ -809,7 +916,7 @@ export function App() {
     const samePending =
       pending.current?.text === text &&
       pending.current.attachmentIds.join(",") === attachmentIds.join(",");
-    const submission = samePending
+    let submission = samePending
       ? pending.current!
       : { text, key: crypto.randomUUID(), attachmentIds };
     pending.current = submission;
@@ -817,6 +924,32 @@ export function App() {
     setSending(true);
     setNotice("");
     try {
+      let fallbackNotice = "";
+      if (capture.status === "active") {
+        let visionReady = visionAvailable;
+        if (visionReady === false) {
+          visionReady = await refreshVisionCapabilities();
+        }
+        if (!visionReady) {
+          fallbackNotice = VISION_UNAVAILABLE_MESSAGE;
+        } else {
+          const outcome = await capture.captureFrameForTurn({
+            conversationId: conversation.id,
+            turnIdempotencyKey: submission.key,
+          });
+          if (!outcome.ok) {
+            submission = { ...submission, key: crypto.randomUUID() };
+            pending.current = submission;
+            if (outcome.errorCode === "vision_unavailable") {
+              setVisionAvailable(false);
+              fallbackNotice = VISION_UNAVAILABLE_MESSAGE;
+            } else {
+              fallbackNotice = VISION_FAILURE_MESSAGE;
+            }
+          }
+        }
+      }
+      if (epoch !== conversationEpochRef.current) return;
       const turn = await chatRequest<{ id: string; state: TurnState }>("/turns", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": submission.key },
@@ -829,6 +962,7 @@ export function App() {
       });
       pending.current = null;
       if (epoch !== conversationEpochRef.current) return;
+      if (fallbackNotice) setNotice(fallbackNotice);
       scrollNearEnd.current = true;
       catchUpRef.current(false);
       if (turn.state === "queued" || turn.state === "running") {
@@ -1056,6 +1190,15 @@ export function App() {
               ephemeralBusy={ephemeralBusy || !online || authDenied || !conversation}
               connected={connected}
             />
+            <video
+              ref={captureVideoRef}
+              className="capture-video"
+              autoPlay
+              playsInline
+              muted
+              aria-hidden="true"
+              tabIndex={-1}
+            />
             {ephemeral?.active && (
               <section className="ephemeral-bar" data-active="true" aria-label="임시 대화">
                 <Badge tone="info">
@@ -1110,6 +1253,7 @@ export function App() {
                     expressionIntensity={expressionIntensity}
                     voiceAvailable={voiceAvailable && chatMode === "normal"}
                     personaName={conversation?.persona_name ?? "Main"}
+                    externalGaze={captureGaze}
                   />
                 </section>
               )}
@@ -1184,7 +1328,20 @@ export function App() {
                     status: voiceStatus,
                     onStatus: setVoiceStatus,
                   }}
-                  onScreenShare={() => setNotice("화면 공유는 준비 중입니다.")}
+                  capture={{
+                    status: capture.status,
+                    kind: capture.kind,
+                    stoppedKind: lastStoppedCaptureKind,
+                    capabilities: captureCapabilities,
+                    maskSensitiveAreas: capture.maskSensitiveAreas,
+                    onMaskSensitiveAreasChange: capture.setMaskSensitiveAreas,
+                    onStart: (kind) => {
+                      if (!conversation || !online || authDenied) return;
+                      void refreshVisionCapabilities();
+                      void capture.start(kind);
+                    },
+                    onStop: () => capture.stop(),
+                  }}
                 />
               </div>
             </div>

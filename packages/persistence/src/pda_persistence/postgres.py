@@ -109,6 +109,7 @@ class Claim:
     ephemeral: bool = False
     temporary: bool = False
     recall_existing_memories: bool = False
+    idempotency_key: UUID | None = None
 
 
 def make_interval(*, days: int | None = None, secs: int | None = None):
@@ -1308,6 +1309,7 @@ class PostgresChat:
                 row["character_id"],
                 _personality_expression(row),
                 owner_id=owner_id,
+                idempotency_key=row["idempotency_key"],
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:

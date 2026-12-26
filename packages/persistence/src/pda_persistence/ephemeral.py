@@ -726,6 +726,14 @@ class EphemeralConversationStore:
             updated = self._set_turn(session, turn, "running")
             self._add_event(session, updated, "chat.started")
             self._touch(session)
+            idempotency_key = next(
+                (
+                    key
+                    for key, turn_id in session.admitted.items()
+                    if turn_id == updated.id
+                ),
+                None,
+            )
             return Claim(
                 turn=updated,
                 request_id=uuid4(),
@@ -741,6 +749,7 @@ class EphemeralConversationStore:
                 ephemeral=True,
                 temporary=True,
                 recall_existing_memories=session.recall_existing_memories,
+                idempotency_key=idempotency_key,
             )
 
     def _lease(self, session: EphemeralSession, claim: Claim) -> bool:

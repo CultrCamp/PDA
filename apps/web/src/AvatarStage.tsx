@@ -4,6 +4,7 @@ import { createLive2DAvatarController } from "@pda/live2d-adapter";
 import type {
   AvatarControllerState,
   AvatarErrorCode,
+  AvatarGazeTarget,
   AvatarMotionState,
   Live2DAvatarController,
 } from "@pda/live2d-adapter";
@@ -41,6 +42,16 @@ export interface AvatarStageProps {
   readonly expressionPlan?: ExpressionPlan | null;
   readonly expressionIntensity?: number;
   readonly voiceAvailable?: boolean;
+  readonly externalGaze?: AvatarGazeTarget | null;
+}
+
+export function resolveAvatarGaze(
+  reducedMotion: boolean,
+  externalGaze: AvatarGazeTarget | null | undefined,
+  reducedPlanGaze: AvatarGazeTarget,
+): AvatarGazeTarget {
+  if (!reducedMotion && externalGaze) return externalGaze;
+  return reducedPlanGaze;
 }
 
 interface DragState {
@@ -57,6 +68,7 @@ export function AvatarStage({
   expressionPlan = null,
   expressionIntensity = 1,
   voiceAvailable = true,
+  externalGaze = null,
 }: AvatarStageProps) {
   const { selectedModel: legacyModel, reducedMotion } = useAvatarPreferences();
   const selectedModel = useMemo(
@@ -103,6 +115,8 @@ export function AvatarStage({
   );
   const reducedPlanRef = useRef<ExpressionPlan | null>(reducedPlan);
   reducedPlanRef.current = reducedPlan;
+  const externalGazeRef = useRef<AvatarGazeTarget | null>(externalGaze ?? null);
+  externalGazeRef.current = externalGaze ?? null;
 
   const effectiveViewport = useMemo(
     () => resolveEffectiveAvatarViewport(stageSize.width, stageSize.height, storedViewport),
@@ -190,9 +204,16 @@ export function AvatarStage({
       effectiveExpressionIntensity(reducedPlan, expressionIntensity),
     );
     if (!pointerActiveRef.current) {
-      controller.setGaze(reducedPlan.gaze);
+      controller.setGaze(resolveAvatarGaze(reducedMotion, externalGazeRef.current, reducedPlan.gaze));
     }
-  }, [reducedPlan, expressionIntensity, avatarState.status]);
+  }, [reducedPlan, expressionIntensity, avatarState.status, reducedMotion]);
+
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller || pointerActiveRef.current) return;
+    const fallback = reducedPlanRef.current?.gaze ?? { x: 0, y: 0 };
+    controller.setGaze(resolveAvatarGaze(reducedMotion, externalGaze, fallback));
+  }, [externalGaze, reducedMotion, avatarState.status]);
 
   useEffect(() => {
     const unsubscribe = subscribeLipSync((input) => {
@@ -279,7 +300,8 @@ export function AvatarStage({
       writeStoredAvatarViewport(finalViewport);
     }
     pointerActiveRef.current = false;
-    controllerRef.current?.setGaze(reducedPlanRef.current?.gaze ?? { x: 0, y: 0 });
+    const fallback = reducedPlanRef.current?.gaze ?? { x: 0, y: 0 };
+    controllerRef.current?.setGaze(resolveAvatarGaze(reducedMotion, externalGazeRef.current, fallback));
   }
 
   function handlePointerLeave() {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from hmac import compare_digest
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -19,8 +20,19 @@ from pda_security.tools import (
 )
 
 
+def _argument_field(arguments: ToolArguments, name: str) -> object:
+    """Read a typed adapter field, falling back to generic MCP tool payloads."""
+    value = getattr(arguments, name, None)
+    if value is not None:
+        return value
+    payload = getattr(arguments, "payload", None)
+    if isinstance(payload, Mapping):
+        return payload.get(name)
+    return None
+
+
 def _mail_account_id(arguments: ToolArguments) -> str | None:
-    value = getattr(arguments, "account_id", None)
+    value = _argument_field(arguments, "account_id")
     if isinstance(value, str) and value:
         return value
     return None
@@ -29,7 +41,7 @@ def _mail_account_id(arguments: ToolArguments) -> str | None:
 def _recipients(arguments: ToolArguments) -> list[str]:
     result: list[str] = []
     for field in ("to", "cc", "bcc"):
-        value = getattr(arguments, field, None)
+        value = _argument_field(arguments, field)
         if isinstance(value, str):
             result.extend(part for part in value.split(",") if part.strip())
         elif isinstance(value, (list, tuple)):
