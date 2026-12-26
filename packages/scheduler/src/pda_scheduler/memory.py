@@ -60,15 +60,21 @@ class InMemoryJobRepository:
             return copy.deepcopy(stored)
 
     def list_jobs(
-        self, states: Collection[JobState] | None = None, *, for_update: bool = False
+        self,
+        states: Collection[JobState] | None = None,
+        *,
+        for_update: bool = False,
+        kinds: Collection[str] | None = None,
     ) -> list[Job]:
         del for_update
         with self._lock:
             selected = set(states) if states is not None else None
+            selected_kinds = set(kinds) if kinds is not None else None
             jobs = [
                 job
                 for job in self._jobs.values()
-                if selected is None or job.state in selected
+                if (selected is None or job.state in selected)
+                and (selected_kinds is None or job.kind in selected_kinds)
             ]
             jobs.sort(key=lambda job: job.sequence)
             return [copy.deepcopy(job) for job in jobs]

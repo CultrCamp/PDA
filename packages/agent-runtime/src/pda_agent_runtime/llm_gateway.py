@@ -1,13 +1,25 @@
 import asyncio
+import logging
 import math
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from uuid import UUID
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable, SlotState
+from pda_providers.capture import (
+    CaptureComponent,
+    CaptureOutcome,
+    CaptureStepRecord,
+    CaptureUsage,
+    ContextCaptureWriter,
+    build_capture_components,
+    estimate_tokens,
+)
 from pda_providers.llm import (
     CancelResult,
     LLMAuthenticationError,
+    LLMCaptureContext,
     LLMCompleted,
     LLMEndpointBlocked,
     LLMEvent,
@@ -18,14 +30,56 @@ from pda_providers.llm import (
     LLMRequestCancelled,
     LLMRequestQueueFull,
     LLMStreamFactory,
+    LLMTextDelta,
     LLMTimeout,
+    LLMToolCallDelta,
     QueueAwareLLMProvider,
     UnsupportedLLMModel,
+    classify_llm_error,
 )
+
+logger = logging.getLogger(__name__)
+CAPTURE_CHECK_TIMEOUT_SECONDS = 1.0
+CAPTURE_WRITE_TIMEOUT_SECONDS = 2.0
 
 
 class LLMGatewayBusy(RuntimeError):
     """The scheduler must defer the request while the slot is held."""
+
+
+def _capture_usage(
+    components: tuple[CaptureComponent, ...],
+    completion: LLMCompleted | None,
+    received_chunks: list[str],
+) -> CaptureUsage:
+    if completion is not None and completion.usage is not None:
+        usage = completion.usage
+        if (
+            usage.prompt_tokens is not None
+            or usage.completion_tokens is not None
+            or usage.total_tokens is not None
+        ):
+            prompt = usage.prompt_tokens or 0
+            completion_tokens = usage.completion_tokens or 0
+            total = (
+                usage.total_tokens
+                if usage.total_tokens is not None
+                else prompt + completion_tokens
+            )
+            return CaptureUsage(
+                input_tokens=prompt,
+                output_tokens=completion_tokens,
+                total_tokens=total,
+                measured=usage.measured,
+            )
+    prompt_estimate = sum(component.tokens for component in components)
+    output_estimate = estimate_tokens("".join(received_chunks))
+    return CaptureUsage(
+        input_tokens=prompt_estimate,
+        output_tokens=output_estimate,
+        total_tokens=prompt_estimate + output_estimate,
+        measured=False,
+    )
 
 
 class LLMGateway:
@@ -36,13 +90,23 @@ class LLMGateway:
     """
 
     def __init__(
-        self, provider: LLMProvider, *, slot_store: LLMSlotStore, timeout_seconds: float
+        self,
+        provider: LLMProvider,
+        *,
+        slot_store: LLMSlotStore,
+        timeout_seconds: float,
+        capture: ContextCaptureWriter | None = None,
+        provider_id: UUID | None = None,
+        provider_key: str | None = None,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("The LLM timeout must be finite and positive")
         self._provider = provider
         self._slot_store = slot_store
         self._timeout_seconds = timeout_seconds
+        self._capture = capture
+        self._provider_id = provider_id
+        self._provider_key = provider_key
         self._stream_request_id: UUID | None = None
         self._stream_epoch: int | None = None
 
@@ -69,29 +133,125 @@ class LLMGateway:
         )
 
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
-        """Stream one request or raise LLMGatewayBusy before provider I/O."""
-        if isinstance(self._provider, QueueAwareLLMProvider):
-            with self._slot_store.locked() as slot:
-                if slot is None or slot.state().lifecycle_state != "idle":
-                    raise LLMGatewayBusy(
-                        "The previous LLM request still holds the slot"
+        """Stream one request or raise LLMGatewayBusy before provider I/O.
+
+        Context capture happens once after the request ends and after the
+        provider slot has been released. Capture failures never affect the
+        model stream or the single-slot contract.
+        """
+        capture = request.capture
+        capture_active = False
+        started_at = datetime.now(UTC)
+        if capture is not None and self._capture is not None:
+            try:
+                async with asyncio.timeout(CAPTURE_CHECK_TIMEOUT_SECONDS):
+                    capture_active = await self._capture.enabled(
+                        capture.stream.owner_id
                     )
-            stream = self._provider.stream_with_guard(
-                request, lambda start: self._stream_with_slot(request, start)
-            )
-        else:
-            stream = self._stream_with_slot(
-                request, lambda: self._provider.stream(request)
-            )
+            except Exception:  # noqa: BLE001 - capture must never block chat.
+                logger.warning("context_capture_unavailable")
+                capture_active = False
+        outcome: CaptureOutcome = "succeeded"
+        error_code: str | None = None
         completion: LLMCompleted | None = None
-        async with aclosing(stream) as events:
-            async for event in events:
-                if isinstance(event, LLMCompleted):
-                    completion = event
-                    break
-                yield event
+        received_chunks: list[str] = []
+        try:
+            if isinstance(self._provider, QueueAwareLLMProvider):
+                with self._slot_store.locked() as slot:
+                    if slot is None or slot.state().lifecycle_state != "idle":
+                        raise LLMGatewayBusy(
+                            "The previous LLM request still holds the slot"
+                        )
+                stream = self._provider.stream_with_guard(
+                    request, lambda start: self._stream_with_slot(request, start)
+                )
+            else:
+                stream = self._stream_with_slot(
+                    request, lambda: self._provider.stream(request)
+                )
+            async with aclosing(stream) as events:
+                async for event in events:
+                    if isinstance(event, LLMCompleted):
+                        completion = event
+                        break
+                    if isinstance(event, LLMTextDelta):
+                        received_chunks.append(event.text)
+                    elif isinstance(event, LLMToolCallDelta):
+                        received_chunks.append(event.arguments)
+                    yield event
+        except LLMGatewayBusy:
+            # Nothing reached the provider, so there is no model input to capture.
+            capture_active = False
+            raise
+        except LLMRequestCancelled, asyncio.CancelledError, GeneratorExit:
+            outcome, error_code = "cancelled", "cancelled"
+            raise
+        except LLMProviderError as exc:
+            classified, error_code = classify_llm_error(exc)
+            outcome = "cancelled" if classified == "cancelled" else "failed"
+            raise
+        except Exception:
+            outcome, error_code = "failed", "failed"
+            raise
+        finally:
+            if capture is not None and capture_active and self._capture is not None:
+                await self._record_capture(
+                    request,
+                    capture,
+                    started_at=started_at,
+                    completion=completion,
+                    outcome=outcome,
+                    error_code=error_code,
+                    received_chunks=received_chunks,
+                )
         if completion is not None:
             yield completion
+
+    async def _record_capture(
+        self,
+        request: LLMRequest,
+        capture: LLMCaptureContext,
+        *,
+        started_at: datetime,
+        completion: LLMCompleted | None,
+        outcome: CaptureOutcome,
+        error_code: str | None,
+        received_chunks: list[str],
+    ) -> None:
+        assert self._capture is not None
+        try:
+            components = build_capture_components(request, turn_id=capture.turn_id)
+            step = CaptureStepRecord(
+                id=uuid4(),
+                owner_id=capture.stream.owner_id,
+                stream_kind=capture.stream.kind,
+                stream_id=capture.stream.stream_id,
+                turn_id=capture.turn_id,
+                trace_id=capture.trace_id,
+                request_id=request.request_id,
+                model=request.model,
+                provider_id=self._provider_id,
+                provider_key=self._provider_key,
+                core_prompt_version=capture.core_prompt_version,
+                prompt_hash=capture.prompt_hash,
+                character_id=capture.character_id,
+                character_name=capture.character_name,
+                bundle_version=capture.bundle_version,
+                outcome=outcome,
+                error_code=error_code,
+                started_at=started_at,
+                ended_at=datetime.now(UTC),
+                usage=_capture_usage(components, completion, received_chunks),
+                components=components,
+                recalled_memory_ids=capture.recalled_memory_ids,
+            )
+            async with asyncio.timeout(CAPTURE_WRITE_TIMEOUT_SECONDS):
+                await self._capture.record(step)
+        except Exception as exc:  # noqa: BLE001 - capture is best effort debug data.
+            logger.warning(
+                "context_capture_write_failed code=%s",
+                getattr(exc, "code", type(exc).__name__),
+            )
 
     async def _stream_with_slot(
         self, request: LLMRequest, start: LLMStreamFactory

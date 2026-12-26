@@ -2958,3 +2958,103 @@ Index(
     realtime_event.c.owner_id,
     realtime_event.c.occurred_at,
 )
+
+# ---------------------------------------------------------------------------
+# 0031_context_capture (ADR-032 / FR-13)
+# ---------------------------------------------------------------------------
+
+context_capture = Table(
+    "context_capture",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("stream_kind", Text, nullable=False),
+    Column("stream_id", _uuid(), nullable=False),
+    Column("turn_id", _uuid(), nullable=False),
+    Column("trace_id", _uuid(), nullable=False),
+    Column("request_id", _uuid(), nullable=False),
+    Column("model", Text, nullable=False),
+    Column("provider_id", _uuid(), nullable=True),
+    Column("provider_key", Text, nullable=True),
+    Column("core_prompt_version", Integer, nullable=False),
+    Column("prompt_hash", Text, nullable=False),
+    Column("character_id", _uuid(), nullable=True),
+    Column("character_name", Text, nullable=True),
+    Column("bundle_version", Integer, nullable=True),
+    Column("outcome", Text, nullable=False),
+    Column("error_code", Text, nullable=True),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("ended_at", DateTime(timezone=True), nullable=False),
+    Column("input_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("output_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("total_tokens", Integer, nullable=False, server_default=text("0")),
+    Column("usage_measured", Boolean, nullable=False, server_default=text("true")),
+    Column("pricing_version", Integer, nullable=True),
+    Column("components_cipher", _BYTEA, nullable=False),
+    Column("key_version", Integer, nullable=False),
+    Column(
+        "recalled_memory_ids",
+        _uuid_array(),
+        nullable=False,
+        server_default=text("'{}'::uuid[]"),
+    ),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("deleted_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint(
+        "stream_kind IN ('conversation', 'agentic_task_run')",
+        name="context_capture_stream_kind_check",
+    ),
+    CheckConstraint(
+        "outcome IN ('succeeded', 'failed', 'cancelled')",
+        name="context_capture_outcome_check",
+    ),
+    CheckConstraint(
+        "core_prompt_version > 0",
+        name="context_capture_core_prompt_version_check",
+    ),
+    CheckConstraint(
+        "length(prompt_hash) > 0", name="context_capture_prompt_hash_check"
+    ),
+    CheckConstraint("length(model) > 0", name="context_capture_model_check"),
+    CheckConstraint("input_tokens >= 0", name="context_capture_input_tokens_check"),
+    CheckConstraint("output_tokens >= 0", name="context_capture_output_tokens_check"),
+    CheckConstraint("total_tokens >= 0", name="context_capture_total_tokens_check"),
+    CheckConstraint("key_version > 0", name="context_capture_key_version_check"),
+    CheckConstraint(
+        "error_code IS NULL OR length(error_code) > 0",
+        name="context_capture_error_code_check",
+    ),
+)
+
+Index(
+    "context_capture_owner_stream",
+    context_capture.c.owner_id,
+    context_capture.c.stream_kind,
+    context_capture.c.stream_id,
+    context_capture.c.started_at,
+)
+Index(
+    "context_capture_owner_started",
+    context_capture.c.owner_id,
+    context_capture.c.started_at,
+)
+Index(
+    "context_capture_owner_request",
+    context_capture.c.owner_id,
+    context_capture.c.request_id,
+)
+Index(
+    "context_capture_memory_ids",
+    context_capture.c.recalled_memory_ids,
+    postgresql_using="gin",
+)

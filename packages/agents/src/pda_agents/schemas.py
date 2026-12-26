@@ -1,5 +1,6 @@
 """Strict manifest and role input/output schemas."""
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import (
@@ -341,23 +342,145 @@ class EmotionOutput(RoleOutputBase):
     reason_summary: str = ""
 
 
+ProactiveTrigger = Literal[
+    "morning_briefing",
+    "evening_briefing",
+    "schedule_reminder",
+    "interest_update",
+    "greeting",
+    "suggestion",
+]
+ProactiveSeverity = Literal["NORMAL", "LOW", "SILENT"]
+ProactiveChannel = Literal["inbox", "push"]
+ProactiveDecision = Literal["send", "defer", "skip"]
+ProactiveReasonCode = Literal[
+    "due",
+    "quiet_hours",
+    "recent_activity",
+    "cap_reached",
+    "cooldown_active",
+    "duplicate",
+    "category_disabled",
+    "consent_missing",
+    "opt_out",
+    "user_stopped",
+    "low_value",
+    "no_content",
+    "invalid_proposal",
+    "llm_fallback",
+]
+
+_PROACTIVE_FORBIDDEN_SEVERITIES: frozenset[str] = frozenset({"HIGH", "CRITICAL"})
+
+
+def _normalize_proactive_severity(value: Any, *, allow_none: bool) -> Any:
+    if value is None:
+        if allow_none:
+            return None
+        return value
+    if isinstance(value, str):
+        if value in _PROACTIVE_FORBIDDEN_SEVERITIES:
+            raise ValueError(
+                f"proactive severity {value!r} is not allowed; use NORMAL, LOW, or SILENT"
+            )
+        if value == "info":
+            return "NORMAL"
+    return value
+
+
+def _require_aware_iso_datetime(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("value must be an ISO 8601 datetime") from error
+    if parsed.tzinfo is None:
+        raise ValueError("datetime must include timezone information")
+    return value
+
+
 class ProactiveInput(RoleInputBase):
-    trigger: str = Field(min_length=1)
+    trigger: ProactiveTrigger
     due_at: str = Field(min_length=1)
     quiet_hours: bool = False
-    severity: str = Field(default="info", min_length=1)
+    severity: ProactiveSeverity = "NORMAL"
     recent_interactions: int = Field(default=0, ge=0)
     cap_counters: dict[str, int] = Field(default_factory=dict)
 
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _severity_alias(cls, value: Any) -> Any:
+        return _normalize_proactive_severity(value, allow_none=False)
+
+    @field_validator("due_at")
+    @classmethod
+    def _aware_due_at(cls, value: str) -> str:
+        return _require_aware_iso_datetime(value)
+
+    @field_validator("cap_counters")
+    @classmethod
+    def _non_negative_cap_counters(cls, value: dict[str, int]) -> dict[str, int]:
+        if any(counter < 0 for counter in value.values()):
+            raise ValueError("cap counters must be >= 0")
+        return value
+
 
 class ProactiveOutput(RoleOutputBase):
-    decision: Literal["send", "defer", "skip"]
-    reason_code: str = Field(min_length=1)
+    decision: ProactiveDecision
+    reason_code: ProactiveReasonCode
     proposed_content: str | None = None
-    severity: str | None = None
-    channel: str | None = None
+    severity: ProactiveSeverity | None = None
+    channel: ProactiveChannel | None = None
     next_review_at: str | None = None
     candidate_job: str | None = None
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _severity_alias(cls, value: Any) -> Any:
+        return _normalize_proactive_severity(value, allow_none=True)
+
+    @field_validator("channel", mode="before")
+    @classmethod
+    def _channel_alias(cls, value: Any) -> Any:
+        if value == "web_push":
+            return "push"
+        return value
+
+    @field_validator("next_review_at")
+    @classmethod
+    def _aware_next_review_at(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_aware_iso_datetime(value)
+
+    @model_validator(mode="after")
+    def _cross_field_rules(self) -> ProactiveOutput:
+        if self.decision == "send":
+            if self.proposed_content is None or not self.proposed_content.strip():
+                raise ValueError("send requires non-blank proposed_content")
+            if self.severity is None:
+                raise ValueError("send requires severity")
+            if self.channel is None:
+                raise ValueError("send requires channel")
+            if self.next_review_at is not None:
+                raise ValueError("send must not include next_review_at")
+        elif self.decision == "defer":
+            if self.next_review_at is None:
+                raise ValueError("defer requires next_review_at")
+            if self.candidate_job is not None:
+                raise ValueError("defer must not include candidate_job")
+        else:
+            if any(
+                value is not None
+                for value in (
+                    self.proposed_content,
+                    self.severity,
+                    self.channel,
+                    self.next_review_at,
+                    self.candidate_job,
+                )
+            ):
+                raise ValueError("skip must not include proposal fields")
+        return self
 
 
 INPUT_MODELS: dict[AgentRole, type[RoleInputBase]] = {

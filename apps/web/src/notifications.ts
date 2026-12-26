@@ -41,6 +41,13 @@ export type DeliveryRecord = {
   error_redacted: string | null;
 };
 
+export type SidechannelMailOutcome = {
+  status: "sent" | "failed" | "timeout" | "rejected";
+  error: string | null;
+  message_id: string | null;
+  recipient_count: number;
+};
+
 export type QuietHours = {
   enabled: boolean;
   start: string;
@@ -170,10 +177,13 @@ export async function sendTestNotification(input: {
   severity?: Severity;
   summary?: string;
   deep_link?: string;
+  mail_account_id?: string;
+  mail_to?: string[];
 }): Promise<{
   notification: Notification;
   routing: NotificationDetail["routing"];
   push: { sent: number; failed: number; deactivated: number };
+  mail: SidechannelMailOutcome | null;
 }> {
   return chatRequest("/notifications/test", {
     method: "POST",

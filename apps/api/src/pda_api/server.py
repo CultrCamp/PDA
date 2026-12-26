@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import uvicorn
 from cryptography import x509
@@ -48,7 +49,9 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_mail.client import MailService
 from pda_mail.service import MailAccountService
+from pda_mail.sidechannel import SidechannelMailDispatcher
 from pda_mcp.bundled.seeding import resolve_bundled_command
 from pda_mcp.manager import MCPManager
 from pda_mcp.transports import build_transport
@@ -56,6 +59,7 @@ from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
+from pda_notifications.proactive import BriefingSource
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
@@ -63,6 +67,7 @@ from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
+from pda_persistence.context_capture import PostgresContextCapture
 from pda_persistence.db import (
     create_engine,
     create_null_pool_engine,
@@ -96,6 +101,11 @@ from pda_persistence.notifications import (
 )
 from pda_persistence.personality import PostgresPersonalityStore
 from pda_persistence.postgres import Claim
+from pda_persistence.proactive import (
+    PostgresProactiveDeliveryStore,
+    PostgresProactivePolicyStore,
+    PostgresRecentActivityReader,
+)
 from pda_persistence.providers import (
     PostgresProviderStore,
     ProviderConflict,
@@ -125,6 +135,13 @@ from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
 from pda_scheduler import PriorityJobScheduler
 from pda_security.tools import Principal, ToolError, ToolRegistry
+from pda_worker.proactive import (
+    BriefingItem,
+    BriefingProvider,
+    BriefingSourceCollector,
+    ProactiveJobPayload,
+    ProactiveRuntime,
+)
 from pda_worker.runtime import DynamicAgentWorker
 from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedule
 
@@ -302,6 +319,7 @@ def create_server_app(
             chat_store = _AutoProvisionRoutingChat(
                 sessions, chat_cipher, ephemeral_store
             )
+            context_capture_store = PostgresContextCapture(sessions, chat_cipher)
             provider_store = PostgresProviderStore(sessions, provider_cipher)
             repaired = await provider_store.migrate_capability_settings()
             logger.info("provider_capability_config_ready repaired=%s", repaired)
@@ -377,8 +395,9 @@ def create_server_app(
             )
             tool_store = PostgresToolStore(sessions)
             mail_store = PostgresMailStore(sessions, chat_cipher)
+            mail_accounts = MailAccountService(mail_store)
             app.state.mail = mail_store
-            app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
+            app.state.tools.mail_send = MailPolicyBridge(mail_accounts)
             command_allowlist = frozenset(config.mcp_command_allowlist)
             bundled_command = resolve_bundled_command()
             if bundled_command is not None:
@@ -419,20 +438,81 @@ def create_server_app(
                 ]
             )
             vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
+            timezone = ZoneInfo(getattr(config, "timezone", None) or "UTC")
             notification_store = PostgresNotificationStore(sessions, chat_cipher)
-            notification_service = NotificationService(notification_store)
+            notification_service = NotificationService(
+                notification_store, timezone=timezone
+            )
             app.state.notification_store = notification_store
             app.state.notifications = notification_service
-            app.state.notification_policy_store = PostgresNotificationPolicyStore(
-                sessions
+            app.state.sidechannel_mail = SidechannelMailDispatcher(
+                mail_accounts, MailService(mail_store), notification_service
             )
+            notification_policy_store = PostgresNotificationPolicyStore(sessions)
+            app.state.notification_policy_store = notification_policy_store
             app.state.vapid_keys = vapid_keys
             app.state.vapid_subject = config.vapid_subject
-            app.state.push_dispatcher = PushDispatcher(
+            push_dispatcher = PushDispatcher(
                 notification_service,
                 vapid=vapid_keys,
                 subject=config.vapid_subject,
             )
+            app.state.push_dispatcher = push_dispatcher
+            proactive_policy_store = PostgresProactivePolicyStore(sessions)
+            proactive_delivery_store = PostgresProactiveDeliveryStore(sessions)
+            recent_activity_reader = PostgresRecentActivityReader(sessions)
+            app.state.proactive_policy_store = proactive_policy_store
+            app.state.proactive_delivery_store = proactive_delivery_store
+            app.state.recent_activity = recent_activity_reader
+
+            async def empty_briefing_source(
+                _owner_id: UUID, _payload: ProactiveJobPayload
+            ) -> list[BriefingItem]:
+                return []
+
+            async def server_briefing_source(
+                _owner_id: UUID, _payload: ProactiveJobPayload
+            ) -> list[BriefingItem]:
+                try:
+                    health = await chat_store.worker_health()
+                except Exception:
+                    logger.warning("briefing_server_source_failed", exc_info=True)
+                    return []
+                if health.status is None:
+                    return []
+                readiness = {
+                    "ready": "정상",
+                    "blocked": "차단됨",
+                    "stale": "응답 지연",
+                    "missing": "상태 없음",
+                }.get(health.readiness_state, health.readiness_state)
+                return [
+                    BriefingItem(
+                        kind="server",
+                        title="서버 상태",
+                        detail=readiness,
+                    )
+                ]
+
+            briefing_providers: dict[BriefingSource, BriefingProvider] = {
+                "calendar": empty_briefing_source,
+                "weather": empty_briefing_source,
+                "mail": empty_briefing_source,
+                "server": server_briefing_source,
+            }
+            briefing_collector = BriefingSourceCollector(briefing_providers)
+            app.state.briefing_source_collector = briefing_collector
+            proactive_runtime = ProactiveRuntime(
+                proactive_policy_store,
+                notification_policy_store,
+                recent_activity_reader,
+                proactive_delivery_store,
+                notification_service,
+                dispatcher=push_dispatcher,
+                timezone=timezone,
+                collector=briefing_collector,
+            )
+            app.state.proactive_runtime = proactive_runtime
             emotion_engine = EmotionEngine(PostgresEmotionStore(sessions))
             memory_engine = MemoryEngine(PostgresMemoryStore(sessions))
             personality_engine = PersonalityEngine(
@@ -444,6 +524,7 @@ def create_server_app(
 
             app.state.auth.store = auth_store
             app.state.chat = chat_store
+            app.state.context_capture = context_capture_store
             app.state.retention = PostgresRetentionStore(sessions)
             app.state.characters = PostgresCharacters(chat_store)
             app.state.speech_profiles = PostgresSpeechProfiles(sessions)
@@ -572,6 +653,7 @@ def create_server_app(
                 connect_timeout_seconds=config.llm_connect_timeout_seconds,
                 include_stream_usage=config.llm_include_stream_usage,
                 chat_logging=config.chat_logging,
+                capture_writer=context_capture_store,
                 emotion=emotion_engine,
                 memory=memory_engine,
                 personality=personality_engine,
@@ -581,6 +663,7 @@ def create_server_app(
                 frame_context=frame_context,
                 principal_mode=config.auth_mode,
                 scheduler=initial_scheduler,
+                proactive_runtime=proactive_runtime,
             )
 
             last_cleanup = 0.0
@@ -680,6 +763,7 @@ def create_server_app(
                 app.state.job_owner_id = None
                 app.state.auth.store = None
                 app.state.chat = None
+                app.state.context_capture = None
                 app.state.retention = None
                 app.state.characters = None
                 app.state.speech_profiles = None
@@ -698,9 +782,14 @@ def create_server_app(
                 app.state.widget_engine = None
                 app.state.notification_store = None
                 app.state.notifications = None
+                app.state.sidechannel_mail = None
                 app.state.notification_policy_store = None
                 app.state.vapid_keys = None
                 app.state.push_dispatcher = None
+                app.state.proactive_policy_store = None
+                app.state.proactive_delivery_store = None
+                app.state.recent_activity = None
+                app.state.proactive_runtime = None
                 app.state.setup_state = None
                 app.state.server_timezone_service = None
                 app.state.server_timezone_resolver = None

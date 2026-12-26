@@ -1,8 +1,9 @@
+import inspect
 import json
 import logging
 import time
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -24,7 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from pda_attachments import ParsedAttachment
 from pda_persistence.attachments import (
@@ -58,7 +59,7 @@ from pda_persistence.chat import (
     WorkerHealth,
     WorkerStatus,
 )
-from pda_persistence.db import affected_rows, session_scope
+from pda_persistence.db import affected_rows, connection_scope, session_scope
 from pda_persistence.parts import (
     MessagePart,
     StoredPart,
@@ -74,6 +75,7 @@ from pda_persistence.realtime import (
 from pda_persistence.realtime import append_owner_event as append_realtime_event
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.schema import (
+    character_bundle,
     chat_attempt,
     chat_job,
     chat_outbox,
@@ -110,6 +112,8 @@ class Claim:
     temporary: bool = False
     recall_existing_memories: bool = False
     idempotency_key: UUID | None = None
+    character_name: str | None = None
+    bundle_version: int | None = None
 
 
 def make_interval(*, days: int | None = None, secs: int | None = None):
@@ -169,6 +173,13 @@ def _conversation_select():
 
 
 logger = logging.getLogger(__name__)
+
+
+async def _invalidate_connection(connection: AsyncConnection) -> None:
+    """Discard a connection whose advisory lock state is uncertain."""
+    result = connection.invalidate()
+    if inspect.isawaitable(result):
+        await result
 
 
 class PostgresChat:
@@ -1170,13 +1181,35 @@ class PostgresChat:
 
     @asynccontextmanager
     async def worker_lock(self) -> AsyncGenerator[bool]:
-        async with self._connection() as session:
-            # The pool resets session locks on release and PostgreSQL releases them on death.
-            acquired = await session.scalar(select(func.pg_try_advisory_lock(8162291)))
-            # Session-level advisory locks survive COMMIT. Closing the implicit
-            # transaction keeps the connection idle while the lock is held so
-            # other pool connections are not blocked behind an open snapshot.
-            await session.commit()
+        async with AsyncExitStack() as stack:
+            try:
+                connection = await stack.enter_async_context(
+                    connection_scope(self._sessions)
+                )
+            except SQLAlchemyError, OSError, TimeoutError:
+                raise ChatUnavailable from None
+            # Session-level advisory locks survive COMMIT/ROLLBACK and belong
+            # to the PostgreSQL session (pooled connection), so the same
+            # dedicated connection must acquire, commit the acquire
+            # transaction, run the body, unlock, and commit the unlock
+            # transaction. Pool reset only rolls back and would not release
+            # a lock left on a different pooled connection.
+            acquired = False
+            try:
+                acquired = bool(
+                    await connection.scalar(select(func.pg_try_advisory_lock(8162291)))
+                )
+                await connection.commit()
+            except SQLAlchemyError, OSError, TimeoutError:
+                if acquired:
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                raise ChatUnavailable from None
+            except BaseException:
+                if acquired:
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                raise
             if not acquired:
                 now = time.monotonic()
                 if (
@@ -1185,12 +1218,30 @@ class PostgresChat:
                 ):
                     self._last_lock_warning = now
                     logger.warning("chat_worker_lock_unavailable lock=8162291")
+                yield False
+                return
             try:
-                yield bool(acquired)
+                yield True
             finally:
-                if acquired:
-                    await session.scalar(select(func.pg_advisory_unlock(8162291)))
-                    await session.commit()
+                try:
+                    unlocked = bool(
+                        await connection.scalar(
+                            select(func.pg_advisory_unlock(8162291))
+                        )
+                    )
+                    await connection.commit()
+                except SQLAlchemyError, OSError, TimeoutError:
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                    raise ChatUnavailable from None
+                except BaseException:
+                    # Never return a connection to the pool while it may
+                    # still hold the session-level advisory lock.
+                    with suppress(BaseException):
+                        await _invalidate_connection(connection)
+                    raise
+                if not unlocked:
+                    logger.warning("chat_worker_lock_release_failed lock=8162291")
 
     async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
         async with self._connection() as session, session.begin():
@@ -1236,6 +1287,8 @@ class PostgresChat:
                             persona_traits.c.base_system_prompt_key_version,
                             conversation.c.persona_id,
                             conversation.c.character_id,
+                            character_bundle.c.name.label("character_name"),
+                            character_bundle.c.version.label("bundle_version"),
                             personality_state.c.tone_tags,
                             personality_state.c.tastes,
                             personality_state.c.habits,
@@ -1251,6 +1304,10 @@ class PostgresChat:
                         .join(
                             persona_traits,
                             persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .outerjoin(
+                            character_bundle,
+                            character_bundle.c.id == conversation.c.character_id,
                         )
                         .outerjoin(
                             personality_state,
@@ -1310,6 +1367,8 @@ class PostgresChat:
                 _personality_expression(row),
                 owner_id=owner_id,
                 idempotency_key=row["idempotency_key"],
+                character_name=row["character_name"],
+                bundle_version=row["bundle_version"],
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:
