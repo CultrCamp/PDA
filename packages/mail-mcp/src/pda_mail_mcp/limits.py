@@ -8,7 +8,12 @@ from pydantic import BaseModel
 
 from pda_mail.messages import MailMessageSummary
 
-from .models import MailGetResult, MailSearchResult
+from .models import (
+    MailGetResult,
+    MailMarkReadResult,
+    MailSearchResult,
+    MailSendResult,
+)
 
 
 def _encoded_size(model: BaseModel) -> int:
@@ -203,6 +208,55 @@ def _shrink_search_folder(result: MailSearchResult, max_bytes: int) -> MailSearc
     while _encoded_size(current) > max_bytes and folder:
         folder = folder[: len(folder) // 2]
         current = result.model_copy(update={"folder": folder, "truncated": True})
+    if _encoded_size(current) > max_bytes:
+        raise ValueError("result_size_cap_unreachable")
+    return current
+
+
+def fit_mark_read_result(
+    result: MailMarkReadResult, max_bytes: int
+) -> MailMarkReadResult:
+    """Shrink the folder only when the fixed result skeleton exceeds the cap."""
+    if _encoded_size(result) <= max_bytes:
+        return result
+    folder = result.folder
+    current = result
+    while _encoded_size(current) > max_bytes and folder:
+        folder = folder[: len(folder) // 2]
+        current = result.model_copy(update={"folder": folder})
+    if _encoded_size(current) > max_bytes:
+        raise ValueError("result_size_cap_unreachable")
+    return current
+
+
+def fit_send_result(result: MailSendResult, max_bytes: int) -> MailSendResult:
+    """Keep the longest fitting recipient prefix and report truncation."""
+    if _encoded_size(result) <= max_bytes:
+        return result
+    recipients = list(result.recipients)
+    total = len(recipients)
+
+    def build(kept: int) -> MailSendResult:
+        return result.model_copy(
+            update={"recipients": tuple(recipients[:kept]), "truncated": True}
+        )
+
+    low, high = 0, total
+    while low < high:
+        mid = (low + high + 1) // 2
+        if _encoded_size(build(mid)) <= max_bytes:
+            low = mid
+        else:
+            high = mid - 1
+    if _encoded_size(build(low)) <= max_bytes:
+        return build(low)
+    message_id = result.message_id
+    current = build(0)
+    while _encoded_size(current) > max_bytes and message_id:
+        message_id = message_id[: len(message_id) // 2]
+        current = result.model_copy(
+            update={"message_id": message_id, "recipients": (), "truncated": True}
+        )
     if _encoded_size(current) > max_bytes:
         raise ValueError("result_size_cap_unreachable")
     return current

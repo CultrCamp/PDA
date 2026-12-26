@@ -115,6 +115,7 @@ def install_personality(
             ),
             source="neutral_calibration",
             context_ref=event_id,
+            trace_id=getattr(request.state, "trace_id", None),
         )
         return outcome.reason
 

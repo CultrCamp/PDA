@@ -19,6 +19,7 @@ from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore
 from pda_notifications.webpush import generate_vapid_keys
+from pda_persistence.notifications import NotificationUnavailable
 
 ORIGIN = "http://testserver"
 
@@ -367,6 +368,124 @@ def test_deep_link_allowlist_and_unsupported_endpoint_rejection() -> None:
         routing = ok.json()["routing"]
         assert routing["channels"] == ["inbox"]
         assert routing["push_silent"] is True
+
+
+class _RecordingStore(InMemoryNotificationStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, UUID | None]] = []
+
+    async def create(
+        self,
+        owner_id: UUID,
+        data: NotificationCreate,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
+    ):
+        self.calls.append(("create", trace_id))
+        return await super().create(owner_id, data, now, trace_id=trace_id)
+
+    async def mark_read(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
+    ):
+        self.calls.append(("mark_read", trace_id))
+        return await super().mark_read(
+            owner_id, notification_id, now, trace_id=trace_id
+        )
+
+    async def ack(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
+    ):
+        self.calls.append(("ack", trace_id))
+        return await super().ack(owner_id, notification_id, now, trace_id=trace_id)
+
+
+def test_notification_mutations_forward_trace_id_without_inprocess_hub() -> None:
+    owner_id = uuid4()
+
+    async def authorize(_request):
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    store = _RecordingStore()
+    app.state.notification_store = store
+    app.state.notifications = NotificationService(store)
+    headers = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert not hasattr(app.state, "notification_hub")
+        created = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "NORMAL", "summary": "trace me"},
+        )
+        assert created.status_code == 201, created.text
+        notification_id = created.json()["notification"]["id"]
+        read = client.post(
+            f"/api/v1/notifications/{notification_id}/read", headers=headers
+        )
+        assert read.status_code == 200, read.text
+        acked = client.post(
+            f"/api/v1/notifications/{notification_id}/ack", headers=headers
+        )
+        assert acked.status_code == 200, acked.text
+        assert store.calls == [
+            ("create", UUID(created.headers["X-Trace-Id"])),
+            ("mark_read", UUID(read.headers["X-Trace-Id"])),
+            ("ack", UUID(acked.headers["X-Trace-Id"])),
+        ]
+
+
+class _UnavailableStore(InMemoryNotificationStore):
+    async def create(self, owner_id, data, now, *, trace_id=None):
+        raise NotificationUnavailable
+
+    async def mark_read(self, owner_id, notification_id, now, *, trace_id=None):
+        raise NotificationUnavailable
+
+    async def ack(self, owner_id, notification_id, now, *, trace_id=None):
+        raise NotificationUnavailable
+
+
+def test_notification_storage_unavailable_returns_503() -> None:
+    owner_id = uuid4()
+
+    async def authorize(_request):
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    store = _UnavailableStore()
+    app.state.notification_store = store
+    app.state.notifications = NotificationService(store)
+    headers = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as client:
+        created = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "NORMAL", "summary": "unavailable"},
+        )
+        assert created.status_code == 503
+        assert created.json()["code"] == "storage_unavailable"
+        missing_read = client.post(
+            f"/api/v1/notifications/{uuid4()}/read", headers=headers
+        )
+        assert missing_read.status_code == 503
+        assert missing_read.json()["code"] == "storage_unavailable"
+        missing_ack = client.post(
+            f"/api/v1/notifications/{uuid4()}/ack", headers=headers
+        )
+        assert missing_ack.status_code == 503
+        assert missing_ack.json()["code"] == "storage_unavailable"
 
 
 def test_push_subscription_input_validates_endpoint() -> None:

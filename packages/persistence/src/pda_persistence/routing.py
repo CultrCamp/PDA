@@ -23,6 +23,11 @@ from pda_persistence.chat import (
 from pda_persistence.ephemeral import EphemeralConversationStore, EphemeralStatus
 from pda_persistence.parts import StoredPart
 from pda_persistence.postgres import Claim, PostgresChat
+from pda_persistence.realtime import (
+    OwnerEvent,
+    TransientOwnerEventHub,
+    transient_conversation_changed,
+)
 from pda_persistence.settings import ChatCipher
 
 
@@ -41,28 +46,81 @@ class RoutingChat(PostgresChat):
     ) -> None:
         super().__init__(session_factory, cipher)
         self.ephemeral = ephemeral
+        self.transient_events = TransientOwnerEventHub()
+        self.ephemeral.add_expire_listener(self._on_ephemeral_expired)
+
+    def _on_ephemeral_expired(self, owner_id: UUID) -> None:
+        self.transient_events.publish(
+            owner_id,
+            transient_conversation_changed(
+                owner_id,
+                conversation_id=None,
+                active=False,
+                ephemeral=False,
+                event_seq=0,
+            ),
+        )
 
     async def ephemeral_status(self, owner_id: UUID) -> EphemeralStatus:
         return await self.ephemeral.status(owner_id)
 
     async def ephemeral_start(
-        self, owner_id: UUID, *, recall_existing_memories: bool = True
+        self,
+        owner_id: UUID,
+        *,
+        recall_existing_memories: bool = True,
+        trace_id: UUID | None = None,
     ) -> EphemeralStatus:
         # Switch only after the durable active conversation has no pending work.
         if await self.active_pending_jobs(owner_id) > 0:
             raise ChatConflict("conversation_busy")
         snapshot = await self.active_snapshot(owner_id)
-        return await self.ephemeral.start(
+        status = await self.ephemeral.start(
             owner_id,
             snapshot,
             recall_existing_memories=recall_existing_memories,
         )
+        self.transient_events.publish(
+            owner_id,
+            transient_conversation_changed(
+                owner_id,
+                conversation_id=status.conversation_id,
+                active=True,
+                ephemeral=True,
+                event_seq=0,
+                trace_id=trace_id,
+            ),
+        )
+        return status
 
     async def ephemeral_recall(self, owner_id: UUID, recall: bool) -> EphemeralStatus:
         return await self.ephemeral.set_recall(owner_id, recall)
 
-    async def ephemeral_stop(self, owner_id: UUID) -> EphemeralStatus:
-        return await self.ephemeral.stop(owner_id)
+    async def ephemeral_stop(
+        self, owner_id: UUID, *, trace_id: UUID | None = None
+    ) -> EphemeralStatus:
+        before = await self.ephemeral.status(owner_id)
+        status = await self.ephemeral.stop(owner_id)
+        if before.active:
+            self.transient_events.publish(
+                owner_id,
+                transient_conversation_changed(
+                    owner_id,
+                    conversation_id=None,
+                    active=False,
+                    ephemeral=False,
+                    event_seq=0,
+                    trace_id=trace_id,
+                ),
+            )
+        return status
+
+    async def owner_events(
+        self, owner_id: UUID, after: int, limit: int
+    ) -> list[OwnerEvent]:
+        if self._sessions is None:
+            return []
+        return await super().owner_events(owner_id, after, limit)
 
     async def ephemeral_expression(self, claim: Claim, expression: dict) -> None:
         if claim.ephemeral and claim.owner_id is not None:

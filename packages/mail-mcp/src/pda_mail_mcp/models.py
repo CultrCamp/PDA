@@ -48,3 +48,21 @@ class MailGetResult(MailMCPModel):
     message: MailMessage
     truncated: bool = False
     untrusted_data: Literal[True] = True
+
+
+class MailMarkReadResult(MailMCPModel):
+    """Result of an explicit ``+FLAGS (\\Seen)`` request on one message."""
+
+    account_id: UUID
+    folder: str
+    uid: int
+    marked_read: Literal[True] = True
+
+
+class MailSendResult(MailMCPModel):
+    """Result of a sent message; recipients are the policy-checked addresses."""
+
+    account_id: UUID
+    message_id: str
+    recipients: tuple[str, ...]
+    truncated: bool = False

@@ -342,6 +342,7 @@ class EmotionEngine:
         context_ref: UUID | None = None,
         temporary: bool = False,
         now: datetime | None = None,
+        trace_id: UUID | None = None,
     ) -> ApplyOutcome:
         return await self.store.apply(
             persona_id,
@@ -353,6 +354,7 @@ class EmotionEngine:
             limits=self.limits,
             instance_id=self.instance_id,
             now=now or self._clock(),
+            trace_id=trace_id,
         )
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:

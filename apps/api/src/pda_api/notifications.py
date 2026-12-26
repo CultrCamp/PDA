@@ -1,15 +1,14 @@
 """Notification inbox, policy settings, Web Push subscriptions, and test delivery (FR-09/13/18).
 
-Durable inbox state is the source of truth. Realtime streams receive
-``notification.created/read/ack`` hints from an in-process hub; reconnecting
-clients catch up through ``GET /api/v1/notifications``.
+Durable inbox state is the source of truth. Notification transitions append
+``notification.created/read/ack`` events to the owner realtime event stream in
+the same transaction; reconnecting clients catch up through
+``GET /api/v1/notifications``.
 """
 
 import asyncio
 import logging
-from collections import deque
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from datetime import UTC, datetime, time
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -41,79 +40,9 @@ from pda_notifications.store import (
     NotificationMissing,
 )
 from pda_notifications.webpush import VapidKeys
+from pda_persistence.notifications import NotificationUnavailable
 
 logger = logging.getLogger(__name__)
-
-
-class NotificationEventHub:
-    """In-memory fan-out of transient notification hints per owner."""
-
-    def __init__(self) -> None:
-        self._subscriptions: dict[UUID, list[_HubSubscription]] = {}
-
-    def subscribe(self, owner_id: UUID) -> _HubSubscription:
-        subscription = _HubSubscription()
-        self._subscriptions.setdefault(owner_id, []).append(subscription)
-        return subscription
-
-    def unsubscribe(self, owner_id: UUID, subscription: _HubSubscription) -> None:
-        subscriptions = self._subscriptions.get(owner_id)
-        if not subscriptions:
-            return
-        with suppress(ValueError):
-            subscriptions.remove(subscription)
-        if not subscriptions:
-            self._subscriptions.pop(owner_id, None)
-
-    def publish(self, owner_id: UUID, event: dict[str, Any]) -> None:
-        for subscription in list(self._subscriptions.get(owner_id, ())):
-            subscription.push(event)
-
-
-class _HubSubscription:
-    def __init__(self) -> None:
-        self._events: deque[dict[str, Any]] = deque(maxlen=256)
-        self._wakeup = asyncio.Event()
-
-    def push(self, event: dict[str, Any]) -> None:
-        self._events.append(event)
-        self._wakeup.set()
-
-    def drain(self) -> list[dict[str, Any]]:
-        self._wakeup.clear()
-        items = list(self._events)
-        self._events.clear()
-        return items
-
-    async def wait(self, timeout: float) -> None:
-        if self._events:
-            return
-        with suppress(TimeoutError):
-            await asyncio.wait_for(self._wakeup.wait(), timeout=timeout)
-
-
-def notification_event(
-    owner_id: UUID,
-    kind: str,
-    notification: Notification,
-    *,
-    trace_id: UUID | None = None,
-) -> dict[str, Any]:
-    return {
-        "event_id": str(uuid4()),
-        "schema_version": 1,
-        "type": kind,
-        "occurred_at": datetime.now(UTC).isoformat(),
-        "trace_id": str(trace_id if trace_id is not None else uuid4()),
-        "stream_id": str(owner_id),
-        "seq": 0,
-        "payload": {
-            "notification_id": str(notification.id),
-            "severity": notification.severity,
-            "status": notification.status,
-            "deep_link": notification.deep_link,
-        },
-    }
 
 
 class _Input(BaseModel):
@@ -269,8 +198,6 @@ class NotificationPolicyStore:
 def install_notifications(
     app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]
 ) -> None:
-    hub = NotificationEventHub()
-    app.state.notification_hub = hub
     app.state.notification_policy_store = NotificationPolicyStore()
 
     def service(request: Request) -> NotificationService:
@@ -344,6 +271,17 @@ def install_notifications(
             "메일 발송 경로를 사용할 수 없습니다.",
         )
 
+    @app.exception_handler(NotificationUnavailable)
+    async def notification_unavailable(request: Request, exc: NotificationUnavailable):
+        logger.error(
+            "notification_storage_unavailable trace_id=%s",
+            getattr(request.state, "trace_id", None),
+            exc_info=exc,
+        )
+        return error_response(
+            request, 503, "storage_unavailable", "알림 저장소에 연결할 수 없습니다."
+        )
+
     Owner = Annotated[UUID, Depends(authorize)]
 
     @app.get("/api/v1/notifications")
@@ -388,34 +326,22 @@ def install_notifications(
         request: Request, notification_id: UUID, owner_id: Owner
     ) -> Notification:
         await apply_policy(request, owner_id)
-        updated = await service(request).mark_read(owner_id, notification_id)
-        hub.publish(
+        return await service(request).mark_read(
             owner_id,
-            notification_event(
-                owner_id,
-                "notification.read",
-                updated,
-                trace_id=getattr(request.state, "trace_id", None),
-            ),
+            notification_id,
+            trace_id=getattr(request.state, "trace_id", None),
         )
-        return updated
 
     @app.post("/api/v1/notifications/{notification_id}/ack")
     async def ack_notification(
         request: Request, notification_id: UUID, owner_id: Owner
     ) -> Notification:
         await apply_policy(request, owner_id)
-        updated = await service(request).ack(owner_id, notification_id)
-        hub.publish(
+        return await service(request).ack(
             owner_id,
-            notification_event(
-                owner_id,
-                "notification.ack",
-                updated,
-                trace_id=getattr(request.state, "trace_id", None),
-            ),
+            notification_id,
+            trace_id=getattr(request.state, "trace_id", None),
         )
-        return updated
 
     @app.get("/api/v1/settings/notifications")
     async def notification_policy(
@@ -516,17 +442,9 @@ def install_notifications(
                 dedup_key=f"test:{uuid4()}",
                 deep_link=body.deep_link,
             ),
+            trace_id=getattr(request.state, "trace_id", None),
         )
         routing = svc.routing(notification.severity)
-        hub.publish(
-            owner_id,
-            notification_event(
-                owner_id,
-                "notification.created",
-                notification,
-                trace_id=getattr(request.state, "trace_id", None),
-            ),
-        )
         push_counts = {"sent": 0, "failed": 0, "deactivated": 0}
         dispatcher_instance = dispatcher(request)
         if dispatcher_instance is not None:

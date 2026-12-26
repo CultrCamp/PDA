@@ -837,6 +837,7 @@ def test_temporary_conversation_keeps_tool_policy_audit_and_nonpersistent_chat(
         memory_temporary: list[bool] = []
         emotion_contexts: list[Any] = []
         emotion_temporary: list[bool] = []
+        emotion_trace_ids: list[UUID | None] = []
         personality_contexts: list[Any] = []
         personality_replies: list[str] = []
 
@@ -878,9 +879,11 @@ def test_temporary_conversation_keeps_tool_policy_audit_and_nonpersistent_chat(
                 source,
                 context_ref,
                 temporary=False,
+                trace_id=None,
             ):
                 del persona_id, event_id, proposal, source, context_ref
                 emotion_temporary.append(temporary)
+                emotion_trace_ids.append(trace_id)
                 return SimpleNamespace(applied=False, reason="temporary")
 
         class FakeEmotionRole:
@@ -943,6 +946,7 @@ def test_temporary_conversation_keeps_tool_policy_audit_and_nonpersistent_chat(
         assert all("tool-secret-xyz" not in message.text for message in messages)
         assert memory_temporary == [True]
         assert emotion_temporary == [True]
+        assert emotion_trace_ids == [turn.trace_id]
         assert len(memory_contexts) == 1
         assert memory_contexts[0].assistant_text == "확인 결과입니다."
         assert "tool-secret-xyz" not in memory_contexts[0].assistant_text
