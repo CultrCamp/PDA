@@ -1,15 +1,18 @@
+import asyncio
 import json
 import logging
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from connection_fields import postgres_fields, postgres_input, redis_fields, redis_input
 from pda_api.server import (
@@ -18,6 +21,7 @@ from pda_api.server import (
     create_server_app_from_config,
     load_boot_install_config,
 )
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import (
     InstallConfig,
@@ -26,6 +30,10 @@ from pda_persistence.install_config import (
     load_install_config,
     resolve_config_path,
     write_install_config,
+)
+from pda_persistence.server_timezone import (
+    PostgresServerTimezoneStore,
+    ServerTimezoneRecord,
 )
 from test_auth import Authenticator, post
 
@@ -157,14 +165,18 @@ class _SyntheticProvider:
 
 
 def _server_config(
-    tmp_path: Path, postgres_dsn: str, redis_url: str
+    tmp_path: Path,
+    postgres_dsn: str,
+    redis_url: str,
+    *,
+    timezone: str = "Asia/Seoul",
 ) -> ServerEnvConfig:
     return ServerEnvConfig.model_validate(
         {
             **postgres_fields(postgres_dsn),
             **redis_fields(redis_url),
             "origin": ORIGIN,
-            "timezone": "Asia/Seoul",
+            "timezone": timezone,
             "chat_keys_ref": tmp_path / "chat-keys.json",
             "provider_keys_ref": tmp_path / "provider-keys.json",
             "provider_slot_root": tmp_path / "slots",
@@ -669,3 +681,339 @@ def test_env_vars_and_dotenv_do_not_affect_config_and_pda_config_file_selects_ya
 
     monkeypatch.delenv("PDA_CONFIG_FILE")
     assert resolve_config_path() == Path("deploy/config.yaml")
+
+
+def _db_execute(dsn: str, sql: str, params: dict[str, object] | None = None) -> None:
+    async def run() -> None:
+        engine = create_engine(dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        sessions = create_sessionmaker(engine)
+        try:
+            async with sessions() as session, session.begin():
+                await session.execute(text(sql), params or {})
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+def _db_row(dsn: str, sql: str, params: dict[str, object] | None = None) -> Any:
+    async def run() -> Any:
+        engine = create_engine(dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        sessions = create_sessionmaker(engine)
+        try:
+            async with sessions() as session:
+                return (await session.execute(text(sql), params or {})).first()
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+def _db_timezone_record(dsn: str) -> ServerTimezoneRecord | None:
+    async def run() -> ServerTimezoneRecord | None:
+        engine = create_engine(dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        sessions = create_sessionmaker(engine)
+        try:
+            return await PostgresServerTimezoneStore(sessions).get()
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+def _db_sync_timezone(dsn: str, timezone: str) -> ServerTimezoneRecord:
+    async def run() -> ServerTimezoneRecord:
+        engine = create_engine(dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+        sessions = create_sessionmaker(engine)
+        try:
+            return await PostgresServerTimezoneStore(sessions).sync_from_yaml(timezone)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+def _raw_timezone_row(dsn: str) -> tuple[object, object]:
+    row = _db_row(
+        dsn,
+        "SELECT value::text, version FROM settings "
+        "WHERE scope = 'server' AND key = 'timezone'",
+    )
+    assert row is not None
+    return (row[0], row[1])
+
+
+def _corrupt_timezone_row(dsn: str, version: int = 7) -> None:
+    _db_execute(
+        dsn,
+        "UPDATE settings SET value = CAST(:value AS jsonb), version = :version "
+        "WHERE scope = 'server' AND key = 'timezone'",
+        {"value": '{"timezone": "Mars/Phobos"}', "version": version},
+    )
+
+
+def _bundled_by_label(client: TestClient) -> dict[str, Any]:
+    response = client.get("/api/v1/integrations")
+    assert response.status_code == 200
+    return {
+        str(item["label"]): item
+        for item in response.json()["items"]
+        if item["source"] == "bundled"
+    }
+
+
+def _login(client: TestClient, device: Authenticator) -> None:
+    options = post(client, "login-options")
+    assert options.status_code == 200
+    logged_in = post(
+        client,
+        "complete",
+        {"credential": device.respond(options.json(), register=False)},
+    )
+    assert logged_in.status_code == 200
+
+
+def test_boot_syncs_db_timezone_from_yaml_and_bundled_mcp_args(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    first = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(first, base_url=ORIGIN) as client:
+        device = _register_owner(client, _read_setup_token(capsys))
+        assert client.get("/api/v1/settings/timezone").json() == {
+            "timezone": "Asia/Seoul",
+            "version": 1,
+        }
+
+    # Simulate a stale DB row that disagrees with the YAML source of truth.
+    assert _db_sync_timezone(postgres_dsn, "America/New_York") == (
+        ServerTimezoneRecord("America/New_York", 2)
+    )
+
+    restarted = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(restarted, base_url=ORIGIN) as client:
+        _login(client, device)
+        status = client.get("/api/v1/settings/timezone")
+        assert status.status_code == 200
+        assert status.json() == {"timezone": "Asia/Seoul", "version": 3}
+        bundled = _bundled_by_label(client)
+        assert tuple(bundled["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Asia/Seoul",
+        )
+        assert tuple(bundled["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Asia/Seoul",
+        )
+
+    assert _db_timezone_record(postgres_dsn) == ServerTimezoneRecord("Asia/Seoul", 3)
+    assert restarted.state.server_timezone_service is None
+    assert restarted.state.server_timezone_resolver is None
+    assert restarted.state.server_timezone_store is None
+
+
+def test_corrupt_db_row_falls_back_to_yaml_and_recovers_with_put(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    first = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(first, base_url=ORIGIN) as client:
+        device = _register_owner(client, _read_setup_token(capsys))
+
+    _corrupt_timezone_row(postgres_dsn)
+    restarted = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(restarted, base_url=ORIGIN) as client:
+        _login(client, device)
+        repaired = client.get("/api/v1/settings/timezone")
+        assert repaired.status_code == 200
+        assert repaired.json() == {"timezone": "Asia/Seoul", "version": 8}
+
+        _corrupt_timezone_row(postgres_dsn)
+        row_before = _raw_timezone_row(postgres_dsn)
+        fallback = client.get("/api/v1/settings/timezone")
+        assert fallback.status_code == 200
+        assert fallback.json() == {"timezone": "Asia/Seoul", "version": 0}
+        assert _raw_timezone_row(postgres_dsn) == row_before
+
+        recovered = client.put(
+            "/api/v1/settings/timezone",
+            headers=_headers(client),
+            json={"timezone": "Europe/Berlin", "expected_version": 0},
+        )
+        assert recovered.status_code == 200
+        assert recovered.json() == {
+            "timezone": "Europe/Berlin",
+            "version": 8,
+        }
+        resolver = restarted.state.server_timezone_resolver
+        assert resolver.timezone_name == "Europe/Berlin"
+        assert resolver.snapshot.version == 8
+        assert resolver.zoneinfo == ZoneInfo("Europe/Berlin")
+
+    assert load_install_config(config_path).server.timezone == "Europe/Berlin"
+    assert _db_timezone_record(postgres_dsn) == ServerTimezoneRecord("Europe/Berlin", 8)
+    assert restarted.state.server_timezone_service is None
+    assert restarted.state.server_timezone_resolver is None
+    assert restarted.state.server_timezone_store is None
+
+
+def test_runtime_timezone_change_applies_immediately_and_survives_restart(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    schedule_dir = config.mcp_schedule_data_dir
+    schedule_dir.mkdir(parents=True, exist_ok=True)
+    schedule_file = schedule_dir / "default.json"
+    schedule_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "resource": "default",
+                "items": [
+                    {
+                        "id": "item-1",
+                        "kind": "event",
+                        "title": "치과",
+                        "at": "2026-01-01T09:00:00+09:00",
+                        "at_utc": "2026-01-01T00:00:00Z",
+                        "timezone": "Asia/Seoul",
+                        "repeat": "none",
+                        "created_at": "2025-12-31T00:00:00Z",
+                        "updated_at": "2025-12-31T00:00:00Z",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    schedule_before = schedule_file.read_bytes()
+
+    first = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(first, base_url=ORIGIN) as client:
+        device = _register_owner(client, _read_setup_token(capsys))
+
+    restarted = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(restarted, base_url=ORIGIN) as client:
+        _login(client, device)
+        initial = client.get("/api/v1/settings/timezone")
+        assert initial.status_code == 200
+        assert initial.json() == {"timezone": "Asia/Seoul", "version": 1}
+        before_bundled = _bundled_by_label(client)
+        assert tuple(before_bundled["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Asia/Seoul",
+        )
+        conversation_before = _db_row(
+            postgres_dsn, "SELECT created_at FROM conversation LIMIT 1"
+        )
+        assert conversation_before is not None
+
+        updated = client.put(
+            "/api/v1/settings/timezone",
+            headers=_headers(client),
+            json={"timezone": "Europe/Berlin", "expected_version": 1},
+        )
+        assert updated.status_code == 200
+        assert updated.json() == {"timezone": "Europe/Berlin", "version": 2}
+
+        resolver = restarted.state.server_timezone_resolver
+        assert resolver.timezone_name == "Europe/Berlin"
+        assert resolver.zoneinfo == ZoneInfo("Europe/Berlin")
+        assert resolver.snapshot.version == 2
+        assert client.get("/api/v1/settings/timezone").json() == {
+            "timezone": "Europe/Berlin",
+            "version": 2,
+        }
+        after_bundled = _bundled_by_label(client)
+        assert tuple(after_bundled["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        assert tuple(after_bundled["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        conversation_after = _db_row(
+            postgres_dsn, "SELECT created_at FROM conversation LIMIT 1"
+        )
+        assert conversation_after == conversation_before
+
+    assert restarted.state.server_timezone_service is None
+    assert restarted.state.server_timezone_resolver is None
+    assert restarted.state.server_timezone_store is None
+    assert schedule_file.read_bytes() == schedule_before
+    assert load_install_config(config_path).server.timezone == "Europe/Berlin"
+    assert _db_timezone_record(postgres_dsn) == ServerTimezoneRecord("Europe/Berlin", 2)
+
+    install = load_install_config(config_path)
+    final_app = create_server_app(
+        install.server,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+        boot_providers=install.providers,
+    )
+    with TestClient(final_app, base_url=ORIGIN) as client:
+        _login(client, device)
+        assert client.get("/api/v1/settings/timezone").json() == {
+            "timezone": "Europe/Berlin",
+            "version": 2,
+        }
+        final_bundled = _bundled_by_label(client)
+        assert tuple(final_bundled["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        assert tuple(final_bundled["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Europe/Berlin",
+        )
+    assert final_app.state.server_timezone_service is None
+    assert final_app.state.server_timezone_resolver is None
+    assert final_app.state.server_timezone_store is None
