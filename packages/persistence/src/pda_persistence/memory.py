@@ -25,6 +25,7 @@ from pda_memory.model import (
     MemoryUnavailable,
 )
 from pda_memory.store import normalize_content
+from pda_persistence.context_capture import soft_delete_captures_for_memory
 from pda_persistence.db import session_scope
 from pda_persistence.schema import (
     deletion_tombstone,
@@ -446,6 +447,14 @@ class PostgresMemoryStore:
                 },
             )
             await session.execute(tombstone)
+            await soft_delete_captures_for_memory(
+                session,
+                owner_id=owner_id,
+                memory_id=memory_id,
+                scope_kind=updated["scope_kind"],
+                character_id=updated["character_id"],
+                now=now,
+            )
             sources = await self._sources(session, [updated["current_revision_id"]])
             return self._record_from_row(
                 updated, sources.get(updated["current_revision_id"], ())

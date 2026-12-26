@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Literal
@@ -13,13 +13,19 @@ from uuid import UUID, uuid4
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import func, insert, select, tuple_
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy import and_, false, func, literal, or_, select, true, tuple_, update
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from pda_persistence.db import session_scope
-from pda_persistence.schema import auth_audit, context_capture, settings
+from pda_persistence.schema import (
+    auth_audit,
+    context_capture,
+    deletion_tombstone,
+    settings,
+)
 from pda_persistence.settings import ChatCipher
 from pda_providers.capture import (
     CaptureKind,
@@ -161,6 +167,137 @@ class CaptureExportView(BaseModel):
     redacted: bool = False
     stream: CaptureStreamSummary
     steps: list[CaptureStepView]
+
+
+async def _soft_delete_captures(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    match: ColumnElement[bool],
+    now: datetime,
+) -> int:
+    deleted = (
+        (
+            await session.execute(
+                update(context_capture)
+                .where(
+                    context_capture.c.owner_id == owner_id,
+                    context_capture.c.deleted_at.is_(None),
+                    match,
+                )
+                .values(deleted_at=now, components_cipher=b"")
+                .returning(context_capture.c.id, context_capture.c.character_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if not deleted:
+        return 0
+    statement = insert(deletion_tombstone).values(
+        [
+            {
+                "entity_type": "context_capture",
+                "entity_id": row["id"],
+                "deleted_at": now,
+                "scope_kind": (
+                    "character" if row["character_id"] is not None else "owner_shared"
+                ),
+                "version": 1,
+                "propagation_state": "propagated",
+            }
+            for row in deleted
+        ]
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=["entity_type", "entity_id"],
+        set_={
+            "deleted_at": statement.excluded.deleted_at,
+            "scope_kind": statement.excluded.scope_kind,
+            "version": statement.excluded.version,
+            "propagation_state": "propagated",
+        },
+    )
+    await session.execute(statement)
+    return len(deleted)
+
+
+async def soft_delete_captures_for_conversation(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    conversation_id: UUID,
+    now: datetime,
+) -> int:
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=and_(
+            context_capture.c.stream_kind == "conversation",
+            context_capture.c.stream_id == conversation_id,
+        ),
+        now=now,
+    )
+
+
+async def soft_delete_captures_for_turns(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    turn_ids: Iterable[UUID],
+    now: datetime,
+) -> int:
+    ids = list(dict.fromkeys(turn_ids))
+    if not ids:
+        return 0
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=and_(
+            context_capture.c.stream_kind == "conversation",
+            context_capture.c.turn_id.in_(ids),
+        ),
+        now=now,
+    )
+
+
+async def soft_delete_captures_for_memory(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    memory_id: UUID,
+    scope_kind: str,
+    character_id: UUID | None,
+    now: datetime,
+) -> int:
+    if scope_kind == "owner_shared":
+        scope_match: ColumnElement[bool] = true()
+    elif scope_kind == "character":
+        scope_match = (
+            context_capture.c.character_id == character_id
+            if character_id is not None
+            else false()
+        )
+    else:
+        raise ValueError(f"unsupported scope_kind: {scope_kind}")
+    match = or_(
+        context_capture.c.recalled_memory_ids.contains(
+            literal(
+                [memory_id],
+                type_=context_capture.c.recalled_memory_ids.type,
+            )
+        ),
+        and_(
+            func.cardinality(context_capture.c.recalled_memory_ids) == 0,
+            scope_match,
+        ),
+    )
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=match,
+        now=now,
+    )
 
 
 class PostgresContextCapture:
