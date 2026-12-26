@@ -450,6 +450,11 @@ test("defaultRouting and routing draft helpers use canonical bounds and defaults
   assert.equal(routing.jitter_ratio, 0.2);
   for (const severity of SEVERITIES) {
     assert.deepEqual(routing.direct[severity], []);
+  }
+  for (const severity of ["CRITICAL", "HIGH", "NORMAL"] as const) {
+    assert.deepEqual(routing.fallback[severity], ["smtp", "webhook", "mqtt"]);
+  }
+  for (const severity of ["LOW", "SILENT"] as const) {
     assert.deepEqual(routing.fallback[severity], []);
   }
 
@@ -493,9 +498,9 @@ test("buildRouting parses numeric fields and sanitizes channel matrices", () => 
         SILENT: [],
       },
       fallback: {
-        CRITICAL: [],
+        CRITICAL: ["smtp", "webhook", "mqtt"],
         HIGH: ["smtp", "webhook"],
-        NORMAL: [],
+        NORMAL: ["smtp", "webhook", "mqtt"],
         LOW: [],
         SILENT: [],
       },
@@ -571,10 +576,14 @@ test("withRoutingChannel toggles direct and fallback matrices immutably in canon
   assert.deepEqual(withoutMqtt.direct.CRITICAL, ["smtp"]);
   assert.deepEqual(withSmtp.direct.CRITICAL, ["smtp", "mqtt"]);
 
-  const fallback = withRoutingChannel(withoutMqtt, "fallback", "CRITICAL", "webhook", true);
+  const clearedFallback = {
+    direct: withoutMqtt.direct,
+    fallback: { ...withoutMqtt.fallback, CRITICAL: [] },
+  };
+  const fallback = withRoutingChannel(clearedFallback, "fallback", "CRITICAL", "webhook", true);
   assert.deepEqual(fallback.fallback.CRITICAL, ["webhook"]);
   assert.deepEqual(fallback.direct.CRITICAL, ["smtp"]);
-  assert.deepEqual(withoutMqtt.fallback.CRITICAL, []);
+  assert.deepEqual(clearedFallback.fallback.CRITICAL, []);
 
   const removedMissing = withRoutingChannel(fallback, "fallback", "CRITICAL", "smtp", false);
   assert.deepEqual(removedMissing.fallback.CRITICAL, ["webhook"]);

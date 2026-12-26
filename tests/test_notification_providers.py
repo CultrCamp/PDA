@@ -125,6 +125,11 @@ def test_webhook_config_validates_auth_and_header_names() -> None:
         "content-length",
         "Transfer-Encoding",
         "Connection",
+        "Content-Type",
+        "Idempotency-Key",
+        "User-Agent",
+        "Authorization",
+        "X-PDA-Notification-Id",
         "bad name",
         "",
     ):

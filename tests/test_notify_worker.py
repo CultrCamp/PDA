@@ -467,10 +467,14 @@ def test_test_channel_records_delivery_and_audit_on_success() -> None:
         refreshed = await store.get(owner, result.notification.id)
         assert refreshed.delivered_at is not None
         audit = await store.list_audit(owner)
-        assert [entry.event for entry in audit] == ["channel.test_sent"]
-        assert audit[0].channel == "webhook"
-        assert audit[0].notification_id == result.notification.id
-        assert audit[0].detail == "sent"
+        assert [entry.event for entry in audit] == [
+            "channel.updated",
+            "channel.test_sent",
+        ]
+        test_audit = audit[-1]
+        assert test_audit.channel == "webhook"
+        assert test_audit.notification_id == result.notification.id
+        assert test_audit.detail == "sent"
 
     asyncio.run(run())
 
@@ -504,8 +508,9 @@ def test_test_channel_smtp_allowlist_fails_closed() -> None:
             "owner@example.test"
         )
         audit = await store.list_audit(owner)
-        assert audit[0].detail == "rejected:smtp_recipient_not_allowed"
-        assert audit[-1].detail == "sent"
+        test_audits = [entry for entry in audit if entry.event == "channel.test_sent"]
+        assert test_audits[0].detail == "rejected:smtp_recipient_not_allowed"
+        assert test_audits[-1].detail == "sent"
 
     asyncio.run(run())
 

@@ -37,6 +37,8 @@ _PRIVATE_V4 = (
     ipaddress.ip_network("192.168.0.0/16"),
 )
 _PRIVATE_V6 = (ipaddress.ip_network("fc00::/7"),)
+_NAT64_WELL_KNOWN_V6 = (ipaddress.ip_network("64:ff9b::/96"),)
+_NAT64_LOCAL_USE_V6 = (ipaddress.ip_network("64:ff9b:1::/48"),)
 
 _WEBHOOK_PORTS = frozenset({443})
 _WEBHOOK_HTTP_PORTS = frozenset({80})
@@ -94,6 +96,8 @@ def _unwrap_ip(
             return ip.ipv4_mapped
         if ip.sixtofour is not None:
             return ip.sixtofour
+        if _in_networks(ip, _NAT64_WELL_KNOWN_V6):
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return ip
 
 
@@ -102,6 +106,38 @@ def _in_networks(
     networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
 ) -> bool:
     return any(ip in network for network in networks)
+
+
+def _nat64_local_use_embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address:
+    """Extract the RFC 6052 embedded IPv4 address from ``64:ff9b:1::/48``."""
+    value = int(ip)
+    high = (value >> 64) & 0xFFFF
+    low = (value >> 40) & 0xFFFF
+    return ipaddress.IPv4Address((high << 16) | low)
+
+
+def _validate_nat64_local_use(
+    ip: ipaddress.IPv6Address, *, allow_private_network: bool
+) -> None:
+    embedded = _nat64_local_use_embedded_ipv4(ip)
+    if _in_networks(embedded, _METADATA_V4):
+        raise UnsafeDestinationError("metadata_blocked", "metadata address is blocked")
+    if embedded.is_link_local:
+        raise UnsafeDestinationError(
+            "link_local_blocked", "link-local address is blocked"
+        )
+    if embedded.is_unspecified or _in_networks(embedded, _UNSPECIFIED_V4):
+        raise UnsafeDestinationError(
+            "unspecified_blocked", "unspecified address is blocked"
+        )
+    if embedded.is_multicast:
+        raise UnsafeDestinationError(
+            "multicast_blocked", "multicast address is blocked"
+        )
+    if not allow_private_network:
+        raise UnsafeDestinationError(
+            "private_network_blocked", "private network address is blocked"
+        )
 
 
 def _is_private_or_loopback(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -135,6 +171,11 @@ def _validate_ip(
         ) from None
     if isinstance(parsed, ipaddress.IPv6Address) and parsed.teredo is not None:
         raise UnsafeDestinationError("reserved_blocked", "teredo address is blocked")
+    if isinstance(parsed, ipaddress.IPv6Address) and _in_networks(
+        parsed, _NAT64_LOCAL_USE_V6
+    ):
+        _validate_nat64_local_use(parsed, allow_private_network=allow_private_network)
+        return str(parsed)
     ip = _unwrap_ip(parsed)
 
     if isinstance(ip, ipaddress.IPv4Address):

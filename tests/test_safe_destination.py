@@ -111,6 +111,56 @@ def test_private_loopback_and_cgnat_blocked_by_default(host: str) -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("url", "expected_code"),
+    [
+        ("https://[64:ff9b::a9fe:a9fe]/", "link_local_blocked"),
+        ("https://[64:ff9b::7f00:1]/", "loopback_blocked"),
+        ("https://[64:ff9b:1::1]/", "unspecified_blocked"),
+    ],
+)
+def test_nat64_prefixes_are_rejected(url: str, expected_code: str) -> None:
+    validator = _validator()
+
+    async def run() -> None:
+        await _expect_unsafe(validator.validate_url(url), expected_code)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_code"),
+    [
+        ("https://[64:ff9b:1:6464:64:c800::]/", "metadata_blocked"),
+        ("https://[64:ff9b:1:a9fe:0:100::]/", "link_local_blocked"),
+        ("https://[64:ff9b:1:e000:0:100::]/", "multicast_blocked"),
+    ],
+)
+def test_local_use_nat64_blocks_embedded_special_ipv4_with_private_opt_in(
+    url: str, expected_code: str
+) -> None:
+    validator = _validator()
+
+    async def run() -> None:
+        await _expect_unsafe(
+            validator.validate_url(url, allow_private_network=True), expected_code
+        )
+
+    asyncio.run(run())
+
+
+def test_local_use_nat64_private_target_allowed_with_private_opt_in() -> None:
+    validator = _validator()
+
+    async def run() -> None:
+        dest = await validator.validate_url(
+            "https://[64:ff9b:1:a00:0:100::]/", allow_private_network=True
+        )
+        assert dest.pinned_ip == "64:ff9b:1:a00:0:100::"
+
+    asyncio.run(run())
+
+
 def test_metadata_hostnames_are_blocked_before_resolution() -> None:
     validator = _validator()
 

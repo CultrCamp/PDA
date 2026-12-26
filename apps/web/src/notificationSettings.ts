@@ -249,9 +249,13 @@ export function emptyChannelMap(): Record<Severity, ChannelKind[]> {
 }
 
 export function defaultRouting(): NotificationRouting {
+  const fallback = emptyChannelMap();
+  fallback.CRITICAL = [...CHANNEL_KINDS];
+  fallback.HIGH = [...CHANNEL_KINDS];
+  fallback.NORMAL = [...CHANNEL_KINDS];
   return {
     direct: emptyChannelMap(),
-    fallback: emptyChannelMap(),
+    fallback,
     timeout_seconds: 10,
     max_attempts: 3,
     base_delay_seconds: 30,

@@ -748,6 +748,84 @@ async def _exercise_audit_owner_seed(dsn: str) -> None:
         assert await store.get_routing(owner_id) == custom_routing
 
 
+def test_channel_and_routing_writes_append_redacted_audit(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_channel_routing_audit(postgres_dsn))
+
+
+async def _exercise_channel_routing_audit(dsn: str) -> None:
+    async with _env(dsn) as (store, sessions, owner_id, now):
+        secret = "webhook-audit-s3cr3t"
+        await store.save_channel(
+            owner_id,
+            "webhook",
+            _webhook_config(),
+            now,
+            secret=secret,
+        )
+        await store.save_channel(
+            owner_id,
+            "webhook",
+            _webhook_config(),
+            now + timedelta(seconds=1),
+            expected_version=1,
+            clear_secret=True,
+        )
+        routing = NotificationRouting(direct={"HIGH": ("webhook",)}, fallback={})
+        await store.set_routing_with_version(
+            owner_id,
+            routing,
+            expected_version=0,
+            now=now + timedelta(seconds=2),
+        )
+
+        async with sessions() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(
+                            notification_audit.c.action,
+                            notification_audit.c.record,
+                        )
+                        .where(notification_audit.c.owner_id == owner_id)
+                        .order_by(
+                            notification_audit.c.occurred_at,
+                            notification_audit.c.event_id,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        assert [row["action"] for row in rows] == [
+            "channel.updated",
+            "channel.updated",
+            "routing.updated",
+        ]
+        first, second, third = (row["record"] for row in rows)
+        assert first == {
+            "schema_version": "1",
+            "kind": "webhook",
+            "enabled": True,
+            "has_secret": True,
+            "allow_private_network": False,
+            "version": 1,
+        }
+        assert second == {
+            "schema_version": "1",
+            "kind": "webhook",
+            "enabled": True,
+            "has_secret": False,
+            "allow_private_network": False,
+            "version": 2,
+        }
+        assert third == {"schema_version": "1", "version": 1}
+        serialized = json.dumps([dict(row) for row in rows], default=str)
+        assert secret not in serialized
+        assert "hooks.example.test" not in serialized
+
+
 def test_migration_updates_delivery_status_and_heartbeat_role(
     postgres_dsn: str,
 ) -> None:

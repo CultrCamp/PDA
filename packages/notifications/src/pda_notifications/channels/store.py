@@ -18,6 +18,7 @@ from pda_notifications.channels.config import (
     NotificationChannelRecord,
     NotificationRouting,
 )
+from pda_notifications.model import DeliveryRecord
 from pda_notifications.store import NotificationStore
 
 
@@ -113,6 +114,7 @@ class NotificationDeliveryStore(NotificationStore, Protocol):
         error_code: str | None = None,
         sent_at: datetime | None = None,
         next_attempt_at: datetime | None = None,
+        delivery: DeliveryRecord | None = None,
     ) -> DeliveryTask: ...
 
     async def complete_task_and_enqueue(
@@ -127,6 +129,7 @@ class NotificationDeliveryStore(NotificationStore, Protocol):
         sent_at: datetime | None = None,
         next_attempt_at: datetime | None = None,
         enqueue_specs: Sequence[DeliveryTaskSpec] = (),
+        delivery: DeliveryRecord | None = None,
     ) -> tuple[DeliveryTask, list[DeliveryTask]]: ...
 
     async def recover_expired_leases(self, now: datetime) -> list[DeliveryTask]: ...

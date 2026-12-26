@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-import yaml
 from cryptography.exceptions import InvalidTag
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -26,7 +25,9 @@ from pda_persistence.install_config import (
     InstallConfig,
     InstallConfigError,
     InstallProviderConfig,
+    dump_yaml_mapping,
     load_install_config,
+    parse_yaml_mapping,
     render_install_yaml,
     write_install_config,
 )
@@ -413,10 +414,11 @@ def _read_notifications_block(path: Path) -> tuple[str, object] | None:
     if not path.is_file():
         return None
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except OSError, yaml.YAMLError:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
         return None
-    if not isinstance(raw, dict):
+    raw = parse_yaml_mapping(text)
+    if raw is None:
         return None
     if raw.get("notifications") is not None:
         return "top", raw["notifications"]
@@ -484,18 +486,13 @@ def _write_install_config_preserving_notifications(
         write_install_config(path, config)
         return
     try:
-        data = yaml.safe_load(render_install_yaml(config))
-        if not isinstance(data, dict):
+        data = parse_yaml_mapping(render_install_yaml(config))
+        if data is None:
             raise InstallConfigError("invalid_config", "설정 파일 검증에 실패했습니다.")
         _merge_notifications_block(data, location, block)
         InstallConfig.model_validate(data)
-        payload = yaml.safe_dump(
-            data,
-            sort_keys=False,
-            allow_unicode=True,
-            default_flow_style=False,
-        )
-    except yaml.YAMLError, ValidationError:
+        payload = dump_yaml_mapping(data)
+    except ValidationError:
         raise InstallConfigError(
             "invalid_config", "설정 파일 검증에 실패했습니다."
         ) from None

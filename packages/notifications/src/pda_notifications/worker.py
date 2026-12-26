@@ -30,7 +30,7 @@ from pda_notifications.delivery import (
     ProviderFactory,
     compute_backoff,
 )
-from pda_notifications.model import DeliveryStatus, Notification
+from pda_notifications.model import DeliveryRecord, DeliveryStatus, Notification
 from pda_notifications.push import PushOutcome
 from pda_notifications.service import NotificationService
 from pda_notifications.store import NotificationLeaseLost, NotificationMissing
@@ -209,6 +209,25 @@ class NotifyWorker:
         else:
             state = "failed"
             sent_at = None
+        delivery_status: DeliveryStatus = (
+            "sent"
+            if push_sent > 0
+            else "timeout"
+            if error_code == "push_timeout"
+            else "failed"
+        )
+        delivery = DeliveryRecord(
+            id=uuid4(),
+            notification_id=task.notification_id,
+            owner_id=task.owner_id,
+            channel="push",
+            destination_ref=task.destination_ref,
+            attempt=task.attempt_count,
+            status=delivery_status,
+            provider_id="push",
+            sent_at=sent_at,
+            error_redacted=error_code,
+        )
         _updated, created = await self._store.complete_task_and_enqueue(
             task.id,
             lease_owner=self._worker_id,
@@ -218,23 +237,7 @@ class NotifyWorker:
             error_code=error_code,
             sent_at=sent_at,
             enqueue_specs=specs,
-        )
-        delivery_status: DeliveryStatus = (
-            "sent"
-            if push_sent > 0
-            else "timeout"
-            if error_code == "push_timeout"
-            else "failed"
-        )
-        await self._service.record_delivery(
-            task.owner_id,
-            task.notification_id,
-            channel="push",
-            destination_ref=task.destination_ref,
-            status=delivery_status,
-            attempt=task.attempt_count,
-            provider_id="push",
-            error=error_code,
+            delivery=delivery,
         )
         return state, len(created)
 
@@ -372,6 +375,19 @@ class NotifyWorker:
         else:
             state = "failed"
 
+        delivery = DeliveryRecord(
+            id=uuid4(),
+            notification_id=task.notification_id,
+            owner_id=task.owner_id,
+            channel=kind,
+            destination_ref=task.destination_ref,
+            attempt=task.attempt_count,
+            status=result.outcome,
+            provider_id=result.provider_id,
+            sent_at=now if result.outcome == "sent" else None,
+            retry_at=retry_at,
+            error_redacted=result.error_code,
+        )
         await self._store.complete_task(
             task.id,
             lease_owner=self._worker_id,
@@ -381,17 +397,7 @@ class NotifyWorker:
             error_code=result.error_code if state != "sent" else None,
             sent_at=now if state == "sent" else None,
             next_attempt_at=next_attempt_at,
-        )
-        await self._service.record_delivery(
-            task.owner_id,
-            task.notification_id,
-            channel=kind,
-            destination_ref=task.destination_ref,
-            status=result.outcome,
-            attempt=task.attempt_count,
-            provider_id=result.provider_id,
-            error=result.error_code,
-            retry_at=retry_at,
+            delivery=delivery,
         )
         return state, 0
 

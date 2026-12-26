@@ -315,6 +315,24 @@ class PostgresNotificationStore:
             raise NotificationUnavailable
         return self._task_from_row(existing), False
 
+    async def _insert_audit_locked(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        action: str,
+        record: dict[str, object],
+        now: datetime,
+    ) -> None:
+        await session.execute(
+            notification_audit.insert().values(
+                event_id=uuid7(),
+                owner_id=owner_id,
+                action=action,
+                occurred_at=now,
+                record=record,
+            )
+        )
+
     async def _insert_delivery_locked(
         self,
         session: AsyncSession,
@@ -1156,7 +1174,22 @@ class PostgresNotificationStore:
                     .first()
                 )
                 if inserted is not None:
-                    return self._channel_from_row(inserted)
+                    created = self._channel_from_row(inserted)
+                    await self._insert_audit_locked(
+                        session,
+                        owner_id,
+                        "channel.updated",
+                        {
+                            "schema_version": "1",
+                            "kind": kind,
+                            "enabled": created.enabled,
+                            "has_secret": created.has_secret,
+                            "allow_private_network": config.allow_private_network,
+                            "version": created.version,
+                        },
+                        now,
+                    )
+                    return created
                 row = (
                     (
                         await session.execute(
@@ -1207,7 +1240,22 @@ class PostgresNotificationStore:
                 .mappings()
                 .one()
             )
-            return self._channel_from_row(updated)
+            record = self._channel_from_row(updated)
+            await self._insert_audit_locked(
+                session,
+                owner_id,
+                "channel.updated",
+                {
+                    "schema_version": "1",
+                    "kind": kind,
+                    "enabled": record.enabled,
+                    "has_secret": record.has_secret,
+                    "allow_private_network": config.allow_private_network,
+                    "version": record.version,
+                },
+                now,
+            )
+            return record
 
     async def get_channel(
         self, owner_id: UUID, kind: ChannelKind
@@ -1336,7 +1384,6 @@ class PostgresNotificationStore:
         expected_version: int,
         now: datetime,
     ) -> tuple[NotificationRouting, int]:
-        del owner_id
         payload = routing.model_dump(mode="json")
         async with self._connection() as session, session.begin():
             row = (
@@ -1371,6 +1418,13 @@ class PostgresNotificationStore:
                 ).scalar_one_or_none()
                 if inserted is None:
                     raise NotificationChannelConflict("notification_channel_conflict")
+                await self._insert_audit_locked(
+                    session,
+                    owner_id,
+                    "routing.updated",
+                    {"schema_version": "1", "version": next_version},
+                    now,
+                )
                 return routing, next_version
             updated = (
                 await session.execute(
@@ -1386,6 +1440,13 @@ class PostgresNotificationStore:
             ).scalar_one_or_none()
             if updated is None:
                 raise NotificationChannelConflict("notification_channel_conflict")
+            await self._insert_audit_locked(
+                session,
+                owner_id,
+                "routing.updated",
+                {"schema_version": "1", "version": next_version},
+                now,
+            )
         return routing, next_version
 
     async def add_smtp_allowlist(

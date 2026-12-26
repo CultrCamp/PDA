@@ -426,6 +426,12 @@ class InMemoryNotificationStore:
                 self._channel_secrets[key] = stored_secret
             else:
                 self._channel_secrets.pop(key, None)
+            self._append_audit_locked(
+                owner_id,
+                "channel.updated",
+                channel=kind,
+                now=now,
+            )
             return record
 
     async def get_channel(
@@ -488,7 +494,6 @@ class InMemoryNotificationStore:
         expected_version: int,
         now: datetime,
     ) -> tuple[NotificationRouting, int]:
-        del now
         async with self._lock:
             current = self._routing_versions.get(owner_id, 0)
             if current != expected_version:
@@ -496,6 +501,11 @@ class InMemoryNotificationStore:
             next_version = current + 1
             self._routing[owner_id] = routing
             self._routing_versions[owner_id] = next_version
+            self._append_audit_locked(
+                owner_id,
+                "routing.updated",
+                now=now,
+            )
             return routing, next_version
 
     async def add_smtp_allowlist(
@@ -636,6 +646,7 @@ class InMemoryNotificationStore:
         error_code: str | None = None,
         sent_at: datetime | None = None,
         next_attempt_at: datetime | None = None,
+        delivery: DeliveryRecord | None = None,
     ) -> DeliveryTask:
         task = self._tasks.get(task_id)
         if task is None:
@@ -650,6 +661,10 @@ class InMemoryNotificationStore:
             raise ValueError(f"invalid delivery task state: {state}")
         if state == "retry_wait" and next_attempt_at is None:
             raise ValueError("next_attempt_at is required for retry_wait")
+        if delivery is not None:
+            target = self._notifications.get(delivery.notification_id)
+            if target is None or target.owner_id != delivery.owner_id:
+                raise NotificationMissing
         resolved_sent_at = task.sent_at
         if state == "sent":
             resolved_sent_at = sent_at if sent_at is not None else now
@@ -667,6 +682,14 @@ class InMemoryNotificationStore:
             }
         )
         self._tasks[task_id] = updated
+        if state == "sent":
+            notification = self._notifications.get(task.notification_id)
+            if notification is not None and notification.owner_id == task.owner_id:
+                self._notifications[notification.id] = notification.model_copy(
+                    update={"delivered_at": now}
+                )
+        if delivery is not None:
+            self._deliveries.append(delivery)
         return updated
 
     async def complete_task(
@@ -680,6 +703,7 @@ class InMemoryNotificationStore:
         error_code: str | None = None,
         sent_at: datetime | None = None,
         next_attempt_at: datetime | None = None,
+        delivery: DeliveryRecord | None = None,
     ) -> DeliveryTask:
         async with self._lock:
             return self._complete_task_locked(
@@ -691,6 +715,7 @@ class InMemoryNotificationStore:
                 error_code=error_code,
                 sent_at=sent_at,
                 next_attempt_at=next_attempt_at,
+                delivery=delivery,
             )
 
     async def complete_task_and_enqueue(
@@ -705,6 +730,7 @@ class InMemoryNotificationStore:
         sent_at: datetime | None = None,
         next_attempt_at: datetime | None = None,
         enqueue_specs: Sequence[DeliveryTaskSpec] = (),
+        delivery: DeliveryRecord | None = None,
     ) -> tuple[DeliveryTask, list[DeliveryTask]]:
         async with self._lock:
             updated = self._complete_task_locked(
@@ -716,6 +742,7 @@ class InMemoryNotificationStore:
                 error_code=error_code,
                 sent_at=sent_at,
                 next_attempt_at=next_attempt_at,
+                delivery=delivery,
             )
             created = [self._enqueue_locked(spec, now)[0] for spec in enqueue_specs]
             return updated, created
@@ -758,7 +785,7 @@ class InMemoryNotificationStore:
                     expired.append(updated)
             return expired
 
-    async def append_audit(
+    def _append_audit_locked(
         self,
         owner_id: UUID,
         event: str,
@@ -777,9 +804,28 @@ class InMemoryNotificationStore:
             detail=detail,
             created_at=now,
         )
-        async with self._lock:
-            self._audit.append(entry)
+        self._audit.append(entry)
         return entry
+
+    async def append_audit(
+        self,
+        owner_id: UUID,
+        event: str,
+        *,
+        channel: ChannelKind | None = None,
+        notification_id: UUID | None = None,
+        detail: str | None = None,
+        now: datetime,
+    ) -> ChannelAuditEntry:
+        async with self._lock:
+            return self._append_audit_locked(
+                owner_id,
+                event,
+                channel=channel,
+                notification_id=notification_id,
+                detail=detail,
+                now=now,
+            )
 
     async def list_audit(self, owner_id: UUID) -> list[ChannelAuditEntry]:
         return [entry for entry in self._audit if entry.owner_id == owner_id]

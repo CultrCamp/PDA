@@ -26,7 +26,17 @@ _EMAIL_LOCAL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$")
 _EMAIL_DOMAIN_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _FORBIDDEN_HEADER_NAMES = frozenset(
-    {"host", "content-length", "transfer-encoding", "connection"}
+    {
+        "host",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+        "connection",
+        "idempotency-key",
+        "user-agent",
+        "authorization",
+        "x-pda-notification-id",
+    }
 )
 _MQTT_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 

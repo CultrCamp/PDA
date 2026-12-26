@@ -775,6 +775,47 @@ def test_routing_version_persists_across_app_restart() -> None:
         assert next_update.json()["routing"]["timeout_seconds"] == 20
 
 
+def test_channel_and_routing_writes_append_audit_without_secrets() -> None:
+    harness = _harness()
+    headers = {"Origin": ORIGIN}
+    secret = "audit-webhook-secret-1"
+    with harness.client:
+        created = harness.client.put(
+            "/api/v1/settings/notifications/channels/webhook",
+            headers=headers,
+            json=_webhook_payload(secret=secret),
+        )
+        assert created.status_code == 200, created.text
+        cleared = harness.client.put(
+            "/api/v1/settings/notifications/channels/webhook",
+            headers=headers,
+            json=_webhook_payload(expected_version=1, clear_secret=True),
+        )
+        assert cleared.status_code == 200, cleared.text
+        routing = harness.client.put(
+            "/api/v1/settings/notifications/routing",
+            headers=headers,
+            json={"expected_version": 0, "routing": _routing_payload()},
+        )
+        assert routing.status_code == 200, routing.text
+
+    async def audit():
+        return await harness.store.list_audit(harness.owner_id)
+
+    entries = asyncio.run(audit())
+    assert [entry.event for entry in entries] == [
+        "channel.updated",
+        "channel.updated",
+        "routing.updated",
+    ]
+    assert entries[0].channel == "webhook"
+    assert entries[1].channel == "webhook"
+    assert entries[2].channel is None
+    dumped = " ".join(entry.model_dump_json() for entry in entries)
+    assert secret not in dumped
+    assert "hooks.example.test" not in dumped
+
+
 def test_channel_test_send_records_delivery_and_audit() -> None:
     provider = MockNotificationProvider("webhook")
     harness = _harness(providers={"webhook": provider})
@@ -834,10 +875,14 @@ def test_channel_test_send_records_delivery_and_audit() -> None:
             return await harness.store.list_audit(harness.owner_id)
 
         entries = asyncio.run(audit())
-        assert [entry.event for entry in entries] == ["channel.test_sent"]
+        assert [entry.event for entry in entries] == [
+            "channel.updated",
+            "channel.test_sent",
+        ]
         assert entries[0].channel == "webhook"
-        assert entries[0].notification_id == UUID(body["notification"]["id"])
-        assert entries[0].detail == "sent"
+        assert entries[1].channel == "webhook"
+        assert entries[1].notification_id == UUID(body["notification"]["id"])
+        assert entries[1].detail == "sent"
 
         harness.app.state.notification_destination_validator = _validator(
             {"hooks.example.test": {"127.0.0.1"}}
