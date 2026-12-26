@@ -6,6 +6,7 @@ import {
   captureKindLabel,
   captureOutcomeLabel,
   componentBodyText,
+  downloadCaptureExport,
   exportFilename,
   groupStepsByTurn,
   readCaptureStep,
@@ -117,6 +118,164 @@ test("exportFilename uses the server disposition and falls back safely", () => {
     exportFilename(null, "conversation", "stream-1"),
     "context-conversation-stream-1-raw.json",
   );
+});
+
+test("exportFilename distinguishes redacted and raw fallbacks", () => {
+  assert.equal(
+    exportFilename(
+      'attachment; filename="context-conversation-stream-1-20261226-raw.json"',
+      "conversation",
+      "stream-1",
+      false,
+    ),
+    "context-conversation-stream-1-20261226-raw.json",
+  );
+  assert.equal(
+    exportFilename(
+      'attachment; filename="context-conversation-stream-1-20261226-redacted.json"',
+      "conversation",
+      "stream-1",
+      true,
+    ),
+    "context-conversation-stream-1-20261226-redacted.json",
+  );
+  assert.equal(
+    exportFilename(null, "conversation", "stream-1"),
+    "context-conversation-stream-1-raw.json",
+  );
+  assert.equal(
+    exportFilename(null, "conversation", "stream-1", false),
+    "context-conversation-stream-1-raw.json",
+  );
+  assert.equal(
+    exportFilename(null, "conversation", "stream-1", true),
+    "context-conversation-stream-1-redacted.json",
+  );
+});
+
+test("downloadCaptureExport requests the selected mode", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+
+  type AnchorStub = {
+    href: string;
+    download: string;
+    rel: string;
+    clicked: boolean;
+    removed: boolean;
+    click: () => void;
+    remove: () => void;
+  };
+  const anchors: AnchorStub[] = [];
+  const documentStub = {
+    cookie: "__Host-pda-csrf=synthetic-csrf",
+    createElement(tag: string) {
+      assert.equal(tag, "a");
+      const anchor: AnchorStub = {
+        href: "",
+        download: "",
+        rel: "",
+        clicked: false,
+        removed: false,
+        click() {
+          anchor.clicked = true;
+        },
+        remove() {
+          anchor.removed = true;
+        },
+      };
+      anchors.push(anchor);
+      return anchor;
+    },
+    body: {
+      appendChild(node: unknown) {
+        return node;
+      },
+    },
+  } as unknown as Document;
+  globalThis.document = documentStub;
+
+  let objectUrlCounter = 0;
+  const revoked: string[] = [];
+  URL.createObjectURL = () => `blob:synthetic-${++objectUrlCounter}`;
+  URL.revokeObjectURL = (url: string) => {
+    revoked.push(url);
+  };
+
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  let disposition: string | null = null;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    calls.push({ url, init });
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers(
+        disposition ? { "Content-Disposition": disposition } : {},
+      ),
+      blob: async () => new Blob(["{}"], { type: "application/json" }),
+    } as Response;
+  }) as typeof fetch;
+
+  try {
+    assert.equal(
+      await downloadCaptureExport("conversation", "stream-1", { redacted: true }),
+      "context-conversation-stream-1-redacted.json",
+    );
+    assert.equal(
+      await downloadCaptureExport("conversation", "stream-1", { redacted: false }),
+      "context-conversation-stream-1-raw.json",
+    );
+    assert.equal(
+      await downloadCaptureExport("conversation", "stream-1"),
+      "context-conversation-stream-1-raw.json",
+    );
+    disposition =
+      'attachment; filename="context-conversation-stream-1-20261226-redacted.json"';
+    assert.equal(
+      await downloadCaptureExport("conversation", "stream-1", { redacted: true }),
+      "context-conversation-stream-1-20261226-redacted.json",
+    );
+
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [
+        "/api/v1/diagnostics/context/streams/conversation/stream-1/export?redacted=true",
+        "/api/v1/diagnostics/context/streams/conversation/stream-1/export?redacted=false",
+        "/api/v1/diagnostics/context/streams/conversation/stream-1/export?redacted=false",
+        "/api/v1/diagnostics/context/streams/conversation/stream-1/export?redacted=true",
+      ],
+    );
+    for (const call of calls) {
+      assert.equal(call.init?.cache, "no-store");
+      assert.equal(
+        (call.init?.headers as Record<string, string> | undefined)?.["X-CSRF-Token"],
+        "synthetic-csrf",
+      );
+    }
+    assert.equal(anchors.length, 4);
+    assert.equal(anchors[0].download, "context-conversation-stream-1-redacted.json");
+    assert.equal(anchors[1].download, "context-conversation-stream-1-raw.json");
+    assert.ok(anchors.every((anchor) => anchor.clicked && anchor.removed));
+    assert.deepEqual(revoked, [
+      "blob:synthetic-1",
+      "blob:synthetic-2",
+      "blob:synthetic-3",
+      "blob:synthetic-4",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  }
 });
 
 test("diagnostic readers request the context capture endpoints with no-store", async () => {

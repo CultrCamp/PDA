@@ -173,18 +173,21 @@ export function exportFilename(
   disposition: string | null,
   kind: CaptureStreamKind,
   streamId: string,
+  redacted = false,
 ): string {
   const match = /filename="([^"]+)"/.exec(disposition ?? "");
   if (match?.[1]) return match[1];
-  return `context-${kind}-${streamId}-raw.json`;
+  return `context-${kind}-${streamId}-${redacted ? "redacted" : "raw"}.json`;
 }
 
 export async function downloadCaptureExport(
   kind: CaptureStreamKind,
   streamId: string,
+  options: { redacted?: boolean } = {},
 ): Promise<string> {
+  const redacted = options.redacted ?? false;
   const response = await fetch(
-    `/api/v1/diagnostics/context/streams/${kind}/${encodeURIComponent(streamId)}/export`,
+    `/api/v1/diagnostics/context/streams/${kind}/${encodeURIComponent(streamId)}/export?redacted=${redacted ? "true" : "false"}`,
     {
       method: "GET",
       cache: "no-store",
@@ -206,6 +209,7 @@ export async function downloadCaptureExport(
     response.headers.get("Content-Disposition"),
     kind,
     streamId,
+    redacted,
   );
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
