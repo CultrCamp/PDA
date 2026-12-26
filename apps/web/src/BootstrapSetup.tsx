@@ -8,7 +8,6 @@ import {
 import type { ServerConnectionDraft } from "./ServerConnectionFields";
 import {
   completeBootstrapConnection,
-  readBootstrapStatus,
   SetupRequestError,
   validateBootstrapConnection,
 } from "./setupApi";
@@ -91,8 +90,11 @@ export function BootstrapSetup({ status, onRestart }: Props) {
       while (Date.now() < deadline) {
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
         try {
-          const next = await readBootstrapStatus();
-          if (next === null || !next.required) {
+          const response = await fetch("/", { cache: "no-store" });
+          if (
+            response.ok &&
+            !(await response.text()).includes('name="pda-bootstrap"')
+          ) {
             restarted = true;
             break;
           }
