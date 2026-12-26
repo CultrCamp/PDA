@@ -1,13 +1,29 @@
 import { chatRequest, ChatRequestError } from "./chat.ts";
 import { readPushSupport, urlBase64ToUint8Array } from "./notificationPolicy.ts";
+import type {
+  ChannelKind,
+  ChannelTestStatus,
+  ChannelUpdatePayload,
+  NotificationChannelView,
+  NotificationChannelsView,
+  NotificationRouting,
+  Severity,
+} from "./notificationSettings.ts";
 export {
   isAllowlistedDeepLink,
   readPushSupport,
   urlBase64ToUint8Array,
 } from "./notificationPolicy.ts";
 export type { PushPermissionState, PushSupport } from "./notificationPolicy.ts";
+export type {
+  ChannelKind,
+  ChannelTestStatus,
+  NotificationChannelView,
+  NotificationChannelsView,
+  NotificationRouting,
+  Severity,
+} from "./notificationSettings.ts";
 
-export type Severity = "CRITICAL" | "HIGH" | "NORMAL" | "LOW" | "SILENT";
 export type NotificationStatus = "unread" | "read" | "acked";
 
 export type Notification = {
@@ -46,6 +62,23 @@ export type SidechannelMailOutcome = {
   error: string | null;
   message_id: string | null;
   recipient_count: number;
+};
+
+export type ChannelTestResult = {
+  notification: Notification;
+  channel: ChannelKind;
+  status: ChannelTestStatus;
+  error: string | null;
+  recipient_count: number;
+  sent_count: number;
+};
+
+export type NotificationTestResult = {
+  notification: Notification;
+  routing: NotificationDetail["routing"];
+  push: { sent: number; failed: number; deactivated: number };
+  mail: SidechannelMailOutcome | null;
+  scheduled_channels?: ChannelKind[];
 };
 
 export type QuietHours = {
@@ -179,17 +212,78 @@ export async function sendTestNotification(input: {
   deep_link?: string;
   mail_account_id?: string;
   mail_to?: string[];
-}): Promise<{
-  notification: Notification;
-  routing: NotificationDetail["routing"];
-  push: { sent: number; failed: number; deactivated: number };
-  mail: SidechannelMailOutcome | null;
-}> {
+}): Promise<NotificationTestResult> {
   return chatRequest("/notifications/test", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
+}
+
+export async function readNotificationChannels(
+  signal: AbortSignal,
+): Promise<NotificationChannelsView> {
+  return chatRequest("/settings/notifications/channels", { signal });
+}
+
+export async function saveNotificationChannel(
+  kind: ChannelKind,
+  input: ChannelUpdatePayload,
+): Promise<NotificationChannelView> {
+  return chatRequest(`/settings/notifications/channels/${kind}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function readNotificationRouting(
+  signal: AbortSignal,
+): Promise<{ routing: NotificationRouting; version: number }> {
+  return chatRequest("/settings/notifications/routing", { signal });
+}
+
+export async function saveNotificationRouting(input: {
+  expected_version: number;
+  routing: NotificationRouting;
+}): Promise<{ routing: NotificationRouting; version: number }> {
+  return chatRequest("/settings/notifications/routing", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function testNotificationChannel(
+  kind: ChannelKind,
+  input: { severity?: Severity } = {},
+): Promise<ChannelTestResult> {
+  return chatRequest(
+    `/settings/notifications/channels/${kind}/test`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    30_000,
+  );
+}
+
+export async function readMailAllowlist(signal: AbortSignal): Promise<{ addresses: string[] }> {
+  return chatRequest("/mail/allowlist", { signal });
+}
+
+export async function addMailAllowlist(address: string): Promise<{ addresses: string[] }> {
+  return chatRequest("/mail/allowlist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ address }),
+  });
+}
+
+export async function removeMailAllowlist(address: string): Promise<{ addresses: string[] }> {
+  const params = new URLSearchParams({ address });
+  return chatRequest(`/mail/allowlist?${params.toString()}`, { method: "DELETE" });
 }
 
 export async function subscribeForWebPush(

@@ -1,12 +1,15 @@
 """Initial setup wizard API (ADR-026): server connection, providers, install YAML."""
 
 import logging
+import os
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
+import yaml
 from cryptography.exceptions import InvalidTag
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -24,6 +27,7 @@ from pda_persistence.install_config import (
     InstallConfigError,
     InstallProviderConfig,
     load_install_config,
+    render_install_yaml,
     write_install_config,
 )
 from pda_persistence.providers import (
@@ -228,6 +232,9 @@ def _build_server_config(
     server: ServerEnvConfig | None, body: ServerConnectionInput
 ) -> ServerEnvConfig:
     base = server.model_dump() if server is not None else {}
+    if server is not None and "notifications" in ServerEnvConfig.model_fields:
+        # model_dump omits write-only notification secrets; keep the model as-is.
+        base["notifications"] = getattr(server, "notifications", None)
     postgres = body.postgres
     postgres_password = (
         postgres.password
@@ -377,6 +384,124 @@ def _file_valid(path: Path) -> bool:
     return True
 
 
+def _notifications_block_from_server(server: ServerEnvConfig) -> object | None:
+    notifications = getattr(server, "notifications", None)
+    if notifications is None:
+        return None
+    if isinstance(notifications, dict):
+        return notifications
+    data = notifications.model_dump(mode="json", exclude_none=True)
+    if not isinstance(data, dict):
+        return None
+    for kind, secret_name in (
+        ("smtp", "password"),
+        ("webhook", "secret"),
+        ("mqtt", "password"),
+    ):
+        seed = getattr(notifications, kind, None)
+        if seed is None:
+            continue
+        secret = getattr(seed, secret_name, None)
+        if secret:
+            section = data.setdefault(kind, {})
+            if isinstance(section, dict):
+                section[secret_name] = secret
+    return data
+
+
+def _read_notifications_block(path: Path) -> tuple[str, object] | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError, yaml.YAMLError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("notifications") is not None:
+        return "top", raw["notifications"]
+    server = raw.get("server")
+    if isinstance(server, dict) and server.get("notifications") is not None:
+        return "server", server["notifications"]
+    return None
+
+
+def _atomic_write_install_payload(path: Path, payload: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            descriptor = -1
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except BaseException:
+        if descriptor >= 0:
+            os.close(descriptor)
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _merge_notifications_block(
+    data: dict[str, Any], location: str, block: object
+) -> None:
+    if location == "top":
+        data["notifications"] = block
+        return
+    server = data.get("server")
+    if not isinstance(server, dict):
+        raise InstallConfigError("invalid_config", "설정 파일 검증에 실패했습니다.")
+    server["notifications"] = block
+
+
+def _write_install_config_preserving_notifications(
+    path: Path,
+    config: InstallConfig,
+    preserved: tuple[str, object] | None,
+) -> None:
+    if preserved is None:
+        write_install_config(path, config)
+        return
+    location, block = preserved
+    supported = (
+        "notifications" in InstallConfig.model_fields
+        if location == "top"
+        else "notifications" in ServerEnvConfig.model_fields
+    )
+    if not supported:
+        write_install_config(path, config)
+        return
+    try:
+        data = yaml.safe_load(render_install_yaml(config))
+        if not isinstance(data, dict):
+            raise InstallConfigError("invalid_config", "설정 파일 검증에 실패했습니다.")
+        _merge_notifications_block(data, location, block)
+        InstallConfig.model_validate(data)
+        payload = yaml.safe_dump(
+            data,
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+        )
+    except yaml.YAMLError, ValidationError:
+        raise InstallConfigError(
+            "invalid_config", "설정 파일 검증에 실패했습니다."
+        ) from None
+    _atomic_write_install_payload(path, payload)
+
+
 async def backfill_setup_completion(
     *,
     config_path: Path,
@@ -394,7 +519,14 @@ async def backfill_setup_completion(
         if not await _provider_ready(repository, owner_id):
             return False
         install_config = await _build_install_config(repository, owner_id, server)
-        write_install_config(config_path, install_config)
+        preserved = _read_notifications_block(config_path)
+        if preserved is None:
+            block = _notifications_block_from_server(server)
+            if block is not None:
+                preserved = ("server", block)
+        _write_install_config_preserving_notifications(
+            config_path, install_config, preserved
+        )
         await state.mark_completed()
     except (
         InstallConfigError,
@@ -416,6 +548,7 @@ async def backfill_setup_completion(
 
 
 def _server_prefill(server: ServerEnvConfig) -> ServerPrefill:
+    # Notification channel settings and their write-only secrets are never prefill.
     redis: RedisPrefill | None = None
     if server.redis_host:
         redis = RedisPrefill(
@@ -595,8 +728,15 @@ def install_setup(
                 "install_config_invalid",
                 "설치용 설정을 검증하지 못했습니다.",
             ) from None
+        preserved = _read_notifications_block(cfg.config_path)
+        if preserved is None:
+            block = _notifications_block_from_server(server)
+            if block is not None:
+                preserved = ("server", block)
         try:
-            write_install_config(cfg.config_path, install_config)
+            _write_install_config_preserving_notifications(
+                cfg.config_path, install_config, preserved
+            )
         except InstallConfigError as exc:
             logger.error("install_config_invalid code=%s", exc.code)
             raise SetupError(

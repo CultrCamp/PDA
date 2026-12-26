@@ -4,6 +4,7 @@ import { AppearanceSettings } from "./AppearanceSettings";
 import { BootstrapSetup } from "./BootstrapSetup";
 import { CharacterSettings } from "./CharacterSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
+import { NotificationSettings } from "./NotificationSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings";
 import { SecuritySettings } from "./SecuritySettings";
 import { ServerSettings } from "./ServerSettings";
@@ -153,6 +154,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const integrations = page === "/settings/integrations";
   const character = page === "/settings/character" || page.startsWith("/settings/character/");
   const appearance = page === "/settings/appearance";
+  const notifications = page === "/settings/notifications";
   const setup = page === "/setup";
   const licenses = page === "/licenses";
 
@@ -161,7 +163,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return (
         <AuthLayout label={settingsPageTitle(page)} wide>
           <h1>{settingsPageTitle(page)}</h1>
-          {appearance ? <AppearanceSettings /> : character ? <CharacterSettings /> : (
+          {appearance ? (
+            <AppearanceSettings />
+          ) : character ? (
+            <CharacterSettings />
+          ) : notifications ? (
+            <NotificationSettings />
+          ) : (
             <ReadySoonView title={settingsPageTitle(page)} />
           )}
           <Button onClick={() => navigate("/app")}>돌아가기</Button>
@@ -217,6 +225,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
           <ProviderSettings />
         ) : integrations ? (
           <IntegrationsSettings />
+        ) : notifications ? (
+          <NotificationSettings />
         ) : server ? (
           <ServerSettings status={setupStatus} onRefresh={refresh} />
         ) : security ? (

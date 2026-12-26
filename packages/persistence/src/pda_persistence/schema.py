@@ -888,7 +888,7 @@ worker_heartbeat = Table(
     Column("observed_at", DateTime(timezone=True), nullable=False),
     Column("status", Text, nullable=False),
     Column("schema_version", Integer, nullable=False, server_default=text("1")),
-    CheckConstraint("role = 'agent'", name="worker_heartbeat_role_check"),
+    CheckConstraint("role IN ('agent', 'notify')", name="worker_heartbeat_role_check"),
     CheckConstraint(
         "status IN ('ready', 'blocked')", name="worker_heartbeat_status_check"
     ),
@@ -2344,7 +2344,8 @@ notification_delivery = Table(
     ),
     CheckConstraint("attempt > 0", name="notification_delivery_attempt_check"),
     CheckConstraint(
-        "status IN ('pending', 'sent', 'failed', 'timeout', 'rejected', 'deferred')",
+        "status IN ('pending', 'sent', 'failed', 'timeout', 'rejected', "
+        "'deferred', 'unknown')",
         name="notification_delivery_status_check",
     ),
     CheckConstraint(
@@ -2957,4 +2958,161 @@ Index(
     "realtime_event_owner_occurred",
     realtime_event.c.owner_id,
     realtime_event.c.occurred_at,
+)
+
+# ---------------------------------------------------------------------------
+# 0031_notification_channels
+# ---------------------------------------------------------------------------
+
+notification_channel = Table(
+    "notification_channel",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default=text("false")),
+    Column("config", JSONB, nullable=False),
+    Column("secret_cipher", _BYTEA, nullable=True),
+    Column("secret_key_version", Integer, nullable=True),
+    Column("version", BigInteger, nullable=False, server_default=text("1")),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column(
+        "updated_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint("owner_id", "kind", name="notification_channel_owner_id_kind_key"),
+    CheckConstraint(
+        "kind IN ('smtp', 'webhook', 'mqtt')",
+        name="notification_channel_kind_check",
+    ),
+    CheckConstraint(
+        "jsonb_typeof(config) = 'object'",
+        name="notification_channel_config_check",
+    ),
+    CheckConstraint(
+        "(secret_cipher IS NULL AND secret_key_version IS NULL) "
+        "OR (secret_cipher IS NOT NULL AND secret_key_version IS NOT NULL "
+        "AND secret_key_version > 0)",
+        name="notification_channel_secret_check",
+    ),
+    CheckConstraint("version > 0", name="notification_channel_version_check"),
+)
+
+notification_delivery_task = Table(
+    "notification_delivery_task",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), nullable=False),
+    Column("notification_id", _uuid(), nullable=False),
+    Column("channel", Text, nullable=False),
+    Column("destination_ref", Text, nullable=False),
+    Column("state", Text, nullable=False, server_default=text("'pending'")),
+    Column("attempt_count", Integer, nullable=False, server_default=text("0")),
+    Column("max_attempts", Integer, nullable=False),
+    Column("next_attempt_at", DateTime(timezone=True), nullable=False),
+    Column("lease_owner", Text, nullable=True),
+    Column("lease_until", DateTime(timezone=True), nullable=True),
+    Column("lease_epoch", BigInteger, nullable=False, server_default=text("0")),
+    Column("sent_at", DateTime(timezone=True), nullable=True),
+    Column("last_error_code", Text, nullable=True),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column(
+        "updated_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    ForeignKeyConstraint(
+        ["notification_id", "owner_id"],
+        ["notification.id", "notification.owner_id"],
+        name="notification_delivery_task_notification_id_owner_id_fkey",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint(
+        "owner_id",
+        "notification_id",
+        "channel",
+        "destination_ref",
+        name="notification_delivery_task_dedup_key",
+    ),
+    CheckConstraint(
+        "channel IN ('push', 'smtp', 'webhook', 'mqtt')",
+        name="notification_delivery_task_channel_check",
+    ),
+    CheckConstraint(
+        "state IN ('pending', 'retry_wait', 'leased', 'sent', 'failed', 'unknown')",
+        name="notification_delivery_task_state_check",
+    ),
+    CheckConstraint(
+        "attempt_count >= 0", name="notification_delivery_task_attempt_count_check"
+    ),
+    CheckConstraint(
+        "max_attempts >= 1", name="notification_delivery_task_max_attempts_check"
+    ),
+    CheckConstraint(
+        "lease_epoch >= 0", name="notification_delivery_task_lease_epoch_check"
+    ),
+    CheckConstraint(
+        "(state = 'leased') = (lease_owner IS NOT NULL AND lease_until IS NOT NULL)",
+        name="notification_delivery_task_lease_check",
+    ),
+    CheckConstraint(
+        "state <> 'retry_wait' OR next_attempt_at IS NOT NULL",
+        name="notification_delivery_task_next_attempt_check",
+    ),
+    CheckConstraint(
+        "(state = 'sent') = (sent_at IS NOT NULL)",
+        name="notification_delivery_task_sent_at_check",
+    ),
+)
+
+Index(
+    "notification_delivery_task_due",
+    notification_delivery_task.c.next_attempt_at,
+    notification_delivery_task.c.created_at,
+    notification_delivery_task.c.id,
+    postgresql_where=text("state IN ('pending', 'retry_wait')"),
+)
+Index(
+    "notification_delivery_task_expired_lease",
+    notification_delivery_task.c.lease_until,
+    postgresql_where=text("state = 'leased'"),
+)
+
+notification_audit = Table(
+    "notification_audit",
+    metadata,
+    Column("event_id", _uuid(), primary_key=True),
+    Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
+    Column("action", Text, nullable=False),
+    Column(
+        "occurred_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("record", JSONB, nullable=False),
+    CheckConstraint(
+        "record ? 'schema_version' AND record->>'schema_version' = '1'",
+        name="notification_audit_record_check",
+    ),
+)
+
+Index(
+    "notification_audit_owner_time",
+    notification_audit.c.owner_id,
+    notification_audit.c.occurred_at.desc(),
 )

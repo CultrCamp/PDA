@@ -54,6 +54,7 @@ EXPECTED_ORDER = [
     "0028_tool_policy_legacy_checks.sql",
     "0029_jobs_and_agent_runs.sql",
     "0030_realtime_event_stream.sql",
+    "0031_notification_channels.sql",
 ]
 
 

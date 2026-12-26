@@ -590,6 +590,7 @@ def create_app(
     from pda_api.jobs import install_jobs
     from pda_api.mail import install_mail
     from pda_api.memories import install_memories
+    from pda_api.notification_channels import install_notification_channels
     from pda_api.notifications import install_notifications
     from pda_api.personality import install_personality
 
@@ -602,6 +603,7 @@ def create_app(
     install_personality(app, owner)
     install_notifications(app, owner)
     install_mail(app, owner)
+    install_notification_channels(app, owner)
     install_integrations(app, owner)
     install_jobs(app, owner)
 

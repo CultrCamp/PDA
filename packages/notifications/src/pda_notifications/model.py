@@ -13,7 +13,7 @@ from pda_notifications.policy import Severity
 
 type NotificationStatus = Literal["unread", "read", "acked"]
 type DeliveryStatus = Literal[
-    "pending", "sent", "failed", "timeout", "rejected", "deferred"
+    "pending", "sent", "failed", "timeout", "rejected", "deferred", "unknown"
 ]
 type DeliveryChannel = Literal["inbox", "push", "smtp", "webhook", "mqtt"]
 
