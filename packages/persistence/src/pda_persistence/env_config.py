@@ -23,6 +23,7 @@ from pydantic import (
 )
 from redis.asyncio import Redis
 
+from pda_notifications.channels.config import NotificationsConfig
 from pda_persistence.settings import ChatCipher
 
 DEFAULT_ORIGIN = "https://localhost:9444"
@@ -153,6 +154,8 @@ class ServerEnvConfig(BaseModel):
 
     vapid_keys_ref: Path = Path("./deploy/.smoke-secrets/vapid-keys.json")
     vapid_subject: str = "mailto:owner@example.invalid"
+
+    notifications: NotificationsConfig | None = None
 
     chat_logging: bool = False
     debug: bool = False

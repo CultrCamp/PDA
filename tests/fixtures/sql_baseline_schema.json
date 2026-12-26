@@ -46,7 +46,10 @@
   "message_attachment",
   "message_part",
   "notification",
+  "notification_audit",
+  "notification_channel",
   "notification_delivery",
+  "notification_delivery_task",
   "outbox",
   "owner",
   "persona",
@@ -2813,6 +2816,98 @@
    "message"
   ],
   [
+   "notification_audit_action_not_null",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_event_id_not_null",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_occurred_at_not_null",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_owner_id_fkey",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_owner_id_not_null",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_pkey",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_record_check",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_record_not_null",
+   "notification_audit"
+  ],
+  [
+   "notification_channel_config_check",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_config_not_null",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_created_at_not_null",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_enabled_not_null",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_id_not_null",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_kind_check",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_kind_not_null",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_owner_id_fkey",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_owner_id_kind_key",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_owner_id_not_null",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_pkey",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_secret_check",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_updated_at_not_null",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_version_check",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_version_not_null",
+   "notification_channel"
+  ],
+  [
    "notification_check",
    "notification"
   ],
@@ -2883,6 +2978,102 @@
   [
    "notification_delivery_status_not_null",
    "notification_delivery"
+  ],
+  [
+   "notification_delivery_task_attempt_count_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_attempt_count_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_channel_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_channel_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_created_at_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_dedup_key",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_destination_ref_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_expires_at_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_id_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_lease_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_lease_epoch_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_lease_epoch_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_max_attempts_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_max_attempts_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_next_attempt_at_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_next_attempt_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_notification_id_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_notification_id_owner_id_fkey",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_owner_id_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_pkey",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_sent_at_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_state_check",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_state_not_null",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_updated_at_not_null",
+   "notification_delivery_task"
   ],
   [
    "notification_id_not_null",
@@ -5115,12 +5306,44 @@
    "message"
   ],
   [
+   "notification_audit_owner_time",
+   "notification_audit"
+  ],
+  [
+   "notification_audit_pkey",
+   "notification_audit"
+  ],
+  [
+   "notification_channel_owner_id_kind_key",
+   "notification_channel"
+  ],
+  [
+   "notification_channel_pkey",
+   "notification_channel"
+  ],
+  [
    "notification_delivery_notification",
    "notification_delivery"
   ],
   [
    "notification_delivery_pkey",
    "notification_delivery"
+  ],
+  [
+   "notification_delivery_task_dedup_key",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_due",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_expired_lease",
+   "notification_delivery_task"
+  ],
+  [
+   "notification_delivery_task_pkey",
+   "notification_delivery_task"
   ],
   [
    "notification_id_owner_id_key",
@@ -8497,6 +8720,96 @@
    "NO"
   ],
   [
+   "notification_audit",
+   "action",
+   "text",
+   "NO"
+  ],
+  [
+   "notification_audit",
+   "event_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "notification_audit",
+   "occurred_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "notification_audit",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "notification_audit",
+   "record",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "config",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "kind",
+   "text",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "secret_cipher",
+   "bytea",
+   "YES"
+  ],
+  [
+   "notification_channel",
+   "secret_key_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "notification_channel",
+   "updated_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "notification_channel",
+   "version",
+   "bigint",
+   "NO"
+  ],
+  [
    "notification_delivery",
    "attempt",
    "integer",
@@ -8560,6 +8873,108 @@
    "notification_delivery",
    "status",
    "text",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "attempt_count",
+   "integer",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "channel",
+   "text",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "destination_ref",
+   "text",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "expires_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "last_error_code",
+   "text",
+   "YES"
+  ],
+  [
+   "notification_delivery_task",
+   "lease_epoch",
+   "bigint",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "lease_owner",
+   "text",
+   "YES"
+  ],
+  [
+   "notification_delivery_task",
+   "lease_until",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "notification_delivery_task",
+   "max_attempts",
+   "integer",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "next_attempt_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "notification_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "sent_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "notification_delivery_task",
+   "state",
+   "text",
+   "NO"
+  ],
+  [
+   "notification_delivery_task",
+   "updated_at",
+   "timestamp with time zone",
    "NO"
   ],
   [
@@ -10441,5 +10856,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "f02a00280373534fee2e4813f6dcd98239d1263aadad759ca7309d2378e87e79"
+ "definitions_digest": "0aca31d18dfb37ee7534d541cdd4f6c7693e8ea2cc055b8da7b893f50d7252d7"
 }

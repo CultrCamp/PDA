@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -127,6 +128,32 @@ def _validation_fields(exc: ValidationError) -> list[dict[str, str]]:
         message = str(item.get("msg", "invalid"))
         fields.append({"field": location, "message": message})
     return fields
+
+
+def parse_yaml_mapping(text: str) -> dict[str, object] | None:
+    """Parse YAML text into a top-level mapping; return ``None`` when invalid."""
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    return raw
+
+
+def dump_yaml_mapping(data: Mapping[str, object]) -> str:
+    """Serialize a mapping as install YAML, raising ``InstallConfigError``."""
+    try:
+        return yaml.safe_dump(
+            data,
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+        )
+    except yaml.YAMLError:
+        raise InstallConfigError(
+            "invalid_config", "설정 파일 검증에 실패했습니다."
+        ) from None
 
 
 def render_install_yaml(config: InstallConfig) -> str:

@@ -44,6 +44,7 @@ const DELIVERY_STATUS_LABEL: Record<string, string> = {
   failed: "실패",
   timeout: "시간 초과",
   rejected: "거부됨",
+  unknown: "결과 불명",
   deferred: "재시도 예정",
 };
 const CHANNEL_LABEL: Record<string, string> = {
@@ -79,7 +80,7 @@ function statusTone(status: NotificationStatus): "info" | "neutral" | "success" 
 function deliveryTone(status: string): "success" | "danger" | "warning" | "neutral" {
   if (status === "sent") return "success";
   if (status === "failed" || status === "timeout" || status === "rejected") return "danger";
-  if (status === "pending" || status === "deferred") return "warning";
+  if (status === "pending" || status === "deferred" || status === "unknown") return "warning";
   return "neutral";
 }
 
@@ -276,8 +277,10 @@ export function InboxView({
         summary: `테스트 ${SEVERITY_LABEL[severity]} 알림`,
         deep_link: "/app/inbox",
       });
+      const feedback = `테스트 알림을 만들었습니다. Push 전송 ${result.push.sent}, 실패 ${result.push.failed}, 비활성화 ${result.push.deactivated}.`;
+      const scheduled = result.scheduled_channels?.length ?? 0;
       setTestFeedback(
-        `테스트 알림을 만들었습니다. Push 전송 ${result.push.sent}, 실패 ${result.push.failed}, 비활성화 ${result.push.deactivated}.`,
+        scheduled > 0 ? `${feedback} 대체 채널 예약 ${scheduled}건.` : feedback,
       );
       await refresh();
     } catch (reason) {

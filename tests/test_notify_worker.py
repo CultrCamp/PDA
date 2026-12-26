@@ -1,0 +1,1022 @@
+"""Seam S3: delivery planning/backoff, orchestrator, test_channel, and NotifyWorker."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from pda_notifications.channels.base import DeliveryResult
+from pda_notifications.channels.config import (
+    DeliveryTaskSpec,
+    MqttChannelConfig,
+    NotificationChannelNotConfigured,
+    NotificationRouting,
+    SmtpChannelConfig,
+    WebhookChannelConfig,
+)
+from pda_notifications.channels.testing import MockNotificationProvider
+from pda_notifications.delivery import (
+    NotificationDeliveryOrchestrator,
+    compute_backoff,
+    plan_delivery,
+    smtp_destination_ref,
+)
+from pda_notifications.model import NotificationCreate
+from pda_notifications.policy import NotificationPolicy, QuietHours, Severity
+from pda_notifications.push import PushOutcome
+from pda_notifications.service import NotificationService
+from pda_notifications.store import InMemoryNotificationStore, NotificationLeaseLost
+from pda_notifications.worker import NotifyWorker
+
+_NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+_QUIET_NOW = datetime(2026, 12, 26, 23, 0, tzinfo=UTC)
+
+
+class _Clock:
+    def __init__(self, start: datetime = _NOW) -> None:
+        self.now = start
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+class _FakePush:
+    def __init__(self, outcome: PushOutcome) -> None:
+        self.outcome = outcome
+        self.calls: list[tuple[object, object]] = []
+
+    async def deliver(self, owner_id, notification_id) -> PushOutcome:
+        self.calls.append((owner_id, notification_id))
+        return self.outcome
+
+
+def _notification(
+    severity: Severity = "HIGH", key: str | None = None
+) -> NotificationCreate:
+    dedup_key = key or f"incident:{uuid4()}"
+    return NotificationCreate(
+        severity=severity,
+        type="incident.opened",
+        source_ref=f"incident:{dedup_key}",
+        summary="서버 상태 이상",
+        dedup_key=dedup_key,
+        deep_link="/app/inbox",
+    )
+
+
+def _webhook_config(enabled: bool = True) -> WebhookChannelConfig:
+    return WebhookChannelConfig(
+        enabled=enabled,
+        url="https://hooks.example.test/notify",
+    )
+
+
+def _mqtt_config(enabled: bool = True) -> MqttChannelConfig:
+    return MqttChannelConfig(
+        enabled=enabled,
+        host="mqtt.example.test",
+        topic="pda/notifications",
+    )
+
+
+def _smtp_config(enabled: bool = True) -> SmtpChannelConfig:
+    return SmtpChannelConfig(
+        enabled=enabled,
+        host="smtp.example.test",
+        from_address="from@example.test",
+    )
+
+
+# --- planning and backoff ---
+
+
+def test_plan_delivery_filters_enabled_configured_channels() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+
+    async def run() -> None:
+        now = _NOW
+        webhook = await store.save_channel(owner, "webhook", _webhook_config(), now)
+        mqtt_disabled = await store.save_channel(
+            owner, "mqtt", _mqtt_config(enabled=False), now
+        )
+        smtp_unconfigured = await store.save_channel(
+            owner,
+            "smtp",
+            SmtpChannelConfig(enabled=True, host="", from_address=None),
+            now,
+        )
+        routing = NotificationRouting(
+            direct={"HIGH": ("webhook", "mqtt")},
+            fallback={"HIGH": ("smtp",)},
+        )
+        plan = plan_delivery(
+            "HIGH",
+            NotificationPolicy(),
+            routing,
+            [webhook, mqtt_disabled, smtp_unconfigured],
+            now,
+        )
+        assert plan.direct == ("webhook",)
+        assert plan.fallback == ()
+        assert plan.push_allowed is True
+        assert plan.suppressed_by_quiet_hours is False
+
+    asyncio.run(run())
+
+
+def test_plan_delivery_respects_quiet_hours_and_low_severity() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+
+    async def run() -> None:
+        now = _NOW
+        webhook = await store.save_channel(owner, "webhook", _webhook_config(), now)
+        routing = NotificationRouting(
+            direct={"NORMAL": ("webhook",), "LOW": ("webhook",)},
+            fallback={},
+        )
+        policy = NotificationPolicy(
+            quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+        )
+        suppressed = plan_delivery("NORMAL", policy, routing, [webhook], _QUIET_NOW)
+        assert suppressed.suppressed_by_quiet_hours is True
+        assert suppressed.direct == ()
+        assert suppressed.fallback == ()
+        assert suppressed.push_allowed is False
+
+        # CRITICAL is exempt from default quiet hours.
+        exempt = plan_delivery("CRITICAL", policy, routing, [webhook], _QUIET_NOW)
+        assert exempt.suppressed_by_quiet_hours is False
+
+        low = plan_delivery("LOW", NotificationPolicy(), routing, [webhook], now)
+        assert low.push_allowed is False
+        assert low.direct == ("webhook",)
+        assert low.fallback == ()
+
+    asyncio.run(run())
+
+
+def test_compute_backoff_is_exponential_jittered_and_clamped() -> None:
+    assert (
+        compute_backoff(
+            1, base_delay_seconds=30, max_delay_seconds=900, jitter_ratio=0.0
+        )
+        == 30.0
+    )
+    assert (
+        compute_backoff(
+            2, base_delay_seconds=30, max_delay_seconds=900, jitter_ratio=0.0
+        )
+        == 60.0
+    )
+    assert (
+        compute_backoff(
+            10, base_delay_seconds=30, max_delay_seconds=900, jitter_ratio=0.0
+        )
+        == 900.0
+    )
+    assert (
+        compute_backoff(
+            1,
+            base_delay_seconds=30,
+            max_delay_seconds=900,
+            jitter_ratio=0.2,
+            random_fn=lambda: 0.5,
+        )
+        == 30.0
+    )
+    assert compute_backoff(
+        1,
+        base_delay_seconds=30,
+        max_delay_seconds=900,
+        jitter_ratio=0.2,
+        random_fn=lambda: 0.0,
+    ) == pytest.approx(24.0)
+    assert compute_backoff(
+        1,
+        base_delay_seconds=30,
+        max_delay_seconds=900,
+        jitter_ratio=0.2,
+        random_fn=lambda: 1.0,
+    ) == pytest.approx(36.0)
+    assert (
+        compute_backoff(
+            1,
+            base_delay_seconds=2,
+            max_delay_seconds=2,
+            jitter_ratio=0.5,
+            random_fn=lambda: 1.0,
+        )
+        == 2.0
+    )
+    assert (
+        compute_backoff(
+            1,
+            base_delay_seconds=1,
+            max_delay_seconds=10,
+            jitter_ratio=1.0,
+            random_fn=lambda: 0.0,
+        )
+        == 1.0
+    )
+
+
+def test_smtp_destination_ref_hashes_normalized_address() -> None:
+    assert smtp_destination_ref(None) == "smtp:allowlist"
+    assert smtp_destination_ref("") == "smtp:allowlist"
+    digest = hashlib.sha256(b"owner@example.test").hexdigest()
+    assert smtp_destination_ref(" Owner@Example.Test ") == f"smtp:{digest}"
+
+
+# --- orchestrator ---
+
+
+async def _make_orchestrator(
+    store: InMemoryNotificationStore,
+    owner,
+    clock: _Clock,
+    *,
+    routing: NotificationRouting | None = None,
+    policy: NotificationPolicy | None = None,
+    providers=None,
+) -> NotificationDeliveryOrchestrator:
+    if routing is not None:
+        await store.set_routing(owner, routing, clock.now)
+    service = NotificationService(store, now=clock, policy=policy)
+    return NotificationDeliveryOrchestrator(
+        store,
+        service=service,
+        now=clock,
+        providers=providers,
+    )
+
+
+def test_orchestrator_schedules_push_then_direct_or_fallback() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock()
+
+    async def run() -> None:
+        webhook = await store.save_channel(
+            owner, "webhook", _webhook_config(), clock.now
+        )
+        await store.save_channel(owner, "mqtt", _mqtt_config(), clock.now)
+        orchestrator = await _make_orchestrator(
+            store,
+            owner,
+            clock,
+            routing=NotificationRouting(
+                direct={"HIGH": ("webhook",)},
+                fallback={"HIGH": ("mqtt",)},
+            ),
+        )
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("HIGH", "incident:1")
+        )
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        assert [(t.channel, t.destination_ref, t.state) for t in tasks] == [
+            ("push", "push", "pending")
+        ]
+
+        direct_kinds = await orchestrator.schedule_after_push(
+            owner, notification.id, push_sent=1
+        )
+        assert direct_kinds == ["webhook"]
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        assert [t.channel for t in tasks] == ["push", "webhook"]
+        assert tasks[1].destination_ref == f"webhook:{webhook.id}"
+
+        # push_sent == 0 schedules direct + fallback deduplicated.
+        fallback_kinds = await orchestrator.schedule_after_push(
+            owner, notification.id, push_sent=0
+        )
+        assert fallback_kinds == ["webhook", "mqtt"]
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        assert [t.channel for t in tasks] == ["push", "webhook", "mqtt"]
+
+    asyncio.run(run())
+
+
+def test_orchestrator_push_success_skips_default_fallback() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock()
+
+    async def run() -> None:
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        orchestrator = await _make_orchestrator(
+            store, owner, clock, routing=NotificationRouting()
+        )
+        notification = await orchestrator.service.create(
+            owner, _notification("HIGH", "incident:2")
+        )
+        assert (
+            await orchestrator.schedule_after_push(owner, notification.id, push_sent=1)
+            == []
+        )
+        assert await store.list_tasks(owner, notification_id=notification.id) == []
+
+        kinds = await orchestrator.schedule_after_push(
+            owner, notification.id, push_sent=0
+        )
+        assert kinds == ["webhook"]
+
+    asyncio.run(run())
+
+
+def test_orchestrator_smtp_allowlist_produces_hashed_or_allowlist_refs() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock()
+
+    async def run() -> None:
+        await store.save_channel(owner, "smtp", _smtp_config(), clock.now)
+        orchestrator = await _make_orchestrator(
+            store,
+            owner,
+            clock,
+            routing=NotificationRouting(direct={"NORMAL": ("smtp",)}, fallback={}),
+        )
+        first = await orchestrator.service.create(
+            owner, _notification("NORMAL", "incident:empty")
+        )
+        kinds = await orchestrator.schedule_after_push(owner, first.id, push_sent=0)
+        assert kinds == ["smtp"]
+        tasks = await store.list_tasks(owner, notification_id=first.id)
+        assert [t.destination_ref for t in tasks] == ["smtp:allowlist"]
+
+        await store.add_smtp_allowlist(owner, "A@Example.Test", clock.now)
+        await store.add_smtp_allowlist(owner, "b@example.test", clock.now)
+        second = await orchestrator.service.create(
+            owner, _notification("NORMAL", "incident:two")
+        )
+        assert await orchestrator.schedule_after_push(
+            owner, second.id, push_sent=0
+        ) == ["smtp"]
+        tasks = await store.list_tasks(owner, notification_id=second.id)
+        assert [t.destination_ref for t in tasks] == [
+            smtp_destination_ref("a@example.test"),
+            smtp_destination_ref("b@example.test"),
+        ]
+
+    asyncio.run(run())
+
+
+def test_orchestrator_suppresses_quiet_hours_and_handles_low_severity() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock(_QUIET_NOW)
+
+    async def run() -> None:
+        webhook = await store.save_channel(
+            owner, "webhook", _webhook_config(), clock.now
+        )
+        policy = NotificationPolicy(
+            quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+        )
+        orchestrator = await _make_orchestrator(
+            store,
+            owner,
+            clock,
+            routing=NotificationRouting(
+                direct={"NORMAL": ("webhook",), "LOW": ("webhook",)},
+                fallback={},
+            ),
+            policy=policy,
+        )
+        quiet = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:quiet")
+        )
+        assert await store.list_tasks(owner, notification_id=quiet.id) == []
+        assert (
+            await orchestrator.schedule_after_push(owner, quiet.id, push_sent=0) == []
+        )
+
+        low = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:low")
+        )
+        tasks = await store.list_tasks(owner, notification_id=low.id)
+        assert [(t.channel, t.destination_ref) for t in tasks] == [
+            ("webhook", f"webhook:{webhook.id}")
+        ]
+
+    asyncio.run(run())
+
+
+def test_test_channel_unconfigured_raises() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock()
+    orchestrator = NotificationDeliveryOrchestrator(store, now=clock)
+
+    async def run() -> None:
+        with pytest.raises(NotificationChannelNotConfigured):
+            await orchestrator.test_channel(owner, "webhook")
+
+    asyncio.run(run())
+
+
+def test_test_channel_records_delivery_and_audit_on_success() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock()
+    provider = MockNotificationProvider(
+        "webhook",
+        default=DeliveryResult(outcome="sent", provider_id="mock", recipient_count=1),
+    )
+
+    async def run() -> None:
+        record = await store.save_channel(
+            owner,
+            "webhook",
+            WebhookChannelConfig(
+                enabled=True,
+                url="https://hooks.example.test/notify",
+                include_summary=True,
+            ),
+            clock.now,
+        )
+        orchestrator = await _make_orchestrator(
+            store, owner, clock, providers={"webhook": provider}
+        )
+        result = await orchestrator.test_channel(owner, "webhook")
+        assert result.outcome == "sent"
+        assert result.channel == "webhook"
+        assert result.notification.type == "notification.channel_test"
+        assert len(provider.events) == 1
+        assert provider.events[0].summary == "테스트 알림입니다."
+        assert provider.events[0].recipient is None
+
+        deliveries = await store.list_deliveries(owner, result.notification.id)
+        assert len(deliveries) == 1
+        delivery = deliveries[0]
+        assert delivery.channel == "webhook"
+        assert delivery.status == "sent"
+        assert delivery.destination_ref == f"webhook:{record.id}"
+        assert delivery.sent_at is not None
+
+        refreshed = await store.get(owner, result.notification.id)
+        assert refreshed.delivered_at is not None
+        audit = await store.list_audit(owner)
+        assert [entry.event for entry in audit] == [
+            "channel.updated",
+            "channel.test_sent",
+        ]
+        test_audit = audit[-1]
+        assert test_audit.channel == "webhook"
+        assert test_audit.notification_id == result.notification.id
+        assert test_audit.detail == "sent"
+
+    asyncio.run(run())
+
+
+def test_test_channel_smtp_allowlist_fails_closed() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock()
+    provider = MockNotificationProvider("smtp")
+
+    async def run() -> None:
+        await store.save_channel(owner, "smtp", _smtp_config(), clock.now)
+        orchestrator = await _make_orchestrator(
+            store, owner, clock, providers={"smtp": provider}
+        )
+        rejected = await orchestrator.test_channel(owner, "smtp")
+        assert rejected.outcome == "rejected"
+        assert rejected.error_code == "smtp_recipient_not_allowed"
+        assert provider.events == []
+        deliveries = await store.list_deliveries(owner, rejected.notification.id)
+        assert deliveries[0].status == "rejected"
+        assert deliveries[0].destination_ref == "smtp:allowlist"
+
+        await store.add_smtp_allowlist(owner, "owner@example.test", clock.now)
+        sent = await orchestrator.test_channel(owner, "smtp")
+        assert sent.outcome == "sent"
+        assert len(provider.events) == 1
+        assert provider.events[0].recipient == "owner@example.test"
+        deliveries = await store.list_deliveries(owner, sent.notification.id)
+        assert deliveries[0].destination_ref == smtp_destination_ref(
+            "owner@example.test"
+        )
+        audit = await store.list_audit(owner)
+        test_audits = [entry for entry in audit if entry.event == "channel.test_sent"]
+        assert test_audits[0].detail == "rejected:smtp_recipient_not_allowed"
+        assert test_audits[-1].detail == "sent"
+
+    asyncio.run(run())
+
+
+def test_test_channel_maps_provider_timeout_and_errors_without_leaking_text() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = _Clock()
+    timeout_provider = MockNotificationProvider(
+        "webhook",
+        default=DeliveryResult(
+            outcome="timeout", error_code="webhook_timeout", provider_id="webhook"
+        ),
+    )
+
+    class RaisingProvider:
+        kind = "mqtt"
+
+        async def send(self, _event):
+            raise RuntimeError("Bearer secret-token-123 failed")
+
+    async def run() -> None:
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        await store.save_channel(owner, "mqtt", _mqtt_config(), clock.now)
+        orchestrator = await _make_orchestrator(
+            store,
+            owner,
+            clock,
+            providers={"webhook": timeout_provider, "mqtt": RaisingProvider()},
+        )
+        timed_out = await orchestrator.test_channel(owner, "webhook")
+        assert timed_out.outcome == "timeout"
+        assert timed_out.error_code == "webhook_timeout"
+        refreshed = await store.get(owner, timed_out.notification.id)
+        assert refreshed.delivered_at is None
+
+        failed = await orchestrator.test_channel(owner, "mqtt")
+        assert failed.outcome == "failed"
+        assert failed.error_code == "mqtt_failed"
+        assert "secret-token-123" not in str(failed.delivery)
+        deliveries = await store.list_deliveries(owner, failed.notification.id)
+        assert deliveries[0].status == "failed"
+        assert deliveries[0].error_redacted == "mqtt_failed"
+
+    asyncio.run(run())
+
+
+# --- store lease semantics ---
+
+
+def test_store_lease_epoch_guards_completion() -> None:
+    store = InMemoryNotificationStore()
+    owner = uuid4()
+    now = _NOW
+
+    async def run() -> None:
+        spec = DeliveryTaskSpec(
+            notification_id=uuid4(),
+            owner_id=owner,
+            channel="webhook",
+            destination_ref="webhook:test",
+            max_attempts=2,
+            next_attempt_at=now,
+            expires_at=now + timedelta(seconds=60),
+        )
+        task, created = await store.enqueue_task(spec, now)
+        assert created is True
+        again, created_again = await store.enqueue_task(spec, now)
+        assert created_again is False
+        assert again.id == task.id
+
+        claimed = await store.claim_due_tasks(
+            now, lease_owner="w1", lease_seconds=10, limit=10
+        )
+        assert len(claimed) == 1
+        assert claimed[0].lease_epoch == 1
+        assert claimed[0].attempt_count == 1
+
+        with pytest.raises(NotificationLeaseLost):
+            await store.complete_task(
+                task.id,
+                lease_owner="w2",
+                lease_epoch=1,
+                state="sent",
+                now=now,
+            )
+        with pytest.raises(NotificationLeaseLost):
+            await store.complete_task(
+                task.id,
+                lease_owner="w1",
+                lease_epoch=2,
+                state="sent",
+                now=now,
+            )
+        completed = await store.complete_task(
+            task.id,
+            lease_owner="w1",
+            lease_epoch=1,
+            state="sent",
+            now=now,
+            sent_at=now,
+        )
+        assert completed.state == "sent"
+        assert completed.lease_owner is None
+        assert completed.sent_at == now
+
+    asyncio.run(run())
+
+
+# --- NotifyWorker ---
+
+
+async def _worker_setup(
+    *,
+    routing: NotificationRouting | None = None,
+    policy: NotificationPolicy | None = None,
+    push=None,
+    providers=None,
+    clock: _Clock | None = None,
+    random_fn=None,
+):
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    clock = clock or _Clock()
+    if routing is not None:
+        await store.set_routing(owner, routing, clock.now)
+    service = NotificationService(store, now=clock, policy=policy)
+    orchestrator = NotificationDeliveryOrchestrator(
+        store,
+        service=service,
+        now=clock,
+        providers=providers,
+    )
+    worker = NotifyWorker(
+        store,
+        orchestrator=orchestrator,
+        service=service,
+        now=clock,
+        worker_id="worker-1",
+        push_dispatcher=push,
+        random_fn=random_fn,
+    )
+    return owner, store, clock, service, orchestrator, worker
+
+
+def test_worker_push_failure_enqueues_fallback_and_delivers_channels() -> None:
+    async def run() -> None:
+        push = _FakePush(PushOutcome(sent=0, failed=1, deactivated=0))
+        webhook_provider = MockNotificationProvider("webhook")
+        mqtt_provider = MockNotificationProvider("mqtt")
+        owner, store, clock, service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"HIGH": ("webhook",)},
+                fallback={"HIGH": ("mqtt",)},
+                max_attempts=2,
+                base_delay_seconds=1,
+                max_delay_seconds=10,
+                jitter_ratio=0.0,
+            ),
+            push=push,
+            providers={"webhook": webhook_provider, "mqtt": mqtt_provider},
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        await store.save_channel(owner, "mqtt", _mqtt_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("HIGH", "incident:push-fail")
+        )
+
+        first = await worker.tick()
+        assert first.claimed == 1
+        assert first.failed == 1
+        assert first.fallback_enqueued == 2
+        assert len(push.calls) == 1
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        by_channel = {task.channel: task for task in tasks}
+        assert by_channel["push"].state == "failed"
+        assert by_channel["push"].last_error_code == "push_not_sent"
+        assert by_channel["webhook"].state == "pending"
+        assert by_channel["mqtt"].state == "pending"
+        deliveries = await service.list_deliveries(owner, notification.id)
+        assert [(d.channel, d.status) for d in deliveries] == [("push", "failed")]
+
+        second = await worker.tick()
+        assert second.claimed == 2
+        assert second.sent == 2
+        deliveries = await service.list_deliveries(owner, notification.id)
+        statuses = {(d.channel, d.status) for d in deliveries}
+        assert ("webhook", "sent") in statuses
+        assert ("mqtt", "sent") in statuses
+        refreshed = await service.get(owner, notification.id)
+        assert refreshed.delivered_at is not None
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        assert all(task.state == "sent" for task in tasks if task.channel != "push")
+        assert await store.get_heartbeat("worker-1") is not None
+
+    asyncio.run(run())
+
+
+def test_worker_push_success_schedules_direct_only_not_fallback() -> None:
+    async def run() -> None:
+        push = _FakePush(PushOutcome(sent=1, failed=0, deactivated=0))
+        webhook_provider = MockNotificationProvider("webhook")
+        mqtt_provider = MockNotificationProvider("mqtt")
+        owner, store, clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"HIGH": ("webhook",)},
+                fallback={"HIGH": ("mqtt",)},
+            ),
+            push=push,
+            providers={"webhook": webhook_provider, "mqtt": mqtt_provider},
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        await store.save_channel(owner, "mqtt", _mqtt_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("HIGH", "incident:push-ok")
+        )
+
+        first = await worker.tick()
+        assert first.claimed == 1
+        assert first.sent == 1
+        assert first.fallback_enqueued == 1
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        assert {task.channel: task.state for task in tasks} == {
+            "push": "sent",
+            "webhook": "pending",
+        }
+
+        second = await worker.tick()
+        assert second.sent == 1
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        assert {task.channel: task.state for task in tasks} == {
+            "push": "sent",
+            "webhook": "sent",
+        }
+        assert mqtt_provider.events == []
+
+    asyncio.run(run())
+
+
+def test_worker_retries_transient_failure_with_backoff_then_succeeds() -> None:
+    async def run() -> None:
+        webhook_provider = MockNotificationProvider(
+            "webhook",
+            results=[
+                DeliveryResult(
+                    outcome="failed",
+                    error_code="webhook_http_500",
+                    provider_id="mock",
+                ),
+                DeliveryResult(outcome="sent", provider_id="mock", recipient_count=1),
+            ],
+        )
+        owner, store, clock, service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"LOW": ("webhook",)},
+                fallback={},
+                max_attempts=2,
+                base_delay_seconds=5,
+                max_delay_seconds=60,
+                jitter_ratio=0.0,
+            ),
+            providers={"webhook": webhook_provider},
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:retry")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+
+        first = await worker.tick()
+        assert first.claimed == 1
+        assert first.retried == 1
+        after_first = await store.get_task(task.id)
+        assert after_first.state == "retry_wait"
+        assert after_first.attempt_count == 1
+        assert after_first.last_error_code == "webhook_http_500"
+        assert after_first.next_attempt_at == clock.now + timedelta(seconds=5)
+
+        immediate = await worker.tick()
+        assert immediate.claimed == 0
+        assert len(webhook_provider.events) == 1
+
+        clock.advance(5)
+        second = await worker.tick()
+        assert second.claimed == 1
+        assert second.sent == 1
+        after_second = await store.get_task(task.id)
+        assert after_second.state == "sent"
+        assert after_second.attempt_count == 2
+        assert after_second.sent_at == clock.now
+
+        deliveries = await service.list_deliveries(owner, notification.id)
+        assert [(d.status, d.attempt) for d in deliveries] == [
+            ("failed", 1),
+            ("sent", 2),
+        ]
+        assert deliveries[0].retry_at == after_first.next_attempt_at
+        refreshed = await service.get(owner, notification.id)
+        assert refreshed.delivered_at is not None
+
+    asyncio.run(run())
+
+
+def test_worker_rejected_and_unknown_outcomes_are_terminal() -> None:
+    async def run() -> None:
+        rejected_provider = MockNotificationProvider(
+            "webhook",
+            default=DeliveryResult(outcome="rejected", error_code="webhook_http_400"),
+        )
+        owner, store, clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"LOW": ("webhook",)},
+                fallback={},
+                max_attempts=3,
+            ),
+            providers={"webhook": rejected_provider},
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:rejected")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        result = await worker.tick()
+        assert result.failed == 1
+        assert result.retried == 0
+        after = await store.get_task(task.id)
+        assert after.state == "failed"
+        assert after.last_error_code == "webhook_http_400"
+        assert after.attempt_count == 1
+
+        unknown_provider = MockNotificationProvider(
+            "mqtt",
+            default=DeliveryResult(
+                outcome="unknown", error_code="mqtt_outcome_unknown"
+            ),
+        )
+        owner2, store2, clock2, _service2, orchestrator2, worker2 = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"LOW": ("mqtt",)}, fallback={}, max_attempts=3
+            ),
+            providers={"mqtt": unknown_provider},
+        )
+        await store2.save_channel(owner2, "mqtt", _mqtt_config(), clock2.now)
+        notification2 = await orchestrator2.create_and_schedule(
+            owner2, _notification("LOW", "incident:unknown")
+        )
+        task2 = (await store2.list_tasks(owner2, notification_id=notification2.id))[0]
+        result2 = await worker2.tick()
+        assert result2.unknown == 1
+        after2 = await store2.get_task(task2.id)
+        assert after2.state == "unknown"
+        assert after2.last_error_code == "mqtt_outcome_unknown"
+        assert (await worker2.tick()).claimed == 0
+
+    asyncio.run(run())
+
+
+def test_worker_recovers_expired_leases_as_unknown_without_resend() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("webhook")
+        owner, store, clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(direct={"LOW": ("webhook",)}, fallback={}),
+            providers={"webhook": provider},
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:lease")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        claimed = await store.claim_due_tasks(
+            clock.now, lease_owner="dead-worker", lease_seconds=10, limit=10
+        )
+        assert len(claimed) == 1
+        clock.advance(11)
+        result = await worker.tick()
+        assert result.recovered_leases == 1
+        assert result.claimed == 0
+        after = await store.get_task(task.id)
+        assert after.state == "unknown"
+        assert after.last_error_code == "lease_expired"
+        assert provider.events == []
+
+    asyncio.run(run())
+
+
+def test_worker_expires_overdue_tasks_without_sending() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("webhook")
+        owner, store, clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"LOW": ("webhook",)},
+                fallback={},
+                expires_after_seconds=60,
+            ),
+            providers={"webhook": provider},
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:expired")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        clock.advance(61)
+        result = await worker.tick()
+        assert result.expired == 1
+        assert result.claimed == 0
+        after = await store.get_task(task.id)
+        assert after.state == "failed"
+        assert after.last_error_code == "delivery_expired"
+        assert provider.events == []
+
+    asyncio.run(run())
+
+
+def test_worker_smtp_resolves_allowlist_hash_and_fails_closed() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("smtp")
+        owner, store, clock, service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(direct={"LOW": ("smtp",)}, fallback={}),
+            providers={"smtp": provider},
+        )
+        await store.save_channel(owner, "smtp", _smtp_config(), clock.now)
+        await store.add_smtp_allowlist(owner, "owner@example.test", clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:smtp-ok")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        assert task.destination_ref == smtp_destination_ref("owner@example.test")
+        result = await worker.tick()
+        assert result.sent == 1
+        assert len(provider.events) == 1
+        assert provider.events[0].recipient == "owner@example.test"
+
+        # Allowlist removed -> empty allowlist task fails closed.
+        await store.remove_smtp_allowlist(owner, "owner@example.test")
+        empty = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:smtp-empty")
+        )
+        empty_task = (await store.list_tasks(owner, notification_id=empty.id))[0]
+        assert empty_task.destination_ref == "smtp:allowlist"
+        result2 = await worker.tick()
+        assert result2.failed == 1
+        after_empty = await store.get_task(empty_task.id)
+        assert after_empty.state == "failed"
+        assert after_empty.last_error_code == "smtp_recipient_not_allowed"
+        assert len(provider.events) == 1
+        deliveries = await service.list_deliveries(owner, empty.id)
+        assert deliveries[0].status == "rejected"
+
+        # Allowlist changed after scheduling -> hash no longer matches.
+        await store.add_smtp_allowlist(owner, "first@example.test", clock.now)
+        changed = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:smtp-changed")
+        )
+        changed_task = (await store.list_tasks(owner, notification_id=changed.id))[0]
+        await store.remove_smtp_allowlist(owner, "first@example.test")
+        await store.add_smtp_allowlist(owner, "second@example.test", clock.now)
+        result3 = await worker.tick()
+        assert result3.failed == 1
+        after_changed = await store.get_task(changed_task.id)
+        assert after_changed.state == "failed"
+        assert after_changed.last_error_code == "smtp_recipient_not_allowed"
+        assert len(provider.events) == 1
+
+    asyncio.run(run())
+
+
+def test_worker_channel_disabled_after_scheduling_fails_closed() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("webhook")
+        owner, store, clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(direct={"LOW": ("webhook",)}, fallback={}),
+            providers={"webhook": provider},
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("LOW", "incident:disabled")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        await store.save_channel(
+            owner, "webhook", _webhook_config(enabled=False), clock.now
+        )
+        result = await worker.tick()
+        assert result.failed == 1
+        after = await store.get_task(task.id)
+        assert after.state == "failed"
+        assert after.last_error_code == "channel_disabled"
+        assert provider.events == []
+
+    asyncio.run(run())
+
+
+def test_worker_module_has_no_llm_agent_or_tool_imports() -> None:
+    worker_path = (
+        Path(__file__).resolve().parents[1]
+        / "packages"
+        / "notifications"
+        / "src"
+        / "pda_notifications"
+        / "worker.py"
+    )
+    source = worker_path.read_text(encoding="utf-8")
+    for forbidden in (
+        "pda_agent_runtime",
+        "pda_agents",
+        "pda_providers",
+        "pda_mcp",
+        "pda_security",
+    ):
+        assert forbidden not in source

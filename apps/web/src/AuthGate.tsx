@@ -5,7 +5,7 @@ import { AutomationSettings } from "./AutomationSettings";
 import { CharacterSettings } from "./CharacterSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
-import { NotificationSettings } from "./NotificationSettings";
+import { NotificationSettings } from "./NotificationSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings";
 import { SecuritySettings } from "./SecuritySettings";
 import { ServerSettings } from "./ServerSettings";

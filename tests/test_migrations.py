@@ -56,6 +56,7 @@ EXPECTED_ORDER = [
     "0030_realtime_event_stream.sql",
     "0031_context_capture.sql",
     "0032_active_character.sql",
+    "0033_notification_channels.sql",
 ]
 
 

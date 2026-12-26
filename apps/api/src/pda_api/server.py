@@ -63,6 +63,18 @@ from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
+from pda_notifications.channels.config import (
+    ChannelKind,
+    MqttChannelConfig,
+    NotificationChannelNotConfigured,
+    NotificationRouting,
+    NotificationsConfig,
+    SmtpChannelConfig,
+    WebhookChannelConfig,
+)
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
+from pda_notifications.channels.store import NotificationDeliveryStore
+from pda_notifications.delivery import NotificationDeliveryOrchestrator
 from pda_notifications.proactive import BriefingSource
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
@@ -172,6 +184,50 @@ class _AutoProvisionRoutingChat(RoutingChat):
         if await self.ephemeral.has_active(owner_id):
             return await super().active(owner_id)
         return await self.ensure_owner_conversation(owner_id)
+
+
+async def _seed_notification_config(
+    store: NotificationDeliveryStore,
+    owner_id: UUID,
+    notifications: object | None,
+    *,
+    now: datetime.datetime,
+) -> None:
+    """Seed missing notification channels and default routing from install YAML."""
+    if notifications is None:
+        return
+    kinds: tuple[ChannelKind, ...] = ("smtp", "webhook", "mqtt")
+    for kind in kinds:
+        seed = getattr(notifications, kind, None)
+        if seed is None:
+            continue
+        try:
+            await store.get_channel(owner_id, kind)
+            continue
+        except NotificationChannelNotConfigured:
+            pass
+        if kind == "smtp":
+            config = SmtpChannelConfig.model_validate(
+                seed.model_dump(exclude={"password"}, exclude_none=True)
+            )
+            secret = getattr(seed, "password", None)
+        elif kind == "webhook":
+            config = WebhookChannelConfig.model_validate(
+                seed.model_dump(exclude={"secret"}, exclude_none=True)
+            )
+            secret = getattr(seed, "secret", None)
+        else:
+            config = MqttChannelConfig.model_validate(
+                seed.model_dump(exclude={"password"}, exclude_none=True)
+            )
+            secret = getattr(seed, "password", None)
+        await store.save_channel(owner_id, kind, config, now, secret=secret)
+    routing = getattr(notifications, "routing", None)
+    if (
+        routing is not None
+        and await store.get_routing(owner_id) == NotificationRouting()
+    ):
+        await store.set_routing(owner_id, routing, now)
 
 
 class _DynamicWakeup:
@@ -447,7 +503,27 @@ def create_server_app(
             notification_service = NotificationService(
                 notification_store, timezone=timezone
             )
+            notifications_config: NotificationsConfig | None = getattr(
+                config, "notifications", None
+            )
+            network_config = getattr(notifications_config, "network", None)
+            extra_allowed_ports = (
+                tuple(getattr(network_config, "extra_allowed_ports", ()) or ())
+                if network_config is not None
+                else ()
+            )
+            destination_validator = SafeDestinationValidator(
+                extra_allowed_ports=extra_allowed_ports
+            )
+            notification_orchestrator = NotificationDeliveryOrchestrator(
+                notification_store,
+                service=notification_service,
+                validator=destination_validator,
+            )
             app.state.notification_store = notification_store
+            app.state.notification_channel_store = notification_store
+            app.state.notification_destination_validator = destination_validator
+            app.state.notification_orchestrator = notification_orchestrator
             app.state.notifications = notification_service
             app.state.sidechannel_mail = SidechannelMailDispatcher(
                 mail_accounts, MailService(mail_store), notification_service
@@ -600,6 +676,22 @@ def create_server_app(
                     logger.info("install_providers_applied count=%s", applied_providers)
                 await chat_store.ensure_owner_conversation(owner_exists)
                 logger.info("owner_already_registered")
+                seed_notifications = getattr(
+                    notification_store, "seed_from_config", None
+                )
+                if callable(seed_notifications):
+                    await seed_notifications(
+                        owner_exists,
+                        notifications_config,
+                        datetime.datetime.now(datetime.UTC),
+                    )
+                else:
+                    await _seed_notification_config(
+                        notification_store,
+                        owner_exists,
+                        notifications_config,
+                        now=datetime.datetime.now(datetime.UTC),
+                    )
                 await seed_bundled_integrations(
                     app.state.mcp_manager,
                     owner_exists,
@@ -798,6 +890,9 @@ def create_server_app(
                 app.state.bundled_mcp_command = None
                 app.state.widget_engine = None
                 app.state.notification_store = None
+                app.state.notification_channel_store = None
+                app.state.notification_orchestrator = None
+                app.state.notification_destination_validator = None
                 app.state.notifications = None
                 app.state.sidechannel_mail = None
                 app.state.notification_policy_store = None
@@ -816,9 +911,7 @@ def create_server_app(
             if redis_client is not None:
                 await redis_client.aclose()
 
-    app = create_app(
-        origin=config.origin, lifespan=lifespan, models_path=models_path
-    )
+    app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
     app.state.models_path = models_path
     auth_service = install_auth(app, auth_settings, store=None)
     install_tools(app, auth_service, store=None)

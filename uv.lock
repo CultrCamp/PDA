@@ -1088,14 +1088,18 @@ name = "pda-notifications"
 version = "0.3.0"
 source = { editable = "packages/notifications" }
 dependencies = [
+    { name = "aiosmtplib" },
     { name = "cryptography" },
+    { name = "httpx2" },
     { name = "pda-scheduler" },
     { name = "pydantic" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "aiosmtplib", specifier = ">=5.1.5,<6" },
     { name = "cryptography", specifier = ">=49,<50" },
+    { name = "httpx2", specifier = ">=2,<3" },
     { name = "pda-scheduler", editable = "packages/scheduler" },
     { name = "pydantic", specifier = ">=2.13,<3" },
 ]

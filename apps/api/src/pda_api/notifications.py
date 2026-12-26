@@ -17,6 +17,8 @@ from fastapi import Depends, FastAPI, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pda_mail.sidechannel import SidechannelMailDispatcher, SidechannelMailOutcome
+from pda_notifications.channels.config import ChannelKind
+from pda_notifications.delivery import NotificationDeliveryOrchestrator
 from pda_notifications.model import (
     DeliveryRecord,
     Notification,
@@ -118,6 +120,7 @@ class NotificationTestResult(_Input):
     routing: RoutingDecision
     push: dict[str, int]
     mail: SidechannelMailOutcome | None = None
+    scheduled_channels: list[ChannelKind] = Field(default_factory=list)
 
 
 class NotificationMailUnavailable(RuntimeError):
@@ -223,6 +226,12 @@ def install_notifications(
         value = getattr(request.app.state, "sidechannel_mail", None)
         return value if isinstance(value, SidechannelMailDispatcher) else None
 
+    def notification_orchestrator(
+        request: Request,
+    ) -> NotificationDeliveryOrchestrator | None:
+        value = getattr(request.app.state, "notification_orchestrator", None)
+        return value if isinstance(value, NotificationDeliveryOrchestrator) else None
+
     def vapid_keys(request: Request) -> VapidKeys | None:
         value = getattr(request.app.state, "vapid_keys", None)
         return value if isinstance(value, VapidKeys) else None
@@ -234,6 +243,9 @@ def install_notifications(
     async def apply_policy(request: Request, owner_id: UUID) -> NotificationPolicy:
         policy, _version = await policy_store(request).get(owner_id)
         service(request).set_policy(policy)
+        orchestrator = notification_orchestrator(request)
+        if orchestrator is not None:
+            orchestrator.service.set_policy(policy)
         return policy
 
     def error_response(request: Request, status: int, code: str, message: str):
@@ -467,11 +479,21 @@ def install_notifications(
                 correlation_id=getattr(request.state, "trace_id", None),
             )
             notification = await svc.get(owner_id, notification.id)
+        scheduled_channels: list[ChannelKind] = []
+        orchestrator = notification_orchestrator(request)
+        if orchestrator is not None:
+            scheduled_channels = await orchestrator.schedule_after_push(
+                owner_id,
+                notification.id,
+                push_sent=push_counts["sent"],
+                trace_id=getattr(request.state, "trace_id", None),
+            )
         return NotificationTestResult(
             notification=notification,
             routing=routing,
             push=push_counts,
             mail=mail_outcome,
+            scheduled_channels=scheduled_channels,
         )
 
     @app.get("/api/v1/notifications/{notification_id}/deliveries")
