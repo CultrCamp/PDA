@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from secrets import token_bytes
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx2
@@ -161,6 +163,132 @@ def _step(
         components=components,
         recalled_memory_ids=memory_ids,
     )
+
+
+REDACTION_MARKERS = (
+    "SYNTHETIC-CORE-196",
+    "SYNTHETIC-TONE-196",
+    "SYNTHETIC-CHARACTER-CARD-196",
+    "SYNTHETIC-PERSONALITY-196",
+    "SYNTHETIC-MEMORY-196",
+    "SYNTHETIC-CHAT-196",
+    "SYNTHETIC-TOOL-DEF-196",
+    "SYNTHETIC-MAIL-QUERY-196",
+    "SYNTHETIC-MAIL-BODY-196",
+    "SYNTHETIC-CHARACTER-NAME-196",
+)
+
+
+def _redaction_components(
+    turn_id: UUID,
+) -> tuple[tuple[CaptureComponent, ...], tuple[CaptureComponent, ...]]:
+    turn_text = str(turn_id)
+    first = _components(
+        turn_id,
+        [
+            (
+                "system",
+                "core_prompt",
+                "SYNTHETIC-CORE-196",
+                {"turn_id": turn_text, "message_index": 0},
+            ),
+            (
+                "system",
+                "tone",
+                "SYNTHETIC-TONE-196",
+                {"turn_id": turn_text, "message_index": 1},
+            ),
+            (
+                "system",
+                "character_card",
+                "SYNTHETIC-CHARACTER-CARD-196",
+                {"turn_id": turn_text, "message_index": 2},
+            ),
+            (
+                "system",
+                "personality_expression",
+                "SYNTHETIC-PERSONALITY-196",
+                {"turn_id": turn_text, "message_index": 3},
+            ),
+            (
+                "system",
+                "memory_recall",
+                "SYNTHETIC-MEMORY-196",
+                {"turn_id": turn_text, "message_index": 4},
+            ),
+            (
+                "messages",
+                "conversation_history",
+                "SYNTHETIC-CHAT-196",
+                {"turn_id": turn_text, "message_index": 5},
+            ),
+        ],
+    )
+    second = _components(
+        turn_id,
+        [
+            (
+                "tools",
+                "tool_definition",
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "SYNTHETIC-TOOL-DEF-196",
+                        "parameters": {"type": "object"},
+                    },
+                },
+                {"turn_id": turn_text, "tool_index": 0},
+            ),
+            (
+                "messages",
+                "tool_call",
+                {
+                    "id": "call-196",
+                    "type": "function",
+                    "function": {
+                        "name": "mail_search",
+                        "arguments": '{"query":"SYNTHETIC-MAIL-QUERY-196"}',
+                    },
+                },
+                {
+                    "turn_id": turn_text,
+                    "message_index": 0,
+                    "tool_call_id": "call-196",
+                },
+            ),
+            (
+                "messages",
+                "tool_result",
+                "SYNTHETIC-MAIL-BODY-196",
+                {
+                    "turn_id": turn_text,
+                    "message_index": 1,
+                    "tool_call_id": "call-196",
+                },
+            ),
+        ],
+    )
+    return first, second
+
+
+def _canonical_text(body: object) -> str:
+    if isinstance(body, str):
+        return body
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+def _projection(document: dict[str, Any]) -> dict[str, Any]:
+    projected: dict[str, Any] = json.loads(json.dumps(document))
+    projected.pop("exported_at")
+    projected.pop("redacted")
+    character = projected["stream"].get("character")
+    if isinstance(character, dict):
+        character.pop("name", None)
+    for step in projected["steps"]:
+        step["settings"].pop("character_name", None)
+        for component in step["components"]:
+            component.pop("body", None)
+    return projected
 
 
 async def _insert_owner(sessions, owner_id: UUID) -> None:
@@ -720,6 +848,325 @@ def test_chat_worker_captures_conversation_turn_into_postgres(
                 if component.kind == "conversation_history"
             ]
             assert "SYNTHETIC-USER-MESSAGE" in bodies
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_export_redacts_bodies_and_metadata(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            stream_id = uuid4()
+            turn_id = uuid4()
+            base = datetime(2026, 12, 26, 2, 0, tzinfo=UTC)
+            first_components, second_components = _redaction_components(turn_id)
+            first = _step(
+                owner_id,
+                stream_id=stream_id,
+                turn_id=turn_id,
+                started_at=base,
+                character_name="SYNTHETIC-CHARACTER-NAME-196",
+                bundle_version=4,
+                components=first_components,
+            )
+            second = _step(
+                owner_id,
+                stream_id=stream_id,
+                turn_id=turn_id,
+                started_at=base + timedelta(seconds=1),
+                character_name="SYNTHETIC-CHARACTER-NAME-196",
+                bundle_version=4,
+                outcome="failed",
+                error_code="rate_limited",
+                components=second_components,
+            )
+            await store.record(first)
+            await store.record(second)
+
+            raw = await store.export(
+                owner_id, "conversation", stream_id, redacted=False
+            )
+            default = await store.export(owner_id, "conversation", stream_id)
+            redacted = await store.export(
+                owner_id, "conversation", stream_id, redacted=True
+            )
+
+            assert raw.redacted is False
+            assert default.redacted is False
+            assert redacted.redacted is True
+            assert raw.stream.character is not None
+            assert raw.stream.character.name == "SYNTHETIC-CHARACTER-NAME-196"
+            assert raw.stream.character.bundle_version == 4
+            assert [step.settings.character_name for step in raw.steps] == [
+                "SYNTHETIC-CHARACTER-NAME-196",
+                "SYNTHETIC-CHARACTER-NAME-196",
+            ]
+            assert default.steps[0].components[0].body == "SYNTHETIC-CORE-196"
+            assert default.steps[0].settings.character_name == (
+                "SYNTHETIC-CHARACTER-NAME-196"
+            )
+            assert default.stream.character is not None
+            assert default.stream.character.name == "SYNTHETIC-CHARACTER-NAME-196"
+
+            raw_kinds = [
+                component.kind for step in raw.steps for component in step.components
+            ]
+            assert set(raw_kinds) == {
+                "core_prompt",
+                "tone",
+                "character_card",
+                "personality_expression",
+                "memory_recall",
+                "conversation_history",
+                "tool_definition",
+                "tool_call",
+                "tool_result",
+            }
+            assert len(raw_kinds) == 9
+
+            assert redacted.stream.character is not None
+            assert redacted.stream.character.name is None
+            assert raw.stream.character is not None
+            assert redacted.stream.character.id == raw.stream.character.id
+            assert (
+                redacted.stream.character.bundle_version
+                == raw.stream.character.bundle_version
+            )
+            for raw_step, redacted_step in zip(raw.steps, redacted.steps, strict=True):
+                assert redacted_step.settings.character_name is None
+                assert (
+                    redacted_step.settings.core_prompt_version
+                    == raw_step.settings.core_prompt_version
+                )
+                assert redacted_step.settings.prompt_hash == (
+                    raw_step.settings.prompt_hash
+                )
+                assert redacted_step.settings.character_id == (
+                    raw_step.settings.character_id
+                )
+                assert redacted_step.settings.bundle_version == (
+                    raw_step.settings.bundle_version
+                )
+                assert redacted_step.settings.model == raw_step.settings.model
+                assert redacted_step.settings.provider_id == (
+                    raw_step.settings.provider_id
+                )
+                assert redacted_step.settings.provider_key == (
+                    raw_step.settings.provider_key
+                )
+                assert len(redacted_step.components) == len(raw_step.components)
+                for raw_component, redacted_component in zip(
+                    raw_step.components,
+                    redacted_step.components,
+                    strict=True,
+                ):
+                    assert raw_component.body is not None
+                    body = redacted_component.body
+                    assert isinstance(body, dict)
+                    assert set(body) == {"length", "sha256"}
+                    assert body["length"] == raw_component.chars
+                    expected = hashlib.sha256(
+                        _canonical_text(raw_component.body).encode("utf-8")
+                    ).hexdigest()
+                    assert isinstance(body["sha256"], str)
+                    assert body["sha256"] == expected
+                    assert re.fullmatch(r"[0-9a-f]{64}", body["sha256"]) is not None
+
+            redacted_json = redacted.model_dump_json()
+            for marker in REDACTION_MARKERS:
+                assert marker not in redacted_json
+
+            assert _projection(redacted.model_dump(mode="json")) == _projection(
+                raw.model_dump(mode="json")
+            )
+
+            steps_view = await store.steps(
+                owner_id, "conversation", stream_id, include_bodies=True
+            )
+            assert steps_view.steps[0].components[0].body == "SYNTHETIC-CORE-196"
+            assert steps_view.steps[0].settings.character_name == (
+                "SYNTHETIC-CHARACTER-NAME-196"
+            )
+            assert steps_view.stream.character is not None
+            assert steps_view.stream.character.name == "SYNTHETIC-CHARACTER-NAME-196"
+            detail = await store.step(
+                owner_id,
+                "conversation",
+                stream_id,
+                second.id,
+                include_bodies=True,
+            )
+            assert detail.components[2].body == "SYNTHETIC-MAIL-BODY-196"
+            assert detail.settings.character_name == "SYNTHETIC-CHARACTER-NAME-196"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_api_exports_redacted_json_without_raw_bodies(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            other_owner = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            stream_id = uuid4()
+            turn_id = uuid4()
+            base = datetime(2026, 12, 26, 3, 0, tzinfo=UTC)
+            first_components, second_components = _redaction_components(turn_id)
+            first = _step(
+                owner_id,
+                stream_id=stream_id,
+                turn_id=turn_id,
+                started_at=base,
+                character_name="SYNTHETIC-CHARACTER-NAME-196",
+                bundle_version=4,
+                components=first_components,
+            )
+            second = _step(
+                owner_id,
+                stream_id=stream_id,
+                turn_id=turn_id,
+                started_at=base + timedelta(seconds=1),
+                character_name="SYNTHETIC-CHARACTER-NAME-196",
+                bundle_version=4,
+                outcome="failed",
+                error_code="rate_limited",
+                components=second_components,
+            )
+            await store.record(first)
+            await store.record(second)
+            raw_document = (
+                await store.export(owner_id, "conversation", stream_id)
+            ).model_dump(mode="json")
+
+            async def authorize(_request: Request) -> UUID:
+                return owner_id
+
+            async def authorize_other(_request: Request) -> UUID:
+                return other_owner
+
+            app = create_app(authorize=authorize, origin=ORIGIN)
+            app.state.context_capture = store
+            other_app = create_app(authorize=authorize_other, origin=ORIGIN)
+            other_app.state.context_capture = store
+            unauthenticated = create_app()
+
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(
+                transport=transport, base_url=ORIGIN
+            ) as client:
+                redacted = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export?redacted=true"
+                )
+                assert redacted.status_code == 200, redacted.text
+                assert redacted.headers["cache-control"] == "no-store"
+                assert redacted.headers["content-type"].startswith("application/json")
+                disposition = redacted.headers["content-disposition"]
+                assert re.fullmatch(
+                    rf'attachment; filename="context-conversation-{stream_id}-'
+                    rf'\d{{8}}-redacted\.json"',
+                    disposition,
+                )
+                for marker in REDACTION_MARKERS:
+                    assert marker not in disposition
+                    assert marker not in redacted.text
+                document = redacted.json()
+                assert document["format_version"] == 1
+                assert document["redacted"] is True
+                assert document["exported_at"].endswith("Z")
+                assert document["stream"]["character"]["name"] is None
+                for raw_step, redacted_step in zip(
+                    raw_document["steps"], document["steps"], strict=True
+                ):
+                    assert redacted_step["settings"]["character_name"] is None
+                    assert len(redacted_step["components"]) == len(
+                        raw_step["components"]
+                    )
+                    for raw_component, redacted_component in zip(
+                        raw_step["components"],
+                        redacted_step["components"],
+                        strict=True,
+                    ):
+                        assert raw_component["body"] is not None
+                        body = redacted_component["body"]
+                        assert isinstance(body, dict)
+                        assert set(body) == {"length", "sha256"}
+                        assert body["length"] == raw_component["chars"]
+                        expected = hashlib.sha256(
+                            _canonical_text(raw_component["body"]).encode("utf-8")
+                        ).hexdigest()
+                        assert isinstance(body["sha256"], str)
+                        assert body["sha256"] == expected
+                        assert re.fullmatch(r"[0-9a-f]{64}", body["sha256"]) is not None
+                assert _projection(document) == _projection(raw_document)
+
+                default = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export"
+                )
+                assert default.status_code == 200
+                assert default.json()["redacted"] is False
+                assert re.fullmatch(
+                    rf'attachment; filename="context-conversation-{stream_id}-'
+                    rf'\d{{8}}-raw\.json"',
+                    default.headers["content-disposition"],
+                )
+                assert "SYNTHETIC-CORE-196" in default.text
+
+                explicit_raw = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export?redacted=false"
+                )
+                assert explicit_raw.status_code == 200
+                assert explicit_raw.json()["redacted"] is False
+                assert re.fullmatch(
+                    rf'attachment; filename="context-conversation-{stream_id}-'
+                    rf'\d{{8}}-raw\.json"',
+                    explicit_raw.headers["content-disposition"],
+                )
+
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=other_app), base_url=ORIGIN
+            ) as other_client:
+                other_export = await other_client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export?redacted=true"
+                )
+                assert other_export.status_code == 404
+                assert other_export.json()["code"] == "not_found"
+
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=unauthenticated),
+                base_url=ORIGIN,
+            ) as anonymous:
+                anonymous_export = await anonymous.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export?redacted=true"
+                )
+                assert anonymous_export.status_code == 401
         finally:
             await engine.dispose()
 
