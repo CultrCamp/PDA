@@ -40,7 +40,8 @@ export type OwnerEventType =
   | "notification.created"
   | "notification.read"
   | "notification.ack"
-  | "conversation.changed";
+  | "conversation.changed"
+  | "character.changed";
 
 export type EmotionUpdatedPayload = Partial<EmotionSnapshot> & {
   snapshot?: Partial<EmotionSnapshot>;
@@ -60,6 +61,25 @@ export type ConversationChangedPayload = {
   event_seq?: number;
 };
 
+export type CharacterChangedPrevious = {
+  character_id: string;
+  bundle_version: number;
+  generation_id: string;
+  epoch: number;
+};
+
+export type CharacterChangedPayload = {
+  character_id: string;
+  bundle_version: number;
+  persona_id: string;
+  generation_id: string;
+  epoch: number;
+  active_version: number;
+  conversation_id: string;
+  event_seq: number;
+  previous: CharacterChangedPrevious | null;
+};
+
 export type OwnerEvent = EventEnvelope &
   (
     | { type: "emotion.updated"; payload: EmotionUpdatedPayload }
@@ -68,6 +88,7 @@ export type OwnerEvent = EventEnvelope &
         payload: NotificationHintPayload;
       }
     | { type: "conversation.changed"; payload: ConversationChangedPayload }
+    | { type: "character.changed"; payload: CharacterChangedPayload }
   );
 
 export type RealtimeEvent =
@@ -89,6 +110,7 @@ const OWNER_EVENT_TYPES: ReadonlySet<string> = new Set([
   "notification.read",
   "notification.ack",
   "conversation.changed",
+  "character.changed",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

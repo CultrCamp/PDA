@@ -1,5 +1,7 @@
 export { createLive2DAvatarController } from "./controller.ts";
 export { assertPermittedModelSource } from "./policy.ts";
+export { preloadAvatarModel } from "./preload.ts";
+export type { PreloadAvatarModelOptions } from "./preload.ts";
 export { AvatarAdapterError, BASIC_EXPRESSION_IDS } from "./types.ts";
 export type {
   AvatarAssetOrigin,

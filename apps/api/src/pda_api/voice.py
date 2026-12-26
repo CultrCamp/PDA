@@ -1,5 +1,7 @@
 """Authenticated, memory-only PTT transport connected to the existing Main queue."""
 
+from __future__ import annotations
+
 import asyncio
 import base64
 import binascii
@@ -16,7 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 
 from pda_api.speech_output import SAMPLE_RATE, error_code
-from pda_api.speech_pipeline import SpeechUtteranceRunner, TerminalGuard
+from pda_api.speech_pipeline import (
+    SpeechUtteranceRunner,
+    TerminalGuard,
+    active_character_context,
+)
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -63,6 +69,33 @@ class VoiceFrame(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class VoiceSessionRegistry:
+    """Tracks active voice sockets per owner so a character switch can stop them."""
+
+    def __init__(self) -> None:
+        self._sessions: dict[UUID, set[Any]] = {}
+
+    def register(self, session: Any) -> None:
+        self._sessions.setdefault(session.owner_id, set()).add(session)
+
+    def unregister(self, session: Any) -> None:
+        sessions = self._sessions.get(session.owner_id)
+        if sessions is None:
+            return
+        sessions.discard(session)
+        if not sessions:
+            self._sessions.pop(session.owner_id, None)
+
+    async def stop_owner(self, owner_id: UUID, reason: str = "stopped") -> None:
+        del reason
+        sessions = list(self._sessions.get(owner_id, ()))
+        if not sessions:
+            return
+        await asyncio.gather(
+            *(session.stop() for session in sessions), return_exceptions=True
+        )
+
+
 class VoiceSession:
     def __init__(self, socket: WebSocket, owner_id: UUID) -> None:
         self.socket = socket
@@ -81,6 +114,9 @@ class VoiceSession:
         self.task: asyncio.Task[None] | None = None
         self.runner: SpeechUtteranceRunner | None = None
         self.guard: TerminalGuard | None = None
+        self.character_generation_id: UUID | None = None
+        self.character_epoch: int | None = None
+        self.has_character_context = False
         self.send_lock = asyncio.Lock()
 
     async def authorize(self) -> None:
@@ -94,6 +130,21 @@ class VoiceSession:
         async with self.send_lock:
             if self.generation != generation:
                 return
+            data = dict(payload)
+            if self.has_character_context and kind in {
+                "voice.plan",
+                "speech.chunk",
+                "speech.completed",
+                "speech.stopped",
+                "voice.failed",
+            }:
+                data.setdefault(
+                    "character_generation_id",
+                    str(self.character_generation_id)
+                    if self.character_generation_id is not None
+                    else None,
+                )
+                data.setdefault("character_epoch", self.character_epoch)
             self.output_seq += 1
             await self.socket.send_json(
                 {
@@ -104,7 +155,7 @@ class VoiceSession:
                     "trace_id": str(generation),
                     "stream_id": str(generation),
                     "seq": self.output_seq,
-                    "payload": payload,
+                    "payload": data,
                 }
             )
 
@@ -160,6 +211,14 @@ class VoiceSession:
             from pda_api.voice_providers import speech_preferences
 
             options = await speech_preferences(self.app, self.owner_id)
+            character, character_generation, character_epoch = (
+                await active_character_context(self.app, self.owner_id)
+            )
+            self.character_generation_id = character_generation
+            self.character_epoch = character_epoch
+            self.has_character_context = (
+                character is not None or character_generation is not None
+            )
             self.generation = generation
             self.used.add(generation)
             self.input_seq = self.output_seq = 0
@@ -306,6 +365,11 @@ class VoiceSession:
 
 
 def install_voice(app: FastAPI) -> None:
+    registry = getattr(app.state, "voice_sessions", None)
+    if not isinstance(registry, VoiceSessionRegistry):
+        registry = VoiceSessionRegistry()
+        app.state.voice_sessions = registry
+
     @app.websocket("/api/v1/voice/ws")
     async def voice_socket(socket: WebSocket) -> None:
         session = None
@@ -319,6 +383,7 @@ def install_voice(app: FastAPI) -> None:
                 raise ChatUnavailable
             await socket.accept()
             session = VoiceSession(socket, owner_id)
+            registry.register(session)
             while True:
                 await session.authorize()
                 if session.task and session.task.done():
@@ -359,6 +424,7 @@ def install_voice(app: FastAPI) -> None:
                 with suppress(WebSocketDisconnect, RuntimeError):
                     await _settle_cancelled(receive)
             if session:
+                registry.unregister(session)
                 with suppress(
                     ChatUnavailable,
                     ChatMissing,

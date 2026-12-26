@@ -83,6 +83,42 @@ test("parseRealtimeEvent routes owner events and rejects keepalive frames", () =
   assert.equal(parseRealtimeEvent(null), null);
 });
 
+test("character.changed owner events are classified, routed, and deduplicated by the owner cursor", () => {
+  const characterChanged = envelope({
+    event_id: "55555555-5555-4555-8555-555555555555",
+    seq: 4,
+    type: "character.changed",
+    payload: {
+      character_id: "char-b",
+      bundle_version: 2,
+      persona_id: "persona-b",
+      generation_id: "gen-2",
+      epoch: 2,
+      active_version: 3,
+      conversation_id: "conv-b",
+      event_seq: 7,
+      previous: {
+        character_id: "char-a",
+        bundle_version: 1,
+        generation_id: "gen-1",
+        epoch: 1,
+      },
+    },
+  });
+  assert.equal(isOwnerEvent(characterChanged), true);
+  assert.deepEqual(parseRealtimeEvent(characterChanged), {
+    kind: "owner",
+    event: characterChanged,
+  });
+  assert.equal(isChatEvent(characterChanged), false);
+  assert.equal(isSpeechEvent(characterChanged), false);
+
+  const tracker = new RealtimeEventTracker();
+  assert.equal(tracker.applyOwner(characterChanged as OwnerEvent), true);
+  assert.equal(tracker.lastOwnerSeq, 4);
+  assert.equal(tracker.applyOwner(characterChanged as OwnerEvent), false);
+});
+
 test("RealtimeEventTracker tracks owner cursor independently and preserves owner state on conversation reset", () => {
   const tracker = new RealtimeEventTracker();
   const first = ownerEvent({

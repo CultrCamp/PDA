@@ -39,7 +39,9 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     section = config.get_section(config.config_ini_section, {})
-    section.setdefault("sqlalchemy.url", config.get_main_option("sqlalchemy.url"))
+    url = config.get_main_option("sqlalchemy.url")
+    if url is not None:
+        section.setdefault("sqlalchemy.url", url)
     connectable = async_engine_from_config(
         section,
         prefix="sqlalchemy.",

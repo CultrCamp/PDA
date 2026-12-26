@@ -111,6 +111,7 @@ class Turn(BaseModel):
     state: TurnState
     trace_id: UUID
     version: int
+    character_generation_id: UUID | None = None
 
 
 class ActiveSnapshot(BaseModel):

@@ -31,7 +31,7 @@ from pda_api.voice_providers import (
 )
 from pda_emotion.canonical import CanonicalEmotion, canonical_emotion
 from pda_persistence.auth import AuthUnavailable
-from pda_persistence.characters import CharacterBundle
+from pda_persistence.characters import CharacterBundle, CharacterConflict
 from pda_persistence.chat import ChatMissing, ChatUnavailable
 from pda_providers.speech import (
     SpeechCapabilities,
@@ -72,6 +72,7 @@ MAX_SENTENCE_CHARS = 300
 MAX_PENDING_PHRASES = 8
 MAX_PENDING_CHARS = 4000
 TTS_PHRASE_TIMEOUT_SECONDS = 20.0
+CHARACTER_WATCH_INTERVAL_SECONDS = 0.25
 ALLOWED_PRESETS: frozenset[str] = frozenset(
     {"normal", "happy", "sad", "angry", "whisper", "toneup", "tonedown"}
 )
@@ -474,6 +475,54 @@ class UtteranceSnapshot:
     resolution_codes: tuple[str | None, ...] = ()
     recent_vocalizations: tuple[VocalizationEvent, ...] = ()
     warnings: tuple[str, ...] = ()
+    character_generation_id: UUID | None = None
+    character_epoch: int | None = None
+
+
+async def active_character_context(
+    app: FastAPI, owner_id: UUID
+) -> tuple[CharacterBundle | None, UUID | None, int | None]:
+    """Read the active character plus its durable generation/epoch when available."""
+    characters = getattr(app.state, "characters", None)
+    if characters is None:
+        return None, None, None
+    active_state = getattr(characters, "active_state", None)
+    if callable(active_state):
+        try:
+            state = await active_state(owner_id)
+        except CharacterConflict as exc:
+            if str(exc) != "character_mapping_required":
+                logger.debug("utterance_character_conflict exc=%s", str(exc))
+            return None, None, None
+        except Exception:  # noqa: BLE001 - speech falls back to the default identity.
+            logger.debug("utterance_character_state_unavailable", exc_info=False)
+            return None, None, None
+        return (
+            state.character,
+            state.active.generation_id,
+            int(state.active.epoch),
+        )
+    try:
+        character = await characters.active(owner_id)
+    except Exception:  # noqa: BLE001 - speech falls back to the default identity.
+        logger.debug("utterance_character_unavailable", exc_info=False)
+        return None, None, None
+    return character, None, None
+
+
+def _character_event_fields(
+    snapshot: UtteranceSnapshot,
+) -> dict[str, Any]:
+    if snapshot.character_id == "pda.default" and snapshot.character_generation_id is None:
+        return {}
+    return {
+        "character_generation_id": (
+            str(snapshot.character_generation_id)
+            if snapshot.character_generation_id is not None
+            else None
+        ),
+        "character_epoch": snapshot.character_epoch,
+    }
 
 
 async def snapshot_utterance(
@@ -486,14 +535,9 @@ async def snapshot_utterance(
     utterance_id = uuid4()
     warnings: list[str] = []
 
-    character: CharacterBundle | None = None
-    characters = getattr(app.state, "characters", None)
-    if characters is not None:
-        try:
-            character = await characters.active(owner_id)
-        except Exception:  # noqa: BLE001 - speech falls back to the default identity.
-            logger.debug("utterance_character_unavailable", exc_info=False)
-            character = None
+    character, character_generation_id, character_epoch = (
+        await active_character_context(app, owner_id)
+    )
 
     profile: CharacterSpeechProfile | None = None
     profile_store = getattr(app.state, "speech_profiles", None)
@@ -558,6 +602,8 @@ async def snapshot_utterance(
         resolution_codes=tuple(resolution.resolution_codes),
         recent_vocalizations=recent,
         warnings=tuple(warnings),
+        character_generation_id=character_generation_id,
+        character_epoch=character_epoch,
     )
 
 
@@ -720,6 +766,7 @@ def _voice_plan_payload(
         "sentence_index": phrase.index,
         "character_id": snapshot.character_id,
         "character_version": snapshot.character_version,
+        **_character_event_fields(snapshot),
         "speech_config_id": ir.speech_config_id,
         "profile_version": ir.profile_version,
         "mapping_version": ir.mapping_version,
@@ -777,6 +824,7 @@ def _chunk_payload(
         "segment_id": segment_id,
         "segment_index": segment_index,
         "timing_source": "estimated",
+        **_character_event_fields(snapshot),
     }
 
 
@@ -1029,29 +1077,61 @@ class TerminalGuard:
     def __init__(
         self,
         emit: Callable[[str, dict[str, Any]], Awaitable[None]],
+        *,
+        character_generation_id: UUID | None = None,
+        character_epoch: int | None = None,
+        has_character_context: bool = False,
     ) -> None:
         self._emit = emit
         self._terminal = False
         self._stopped_sent = False
+        self._character_generation_id = character_generation_id
+        self._character_epoch = character_epoch
+        self._has_character_context = has_character_context
 
     @property
     def terminated(self) -> bool:
         return self._terminal
 
+    def set_character_context(
+        self,
+        *,
+        generation_id: UUID | None,
+        epoch: int | None,
+        present: bool,
+    ) -> None:
+        self._character_generation_id = generation_id
+        self._character_epoch = epoch
+        self._has_character_context = present
+
+    def _fields(self) -> dict[str, Any]:
+        if not self._has_character_context:
+            return {}
+        return {
+            "character_generation_id": (
+                str(self._character_generation_id)
+                if self._character_generation_id is not None
+                else None
+            ),
+            "character_epoch": self._character_epoch,
+        }
+
     async def emit_plan(self, payload: dict[str, Any]) -> None:
         if self._terminal:
             return
-        await self._emit("voice.plan", payload)
+        await self._emit("voice.plan", {**self._fields(), **payload})
 
     async def emit_chunk(self, payload: dict[str, Any]) -> None:
         if self._terminal:
             return
-        await self._emit("speech.chunk", payload)
+        await self._emit("speech.chunk", {**self._fields(), **payload})
 
     async def emit_tts_failed(self, code: str) -> None:
         if self._terminal:
             return
-        await self._emit("voice.failed", {"stage": "tts", "code": code})
+        await self._emit(
+            "voice.failed", {"stage": "tts", "code": code, **self._fields()}
+        )
 
     async def terminate_failed(self, stage: str, code: str) -> None:
         if stage == "tts":
@@ -1060,13 +1140,15 @@ class TerminalGuard:
         if self._terminal:
             return
         self._terminal = True
-        await self._emit("voice.failed", {"stage": stage, "code": code})
+        await self._emit(
+            "voice.failed", {"stage": stage, "code": code, **self._fields()}
+        )
 
     async def emit_speech_stopped(self) -> None:
         if self._terminal or self._stopped_sent:
             return
         self._stopped_sent = True
-        await self._emit("speech.stopped", {})
+        await self._emit("speech.stopped", self._fields())
 
     async def terminate_stopped(self) -> None:
         if self._terminal:
@@ -1074,7 +1156,7 @@ class TerminalGuard:
         self._terminal = True
         if not self._stopped_sent:
             self._stopped_sent = True
-            await self._emit("speech.stopped", {})
+            await self._emit("speech.stopped", self._fields())
 
     async def terminate_completed(
         self,
@@ -1085,7 +1167,10 @@ class TerminalGuard:
         if self._terminal:
             return
         self._terminal = True
-        payload: dict[str, Any] = {"text_fallback": text_fallback}
+        payload: dict[str, Any] = {
+            "text_fallback": text_fallback,
+            **self._fields(),
+        }
         if skipped:
             payload["skipped"] = True
         await self._emit("speech.completed", payload)
@@ -1182,6 +1267,7 @@ class SpeechUtteranceRunner:
         on_chat_ended: Callable[[], None] | None = None,
         snapshot: UtteranceSnapshot | None = None,
         poll_interval: float = 0.05,
+        watch_interval: float = CHARACTER_WATCH_INTERVAL_SECONDS,
     ) -> None:
         self._app = app
         self._owner_id = owner_id
@@ -1194,7 +1280,21 @@ class SpeechUtteranceRunner:
         self._on_chat_ended = on_chat_ended
         self._snapshot = snapshot
         self._poll_interval = poll_interval
+        self._watch_interval = watch_interval
+        self._expected_character_generation: UUID | None = (
+            snapshot.character_generation_id if snapshot is not None else None
+        )
+        self._stale = False
         self.guard = TerminalGuard(emit)
+        if snapshot is not None:
+            self.guard.set_character_context(
+                generation_id=snapshot.character_generation_id,
+                epoch=snapshot.character_epoch,
+                present=(
+                    snapshot.character_id != "pda.default"
+                    or snapshot.character_generation_id is not None
+                ),
+            )
 
     def _is_cancelled(self) -> bool:
         return self._cancelled() if self._cancelled is not None else False
@@ -1202,9 +1302,31 @@ class SpeechUtteranceRunner:
     def _is_speech_enabled(self) -> bool:
         return self._speech_enabled() if self._speech_enabled is not None else True
 
+    async def _character_stale(self) -> bool:
+        expected = self._expected_character_generation
+        if expected is None:
+            return False
+        characters = getattr(self._app.state, "characters", None)
+        active_generation = getattr(characters, "active_generation_id", None)
+        if callable(active_generation):
+            try:
+                generation = await active_generation(self._owner_id)
+            except Exception:  # noqa: BLE001 - availability must not fake a switch.
+                return False
+            return generation != expected
+        active_state = getattr(characters, "active_state", None)
+        if not callable(active_state):
+            return False
+        try:
+            state = await active_state(self._owner_id)
+        except Exception:  # noqa: BLE001 - availability must not fake a switch.
+            return False
+        return state.active.generation_id != expected
+
     async def run(self) -> None:
         producer: asyncio.Task[str] | None = None
         consumer: asyncio.Task[None] | None = None
+        watcher: asyncio.Task[None] | None = None
         queue: _BoundedPhraseQueue | None = None
         try:
             if getattr(self._app.state, "chat", None) is None:
@@ -1221,6 +1343,17 @@ class SpeechUtteranceRunner:
                         self._app,
                         self._owner_id,
                         generation_id=self._generation_id,
+                    )
+                    self._expected_character_generation = (
+                        snapshot.character_generation_id
+                    )
+                    self.guard.set_character_context(
+                        generation_id=snapshot.character_generation_id,
+                        epoch=snapshot.character_epoch,
+                        present=(
+                            snapshot.character_id != "pda.default"
+                            or snapshot.character_generation_id is not None
+                        ),
                     )
                 if synthesizer is None:
                     synthesizer = PhraseSynthesizer(snapshot)
@@ -1257,6 +1390,8 @@ class SpeechUtteranceRunner:
 
                 async def enqueue_sentence(sentence: str) -> None:
                     nonlocal sentence_index
+                    if self._stale:
+                        return
                     active_snapshot, _ = await ensure_synthesizer()
                     phrase = plan_phrase(
                         active_snapshot, sentence, index=sentence_index
@@ -1266,7 +1401,7 @@ class SpeechUtteranceRunner:
                         await queue.put(phrase)
 
                 while True:
-                    if self._is_cancelled():
+                    if self._is_cancelled() or self._stale:
                         await queue.clear()
                         await self.guard.terminate_stopped()
                         return "stopped"
@@ -1328,7 +1463,7 @@ class SpeechUtteranceRunner:
                         return
                     if state.tts_failed:
                         continue
-                    if self._is_cancelled():
+                    if self._is_cancelled() or self._stale:
                         await self.guard.terminate_stopped()
                         return
                     if not self._is_speech_enabled():
@@ -1348,10 +1483,11 @@ class SpeechUtteranceRunner:
                         emit_failure=emit_failure,
                         authorize=self._authorize,
                         cancelled=lambda: self._is_cancelled()
-                        or not self._is_speech_enabled(),
+                        or not self._is_speech_enabled()
+                        or self._stale,
                     )
                     if result == "cancelled":
-                        if self._is_cancelled():
+                        if self._is_cancelled() or self._stale:
                             await self.guard.terminate_stopped()
                             return
                         if not self._is_speech_enabled():
@@ -1366,9 +1502,40 @@ class SpeechUtteranceRunner:
                         await queue.discard_pending()
                         continue
 
+            async def watch_character() -> None:
+                while True:
+                    if await self._character_stale():
+                        self._stale = True
+                        if queue is not None:
+                            await queue.clear()
+                        await self.guard.terminate_stopped()
+                        return
+                    await asyncio.sleep(self._watch_interval)
+
+            async def stop_children() -> None:
+                children = [
+                    task
+                    for task in (producer, consumer, watcher)
+                    if task is not None
+                ]
+                for task in children:
+                    if not task.done():
+                        task.cancel()
+                if children:
+                    await asyncio.gather(*children, return_exceptions=True)
+
             producer = asyncio.create_task(produce())
             consumer = asyncio.create_task(consume())
+            characters = getattr(self._app.state, "characters", None)
+            watcher = (
+                asyncio.create_task(watch_character())
+                if callable(getattr(characters, "active_state", None))
+                or callable(getattr(characters, "active_generation_id", None))
+                else None
+            )
             pending_tasks: set[asyncio.Task[Any]] = {producer, consumer}
+            if watcher is not None:
+                pending_tasks.add(watcher)
             completed_turn = False
             while pending_tasks:
                 done, pending_tasks = await asyncio.wait(
@@ -1379,15 +1546,29 @@ class SpeechUtteranceRunner:
                     exc = task.exception()
                     if exc is not None:
                         raise exc
+                if watcher is not None and watcher in done:
+                    await stop_children()
+                    pending_tasks = set()
+                    break
                 if producer in done:
                     status = producer.result()
                     if status == "completed":
+                        if watcher is not None:
+                            drained, _ = await asyncio.wait(
+                                {consumer, watcher},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if watcher in drained and consumer not in drained:
+                                await stop_children()
+                                pending_tasks = set()
+                                break
                         completed_turn = True
                         await consumer
                     else:
                         consumer.cancel()
                         with suppress(asyncio.CancelledError):
                             await consumer
+                    await stop_children()
                     pending_tasks = set()
                     break
                 if consumer in done:
@@ -1395,6 +1576,7 @@ class SpeechUtteranceRunner:
                         producer.cancel()
                         with suppress(asyncio.CancelledError):
                             await producer
+                    await stop_children()
                     pending_tasks = set()
                     break
             if completed_turn and not self.guard.terminated:
@@ -1415,63 +1597,47 @@ class SpeechUtteranceRunner:
             elif not self.guard.terminated:
                 await self.guard.terminate_stopped()
         except asyncio.CancelledError:
-            for task in (producer, consumer):
+            for task in (producer, consumer, watcher):
                 if task is not None and not task.done():
                     task.cancel()
-            if producer is not None or consumer is not None:
-                await asyncio.gather(
-                    *(
-                        task
-                        for task in (producer, consumer)
-                        if task is not None
-                    ),
-                    return_exceptions=True,
-                )
+            children = [
+                task for task in (producer, consumer, watcher) if task is not None
+            ]
+            if children:
+                await asyncio.gather(*children, return_exceptions=True)
             if queue is not None:
                 await queue.clear()
             await self.guard.terminate_stopped()
             raise
         except (ChatUnavailable, ChatMissing):
-            for task in (producer, consumer):
+            for task in (producer, consumer, watcher):
                 if task is not None and not task.done():
                     task.cancel()
-            if producer is not None or consumer is not None:
-                await asyncio.gather(
-                    *(
-                        task
-                        for task in (producer, consumer)
-                        if task is not None
-                    ),
-                    return_exceptions=True,
-                )
+            children = [
+                task for task in (producer, consumer, watcher) if task is not None
+            ]
+            if children:
+                await asyncio.gather(*children, return_exceptions=True)
             await self.guard.terminate_failed("chat", "chat_unavailable")
         except (HTTPException, AuthUnavailable):
-            for task in (producer, consumer):
+            for task in (producer, consumer, watcher):
                 if task is not None and not task.done():
                     task.cancel()
-            if producer is not None or consumer is not None:
-                await asyncio.gather(
-                    *(
-                        task
-                        for task in (producer, consumer)
-                        if task is not None
-                    ),
-                    return_exceptions=True,
-                )
+            children = [
+                task for task in (producer, consumer, watcher) if task is not None
+            ]
+            if children:
+                await asyncio.gather(*children, return_exceptions=True)
             raise
         except Exception as exc:  # noqa: BLE001 - follower errors must not escape.
-            for task in (producer, consumer):
+            for task in (producer, consumer, watcher):
                 if task is not None and not task.done():
                     task.cancel()
-            if producer is not None or consumer is not None:
-                await asyncio.gather(
-                    *(
-                        task
-                        for task in (producer, consumer)
-                        if task is not None
-                    ),
-                    return_exceptions=True,
-                )
+            children = [
+                task for task in (producer, consumer, watcher) if task is not None
+            ]
+            if children:
+                await asyncio.gather(*children, return_exceptions=True)
             logging.getLogger(__name__).warning(
                 "speech_follow_failed error=%s", type(exc).__name__
             )

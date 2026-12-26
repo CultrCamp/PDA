@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { createLive2DAvatarController } from "@pda/live2d-adapter";
+import { AvatarAdapterError, createLive2DAvatarController } from "@pda/live2d-adapter";
 import type {
   AvatarControllerState,
   AvatarErrorCode,
   AvatarGazeTarget,
+  AvatarModelSource,
   AvatarMotionState,
   Live2DAvatarController,
 } from "@pda/live2d-adapter";
@@ -37,6 +38,10 @@ const ERROR_COPY: Record<AvatarErrorCode, string> = {
   RENDER_FAILED: "아바타 화면을 그리는 중 오류가 발생했습니다.",
 };
 
+function modelKey(model: AvatarModelSource): string {
+  return `${model.id}|${model.rigUrl}`;
+}
+
 export interface AvatarStageProps {
   readonly character?: CharacterBundle | null;
   readonly motionState: AvatarMotionState;
@@ -63,6 +68,17 @@ interface DragState {
   readonly base: StoredAvatarViewport;
 }
 
+type SwapState =
+  | { readonly status: "idle" }
+  | { readonly status: "loading"; readonly targetId: string; readonly targetKey: string }
+  | {
+      readonly status: "error";
+      readonly targetId: string;
+      readonly targetKey: string;
+      readonly code: AvatarErrorCode;
+      readonly message: string | null;
+    };
+
 export function AvatarStage({
   character,
   motionState,
@@ -77,7 +93,16 @@ export function AvatarStage({
     () => (character ? resolveCharacterAvatarModel(character) : legacyModel),
     [character, legacyModel],
   );
+  const selectedKey = modelKey(selectedModel);
+  const selectedModelRef = useRef(selectedModel);
+  selectedModelRef.current = selectedModel;
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [swapRetryNonce, setSwapRetryNonce] = useState(0);
+  const [activeSlot, setActiveSlot] = useState<"a" | "b">("a");
+  const [activeModelKey, setActiveModelKey] = useState(selectedKey);
+  const [activeModelId, setActiveModelId] = useState(selectedModel.id);
+  const [activeModelName, setActiveModelName] = useState(selectedModel.name);
+  const [swapState, setSwapState] = useState<SwapState>({ status: "idle" });
   const [storedViewport, setStoredViewport] = useState<StoredAvatarViewport | null>(() =>
     readStoredAvatarViewport(),
   );
@@ -98,13 +123,24 @@ export function AvatarStage({
     errorMessage: null,
   });
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const primaryCanvasRef = useRef<HTMLCanvasElement>(null);
+  const secondaryCanvasRef = useRef<HTMLCanvasElement>(null);
+  const renderAreaRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<Live2DAvatarController | null>(null);
-  const initialReducedRef = useRef(reducedMotion);
+  const activeControllerRef = useRef<Live2DAvatarController | null>(null);
+  const candidateControllerRef = useRef<Live2DAvatarController | null>(null);
+  const mountedRef = useRef(true);
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const pointerActiveRef = useRef(false);
   const storedViewportRef = useRef<StoredAvatarViewport | null>(storedViewport);
   const dragRef = useRef<DragState | null>(null);
+  const initialRequestRef = useRef<{ key: string; nonce: number } | null>(null);
+  const effectiveViewport = useMemo(
+    () => resolveEffectiveAvatarViewport(stageSize.width, stageSize.height, storedViewport),
+    [stageSize.width, stageSize.height, storedViewport],
+  );
   const reducedPlan = useMemo(
     () =>
       expressionPlan
@@ -145,17 +181,9 @@ export function AvatarStage({
     controller.setMotion(motionStateRef.current);
   }
 
-  const effectiveViewport = useMemo(
-    () => resolveEffectiveAvatarViewport(stageSize.width, stageSize.height, storedViewport),
-    [stageSize.width, stageSize.height, storedViewport],
-  );
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
+  function createController(canvas: HTMLCanvasElement | null): Live2DAvatarController {
     const controller = createLive2DAvatarController(canvas, {
-      reducedMotion: initialReducedRef.current,
+      reducedMotion: reducedMotionRef.current,
       autoPlay: true,
       resolveViewport: (target) => {
         const rect = target?.getBoundingClientRect();
@@ -166,32 +194,52 @@ export function AvatarStage({
         ).viewport;
       },
     });
+    controller.subscribe((next) => {
+      if (controllerRef.current === controller) setAvatarState(next);
+    });
+    return controller;
+  }
+
+  function applyCanvasSizes(width: number, height: number) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pixelWidth = Math.max(1, Math.round(width * dpr));
+    const pixelHeight = Math.max(1, Math.round(height * dpr));
+    for (const canvas of [primaryCanvasRef.current, secondaryCanvasRef.current]) {
+      if (!canvas) continue;
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+      }
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const canvas = primaryCanvasRef.current;
+    if (!canvas) return;
+    const controller = createController(canvas);
     controllerRef.current = controller;
-    const unsubscribe = controller.subscribe((next) => setAvatarState(next));
+    activeControllerRef.current = controller;
     setAvatarState(controller.getState());
     if (activeCueRef.current) applyCue(controller, activeCueRef.current);
 
     return () => {
-      unsubscribe();
-      controller.dispose();
+      mountedRef.current = false;
+      candidateControllerRef.current?.dispose();
+      candidateControllerRef.current = null;
+      controllerRef.current?.dispose();
       controllerRef.current = null;
+      activeControllerRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    const stage = stageRef.current;
-    const canvas = canvasRef.current;
-    if (!stage || !canvas) return;
+    const area = renderAreaRef.current;
+    if (!area) return;
 
     const syncCanvasSize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const width = Math.max(1, Math.round(rect.width * dpr));
-      const height = Math.max(1, Math.round(rect.height * dpr));
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-      }
+      const rect = area.getBoundingClientRect();
+      applyCanvasSizes(rect.width, rect.height);
       setStageSize((prev) =>
         prev.width === rect.width && prev.height === rect.height
           ? prev
@@ -202,19 +250,138 @@ export function AvatarStage({
     syncCanvasSize();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(syncCanvasSize);
-    observer.observe(canvas);
+    observer.observe(area);
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
+    const area = renderAreaRef.current;
+    if (!area) return;
+    const rect = area.getBoundingClientRect();
+    applyCanvasSizes(rect.width, rect.height);
+  }, [activeSlot]);
+
+  const isReady = avatarState.status === "ready";
+
+  useEffect(() => {
     const controller = controllerRef.current;
     if (!controller) return;
+    const targetModel = selectedModelRef.current;
+    if (isReady) {
+      if (selectedKey === activeModelKey) {
+        if (activeModelId !== targetModel.id) setActiveModelId(targetModel.id);
+        if (activeModelName !== targetModel.name) setActiveModelName(targetModel.name);
+        setSwapState((previous) =>
+          previous.status === "idle" ? previous : { status: "idle" },
+        );
+      }
+      return;
+    }
+    const request = initialRequestRef.current;
+    const sameRequest = request?.key === selectedKey && request?.nonce === reloadNonce;
+    if (avatarState.status === "error" && sameRequest) return;
+    initialRequestRef.current = { key: selectedKey, nonce: reloadNonce };
+    setActiveModelKey(selectedKey);
+    setActiveModelId(targetModel.id);
+    setActiveModelName(targetModel.name);
+    setSwapState({ status: "idle" });
     const abort = new AbortController();
-    void controller.load(selectedModel, { signal: abort.signal }).catch(() => {
+    void controller.load(targetModel, { signal: abort.signal }).catch(() => {
       // Error state is emitted through controller.subscribe().
     });
     return () => abort.abort();
-  }, [selectedModel, reloadNonce]);
+  }, [selectedKey, reloadNonce, isReady, activeModelKey]);
+
+  useEffect(() => {
+    if (!isReady || selectedKey === activeModelKey) return;
+    const targetModel = selectedModelRef.current;
+    const targetKey = selectedKey;
+    const otherSlot = activeSlot === "a" ? "b" : "a";
+    const candidateCanvas =
+      otherSlot === "a" ? primaryCanvasRef.current : secondaryCanvasRef.current;
+    if (!candidateCanvas) return;
+    const abort = new AbortController();
+    let cancelled = false;
+    let candidate: Live2DAvatarController | null = null;
+
+    const failCandidate = (code: AvatarErrorCode, message: string | null) => {
+      candidate?.dispose();
+      if (candidate && candidateControllerRef.current === candidate) {
+        candidateControllerRef.current = null;
+      }
+      candidate = null;
+      if (!mountedRef.current) return;
+      setSwapState({
+        status: "error",
+        targetId: targetModel.id,
+        targetKey,
+        code,
+        message,
+      });
+    };
+
+    setSwapState({ status: "loading", targetId: targetModel.id, targetKey });
+    const activeCandidate = createController(candidateCanvas);
+    candidate = activeCandidate;
+    candidateControllerRef.current = activeCandidate;
+    void activeCandidate.load(targetModel, { signal: abort.signal }).then(
+      () => {
+        if (cancelled || abort.signal.aborted) return;
+        const nextState = activeCandidate.getState();
+        if (nextState.status !== "ready") {
+          failCandidate(
+            nextState.errorCode ?? "ASSET_LOAD_FAILED",
+            nextState.errorMessage,
+          );
+          return;
+        }
+        const previous = controllerRef.current;
+        controllerRef.current = activeCandidate;
+        activeControllerRef.current = activeCandidate;
+        if (candidateControllerRef.current === activeCandidate) {
+          candidateControllerRef.current = null;
+        }
+        activeCandidate.setReducedMotion(reducedMotionRef.current);
+        if (activeCueRef.current) applyCue(activeCandidate, activeCueRef.current);
+        else restorePlan(activeCandidate);
+        const fallback = reducedPlanRef.current?.gaze ?? { x: 0, y: 0 };
+        activeCandidate.setGaze(
+          resolveAvatarGaze(
+            reducedMotionRef.current,
+            externalGazeRef.current,
+            fallback,
+          ),
+        );
+        setAvatarState(activeCandidate.getState());
+        setActiveSlot(otherSlot);
+        setActiveModelKey(targetKey);
+        setActiveModelId(targetModel.id);
+        setActiveModelName(targetModel.name);
+        setSwapState({ status: "idle" });
+        if (previous && previous !== activeCandidate) previous.dispose();
+      },
+      (error: unknown) => {
+        if (cancelled || abort.signal.aborted) return;
+        if (error instanceof AvatarAdapterError) {
+          failCandidate(error.code, error.message);
+        } else {
+          failCandidate(
+            "ASSET_LOAD_FAILED",
+            error instanceof Error ? error.message : null,
+          );
+        }
+      },
+    );
+
+    return () => {
+      cancelled = true;
+      abort.abort();
+      if (candidate && candidateControllerRef.current === candidate) {
+        candidate.dispose();
+        candidateControllerRef.current = null;
+      }
+    };
+  }, [isReady, selectedKey, activeModelKey, swapRetryNonce, activeSlot]);
 
   useEffect(() => {
     controllerRef.current?.setReducedMotion(reducedMotion);
@@ -288,6 +455,7 @@ export function AvatarStage({
     if (event.button !== 0 || reducedMotion || avatarState.status !== "ready") return;
     const target = event.target as Element | null;
     if (target?.closest?.(".avatar-viewport-controls")) return;
+    if (target?.closest?.(".avatar-swap-error")) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     dragRef.current = {
@@ -370,13 +538,23 @@ export function AvatarStage({
     ? effectiveExpressionIntensity(reducedPlan, expressionIntensity)
     : avatarState.expressionIntensity;
   const appliedViewport = effectiveViewport.viewport;
+  const pendingModel =
+    swapState.status === "loading" || swapState.status === "error"
+      ? swapState.targetId
+      : undefined;
+  const swapErrorCode = swapState.status === "error" ? swapState.code : undefined;
+  const avatarErrorCode =
+    swapErrorCode ?? (avatarState.status === "error" ? avatarState.errorCode ?? undefined : undefined);
+  const canvasLabel = `${personaName} 아바타 (${activeModelName})`;
 
   return (
     <section
       className="avatar-pane"
       aria-label="Live2D 아바타"
       data-avatar-status={avatarState.status}
-      data-avatar-model={selectedModel.id}
+      data-avatar-model={activeModelId}
+      data-avatar-pending-model={pendingModel}
+      data-avatar-error={avatarErrorCode}
       data-avatar-expression={avatarState.expression}
       data-expression-intensity={String(appliedIntensity)}
       data-voice-available={String(voiceAvailable)}
@@ -398,12 +576,20 @@ export function AvatarStage({
         onPointerCancel={handlePointerEnd}
         onPointerLeave={handlePointerLeave}
       >
-        <div className="avatar-render-area">
+        <div ref={renderAreaRef} className="avatar-render-area">
           <canvas
-            ref={canvasRef}
-            className="avatar-canvas"
-            role="img"
-            aria-label={`${personaName} 아바타 (${selectedModel.name})`}
+            ref={primaryCanvasRef}
+            className={activeSlot === "a" ? "avatar-canvas" : "avatar-canvas-candidate"}
+            {...(activeSlot === "a"
+              ? { role: "img", "aria-label": canvasLabel }
+              : { "aria-hidden": true })}
+          />
+          <canvas
+            ref={secondaryCanvasRef}
+            className={activeSlot === "b" ? "avatar-canvas" : "avatar-canvas-candidate"}
+            {...(activeSlot === "b"
+              ? { role: "img", "aria-label": canvasLabel }
+              : { "aria-hidden": true })}
           />
 
           {avatarState.status === "loading" && (
@@ -428,6 +614,43 @@ export function AvatarStage({
               )}
               <button type="button" onClick={() => setReloadNonce((n) => n + 1)}>
                 아바타 다시 불러오기
+              </button>
+            </div>
+          )}
+
+          {avatarState.status === "ready" && swapState.status === "loading" && (
+            <div
+              className="avatar-swap-status"
+              role="status"
+              style={{
+                position: "absolute",
+                left: 12,
+                top: 12,
+                zIndex: 2,
+                padding: "4px 8px",
+                borderRadius: 8,
+                border: "1px solid var(--color-border)",
+                background: "var(--color-overlay-bg)",
+                color: "var(--color-text)",
+                fontSize: 12,
+                pointerEvents: "none",
+              }}
+            >
+              전환 중
+            </div>
+          )}
+
+          {avatarState.status === "ready" && swapState.status === "error" && (
+            <div className="avatar-swap-error" role="alert">
+              <span>
+                {ERROR_COPY[swapState.code] ?? "아바타를 전환하지 못했습니다."}
+              </span>
+              <code className="avatar-error-code">{swapState.code}</code>
+              <button
+                type="button"
+                onClick={() => setSwapRetryNonce((n) => n + 1)}
+              >
+                아바타 전환 다시 시도
               </button>
             </div>
           )}

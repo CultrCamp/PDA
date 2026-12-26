@@ -1,10 +1,12 @@
 {
  "note": "Schema baseline captured from the legacy 0001-0019 SQL migrations before conversion to Alembic (issue #103). schema_version is intentionally excluded; Alembic uses alembic_version instead.",
  "tables": [
+  "active_character",
   "agent_run",
   "attachment_blob",
   "auth_audit",
   "auth_state",
+  "character_activation",
   "character_bundle",
   "character_registration",
   "character_speech_profile",
@@ -86,6 +88,58 @@
   "vector"
  ],
  "constraints": [
+  [
+   "active_character_bundle_version_check",
+   "active_character"
+  ],
+  [
+   "active_character_bundle_version_not_null",
+   "active_character"
+  ],
+  [
+   "active_character_character_id_not_null",
+   "active_character"
+  ],
+  [
+   "active_character_character_id_owner_id_fkey",
+   "active_character"
+  ],
+  [
+   "active_character_epoch_check",
+   "active_character"
+  ],
+  [
+   "active_character_epoch_not_null",
+   "active_character"
+  ],
+  [
+   "active_character_generation_id_not_null",
+   "active_character"
+  ],
+  [
+   "active_character_owner_id_fkey",
+   "active_character"
+  ],
+  [
+   "active_character_owner_id_not_null",
+   "active_character"
+  ],
+  [
+   "active_character_pkey",
+   "active_character"
+  ],
+  [
+   "active_character_updated_at_not_null",
+   "active_character"
+  ],
+  [
+   "active_character_version_check",
+   "active_character"
+  ],
+  [
+   "active_character_version_not_null",
+   "active_character"
+  ],
   [
    "agent_run_ended_check",
    "agent_run"
@@ -229,6 +283,66 @@
   [
    "auth_state_state_not_null",
    "auth_state"
+  ],
+  [
+   "character_activation_active_version_check",
+   "character_activation"
+  ],
+  [
+   "character_activation_active_version_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_bundle_version_check",
+   "character_activation"
+  ],
+  [
+   "character_activation_bundle_version_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_character_id_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_character_id_owner_id_fkey",
+   "character_activation"
+  ],
+  [
+   "character_activation_created_at_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_epoch_check",
+   "character_activation"
+  ],
+  [
+   "character_activation_epoch_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_generation_id_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_idempotency_key_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_owner_id_not_null",
+   "character_activation"
+  ],
+  [
+   "character_activation_pkey",
+   "character_activation"
+  ],
+  [
+   "character_activation_request_hash_check",
+   "character_activation"
+  ],
+  [
+   "character_activation_request_hash_not_null",
+   "character_activation"
   ],
   [
    "character_bundle_check",
@@ -4541,6 +4655,10 @@
  ],
  "indexes": [
   [
+   "active_character_pkey",
+   "active_character"
+  ],
+  [
    "agent_run_job",
    "agent_run"
   ],
@@ -4567,6 +4685,10 @@
   [
    "auth_state_pkey",
    "auth_state"
+  ],
+  [
+   "character_activation_pkey",
+   "character_activation"
   ],
   [
    "character_bundle_id_owner_unique",
@@ -5435,6 +5557,48 @@
  ],
  "columns": [
   [
+   "active_character",
+   "bundle_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "active_character",
+   "character_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "active_character",
+   "epoch",
+   "bigint",
+   "NO"
+  ],
+  [
+   "active_character",
+   "generation_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "active_character",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "active_character",
+   "updated_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "active_character",
+   "version",
+   "bigint",
+   "NO"
+  ],
+  [
    "agent_run",
    "ended_at",
    "timestamp with time zone",
@@ -5612,6 +5776,60 @@
    "auth_state",
    "state",
    "jsonb",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "active_version",
+   "bigint",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "bundle_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "character_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "epoch",
+   "bigint",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "generation_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "idempotency_key",
+   "uuid",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "character_activation",
+   "request_hash",
+   "bytea",
    "NO"
   ],
   [
@@ -10223,5 +10441,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "d590114888494ea9061b7510af8b04d9388b46033fa482476d2f24665da6d7cc"
+ "definitions_digest": "f02a00280373534fee2e4813f6dcd98239d1263aadad759ca7309d2378e87e79"
 }

@@ -253,6 +253,33 @@ async def _exercise_reject(dsn: str) -> None:
         assert count == 0
 
 
+def test_append_owner_event_accepts_character_changed(postgres_dsn: str) -> None:
+    asyncio.run(_exercise_character_changed(postgres_dsn))
+
+
+async def _exercise_character_changed(dsn: str) -> None:
+    owner_id = uuid4()
+    stream_id = uuid4()
+    async with _database(dsn, owner_id) as sessions:
+        async with sessions() as session, session.begin():
+            event = await append_owner_event(
+                session,
+                owner_id,
+                "character.changed",
+                stream_id=stream_id,
+                payload={
+                    "character_id": str(uuid4()),
+                    "bundle_version": 2,
+                    "generation_id": str(uuid4()),
+                    "epoch": 2,
+                    "active_version": 2,
+                    "event_seq": 0,
+                },
+            )
+        assert event.type == "character.changed"
+        assert event.seq == 1
+
+
 def test_read_owner_events_after_cursor_and_limit(postgres_dsn: str) -> None:
     asyncio.run(_exercise_read(postgres_dsn))
 

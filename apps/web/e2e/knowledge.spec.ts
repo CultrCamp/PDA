@@ -1,17 +1,38 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-async function api<T>(page: Page, path: string, method = "GET", body?: object): Promise<T> {
-  return page.evaluate(async ({ path, method, body }) => {
+async function api<T>(
+  page: Page,
+  path: string,
+  method = "GET",
+  body?: object,
+  headers?: Record<string, string>,
+): Promise<T> {
+  return page.evaluate(async ({ path, method, body, headers }) => {
     const csrf = document.cookie.split("; ").find((part) => part.startsWith("__Host-pda-csrf="))?.split("=")[1] ?? "";
     const response = await fetch("/api/v1" + path, {
       method,
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...headers },
       body: body ? JSON.stringify(body) : undefined,
     });
     if (!response.ok) throw new Error(method + " " + path + " returned " + response.status);
     return response.json();
-  }, { path, method, body });
+  }, { path, method, body, headers });
+}
+
+async function activateCharacter(page: Page, character: { id: string; version: number }): Promise<void> {
+  const active = await api<{ active: { version: number; epoch: number } }>(page, "/characters/active");
+  await api(
+    page,
+    "/characters/" + character.id + "/activate",
+    "POST",
+    {
+      expected_version: active.active.version,
+      expected_epoch: active.active.epoch,
+      expected_bundle_version: character.version,
+    },
+    { "Idempotency-Key": crypto.randomUUID() },
+  );
 }
 
 test("register, search, edit and delete infrastructure knowledge", async ({ page }) => {
@@ -85,8 +106,8 @@ test("register, search, edit and delete infrastructure knowledge", async ({ page
 
 test("active character switch removes the previous character's results", async ({ page }) => {
   await page.goto("/app/knowledge");
-  const original = await api<{ id: string }>(page, "/characters/active");
-  const characters = await api<{ id: string }[]>(page, "/characters");
+  const original = await api<{ id: string; version: number }>(page, "/characters/active");
+  const characters = await api<{ id: string; version: number }[]>(page, "/characters");
   const alternate = characters.find(({ id }) => id !== original.id);
   test.skip(!alternate, "A second configured character is required for the switch scenario.");
   if (!alternate) return;
@@ -101,7 +122,7 @@ test("active character switch removes the previous character's results", async (
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
     const reloaded = page.waitForResponse((response) =>
       response.url().includes("/knowledge/documents?") && response.url().includes(alternate.id));
-    await api(page, "/characters/" + alternate.id + "/activate", "POST");
+    await activateCharacter(page, alternate);
     expect((await reloaded).ok()).toBe(true);
     await expect(page.getByRole("heading", { name: title, exact: true })).toHaveCount(0);
     await page.getByLabel("검색어").fill(title);
@@ -112,7 +133,7 @@ test("active character switch removes the previous character's results", async (
     await expect(search).toBeEnabled();
     await expect(page.getByRole("heading", { name: title, exact: true })).toHaveCount(0);
   } finally {
-    await api(page, "/characters/" + original.id + "/activate", "POST");
+    await activateCharacter(page, original);
     await api(page, "/knowledge/documents/" + id + "?character_id=" + original.id, "DELETE");
   }
 });

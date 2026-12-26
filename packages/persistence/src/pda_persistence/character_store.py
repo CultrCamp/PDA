@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID, uuid4
 
@@ -9,22 +10,30 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_persistence.characters import (
+    ActiveCharacterMeta,
+    ActiveCharacterState,
+    CharacterActivate,
     CharacterBundle,
     CharacterConflict,
     CharacterCreate,
     ModelUpdate,
     PersonalityUpdate,
     VoiceUpdate,
+    activation_request_hash,
     bundle_from_row,
 )
 from pda_persistence.chat import ChatMissing
 from pda_persistence.postgres import PostgresChat
+from pda_persistence.realtime import append_owner_event
 from pda_persistence.schema import (
+    active_character,
     auth_audit,
+    character_activation,
     character_bundle,
     character_registration,
     chat_job,
     conversation,
+    outbox,
     owner,
     persona,
     persona_traits,
@@ -125,17 +134,121 @@ class PostgresCharacters:
             )
         )
 
-    async def active(self, owner_id: UUID) -> CharacterBundle:
-        async with self.chat._connection() as session:
-            character_id = await session.scalar(
-                select(conversation.c.character_id).where(
-                    conversation.c.owner_id == owner_id,
-                    conversation.c.active.is_(True),
+    async def _active_state(
+        self, session: AsyncSession, owner_id: UUID
+    ) -> ActiveCharacterState:
+        row = (
+            (
+                await session.execute(
+                    select(
+                        active_character.c.character_id,
+                        active_character.c.bundle_version,
+                        active_character.c.generation_id,
+                        active_character.c.epoch,
+                        active_character.c.version.label("active_version"),
+                        active_character.c.updated_at,
+                        character_bundle.c.id,
+                        character_bundle.c.name,
+                        character_bundle.c.version,
+                        character_bundle.c.persona_id,
+                        character_bundle.c.model_id,
+                        character_bundle.c.rig_path,
+                        character_bundle.c.provider_id,
+                        character_bundle.c.voice,
+                        character_bundle.c.voice_style,
+                        persona.c.core_version,
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    )
+                    .join(
+                        character_bundle,
+                        (character_bundle.c.id == active_character.c.character_id)
+                        & (
+                            character_bundle.c.owner_id
+                            == active_character.c.owner_id
+                        ),
+                    )
+                    .join(persona, persona.c.id == character_bundle.c.persona_id)
+                    .join(
+                        persona_traits,
+                        persona_traits.c.persona_id == persona.c.id,
+                    )
+                    .where(active_character.c.owner_id == owner_id)
                 )
             )
-        if character_id is None:
+            .mappings()
+            .first()
+        )
+        if row is None:
             raise CharacterConflict("character_mapping_required")
-        return await self.get(owner_id, character_id)
+        bundle = bundle_from_row(
+            dict(row),
+            system_prompt=self.chat.personality_base(row, row["persona_id"]),
+        )
+        return ActiveCharacterState(
+            character=bundle,
+            active=ActiveCharacterMeta(
+                character_id=row["character_id"],
+                bundle_version=int(row["bundle_version"]),
+                generation_id=row["generation_id"],
+                epoch=int(row["epoch"]),
+                version=int(row["active_version"]),
+                updated_at=row["updated_at"],
+            ),
+        )
+
+    async def active_state(self, owner_id: UUID) -> ActiveCharacterState:
+        async with self.chat._connection() as session:
+            return await self._active_state(session, owner_id)
+
+    async def active_generation_id(self, owner_id: UUID) -> UUID | None:
+        """Return only the durable active generation without loading or decrypting."""
+        async with self.chat._connection() as session:
+            return await session.scalar(
+                select(active_character.c.generation_id).where(
+                    active_character.c.owner_id == owner_id
+                )
+            )
+
+    async def active(self, owner_id: UUID) -> CharacterBundle:
+        return (await self.active_state(owner_id)).character
+
+    async def replay_activation(
+        self, owner_id: UUID, idempotency_key: UUID, request_hash: bytes
+    ) -> ActiveCharacterState | None:
+        async with self.chat._connection() as session:
+            prior_hash = await session.scalar(
+                select(character_activation.c.request_hash).where(
+                    character_activation.c.owner_id == owner_id,
+                    character_activation.c.idempotency_key == idempotency_key,
+                )
+            )
+            if prior_hash is None:
+                return None
+            if bytes(prior_hash) != request_hash:
+                raise CharacterConflict("character_request_conflict")
+            return await self._active_state(session, owner_id)
+
+    async def _sync_active_bundle_version(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        character_id: UUID,
+        version: int,
+    ) -> None:
+        await session.execute(
+            update(active_character)
+            .where(
+                active_character.c.owner_id == owner_id,
+                active_character.c.character_id == character_id,
+            )
+            .values(
+                bundle_version=version,
+                version=active_character.c.version + 1,
+                updated_at=func.now(),
+            )
+        )
 
     async def create(
         self,
@@ -360,6 +473,17 @@ class PostgresCharacters:
                     request_hash=request_hash,
                 )
             )
+            active_conversation = await session.scalar(
+                select(conversation.c.id).where(
+                    conversation.c.owner_id == owner_id,
+                    conversation.c.active.is_(True),
+                    conversation.c.character_id == character_id,
+                )
+            )
+            if active_conversation is not None:
+                await self.chat._ensure_active_character(
+                    session, owner_id, character_id, datetime.now(UTC)
+                )
             await self._audit(
                 session,
                 owner_id,
@@ -380,6 +504,9 @@ class PostgresCharacters:
         trace_id: UUID | None = None,
     ) -> CharacterBundle:
         async with self.chat._connection() as session, session.begin():
+            # Serialize every character bundle mutation with create/activate so
+            # conversation, bundle and active-character locks share one order.
+            await session.execute(select(func.pg_advisory_xact_lock(8162292)))
             await session.execute(
                 select(conversation.c.id)
                 .where(
@@ -413,6 +540,9 @@ class PostgresCharacters:
                 ):
                     return existing
                 raise CharacterConflict("character_version_conflict")
+            await self._sync_active_bundle_version(
+                session, owner_id, character_id, body.expected_version + 1
+            )
             await self._audit(
                 session,
                 owner_id,
@@ -431,6 +561,9 @@ class PostgresCharacters:
         trace_id: UUID | None = None,
     ) -> CharacterBundle:
         async with self.chat._connection() as session, session.begin():
+            # Serialize every character bundle mutation with create/activate so
+            # conversation, bundle and active-character locks share one order.
+            await session.execute(select(func.pg_advisory_xact_lock(8162292)))
             await session.execute(
                 select(conversation.c.id)
                 .where(
@@ -509,6 +642,9 @@ class PostgresCharacters:
                 )
                 .values(version=character_bundle.c.version + 1)
             )
+            await self._sync_active_bundle_version(
+                session, owner_id, character_id, current.version + 1
+            )
             await self._audit(
                 session,
                 owner_id,
@@ -527,6 +663,9 @@ class PostgresCharacters:
         trace_id: UUID | None = None,
     ) -> CharacterBundle:
         async with self.chat._connection() as session, session.begin():
+            # Serialize every character bundle mutation with create/activate so
+            # conversation, bundle and active-character locks share one order.
+            await session.execute(select(func.pg_advisory_xact_lock(8162292)))
             await session.execute(
                 select(conversation.c.id)
                 .where(
@@ -591,6 +730,9 @@ class PostgresCharacters:
                     version=character_bundle.c.version + 1,
                 )
             )
+            await self._sync_active_bundle_version(
+                session, owner_id, character_id, current.version + 1
+            )
             await self._audit(
                 session,
                 owner_id,
@@ -604,32 +746,120 @@ class PostgresCharacters:
         self,
         owner_id: UUID,
         character_id: UUID,
+        body: CharacterActivate,
         *,
+        idempotency_key: UUID,
         trace_id: UUID | None = None,
-    ) -> CharacterBundle:
-        """Make the given character the single active character.
+        prevalidated_bundle_version: int | None = None,
+        now: datetime | None = None,
+    ) -> ActiveCharacterState:
+        """Atomically switch the owner's single active character bundle.
 
-        Rebinds the single active conversation to the target character's
-        persona/character pair. The character's conversation is created when it
-        does not exist yet. Switching is rejected while either the current or
-        the target conversation has queued/running jobs.
+        The active character row is the single writer source of truth. Every
+        successful switch advances the durable epoch/generation, stops queued
+        chat turns, requests cancellation for running turns without releasing
+        their LLM slots, and emits non-sensitive durable events in the same
+        transaction. A repeated idempotency key replays the durable state with
+        no additional effects.
         """
+        occurred_at = now or datetime.now(UTC)
+        trace = trace_id or uuid4()
+        request_hash = activation_request_hash(character_id, body)
         async with self.chat._connection() as session, session.begin():
             await session.execute(select(func.pg_advisory_xact_lock(8162292)))
-            bundle = await self._get(session, owner_id, character_id)
+            prior_hash = await session.scalar(
+                select(character_activation.c.request_hash).where(
+                    character_activation.c.owner_id == owner_id,
+                    character_activation.c.idempotency_key == idempotency_key,
+                )
+            )
+            if prior_hash is not None:
+                if bytes(prior_hash) != request_hash:
+                    raise CharacterConflict("character_request_conflict")
+                return await self._active_state(session, owner_id)
+            active_row = (
+                (
+                    await session.execute(
+                        select(active_character)
+                        .where(active_character.c.owner_id == owner_id)
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if active_row is None:
+                # Legacy unmapped owners have no active_character row yet; the
+                # first explicit activation binds it from version/epoch 1.
+                if body.expected_version != 1 or body.expected_epoch != 1:
+                    raise CharacterConflict("active_character_conflict")
+            elif (
+                int(active_row["version"]) != body.expected_version
+                or int(active_row["epoch"]) != body.expected_epoch
+            ):
+                raise CharacterConflict("active_character_conflict")
+            target_row = (
+                (
+                    await session.execute(
+                        select(
+                            character_bundle,
+                            persona.c.core_version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                        )
+                        .join(persona, persona.c.id == character_bundle.c.persona_id)
+                        .join(
+                            persona_traits,
+                            persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .where(
+                            character_bundle.c.id == character_id,
+                            character_bundle.c.owner_id == owner_id,
+                        )
+                        .with_for_update(of=character_bundle)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if target_row is None:
+                raise ChatMissing
+            bundle = bundle_from_row(
+                dict(target_row),
+                system_prompt=self.chat.personality_base(
+                    target_row, target_row["persona_id"]
+                ),
+            )
+            if (
+                body.expected_bundle_version is not None
+                and bundle.version != body.expected_bundle_version
+            ) or (
+                prevalidated_bundle_version is not None
+                and bundle.version != prevalidated_bundle_version
+            ):
+                raise CharacterConflict("character_version_conflict")
             target = (
                 await session.execute(
-                    select(conversation.c.id)
+                    select(
+                        conversation.c.id,
+                        conversation.c.event_sequence,
+                    )
                     .where(
                         conversation.c.character_id == character_id,
                         conversation.c.owner_id == owner_id,
                     )
+                    .order_by(
+                        conversation.c.active.desc(),
+                        conversation.c.created_at.desc(),
+                    )
+                    .limit(1)
                     .with_for_update()
                 )
             ).first()
             if target is None:
-                # Every character owns its conversation; create it inactive first.
                 target_id = uuid4()
+                target_event_seq = 0
                 await session.execute(
                     conversation.insert().values(
                         id=target_id,
@@ -641,9 +871,10 @@ class PostgresCharacters:
                 )
             else:
                 target_id = target[0]
+                target_event_seq = int(target[1])
             current_active = (
                 await session.execute(
-                    select(conversation.c.id)
+                    select(conversation.c.id, conversation.c.version)
                     .where(
                         conversation.c.owner_id == owner_id,
                         conversation.c.active.is_(True),
@@ -651,28 +882,40 @@ class PostgresCharacters:
                     .with_for_update()
                 )
             ).first()
-            target_ids = [target_id] + ([current_active[0]] if current_active else [])
-            busy = await session.scalar(
-                select(
-                    exists(
-                        select(1)
-                        .select_from(chat_job)
-                        .join(
-                            conversation,
-                            conversation.c.id == chat_job.c.conversation_id,
-                        )
-                        .where(
-                            conversation.c.owner_id == owner_id,
-                            conversation.c.id.in_(target_ids),
-                            chat_job.c.state.in_(("queued", "running")),
-                        )
+            previous = (
+                None
+                if active_row is None
+                else {
+                    "character_id": str(active_row["character_id"]),
+                    "bundle_version": int(active_row["bundle_version"]),
+                    "generation_id": str(active_row["generation_id"]),
+                    "epoch": int(active_row["epoch"]),
+                }
+            )
+            if (
+                active_row is not None
+                and current_active is not None
+                and current_active[0] == target_id
+                and active_row["character_id"] == character_id
+                and int(active_row["bundle_version"]) == bundle.version
+            ):
+                await session.execute(
+                    character_activation.insert().values(
+                        owner_id=owner_id,
+                        idempotency_key=idempotency_key,
+                        request_hash=request_hash,
+                        character_id=character_id,
+                        bundle_version=bundle.version,
+                        generation_id=active_row["generation_id"],
+                        epoch=int(active_row["epoch"]),
+                        active_version=int(active_row["version"]),
+                        created_at=occurred_at,
                     )
                 )
+                return await self._active_state(session, owner_id)
+            await self.chat.cancel_for_character_switch(
+                session, owner_id, now=occurred_at, trace_id=trace
             )
-            if busy:
-                raise CharacterConflict("conversation_busy")
-            if current_active is not None and current_active[0] == target_id:
-                return bundle
             if current_active is not None:
                 await session.execute(
                     update(conversation)
@@ -687,11 +930,102 @@ class PostgresCharacters:
                 .where(conversation.c.id == target_id)
                 .values(active=True, version=conversation.c.version + 1)
             )
+            new_generation = uuid4()
+            if active_row is None:
+                new_epoch = 1
+                new_version = 1
+                await session.execute(
+                    active_character.insert().values(
+                        owner_id=owner_id,
+                        character_id=character_id,
+                        bundle_version=bundle.version,
+                        generation_id=new_generation,
+                        epoch=new_epoch,
+                        version=new_version,
+                        updated_at=occurred_at,
+                    )
+                )
+            else:
+                new_epoch = int(active_row["epoch"]) + 1
+                new_version = int(active_row["version"]) + 1
+                updated = await session.scalar(
+                    update(active_character)
+                    .where(
+                        active_character.c.owner_id == owner_id,
+                        active_character.c.version == body.expected_version,
+                        active_character.c.epoch == body.expected_epoch,
+                    )
+                    .values(
+                        character_id=character_id,
+                        bundle_version=bundle.version,
+                        generation_id=new_generation,
+                        epoch=new_epoch,
+                        version=new_version,
+                        updated_at=occurred_at,
+                    )
+                    .returning(active_character.c.owner_id)
+                )
+                if updated is None:
+                    raise CharacterConflict("active_character_conflict")
+            payload = {
+                "character_id": str(character_id),
+                "bundle_version": bundle.version,
+                "persona_id": str(bundle.persona_id),
+                "generation_id": str(new_generation),
+                "epoch": new_epoch,
+                "active_version": new_version,
+                "conversation_id": str(target_id),
+                "event_seq": target_event_seq,
+                "previous": previous,
+            }
+            await append_owner_event(
+                session,
+                owner_id,
+                "character.changed",
+                stream_id=owner_id,
+                payload=payload,
+                trace_id=trace,
+                occurred_at=occurred_at,
+            )
+            await self.chat._append_conversation_changed(
+                session,
+                owner_id,
+                target_id,
+                now=occurred_at,
+                trace_id=trace,
+                event_seq=target_event_seq,
+            )
+            await session.execute(
+                outbox.insert().values(
+                    event_id=uuid4(),
+                    owner_id=owner_id,
+                    topic="character.changed",
+                    entity_type="character",
+                    entity_id=character_id,
+                    payload=payload,
+                    schema_version=1,
+                    created_at=occurred_at,
+                    trace_id=trace,
+                )
+            )
+            await session.execute(
+                character_activation.insert().values(
+                    owner_id=owner_id,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                    character_id=character_id,
+                    bundle_version=bundle.version,
+                    generation_id=new_generation,
+                    epoch=new_epoch,
+                    active_version=new_version,
+                    created_at=occurred_at,
+                )
+            )
             await self._audit(
                 session,
                 owner_id,
                 character_id,
                 "character.activated",
-                trace_id or uuid4(),
+                trace,
             )
-            return bundle
+            return await self._active_state(session, owner_id)

@@ -4,6 +4,7 @@ import { MicIcon } from './ui/icons';
 import { VoiceSession } from './voice';
 import { VoicePlayer } from './voicePlayer';
 import { SpeechPerformance } from './speechPerformance';
+import { subscribeCharacterChanged } from './activeCharacter';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -50,6 +51,10 @@ export function VoiceControls({
   const mute = useRef(false);
   const speechEnabledRef = useRef(speechEnabled);
   speechEnabledRef.current = speechEnabled;
+  const characterGenerationRef = useRef<{ id: string | null; epoch: number | null }>({
+    id: null,
+    epoch: null,
+  });
 
   function stop() {
     attempt.current++;
@@ -86,6 +91,10 @@ export function VoiceControls({
   }, []);
   useEffect(() => { if (disabled) stop(); }, [disabled]);
   useEffect(() => { stop(); }, [cancelSignal]);
+  useEffect(() => subscribeCharacterChanged(payload => {
+    characterGenerationRef.current = { id: payload.generation_id, epoch: payload.epoch };
+    stop();
+  }), []);
   useEffect(() => {
     const active = current.current;
     if (!active) return;
@@ -165,6 +174,14 @@ export function VoiceControls({
           if (current.current === active) setStatus(statusText);
         },
       });
+      const characterGeneration = characterGenerationRef.current;
+      if (characterGeneration.id !== null || characterGeneration.epoch !== null) {
+        performance.setCharacterGeneration(
+          characterGeneration.id,
+          characterGeneration.epoch,
+        );
+        player.begin();
+      }
       const session = new VoiceSession(frame => {
         if (socket.readyState === WebSocket.OPEN) socket.send(frame);
       }, () => { setStatus("마이크 중지됨 · 응답 준비 중"); }, (type, payload) => {

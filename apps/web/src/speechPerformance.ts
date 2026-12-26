@@ -87,6 +87,8 @@ export class SpeechPerformance {
   private activeGeneration: string | null = null;
   private activeEnded = false;
   private suppressed = false;
+  private characterGenerationIdValue: string | null = null;
+  private characterEpochValue: number | null = null;
   private frameId: number | null = null;
 
   constructor(options: SpeechPerformanceOptions) {
@@ -147,8 +149,36 @@ export class SpeechPerformance {
     this.suppressed = false;
   }
 
+  get characterGenerationId(): string | null {
+    return this.characterGenerationIdValue;
+  }
+
+  get characterEpoch(): number | null {
+    return this.characterEpochValue;
+  }
+
+  /**
+   * Switches the expected character bundle generation. A change immediately
+   * ends active playback/plans/cues while leaving suppression (e.g. SFW) as-is.
+   */
+  setCharacterGeneration(id: string | null, epoch?: number | null): void {
+    const nextId = typeof id === "string" && id.length > 0 ? id : null;
+    const nextEpoch =
+      typeof epoch === "number" && Number.isFinite(epoch) ? epoch : null;
+    if (this.characterGenerationIdValue === nextId && this.characterEpochValue === nextEpoch) {
+      return;
+    }
+    this.characterGenerationIdValue = nextId;
+    this.characterEpochValue = nextEpoch;
+    this.markActiveEnded();
+    this.clearState();
+    this.emit(null);
+    this.player.stop();
+  }
+
   handleEvent(event: SpeechPerformanceEvent): void {
     if (this.suppressed) return;
+    if (!this.matchesCharacterGeneration(event.payload)) return;
     switch (event.type) {
       case "voice.plan":
         this.handlePlan(event);
@@ -468,6 +498,22 @@ export class SpeechPerformance {
       return true;
     }
     return !this.activeEnded;
+  }
+
+  private matchesCharacterGeneration(payload: Record<string, unknown>): boolean {
+    const expectedId = this.characterGenerationIdValue;
+    const expectedEpoch = this.characterEpochValue;
+    const rawId = payload.character_generation_id;
+    if (rawId !== undefined && rawId !== null) {
+      if (typeof rawId !== "string") return false;
+      if (expectedId !== null && rawId !== expectedId) return false;
+    }
+    const rawEpoch = payload.character_epoch;
+    if (rawEpoch !== undefined && rawEpoch !== null) {
+      if (typeof rawEpoch !== "number" || !Number.isFinite(rawEpoch)) return false;
+      if (expectedEpoch !== null && rawEpoch !== expectedEpoch) return false;
+    }
+    return true;
   }
 
   private eventGeneration(

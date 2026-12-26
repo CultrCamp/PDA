@@ -628,11 +628,9 @@ class ChatWorker:
         return text, ""
 
     async def _memory_context(self, claim: Claim) -> tuple[str, tuple[UUID, ...]]:
-        """Recall existing memories only when temporary mode allows it."""
-        if (
-            self._memory is None
-            or not claim.temporary
-            or not claim.recall_existing_memories
+        """Recall allowed memories; temporary mode honors its recall toggle."""
+        if self._memory is None or (
+            claim.temporary and not claim.recall_existing_memories
         ):
             return "", ()
         try:

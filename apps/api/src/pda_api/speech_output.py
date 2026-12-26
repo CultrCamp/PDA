@@ -287,7 +287,9 @@ class SpeechOutputService:
             return
         await _settle_cancelled(task)
 
-    async def disable_owner(self, owner_id: UUID) -> None:
+    async def stop_owner(self, owner_id: UUID, reason: str = "stopped") -> None:
+        """Stop every speech task owned by one owner and drop late chunks."""
+        del reason
         keys = [key for key in list(self._tasks) if key[0] == owner_id]
         if not keys:
             return
@@ -295,6 +297,9 @@ class SpeechOutputService:
             *(self.stop_turn(owner_id, turn_id) for _, turn_id in keys),
             return_exceptions=True,
         )
+
+    async def disable_owner(self, owner_id: UUID) -> None:
+        await self.stop_owner(owner_id, "disabled")
 
     async def shutdown(self) -> None:
         tasks = list(self._tasks.values())

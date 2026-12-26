@@ -629,6 +629,65 @@ def test_sse_resets_chat_cursor_on_conversation_changed_and_emits_pair_ids() -> 
         assert [item_id for item_id, _ in events] == ["0:1", "1:1", "2:1"]
 
 
+def test_ws_and_sse_reset_chat_cursor_on_character_changed() -> None:
+    app, chat, token = _fixture()
+    owner_id = chat.owner_id
+    old_conversation = uuid4()
+    new_conversation = uuid4()
+    chat.switch_conversation(owner_id, old_conversation)
+    chat.add_chat(owner_id, kind="chat.delta", text="old-1")
+    chat.add_chat(owner_id, kind="chat.delta", text="old-2")
+    chat.add_chat(owner_id, kind="chat.delta", text="old-3")
+    chat.switch_conversation(owner_id, new_conversation)
+    chat.add_chat(owner_id, kind="chat.delta", text="skipped-1")
+    chat.add_chat(owner_id, kind="chat.delta", text="new-2")
+    chat.add_owner(
+        owner_id,
+        "character.changed",
+        {
+            "character_id": str(uuid4()),
+            "bundle_version": 2,
+            "persona_id": str(uuid4()),
+            "generation_id": str(uuid4()),
+            "epoch": 2,
+            "active_version": 2,
+            "conversation_id": str(new_conversation),
+            "event_seq": 1,
+            "previous": {
+                "character_id": str(uuid4()),
+                "bundle_version": 1,
+                "generation_id": str(uuid4()),
+                "epoch": 1,
+            },
+        },
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        with client.websocket_connect(
+            "wss://testserver/api/v1/events/ws?after=3&owner_after=0",
+            headers={"Origin": ORIGIN},
+        ) as socket:
+            received = [socket.receive_json() for _ in range(3)]
+        assert [event["type"] for event in received[:2]] == [
+            "character.changed",
+            "chat.delta",
+        ]
+        assert received[1]["payload"]["text"] == "new-2"
+        assert received[1]["seq"] == 2
+        status, events = _read_sse(
+            client,
+            "/api/v1/events/stream?after=3&owner_after=0",
+            until=lambda items: len(items) >= 2,
+        )
+        assert status == 200
+        assert [payload["type"] for _, payload in events] == [
+            "character.changed",
+            "chat.delta",
+        ]
+        assert events[1][1]["payload"]["text"] == "new-2"
+        assert events[1][1]["seq"] == 2
+
+
 def test_transient_conversation_changed_streams_over_sse_without_id_and_stays_out_of_rest() -> (
     None
 ):
