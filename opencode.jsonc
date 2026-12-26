@@ -25,20 +25,6 @@
       ],
       "cwd": "."
     },
-    "semgrep": {
-      "type": "local",
-      "codemode": false,
-      "command": [
-        "uvx",
-        "semgrep",
-        "mcp"
-      ],
-      "cwd": ".",
-      "environment": {
-        "SEMGREP_SEND_METRICS": "off",
-        "OTEL_SDK_DISABLED": "true"
-      }
-    },
     "git": {
       "type": "local",
       "codemode": false,
