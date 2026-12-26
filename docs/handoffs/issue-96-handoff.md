@@ -34,14 +34,15 @@
 
 ## 테스트
 
-- `uv run --locked pytest -q tests/test_mail_sidechannel.py tests/test_mail_policy.py tests/test_mail_library.py tests/test_mail_api.py tests/test_notifications_api.py tests/test_notification_service.py tests/test_push_dispatch.py tests/test_tool_policy.py --tb=short` → 120 passed.
-- `uv run --locked pytest -q --tb=short` → 1500 passed (522.39s).
-- `uv run --locked ruff check apps/api apps/worker packages tests deploy` → All checks passed.
-- `uv run --locked ruff format --check apps/api apps/worker packages tests deploy` → 372 files already formatted.
-- `uv run --locked ty check apps/api apps/worker packages tests deploy` → All checks passed.
-- `npm run lint` (apps/web) → 통과(기존 `src/CharacterSettings.tsx` 미사용 `Badge` 경고 1건).
-- `npm run build` (apps/web) → `tsc --noEmit` + `vite build` 통과.
-- `npm test` (apps/web) → 126 passed.
+- develop 병합 후 최종 검증:
+  - `uv run --locked pytest -q tests/test_mail_sidechannel.py tests/test_mail_policy.py tests/test_mail_library.py tests/test_mail_api.py tests/test_notifications_api.py tests/test_notification_service.py tests/test_push_dispatch.py tests/test_tool_policy.py --tb=short` → 147 passed.
+  - `uv run --locked pytest -q --tb=short` → 1600 passed (567.68s).
+  - `uv run --locked ruff check apps/api apps/worker packages tests deploy` → All checks passed.
+  - `uv run --locked ruff format --check apps/api apps/worker packages tests deploy` → 383 files already formatted.
+  - `uv run --locked ty check apps/api apps/worker packages tests deploy` → All checks passed.
+  - `npm run lint` (apps/web) → 통과(기존 `src/CharacterSettings.tsx` 미사용 `Badge` 경고 1건).
+  - `npm run build` (apps/web) → `tsc --noEmit` + `vite build` 통과.
+  - `npm test` (apps/web) → 214 passed.
 - 전체 테스트 실행 전 `npm.cmd ci --prefix tests`, `npm.cmd ci --prefix apps/web`, `npm.cmd ci --prefix packages/live2d-adapter`로 테스트 의존성을 설치했습니다(저장소 추적 파일 변경 없음).
 
 ## 미구현·한계
