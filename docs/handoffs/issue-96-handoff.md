@@ -30,8 +30,8 @@
 
 ## 테스트
 
-- `uv run --locked pytest -q tests/test_mail_sidechannel.py tests/test_mail_policy.py tests/test_mail_library.py tests/test_mail_api.py tests/test_notifications_api.py tests/test_notification_service.py tests/test_push_dispatch.py tests/test_tool_policy.py --tb=short` → 115 passed.
-- `uv run --locked pytest -q --tb=short` → 1496 passed (484.39s).
+- `uv run --locked pytest -q tests/test_mail_sidechannel.py tests/test_mail_policy.py tests/test_mail_library.py tests/test_mail_api.py tests/test_notifications_api.py tests/test_notification_service.py tests/test_push_dispatch.py tests/test_tool_policy.py --tb=short` → 116 passed.
+- `uv run --locked pytest -q --tb=short` → 1496 passed (532.88s).
 - `uv run --locked ruff check apps/api apps/worker packages tests deploy` → All checks passed.
 - `uv run --locked ruff format --check apps/api apps/worker packages tests deploy` → 372 files already formatted.
 - `uv run --locked ty check apps/api apps/worker packages tests deploy` → All checks passed.

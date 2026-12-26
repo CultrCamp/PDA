@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -59,6 +60,14 @@ class SidechannelDeliveryRecorder(Protocol):
     ) -> object: ...
 
 
+@dataclass(frozen=True, slots=True)
+class _DeliveryContext:
+    owner_id: UUID
+    notification_id: UUID
+    account_id: UUID
+    correlation_id: UUID
+
+
 def _status_for_error(code: str) -> SidechannelDeliveryStatus:
     if code.endswith("_timeout"):
         return "timeout"
@@ -104,88 +113,47 @@ class SidechannelMailDispatcher:
         correlation_id: UUID | None = None,
     ) -> SidechannelMailOutcome:
         """Validate policy/allowlist, send the mail, and record the delivery result."""
-        correlation = correlation_id or notification_id
+        context = _DeliveryContext(
+            owner_id=owner_id,
+            notification_id=notification_id,
+            account_id=account_id,
+            correlation_id=correlation_id or notification_id,
+        )
         try:
             policy = await self._sidechannel_policy(owner_id)
             normalized = policy.check_recipients(tuple(recipients))
         except MailPolicyDenied as exc:
-            return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                "rejected",
-                exc.code,
-                correlation,
-            )
+            return await self._record_failure(context, "rejected", exc.code)
         except MailUnavailable:
             return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                "failed",
-                "mail_storage_unavailable",
-                correlation,
+                context, "failed", "mail_storage_unavailable"
             )
 
         try:
             draft = MailDraft(to=normalized, subject=subject, body=body)
         except ValidationError:
             return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                "rejected",
-                "mail_message_invalid",
-                correlation,
+                context, "rejected", "mail_message_invalid"
             )
 
         try:
             result = await self._mail.send(owner_id, account_id, draft)
         except MailPolicyDenied as exc:
-            return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                "rejected",
-                exc.code,
-                correlation,
-            )
+            return await self._record_failure(context, "rejected", exc.code)
         except MailClientError as exc:
             return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                _status_for_error(exc.code),
-                exc.code,
-                correlation,
+                context, _status_for_error(exc.code), exc.code
             )
         except MailMissing:
             return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                "rejected",
-                "mail_account_not_found",
-                correlation,
+                context, "rejected", "mail_account_not_found"
             )
         except MailUnavailable:
             return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                "failed",
-                "mail_storage_unavailable",
-                correlation,
+                context, "failed", "mail_storage_unavailable"
             )
         except Exception:  # noqa: BLE001 - never leak transport error text
-            return await self._record_failure(
-                owner_id,
-                notification_id,
-                account_id,
-                "failed",
-                "mail_send_failed",
-                correlation,
-            )
+            return await self._record_failure(context, "failed", "mail_send_failed")
 
         await self._recorder.record_delivery(
             owner_id,
@@ -199,7 +167,7 @@ class SidechannelMailDispatcher:
             "correlation_id=%s recipients=%d",
             account_id,
             notification_id,
-            correlation,
+            context.correlation_id,
             len(result.recipients),
         )
         return SidechannelMailOutcome(
@@ -210,18 +178,15 @@ class SidechannelMailDispatcher:
 
     async def _record_failure(
         self,
-        owner_id: UUID,
-        notification_id: UUID,
-        account_id: UUID,
+        context: _DeliveryContext,
         status: SidechannelDeliveryStatus,
         code: str,
-        correlation_id: UUID,
     ) -> SidechannelMailOutcome:
         await self._recorder.record_delivery(
-            owner_id,
-            notification_id,
+            context.owner_id,
+            context.notification_id,
             channel="smtp",
-            destination_ref=str(account_id),
+            destination_ref=str(context.account_id),
             status=status,
             error=code,
         )
@@ -230,9 +195,9 @@ class SidechannelMailDispatcher:
             "notification_id=%s correlation_id=%s",
             status,
             code,
-            account_id,
-            notification_id,
-            correlation_id,
+            context.account_id,
+            context.notification_id,
+            context.correlation_id,
         )
         return SidechannelMailOutcome(status=status, error=code)
 
