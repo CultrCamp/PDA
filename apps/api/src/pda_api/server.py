@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import uvicorn
 from cryptography import x509
@@ -54,6 +55,7 @@ from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
 from pda_memory import MemoryEngine, PersonalityEngine
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import EmbeddingSpace, KnowledgeIndexingService
+from pda_notifications.proactive import BriefingSource
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
@@ -93,6 +95,11 @@ from pda_persistence.notifications import (
     PostgresNotificationStore,
 )
 from pda_persistence.personality import PostgresPersonalityStore
+from pda_persistence.proactive import (
+    PostgresProactiveDeliveryStore,
+    PostgresProactivePolicyStore,
+    PostgresRecentActivityReader,
+)
 from pda_persistence.providers import (
     PostgresProviderStore,
     ProviderConflict,
@@ -118,6 +125,13 @@ from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
 from pda_scheduler import PriorityJobScheduler
 from pda_security.tools import Principal, ToolError, ToolRegistry
+from pda_worker.proactive import (
+    BriefingItem,
+    BriefingProvider,
+    BriefingSourceCollector,
+    ProactiveJobPayload,
+    ProactiveRuntime,
+)
 from pda_worker.runtime import DynamicAgentWorker
 from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedule
 
@@ -372,20 +386,78 @@ def create_server_app(
                 ]
             )
             vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
+            timezone = ZoneInfo(getattr(config, "timezone", None) or "UTC")
             notification_store = PostgresNotificationStore(sessions, chat_cipher)
-            notification_service = NotificationService(notification_store)
+            notification_service = NotificationService(
+                notification_store, timezone=timezone
+            )
             app.state.notification_store = notification_store
             app.state.notifications = notification_service
-            app.state.notification_policy_store = PostgresNotificationPolicyStore(
-                sessions
-            )
+            notification_policy_store = PostgresNotificationPolicyStore(sessions)
+            app.state.notification_policy_store = notification_policy_store
             app.state.vapid_keys = vapid_keys
             app.state.vapid_subject = config.vapid_subject
-            app.state.push_dispatcher = PushDispatcher(
+            push_dispatcher = PushDispatcher(
                 notification_service,
                 vapid=vapid_keys,
                 subject=config.vapid_subject,
             )
+            app.state.push_dispatcher = push_dispatcher
+            proactive_policy_store = PostgresProactivePolicyStore(sessions)
+            proactive_delivery_store = PostgresProactiveDeliveryStore(sessions)
+            recent_activity_reader = PostgresRecentActivityReader(sessions)
+            app.state.proactive_policy_store = proactive_policy_store
+            app.state.proactive_delivery_store = proactive_delivery_store
+            app.state.recent_activity = recent_activity_reader
+
+            async def empty_briefing_source(
+                _owner_id: UUID, _payload: ProactiveJobPayload
+            ) -> list[BriefingItem]:
+                return []
+
+            async def server_briefing_source(
+                _owner_id: UUID, _payload: ProactiveJobPayload
+            ) -> list[BriefingItem]:
+                try:
+                    health = await chat_store.worker_health()
+                except Exception:
+                    logger.warning("briefing_server_source_failed", exc_info=True)
+                    return []
+                if health.status is None:
+                    return []
+                readiness = {
+                    "ready": "정상",
+                    "blocked": "차단됨",
+                    "stale": "응답 지연",
+                    "missing": "상태 없음",
+                }.get(health.readiness_state, health.readiness_state)
+                return [
+                    BriefingItem(
+                        kind="server",
+                        title="서버 상태",
+                        detail=readiness,
+                    )
+                ]
+
+            briefing_providers: dict[BriefingSource, BriefingProvider] = {
+                "calendar": empty_briefing_source,
+                "weather": empty_briefing_source,
+                "mail": empty_briefing_source,
+                "server": server_briefing_source,
+            }
+            briefing_collector = BriefingSourceCollector(briefing_providers)
+            app.state.briefing_source_collector = briefing_collector
+            proactive_runtime = ProactiveRuntime(
+                proactive_policy_store,
+                notification_policy_store,
+                recent_activity_reader,
+                proactive_delivery_store,
+                notification_service,
+                dispatcher=push_dispatcher,
+                timezone=timezone,
+                collector=briefing_collector,
+            )
+            app.state.proactive_runtime = proactive_runtime
             emotion_engine = EmotionEngine(PostgresEmotionStore(sessions))
             memory_engine = MemoryEngine(PostgresMemoryStore(sessions))
             personality_engine = PersonalityEngine(
@@ -521,6 +593,7 @@ def create_server_app(
                 mcp_manager=app.state.mcp_manager,
                 principal_mode=config.auth_mode,
                 scheduler=initial_scheduler,
+                proactive_runtime=proactive_runtime,
             )
 
             last_cleanup = 0.0
@@ -638,6 +711,10 @@ def create_server_app(
                 app.state.notification_policy_store = None
                 app.state.vapid_keys = None
                 app.state.push_dispatcher = None
+                app.state.proactive_policy_store = None
+                app.state.proactive_delivery_store = None
+                app.state.recent_activity = None
+                app.state.proactive_runtime = None
                 app.state.setup_state = None
         finally:
             await engine.dispose()

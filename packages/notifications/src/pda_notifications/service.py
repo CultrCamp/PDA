@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -17,7 +17,13 @@ from pda_notifications.model import (
     PushSubscription,
     PushSubscriptionInput,
 )
-from pda_notifications.policy import NotificationPolicy, Severity, decide_routing
+from pda_notifications.policy import (
+    NotificationPolicy,
+    RoutingDecision,
+    Severity,
+    _resolve_tz,
+    decide_routing,
+)
 from pda_notifications.store import NotificationMissing, NotificationStore
 
 # Push service status codes that mean the subscription is permanently gone.
@@ -59,10 +65,12 @@ class NotificationService:
         policy: NotificationPolicy | None = None,
         renotify_seconds: int | None = None,
         renotify_limit: int | None = None,
+        timezone: tzinfo | str | None = None,
     ) -> None:
         self._store = store
         self._now = now or (lambda: _utc(None))
         self._policy = policy or NotificationPolicy()
+        self._timezone = _resolve_tz(timezone)
         self._renotify_seconds = (
             renotify_seconds
             if renotify_seconds is not None
@@ -78,11 +86,22 @@ class NotificationService:
     def policy(self) -> NotificationPolicy:
         return self._policy
 
+    @property
+    def timezone(self) -> tzinfo | None:
+        return self._timezone
+
     def set_policy(self, policy: NotificationPolicy) -> None:
         self._policy = policy
 
-    def routing(self, severity: Severity, now: datetime | None = None):
-        return decide_routing(severity, self._policy, now=now or self._now())
+    def routing(
+        self, severity: Severity, now: datetime | None = None
+    ) -> RoutingDecision:
+        return decide_routing(
+            severity,
+            self._policy,
+            now=now or self._now(),
+            timezone=self._timezone,
+        )
 
     async def create(self, owner_id: UUID, data: NotificationCreate) -> Notification:
         notification, _created = await self._store.create(owner_id, data, self._now())

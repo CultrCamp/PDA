@@ -888,3 +888,46 @@ def test_pause_queued_records_outbox_and_validates_version() -> None:
     assert paused.paused_reason == "operator"
     assert paused.lease_owner is None
     assert scheduler.outbox()[-1].topic == "job.paused"
+
+
+def test_claim_and_list_filter_by_kinds() -> None:
+    scheduler, _ = make_scheduler()
+    chat = scheduler.enqueue(
+        NewJob(kind="chat", idempotency_key="kind-chat", priority=Priority.P1)
+    ).job
+    research = scheduler.enqueue(
+        NewJob(kind="research", idempotency_key="kind-research", priority=Priority.P1)
+    ).job
+    proactive = scheduler.enqueue(
+        NewJob(kind="proactive", idempotency_key="kind-proactive", priority=Priority.P1)
+    ).job
+
+    repository = scheduler.repository
+    assert [job.id for job in repository.list_jobs()] == [
+        chat.id,
+        research.id,
+        proactive.id,
+    ]
+    assert [job.id for job in repository.list_jobs(kinds=None)] == [
+        chat.id,
+        research.id,
+        proactive.id,
+    ]
+    assert [
+        job.id for job in repository.list_jobs(kinds=("research", "proactive"))
+    ] == [research.id, proactive.id]
+    assert repository.list_jobs(kinds=()) == []
+    assert repository.list_jobs(kinds={"missing"}) == []
+
+    assert scheduler.claim("worker-empty", kinds=()) is None
+    first = scheduler.claim("worker-1", kinds=("research",))
+    assert first is not None
+    assert first[0].id == research.id
+    second = scheduler.claim("worker-1", kinds=("proactive",))
+    assert second is not None
+    assert second[0].id == proactive.id
+    assert scheduler.claim("worker-1", kinds=("research", "proactive")) is None
+    remaining = scheduler.claim("worker-1")
+    assert remaining is not None
+    assert remaining[0].id == chat.id
+    assert scheduler.claim("worker-1") is None

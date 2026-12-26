@@ -28,6 +28,7 @@ from pda_agent_runtime.provider_router import (
     compute_key_scope_hash,
 )
 from pda_agent_runtime.specialist.executor import RoleExecutor
+from pda_agents import SPECIALIST_ROLES, AgentRole
 from pda_emotion import EmotionEngine
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import WidgetEngine
@@ -51,6 +52,7 @@ from pda_providers.vision import (
 from pda_scheduler import Priority, PriorityJobScheduler
 from pda_security.service import ToolService
 from pda_worker.chat import ChatWorker
+from pda_worker.proactive import ProactiveRuntime, ProactiveSpecialistExecutor
 from pda_worker.reconciler import SlotReconciler
 from pda_worker.specialist import (
     AgentRunRecorder,
@@ -584,6 +586,7 @@ class DynamicAgentWorker:
         specialist_factory: Callable[[LLMBundle], SpecialistExecutor] | None = None,
         agent_runs: AgentRunRecorder | None = None,
         specialist_worker_id: str | None = None,
+        proactive_runtime: ProactiveRuntime | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -604,7 +607,10 @@ class DynamicAgentWorker:
         self._specialist_factory = specialist_factory
         self._agent_runs = agent_runs
         self._specialist_worker_id = specialist_worker_id or f"specialist-{uuid4()}"
+        self._proactive_runtime = proactive_runtime
         self._bundle: LLMBundle | None = None
+        if proactive_runtime is not None and scheduler is not None:
+            proactive_runtime.set_scheduler(scheduler)
 
     @property
     def bundle(self) -> LLMBundle | None:
@@ -612,6 +618,8 @@ class DynamicAgentWorker:
 
     def set_scheduler(self, scheduler: PriorityJobScheduler | None) -> None:
         self._scheduler = scheduler
+        if self._proactive_runtime is not None:
+            self._proactive_runtime.set_scheduler(scheduler)
 
     async def aclose(self) -> None:
         if self._bundle is not None:
@@ -656,11 +664,50 @@ class DynamicAgentWorker:
             )
             return True
 
+    async def _schedule_proactive_rules(self, owner_id: UUID) -> None:
+        runtime = self._proactive_runtime
+        if runtime is None or self._scheduler is None:
+            return
+        try:
+            await runtime.schedule_rules(owner_id)
+        except Exception:
+            logging.getLogger(__name__).exception("proactive_rule_schedule_failed")
+
+    async def _tick_proactive_deliveries(self, owner_id: UUID) -> None:
+        runtime = self._proactive_runtime
+        if runtime is None:
+            return
+        try:
+            await runtime.tick_deliveries(owner_id)
+        except Exception:
+            logging.getLogger(__name__).exception("proactive_delivery_tick_failed")
+
+    async def _run_proactive_without_llm(self, owner_id: UUID) -> bool:
+        runtime = self._proactive_runtime
+        scheduler = self._scheduler
+        if runtime is None or scheduler is None:
+            return False
+        worker = SpecialistWorker(
+            scheduler,
+            owner_id,
+            ProactiveSpecialistExecutor(None, runtime),
+            worker_id=self._specialist_worker_id,
+            runs=self._agent_runs,
+            clock=scheduler.clock,
+            kinds={AgentRole.PROACTIVE.value},
+        )
+        processed = await worker.tick()
+        await self._tick_proactive_deliveries(owner_id)
+        return processed
+
     async def tick_owner(self, owner_id: UUID) -> bool:
+        await self._schedule_proactive_rules(owner_id)
         try:
             bundle = await self._resolve_bundle(owner_id)
         except ValueError:
-            return await self._fail_unconfigured(owner_id)
+            processed = await self._run_proactive_without_llm(owner_id)
+            failed = await self._fail_unconfigured(owner_id)
+            return processed or failed
 
         if self._scheduler is not None:
             try:
@@ -699,6 +746,10 @@ class DynamicAgentWorker:
                 if self._specialist_factory is not None
                 else RoleExecutor(bundle.router, bundle.model)
             )
+            if self._proactive_runtime is not None:
+                executor = ProactiveSpecialistExecutor(
+                    executor, self._proactive_runtime
+                )
             holder: list[SpecialistWorker | None] = [None]
 
             async def should_yield() -> bool:
@@ -725,6 +776,9 @@ class DynamicAgentWorker:
                 runs=self._agent_runs,
                 clock=scheduler.clock,
                 should_yield=should_yield,
+                kinds=(
+                    SPECIALIST_ROLES if self._proactive_runtime is not None else None
+                ),
             )
             holder[0] = specialist_worker
 
@@ -739,6 +793,7 @@ class DynamicAgentWorker:
                 processed = True
 
         if await chat_worker.tick():
+            await self._tick_proactive_deliveries(owner_id)
             return True
 
         if specialist_worker is not None:
@@ -749,7 +804,9 @@ class DynamicAgentWorker:
                 # jobs claim and immediately yield in a spin loop.
                 counts = await self._chat_store.job_counts(owner_id)
                 if counts.get("queued", 0) > 0:
+                    await self._tick_proactive_deliveries(owner_id)
                     return processed
             if await specialist_worker.tick():
                 processed = True
+        await self._tick_proactive_deliveries(owner_id)
         return processed

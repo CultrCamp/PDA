@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import UTC, datetime, time
 from uuid import uuid4
 
 import httpx2
@@ -11,6 +12,13 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pda_notifications.model import NotificationCreate, PushSubscriptionInput
+from pda_notifications.policy import (
+    NotificationPolicy,
+    QuietHours,
+    RoutingDecision,
+    Severity,
+    decide_routing,
+)
 from pda_notifications.push import (
     PushDispatcher,
     PushOutcome,
@@ -234,3 +242,118 @@ def test_build_subscription_keys_accepts_base64url_and_rejects_bad_input() -> No
             pass
         else:
             raise AssertionError("invalid p256dh must raise")
+
+
+def test_deliver_uses_explicit_routing_without_recompute() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    policy = NotificationPolicy(
+        quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    )
+
+    class _NoRecomputeService(NotificationService):
+        def routing(
+            self, severity: Severity, now: datetime | None = None
+        ) -> RoutingDecision:
+            raise AssertionError("routing must not be recomputed")
+
+    service = _NoRecomputeService(store, policy=policy)
+    _, p256dh, auth = _receiver_keys()
+    captured: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(request)
+        return httpx2.Response(201)
+
+    async def run() -> None:
+        await service.subscribe(
+            owner,
+            PushSubscriptionInput(
+                device_id="device-1",
+                endpoint="https://push.example.test/send/explicit",
+                p256dh=p256dh,
+                auth=auth,
+            ),
+        )
+        created = await service.create(
+            owner,
+            NotificationCreate(
+                severity="NORMAL",
+                type="t",
+                source_ref="r",
+                summary="s",
+                dedup_key="explicit-routing",
+            ),
+        )
+        dispatcher = PushDispatcher(
+            service,
+            vapid=generate_vapid_keys(),
+            subject="mailto:owner@example.test",
+            transport=httpx2.MockTransport(handler),
+        )
+        allowed = decide_routing("NORMAL", NotificationPolicy())
+        assert allowed.push_allowed is True
+        outcome = await dispatcher.deliver(owner, created.id, routing=allowed)
+        assert outcome == PushOutcome(sent=1, failed=0, deactivated=0)
+        assert len(captured) == 1
+
+        # Severity mismatch is rejected.
+        mismatch = decide_routing("HIGH", NotificationPolicy())
+        try:
+            await dispatcher.deliver(owner, created.id, routing=mismatch)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("routing severity mismatch must raise")
+
+        # Disallowed routing skips delivery without recomputing.
+        quiet_now = datetime(2026, 12, 23, 23, 30, tzinfo=UTC)
+        disallowed = decide_routing("NORMAL", policy, now=quiet_now)
+        assert disallowed.push_allowed is False
+        outcome = await dispatcher.deliver(owner, created.id, routing=disallowed)
+        assert outcome == PushOutcome()
+        assert len(captured) == 1
+
+    asyncio.run(run())
+
+
+def test_timeout_outcome_counts_failed_and_timeout() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    service = NotificationService(store)
+    _, p256dh, auth = _receiver_keys()
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("timed out")
+
+    async def run() -> None:
+        await service.subscribe(
+            owner,
+            PushSubscriptionInput(
+                device_id="device-1",
+                endpoint="https://push.example.test/send/timeout-count",
+                p256dh=p256dh,
+                auth=auth,
+            ),
+        )
+        created = await service.create(
+            owner,
+            NotificationCreate(
+                severity="HIGH",
+                type="t",
+                source_ref="r",
+                summary="s",
+                dedup_key="timeout-outcome",
+            ),
+        )
+        dispatcher = PushDispatcher(
+            service,
+            vapid=generate_vapid_keys(),
+            subject="mailto:owner@example.test",
+            transport=httpx2.MockTransport(handler),
+            timeout_seconds=1,
+        )
+        outcome = await dispatcher.deliver(owner, created.id)
+        assert outcome == PushOutcome(sent=0, failed=1, deactivated=0, timeout=1)
+
+    asyncio.run(run())
