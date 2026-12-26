@@ -47,7 +47,9 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_mail.client import MailService
 from pda_mail.service import MailAccountService
+from pda_mail.sidechannel import SidechannelMailDispatcher
 from pda_mcp.bundled.seeding import resolve_bundled_command
 from pda_mcp.manager import MCPManager
 from pda_mcp.transports import build_transport
@@ -338,8 +340,9 @@ def create_server_app(
             )
             tool_store = PostgresToolStore(sessions)
             mail_store = PostgresMailStore(sessions, chat_cipher)
+            mail_accounts = MailAccountService(mail_store)
             app.state.mail = mail_store
-            app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
+            app.state.tools.mail_send = MailPolicyBridge(mail_accounts)
             command_allowlist = frozenset(config.mcp_command_allowlist)
             bundled_command = resolve_bundled_command()
             if bundled_command is not None:
@@ -384,6 +387,9 @@ def create_server_app(
             notification_service = NotificationService(notification_store)
             app.state.notification_store = notification_store
             app.state.notifications = notification_service
+            app.state.sidechannel_mail = SidechannelMailDispatcher(
+                mail_accounts, MailService(mail_store), notification_service
+            )
             app.state.notification_policy_store = PostgresNotificationPolicyStore(
                 sessions
             )
@@ -659,6 +665,7 @@ def create_server_app(
                 app.state.widget_engine = None
                 app.state.notification_store = None
                 app.state.notifications = None
+                app.state.sidechannel_mail = None
                 app.state.notification_policy_store = None
                 app.state.vapid_keys = None
                 app.state.push_dispatcher = None
