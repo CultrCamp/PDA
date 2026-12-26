@@ -74,6 +74,7 @@ from pda_persistence.realtime import (
 from pda_persistence.realtime import append_owner_event as append_realtime_event
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.schema import (
+    character_bundle,
     chat_attempt,
     chat_job,
     chat_outbox,
@@ -110,6 +111,8 @@ class Claim:
     temporary: bool = False
     recall_existing_memories: bool = False
     idempotency_key: UUID | None = None
+    character_name: str | None = None
+    bundle_version: int | None = None
 
 
 def make_interval(*, days: int | None = None, secs: int | None = None):
@@ -1236,6 +1239,8 @@ class PostgresChat:
                             persona_traits.c.base_system_prompt_key_version,
                             conversation.c.persona_id,
                             conversation.c.character_id,
+                            character_bundle.c.name.label("character_name"),
+                            character_bundle.c.version.label("bundle_version"),
                             personality_state.c.tone_tags,
                             personality_state.c.tastes,
                             personality_state.c.habits,
@@ -1251,6 +1256,10 @@ class PostgresChat:
                         .join(
                             persona_traits,
                             persona_traits.c.persona_id == persona.c.id,
+                        )
+                        .outerjoin(
+                            character_bundle,
+                            character_bundle.c.id == conversation.c.character_id,
                         )
                         .outerjoin(
                             personality_state,
@@ -1310,6 +1319,8 @@ class PostgresChat:
                 _personality_expression(row),
                 owner_id=owner_id,
                 idempotency_key=row["idempotency_key"],
+                character_name=row["character_name"],
+                bundle_version=row["bundle_version"],
             )
 
     async def context(self, claim: Claim) -> list[tuple[ChatRole, str]]:

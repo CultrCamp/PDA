@@ -42,6 +42,7 @@ from pda_persistence.providers import (
     UsagePolicyConfig,
 )
 from pda_providers.adapters import AdapterContext, get_adapter
+from pda_providers.capture import ContextCaptureWriter
 from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.request_queues import request_queue_for_source
 from pda_providers.vision import (
@@ -123,6 +124,7 @@ def build_worker_router(
     transport: httpx2.AsyncBaseTransport | None = None,
     usage_reader: UsageReader | None = None,
     usage_recorder: UsageRecorder | None = None,
+    capture_writer: ContextCaptureWriter | None = None,
 ) -> PolicyLLMRouter:
     routes: list[ProviderRoute] = []
     for item in (config.primary, *config.fallback):
@@ -145,6 +147,9 @@ def build_worker_router(
             provider,
             slot_store=slot_store,
             timeout_seconds=item.timeout_seconds,
+            capture=capture_writer,
+            provider_id=item.provider_id,
+            provider_key=item.provider_key,
         )
         routes.append(
             ProviderRoute(
@@ -186,12 +191,14 @@ def build_chat_worker(
     frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
+    capture_writer: ContextCaptureWriter | None = None,
 ) -> ChatWorker:
     router = build_worker_router(
         config,
         transport=transport,
         usage_reader=usage_reader,
         usage_recorder=usage_recorder,
+        capture_writer=capture_writer,
     )
     return ChatWorker(
         store,
@@ -318,6 +325,7 @@ async def build_llm_bundle_from_provider_store(
     initialize_missing_slots: bool = False,
     connect_timeout_seconds: float = 10.0,
     include_stream_usage: bool = True,
+    capture_writer: ContextCaptureWriter | None = None,
 ) -> LLMBundle:
     """Build a shared policy-checked router and its durable slot stores."""
     items = await provider_store.list_providers(owner_id)
@@ -363,7 +371,12 @@ async def build_llm_bundle_from_provider_store(
             )
         )
         gateway = LLMGateway(
-            provider, slot_store=slot_store, timeout_seconds=item.timeout_seconds
+            provider,
+            slot_store=slot_store,
+            timeout_seconds=item.timeout_seconds,
+            capture=capture_writer,
+            provider_id=item.id,
+            provider_key=item.provider_key,
         )
         key_scope_hash = compute_key_scope_hash(item.endpoint, secret)
         key_scope_hashes.append(key_scope_hash)
@@ -413,6 +426,7 @@ async def build_router_from_provider_store(
     initialize_missing_slots: bool = False,
     connect_timeout_seconds: float = 10.0,
     include_stream_usage: bool = True,
+    capture_writer: ContextCaptureWriter | None = None,
 ) -> PolicyLLMRouter:
     """Build a policy-checked router directly from persisted server-side provider records."""
     bundle = await build_llm_bundle_from_provider_store(
@@ -423,6 +437,7 @@ async def build_router_from_provider_store(
         initialize_missing_slots=initialize_missing_slots,
         connect_timeout_seconds=connect_timeout_seconds,
         include_stream_usage=include_stream_usage,
+        capture_writer=capture_writer,
     )
     return bundle.router
 
@@ -446,6 +461,7 @@ async def build_worker_from_provider_store(
     frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
+    capture_writer: ContextCaptureWriter | None = None,
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -453,6 +469,7 @@ async def build_worker_from_provider_store(
         slot_root=slot_root,
         transport=transport,
         initialize_missing_slots=initialize_missing_slots,
+        capture_writer=capture_writer,
     )
     return ChatWorker(
         chat_store,
@@ -493,6 +510,7 @@ class DynamicProviderChatWorker:
         frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
+        capture_writer: ContextCaptureWriter | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -509,6 +527,7 @@ class DynamicProviderChatWorker:
         self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
+        self._capture_writer = capture_writer
 
     async def tick_owner(self, owner_id: UUID) -> bool:
         import logging
@@ -523,6 +542,7 @@ class DynamicProviderChatWorker:
                 initialize_missing_slots=True,
                 connect_timeout_seconds=self._connect_timeout_seconds,
                 include_stream_usage=self._include_stream_usage,
+                capture_writer=self._capture_writer,
             )
         except ValueError:
             # No LLM provider/model configured yet: keep heartbeat ready and fail any pending turn explicitly.
@@ -589,6 +609,7 @@ class DynamicAgentWorker:
         frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
+        capture_writer: ContextCaptureWriter | None = None,
         scheduler: PriorityJobScheduler | None = None,
         bundle_builder: Callable[..., Awaitable[LLMBundle]] | None = None,
         specialist_factory: Callable[[LLMBundle], SpecialistExecutor] | None = None,
@@ -611,6 +632,7 @@ class DynamicAgentWorker:
         self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
+        self._capture_writer = capture_writer
         self._scheduler = scheduler
         self._bundle_builder = bundle_builder
         self._specialist_factory = specialist_factory
@@ -645,6 +667,7 @@ class DynamicAgentWorker:
             initialize_missing_slots=True,
             connect_timeout_seconds=self._connect_timeout_seconds,
             include_stream_usage=self._include_stream_usage,
+            capture_writer=self._capture_writer,
         )
         if self._bundle is not None and self._bundle.signature == bundle.signature:
             await bundle.aclose()

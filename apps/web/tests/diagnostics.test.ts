@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  CAPTURE_KIND_LABELS,
+  CAPTURE_OUTCOME_LABELS,
+  captureKindLabel,
+  captureOutcomeLabel,
+  componentBodyText,
+  exportFilename,
+  groupStepsByTurn,
+  readCaptureStep,
+  readCaptureSteps,
+  readCaptureStreams,
+} from "../src/diagnostics.ts";
+import type { CaptureStep } from "../src/diagnostics.ts";
+
+function step(overrides: Partial<CaptureStep> = {}): CaptureStep {
+  return {
+    id: "step-1",
+    request_id: "req-1",
+    trace_id: "trace-1",
+    turn_id: "turn-1",
+    stream_kind: "conversation",
+    stream_id: "stream-1",
+    started_at: "2026-12-26T01:00:00Z",
+    ended_at: "2026-12-26T01:00:01Z",
+    outcome: "succeeded",
+    error_code: null,
+    model: "mock-text",
+    provider_id: "provider-1",
+    provider_key: "synthetic-provider",
+    usage: {
+      input_tokens: 10,
+      output_tokens: 5,
+      total_tokens: 15,
+      measured: true,
+      pricing_version: null,
+    },
+    settings: {
+      core_prompt_version: 1,
+      prompt_hash: "b".repeat(64),
+      character_id: null,
+      character_name: null,
+      bundle_version: null,
+      model: "mock-text",
+      provider_id: "provider-1",
+      provider_key: "synthetic-provider",
+    },
+    components: [],
+    ...overrides,
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response;
+}
+
+test("capture labels cover every component kind and outcome", () => {
+  assert.deepEqual(Object.keys(CAPTURE_KIND_LABELS).sort(), [
+    "character_card",
+    "conversation_history",
+    "core_prompt",
+    "memory_recall",
+    "personality_expression",
+    "tone",
+    "tool_call",
+    "tool_definition",
+    "tool_result",
+  ]);
+  assert.deepEqual(CAPTURE_OUTCOME_LABELS, {
+    succeeded: "성공",
+    failed: "실패",
+    cancelled: "취소",
+  });
+  assert.equal(captureKindLabel("tool_result"), "도구 결과");
+  assert.equal(captureKindLabel("unknown"), "unknown");
+  assert.equal(captureOutcomeLabel("failed"), "실패");
+});
+
+test("groupStepsByTurn keeps time order and groups steps of one turn", () => {
+  const first = step({ id: "a", turn_id: "turn-1", started_at: "2026-12-26T01:00:00Z" });
+  const second = step({ id: "b", turn_id: "turn-2", started_at: "2026-12-26T01:00:01Z" });
+  const third = step({ id: "c", turn_id: "turn-1", started_at: "2026-12-26T01:00:02Z" });
+  const groups = groupStepsByTurn([first, second, third]);
+  assert.deepEqual(
+    groups.map((group) => [group.turnId, group.steps.map((item) => item.id)]),
+    [
+      ["turn-1", ["a", "c"]],
+      ["turn-2", ["b"]],
+    ],
+  );
+});
+
+test("componentBodyText keeps strings and pretty-prints structured bodies", () => {
+  assert.equal(componentBodyText("synthetic text"), "synthetic text");
+  assert.equal(
+    componentBodyText({ type: "function", function: { name: "lookup" } }),
+    JSON.stringify({ type: "function", function: { name: "lookup" } }, null, 2),
+  );
+  assert.equal(componentBodyText(null), "");
+});
+
+test("exportFilename uses the server disposition and falls back safely", () => {
+  assert.equal(
+    exportFilename(
+      'attachment; filename="context-conversation-stream-1-20261226-raw.json"',
+      "conversation",
+      "stream-1",
+    ),
+    "context-conversation-stream-1-20261226-raw.json",
+  );
+  assert.equal(
+    exportFilename(null, "conversation", "stream-1"),
+    "context-conversation-stream-1-raw.json",
+  );
+});
+
+test("diagnostic readers request the context capture endpoints with no-store", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    cookie: "__Host-pda-csrf=synthetic-csrf",
+  } as Document;
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    calls.push({ url, init });
+    if (url.includes("/steps/step-1")) return jsonResponse(step());
+    if (url.includes("/steps")) {
+      return jsonResponse({
+        stream: {
+          kind: "conversation",
+          stream_id: "stream-1",
+          character: null,
+          step_count: 1,
+          first_captured_at: "2026-12-26T01:00:00Z",
+          last_captured_at: "2026-12-26T01:00:01Z",
+        },
+        steps: [step()],
+      });
+    }
+    return jsonResponse({
+      items: [
+        {
+          kind: "conversation",
+          stream_id: "stream-1",
+          character: null,
+          step_count: 1,
+          first_captured_at: "2026-12-26T01:00:00Z",
+          last_captured_at: "2026-12-26T01:00:01Z",
+        },
+      ],
+      next_cursor: null,
+    });
+  }) as typeof fetch;
+  try {
+    const signal = new AbortController().signal;
+    const streams = await readCaptureStreams(signal);
+    assert.equal(streams.length, 1);
+    const steps = await readCaptureSteps("conversation", "stream-1", signal);
+    assert.equal(steps.steps[0].id, "step-1");
+    const detail = await readCaptureStep("conversation", "stream-1", "step-1", signal);
+    assert.equal(detail.id, "step-1");
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [
+        "/api/v1/diagnostics/context/streams?kind=conversation&limit=100",
+        "/api/v1/diagnostics/context/streams/conversation/stream-1/steps",
+        "/api/v1/diagnostics/context/streams/conversation/stream-1/steps/step-1",
+      ],
+    );
+    for (const call of calls) {
+      assert.equal(call.init?.cache, "no-store");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+  }
+});
