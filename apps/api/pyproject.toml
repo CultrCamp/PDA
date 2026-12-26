@@ -13,6 +13,7 @@ dependencies = [
     "pda-mail",
     "pda-mcp",
     "pda-memory",
+    "pda-notifications",
     "pda-persistence",
     "pda-providers",
     "pda-scheduler",
@@ -31,6 +32,7 @@ pda-emotion = { workspace = true }
 pda-mail = { workspace = true }
 pda-mcp = { workspace = true }
 pda-memory = { workspace = true }
+pda-notifications = { workspace = true }
 pda-persistence = { workspace = true }
 pda-providers = { workspace = true }
 pda-scheduler = { workspace = true }

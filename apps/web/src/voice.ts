@@ -1,4 +1,8 @@
-export type VoiceOptions = { sample_rate: 24000; speech?: boolean };
+export type VoiceOptions = {
+  sample_rate: 24000;
+  speech?: boolean;
+  mode?: "normal" | "sfw";
+};
 type Payload = Record<string, unknown>;
 
 export function speechChunkAudio(
@@ -74,7 +78,10 @@ export class VoiceSession {
     this.seq = 0;
     this.receivedSeq = -1;
     this.muted = false;
-    this.frame('voice.start', options);
+    const payload: VoiceOptions = { sample_rate: options.sample_rate };
+    if (options.speech !== undefined) payload.speech = options.speech;
+    if (options.mode !== undefined) payload.mode = options.mode;
+    this.frame('voice.start', payload);
     return this.id;
   }
 

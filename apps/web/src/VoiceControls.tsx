@@ -1,8 +1,9 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
 import { MicIcon } from './ui/icons';
-import { speechChunkAudio, VoiceSession, voiceFailedMessage } from './voice';
+import { VoiceSession } from './voice';
 import { VoicePlayer } from './voicePlayer';
+import { SpeechPerformance } from './speechPerformance';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -13,6 +14,8 @@ type ActiveVoice = {
   socket: WebSocket;
   context: AudioContext;
   player: VoicePlayer;
+  performance: SpeechPerformance;
+  generationId?: string;
   stream?: MediaStream;
   node?: AudioWorkletNode;
   sink?: GainNode;
@@ -24,12 +27,14 @@ export function VoiceControls({
   disabled,
   cancelSignal = 0,
   speechEnabled,
+  mode = 'normal',
   status,
   onStatus: setStatus,
 }: {
   disabled: boolean;
   cancelSignal?: number;
   speechEnabled: boolean;
+  mode?: 'normal' | 'sfw';
   status: string;
   onStatus: (status: string) => void;
 }) {
@@ -58,7 +63,7 @@ export function VoiceControls({
       active.sink?.disconnect();
       if (active.node) active.node.port.onmessage = null;
       clearTimeout(active.timer);
-      active.player.stop();
+      active.performance.stop('stopped');
       void active.context.close();
     }
     mute.current = false;
@@ -86,8 +91,12 @@ export function VoiceControls({
     if (!active) return;
     active.session.setSpeech(speechEnabled);
     if (!speechEnabled) {
-      const hadPlayback = active.player.stop();
+      const hadPlayback = active.performance.stop('speech_disabled');
       if (hadPlayback) setStatus('음성 재생 중지됨');
+    } else if (active.generationId) {
+      active.performance.beginGeneration(active.generationId);
+    } else {
+      active.performance.resume();
     }
   }, [speechEnabled]);
   useEffect(() => {
@@ -145,24 +154,24 @@ export function VoiceControls({
       if (token !== attempt.current) { await context.close(); return; }
       const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/voice/ws`);
       let active: ActiveVoice;
+      let generationId: string | undefined;
       const player = new VoicePlayer(statusText => {
         if (current.current === active) setStatus(statusText);
       }, context);
+      const performance = new SpeechPerformance({
+        player,
+        owner: 'voice',
+        onStatus: statusText => {
+          if (current.current === active) setStatus(statusText);
+        },
+      });
       const session = new VoiceSession(frame => {
         if (socket.readyState === WebSocket.OPEN) socket.send(frame);
       }, () => { setStatus("마이크 중지됨 · 응답 준비 중"); }, (type, payload) => {
         if (current.current !== active) return;
-        if (type === 'voice.failed' || type === 'speech.stopped') {
-          active.player.stop();
-          setStatus(type === 'voice.failed' ? voiceFailedMessage(payload) : '음성 재생 중지됨');
-        } else if (type === 'speech.chunk') {
-          const chunk = speechChunkAudio(payload);
-          if (chunk !== null) active.player.play(chunk.audio, chunk.sampleRate);
-        } else if (type === 'speech.completed') {
-          if (payload.skipped !== true && !active.player.isStopped) active.player.complete();
-        }
+        performance.handleEvent({ type, payload, generationId });
       });
-      active = { session, socket, context, player, bytes: 0 };
+      active = { session, socket, context, player, performance, bytes: 0 };
       current.current = active;
       const opened = new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => reject(new Error('Voice connection timeout')), 10000);
@@ -185,7 +194,13 @@ export function VoiceControls({
       await context.audioWorklet.addModule(captureUrl);
       await opened;
       if (current.current !== active) return;
-      session.start({ sample_rate: 24000, speech: speechEnabledRef.current });
+      generationId = session.start({
+        sample_rate: 24000,
+        speech: speechEnabledRef.current,
+        mode,
+      });
+      active.generationId = generationId;
+      performance.beginGeneration(generationId);
       const node = new AudioWorkletNode(context, 'voice-capture');
       active.node = node;
       node.port.onmessage = event => {

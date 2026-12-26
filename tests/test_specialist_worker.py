@@ -24,6 +24,15 @@ from pda_agent_runtime.specialist.executor import (
     SpecialistRequest,
 )
 from pda_agents import AgentManifestRegistry, AgentRole
+from pda_notifications.proactive import BriefingPolicy, ProactivePolicy
+from pda_notifications.proactive_store import (
+    InMemoryNotificationPolicyReader,
+    InMemoryProactiveDeliveryStore,
+    InMemoryProactivePolicyStore,
+    InMemoryRecentActivityReader,
+)
+from pda_notifications.service import NotificationService
+from pda_notifications.store import InMemoryNotificationStore
 from pda_persistence.chat import EventType, Turn
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.providers import ProviderRepository
@@ -50,6 +59,7 @@ from pda_scheduler import (
     RetryPolicy,
     SchedulerPolicy,
 )
+from pda_worker.proactive import ProactiveRuntime
 from pda_worker.reconciler import SlotReconciler
 from pda_worker.runtime import DynamicAgentWorker, LLMBundle
 from pda_worker.specialist import SpecialistWorker
@@ -1233,6 +1243,184 @@ def test_dynamic_agent_worker_yields_p2_specialist_for_p0_and_resumes() -> None:
         assert len(recorded) == 3
         assert recorded[0].checkpoint_ref is None
         assert recorded[2].checkpoint_ref == yielded_checkpoint
+        await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_kinds_filter_excludes_proactive_delivery() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        proactive_job = scheduler.enqueue(
+            NewJob(
+                kind="proactive",
+                idempotency_key="proactive-filter",
+                priority=Priority.P3,
+                payload={
+                    "rule_id": "greeting-rule",
+                    "trigger": "greeting",
+                    "category": "greeting",
+                    "due_at": clock.now.isoformat(),
+                },
+            )
+        ).job
+        research_id = _research_job(scheduler, "research-filter")
+        executor = _FakeExecutor(
+            lambda request: _result(request, RoleExecutionStatus.SUCCEEDED)
+        )
+        research_worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id="specialist-research",
+            runs=_Runs(),
+            kinds=[AgentRole.RESEARCH],
+        )
+        pending = research_worker.next_priority()
+        assert pending is not None
+        assert pending.rank < Priority.P3.rank
+        assert await research_worker.tick() is True
+        assert scheduler.get(research_id).state is JobState.SUCCEEDED
+        assert scheduler.get(proactive_job.id).state is JobState.QUEUED
+        assert await research_worker.tick() is False
+
+        proactive_worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id="specialist-proactive",
+            runs=_Runs(),
+            kinds={AgentRole.PROACTIVE.value},
+        )
+        assert await proactive_worker.tick() is True
+        assert scheduler.get(proactive_job.id).state is JobState.SUCCEEDED
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_records_fallback_and_llm_failure_as_failed_run() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        runs = _Runs()
+        executor = _FakeExecutor(
+            lambda request: RoleExecutionResult(
+                status=RoleExecutionStatus.FALLBACK,
+                role=request.intake.role,
+                error_code="provider_error",
+                attempts=1,
+                steps=1,
+                usage=JobUsage(),
+                checkpoint_ref=request.checkpoint_ref,
+                llm_called=True,
+                llm_failed=True,
+            )
+        )
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id="specialist-1",
+            runs=runs,
+        )
+        job_id = _research_job(scheduler, "fallback-run")
+        assert await worker.tick() is True
+        assert scheduler.get(job_id).state is JobState.SUCCEEDED
+        assert runs.finished == [
+            ("run-1", AgentRunStatus.FAILED, None, "provider_error")
+        ]
+
+        runs2 = _Runs()
+        executor2 = _FakeExecutor(
+            lambda request: RoleExecutionResult(
+                status=RoleExecutionStatus.SUCCEEDED,
+                role=request.intake.role,
+                sanitized_result={"answer_summary": "ok"},
+                error_code=None,
+                attempts=1,
+                steps=1,
+                usage=JobUsage(),
+                checkpoint_ref=request.checkpoint_ref,
+                llm_called=True,
+                llm_failed=True,
+            )
+        )
+        worker2 = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor2,
+            worker_id="specialist-2",
+            runs=runs2,
+        )
+        job_id2 = _research_job(scheduler, "llm-failed-run")
+        assert await worker2.tick() is True
+        assert scheduler.get(job_id2).state is JobState.SUCCEEDED
+        assert runs2.finished == [("run-1", AgentRunStatus.FAILED, None, "llm_failed")]
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_without_llm_runs_proactive_fallback() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock(datetime(2026, 12, 26, 2, 0, tzinfo=UTC))
+        scheduler = _scheduler(clock)
+        owner = uuid4()
+        policies = InMemoryProactivePolicyStore()
+        policy = ProactivePolicy(
+            enabled=True,
+            briefings=BriefingPolicy(
+                morning_enabled=True,
+                evening_enabled=False,
+                consent=True,
+                channel="push",
+            ),
+        )
+        _current, version = await policies.get(owner)
+        await policies.set(owner, policy, expected_version=version, now=clock.now)
+        notifications = NotificationService(InMemoryNotificationStore(), now=clock)
+        runtime = ProactiveRuntime(
+            policies=policies,
+            notification_policies=InMemoryNotificationPolicyReader(),
+            recent_activity=InMemoryRecentActivityReader(),
+            deliveries=InMemoryProactiveDeliveryStore(),
+            notifications=notifications,
+            timezone="Asia/Seoul",
+            now=clock,
+        )
+        job = scheduler.enqueue(
+            NewJob(
+                kind="proactive",
+                idempotency_key="proactive-unconfigured",
+                priority=Priority.P3,
+                due_at=clock.now,
+                payload={
+                    "rule_id": "morning-briefing",
+                    "trigger": "morning_briefing",
+                    "category": "briefing",
+                    "due_at": clock.now.isoformat(),
+                    "timezone": None,
+                },
+            )
+        ).job
+
+        async def failing_builder(*_args: object, **_kwargs: object) -> LLMBundle:
+            raise ValueError("No enabled LLM provider configured")
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, _ChatStore([])),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            scheduler=scheduler,
+            bundle_builder=failing_builder,
+            proactive_runtime=runtime,
+        )
+        assert await worker.tick_owner(owner) is True
+        assert scheduler.get(job.id).state is JobState.SUCCEEDED
+        created = await notifications.list_notifications(owner)
+        assert len(created) == 1
+        assert created[0].type == "proactive"
+        assert created[0].severity == "NORMAL"
         await worker.aclose()
 
     asyncio.run(exercise())

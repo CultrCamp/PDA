@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -15,6 +16,7 @@ from pda_notifications.model import (
     Severity,
     validate_deep_link,
 )
+from pda_notifications.policy import NotificationPolicy, QuietHours
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore, NotificationMissing
 
@@ -370,3 +372,26 @@ def test_severity_type_is_restricted() -> None:
 def test_severity_annotation_accepts_all_five() -> None:
     values: list[Severity] = ["CRITICAL", "HIGH", "NORMAL", "LOW", "SILENT"]
     assert len(values) == 5
+
+
+def test_service_routing_uses_configured_timezone() -> None:
+    store = InMemoryNotificationStore()
+    policy = NotificationPolicy(
+        quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    )
+    # 14:30 UTC is 23:30 in Asia/Seoul — inside quiet hours.
+    service = NotificationService(store, now=_now, policy=policy, timezone="Asia/Seoul")
+    assert service.timezone == ZoneInfo("Asia/Seoul")
+
+    decision = service.routing("NORMAL", now=datetime(2026, 12, 23, 14, 30, tzinfo=UTC))
+    assert decision.push_allowed is False
+    assert decision.deferred_by_quiet_hours is True
+
+    # Without a configured timezone, the original behavior is preserved.
+    default_service = NotificationService(store, now=_now, policy=policy)
+    assert default_service.timezone is None
+    decision = default_service.routing(
+        "NORMAL", now=datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
+    )
+    assert decision.push_allowed is True
+    assert decision.deferred_by_quiet_hours is False

@@ -11,6 +11,7 @@
   "chat_attempt",
   "chat_job",
   "chat_outbox",
+  "context_capture",
   "conversation",
   "deletion_tombstone",
   "embedding_space",
@@ -540,6 +541,138 @@
   [
    "chat_outbox_type_not_null",
    "chat_outbox"
+  ],
+  [
+   "context_capture_components_cipher_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_core_prompt_version_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_core_prompt_version_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_created_at_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_ended_at_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_error_code_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_id_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_input_tokens_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_input_tokens_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_key_version_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_key_version_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_model_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_model_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_outcome_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_outcome_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_output_tokens_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_output_tokens_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_owner_id_fkey",
+   "context_capture"
+  ],
+  [
+   "context_capture_owner_id_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_pkey",
+   "context_capture"
+  ],
+  [
+   "context_capture_prompt_hash_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_prompt_hash_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_recalled_memory_ids_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_request_id_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_started_at_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_stream_id_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_stream_kind_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_stream_kind_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_total_tokens_check",
+   "context_capture"
+  ],
+  [
+   "context_capture_total_tokens_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_trace_id_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_turn_id_not_null",
+   "context_capture"
+  ],
+  [
+   "context_capture_usage_measured_not_null",
+   "context_capture"
   ],
   [
    "conversation_active_not_null",
@@ -4496,6 +4629,26 @@
    "chat_outbox"
   ],
   [
+   "context_capture_memory_ids",
+   "context_capture"
+  ],
+  [
+   "context_capture_owner_request",
+   "context_capture"
+  ],
+  [
+   "context_capture_owner_started",
+   "context_capture"
+  ],
+  [
+   "context_capture_owner_stream",
+   "context_capture"
+  ],
+  [
+   "context_capture_pkey",
+   "context_capture"
+  ],
+  [
    "conversation_active_singleton",
    "conversation"
   ],
@@ -5753,6 +5906,180 @@
    "chat_outbox",
    "type",
    "text",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "bundle_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "character_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "character_name",
+   "text",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "components_cipher",
+   "bytea",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "core_prompt_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "deleted_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "ended_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "error_code",
+   "text",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "input_tokens",
+   "integer",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "key_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "model",
+   "text",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "outcome",
+   "text",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "output_tokens",
+   "integer",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "pricing_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "prompt_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "provider_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "provider_key",
+   "text",
+   "YES"
+  ],
+  [
+   "context_capture",
+   "recalled_memory_ids",
+   "ARRAY",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "request_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "started_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "stream_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "stream_kind",
+   "text",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "total_tokens",
+   "integer",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "trace_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "turn_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "context_capture",
+   "usage_measured",
+   "boolean",
    "NO"
   ],
   [
@@ -9896,5 +10223,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "bf04ec5ecf1f8d80eff065a49eb1f635a0088cd9dab46fd7aab4ad89d413a5c0"
+ "definitions_digest": "d590114888494ea9061b7510af8b04d9388b46033fa482476d2f24665da6d7cc"
 }

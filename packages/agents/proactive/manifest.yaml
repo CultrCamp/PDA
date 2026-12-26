@@ -1,5 +1,5 @@
 role: proactive
-prompt_version: 1
+prompt_version: 2
 input_schema: ProactiveInput
 output_schema: ProactiveOutput
 allowed_tool_classes:

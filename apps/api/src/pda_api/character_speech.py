@@ -5,7 +5,7 @@ import base64
 import json
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,14 +17,18 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from pda_api.voice_providers import (
-    SpeechProviderTarget,
-    resolve_speech_binding_target,
-    resolve_speech_target,
+from pda_api.speech_pipeline import (
+    ALLOWED_PRESETS,
+    SpeechErrorReport,
+    _capability_lookup,
+    _log_preview_failure,
+    _preview_candidates,
+    _request_style,
+    append_warnings,
 )
+from pda_api.voice_providers import SpeechProviderTarget
 from pda_emotion.canonical import CanonicalEmotion, canonical_emotion
 from pda_persistence.character_speech import SpeechProfileConflict
-from pda_persistence.characters import CharacterBundle
 from pda_persistence.chat import ChatUnavailable
 from pda_persistence.emotion import EmotionUnavailable
 from pda_persistence.providers import ProviderNotFound, ProviderUnavailable
@@ -37,7 +41,6 @@ from pda_providers.speech import (
 from pda_speech import (
     TEMPLATE_BASIC,
     BindingFailure,
-    BindingRole,
     CapabilityResolver,
     CharacterSpeechProfile,
     CompilationResult,
@@ -54,22 +57,17 @@ from pda_speech import (
     SpeechProfileUpdate,
     VocalizationEvent,
     VocalizationSegment,
-    manifest_from_capabilities,
     unavailable_manifest,
     validate_speech_text,
 )
-from pda_speech.capabilities import CapabilityManifest
 
 logger = logging.getLogger(__name__)
+
+__all__ = ["ALLOWED_PRESETS", "install_character_speech"]
 
 PREVIEW_TIMEOUT_SECONDS = 20.0
 PREVIEW_MAX_AUDIO_SECONDS = 30.0
 PREVIEW_MAX_PROPOSAL_BYTES = 4096
-ALLOWED_PRESETS: frozenset[str] = frozenset(
-    {"normal", "happy", "sad", "angry", "whisper", "toneup", "tonedown"}
-)
-
-type CapabilityKey = tuple[UUID | None, str]
 
 
 class SpeechProfileVersionConflict(Exception):
@@ -141,19 +139,6 @@ class SpeechUsageReport(BaseModel):
     error_code: str | None = None
     latency_ms: int = 0
     measured: bool = False
-
-
-class SpeechErrorReport(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    binding_index: int = Field(ge=0)
-    role: BindingRole
-    provider_id: UUID | None = None
-    provider_key: str | None = None
-    model_id: str = ""
-    voice: str | None = None
-    stage: Literal["resolve", "capabilities", "synthesize"]
-    code: str = Field(min_length=1, max_length=128)
 
 
 class SpeechPreviewResponse(BaseModel):
@@ -229,40 +214,6 @@ class _UsageState:
         )
 
 
-class _CallableCapabilityLookup(Mapping[CapabilityKey, CapabilityManifest]):
-    """Mapping facade over a callable manifest injection point."""
-
-    def __init__(
-        self,
-        injected: Callable[[CapabilityKey], CapabilityManifest | None],
-        base: Mapping[CapabilityKey, CapabilityManifest],
-    ) -> None:
-        self._injected = injected
-        self._base = base
-
-    def __getitem__(self, key: CapabilityKey) -> CapabilityManifest:
-        value = self._injected(key)
-        if value is None:
-            value = self._base.get(key)
-        if value is None:
-            raise KeyError(key)
-        return value
-
-    def __iter__(self) -> Iterator[CapabilityKey]:
-        return iter(self._base)
-
-    def __len__(self) -> int:
-        return len(self._base)
-
-
-def append_warnings(report: LossReport, warnings: Iterable[str]) -> LossReport:
-    merged = list(report.warnings)
-    for warning in warnings:
-        if warning not in merged:
-            merged.append(warning)
-    return report.model_copy(update={"warnings": tuple(merged)})
-
-
 def _preview_lock(app: FastAPI, owner_id: UUID) -> asyncio.Semaphore:
     locks = getattr(app.state, "speech_preview_locks", None)
     if not isinstance(locks, dict):
@@ -290,30 +241,6 @@ def _preview_history(
         history = deque(maxlen=3)
         histories[key] = history
     return history
-
-
-def _log_preview_failure(
-    event: str,
-    character_id: UUID,
-    trace_id: UUID,
-    exc: BaseException,
-) -> None:
-    logger.warning(
-        "%s character_id=%s trace_id=%s error=%s",
-        event,
-        character_id,
-        trace_id,
-        type(exc).__name__,
-    )
-
-
-def _request_style(compiled: CompiledSpeech) -> str | None:
-    if compiled.template_family == "instruction":
-        return compiled.instruction
-    if compiled.template_family == "preset":
-        style = compiled.preset_style
-        return style if style in ALLOWED_PRESETS else None
-    return None
 
 
 def _fallback_code(exc: BaseException) -> str:
@@ -432,166 +359,6 @@ async def _record_preview_usage(
         )
     else:
         usage.recorded += 1
-
-
-def _manifest_for_target(
-    target: SpeechProviderTarget,
-    capabilities: SpeechCapabilities,
-) -> CapabilityManifest:
-    return manifest_from_capabilities(
-        target.adapter_type,
-        target.model,
-        supports_language=capabilities.supports_language,
-        supports_style=capabilities.supports_style,
-        voices=capabilities.voices,
-        supports_timing=capabilities.supports_timing,
-    )
-
-
-async def _preview_candidates(
-    app: FastAPI,
-    owner_id: UUID,
-    character: CharacterBundle,
-    profile: CharacterSpeechProfile,
-    trace_id: UUID,
-) -> tuple[
-    list[SpeechBinding],
-    list[SpeechProviderTarget | None],
-    list[SpeechCapabilities | None],
-    dict[CapabilityKey, CapabilityManifest],
-    list[SpeechErrorReport],
-    list[str],
-]:
-    bindings: list[SpeechBinding] = []
-    targets: list[SpeechProviderTarget | None] = []
-    capability_results: list[SpeechCapabilities | None] = []
-    manifests: dict[CapabilityKey, CapabilityManifest] = {}
-    errors: list[SpeechErrorReport] = []
-    fallback_codes: list[str] = []
-
-    primary_target: SpeechProviderTarget | None = None
-    primary_caps: SpeechCapabilities | None = None
-    primary_manifest: CapabilityManifest | None = None
-    try:
-        primary_target = await resolve_speech_target(
-            app, owner_id, "tts", character=character
-        )
-        primary_caps = await cast(TTSProvider, primary_target.provider).capabilities()
-        primary_manifest = _manifest_for_target(primary_target, primary_caps)
-    except Exception as exc:  # noqa: BLE001 - preview degrades to fallback/text.
-        _log_preview_failure(
-            "speech_preview_tts_unavailable",
-            character.id,
-            trace_id,
-            exc,
-        )
-        failed_provider_id = (
-            primary_target.provider_id if primary_target is not None else None
-        )
-        failed_provider_key = (
-            primary_target.provider_key if primary_target is not None else None
-        )
-        failed_model = primary_target.model if primary_target is not None else ""
-        failed_voice = (
-            primary_target.voice
-            if primary_target is not None
-            else character.voice.voice
-        )
-        fallback_codes.append("tts_unavailable")
-        errors.append(
-            SpeechErrorReport(
-                binding_index=0,
-                role="primary",
-                provider_id=failed_provider_id,
-                provider_key=failed_provider_key,
-                model_id=failed_model,
-                voice=failed_voice,
-                stage="resolve" if primary_target is None else "capabilities",
-                code="tts_unavailable",
-            )
-        )
-        primary_binding = SpeechBinding(
-            role="primary",
-            provider_id=failed_provider_id,
-            model_id=failed_model,
-            voice=failed_voice,
-            language=profile.baseline.language,
-            region=None,
-            configuration_version=profile.version,
-        )
-        bindings.append(primary_binding)
-        targets.append(None)
-        capability_results.append(None)
-        primary_target = None
-        primary_caps = None
-        primary_manifest = None
-    else:
-        primary_binding = SpeechBinding(
-            role="primary",
-            provider_id=primary_target.provider_id,
-            model_id=primary_target.model,
-            voice=primary_target.voice,
-            language=profile.baseline.language,
-            region=None,
-            configuration_version=profile.version,
-        )
-        bindings.append(primary_binding)
-        targets.append(primary_target)
-        capability_results.append(primary_caps)
-        manifests[(primary_binding.provider_id, primary_binding.model_id)] = (
-            primary_manifest
-        )
-
-    for fallback in profile.fallback_bindings:
-        index = len(bindings)
-        bindings.append(fallback)
-        targets.append(None)
-        capability_results.append(None)
-        if fallback.provider_id is None:
-            continue
-        try:
-            fallback_target = await resolve_speech_binding_target(
-                app,
-                owner_id,
-                provider_id=fallback.provider_id,
-                model=fallback.model_id,
-                voice=fallback.voice,
-                character=character,
-            )
-            fallback_caps = await cast(
-                TTSProvider, fallback_target.provider
-            ).capabilities()
-            fallback_manifest = _manifest_for_target(fallback_target, fallback_caps)
-        except Exception as exc:  # noqa: BLE001 - resolver evaluates this binding.
-            _log_preview_failure(
-                "speech_preview_fallback_unavailable",
-                character.id,
-                trace_id,
-                exc,
-            )
-        else:
-            targets[index] = fallback_target
-            capability_results[index] = fallback_caps
-            manifests[(fallback.provider_id, fallback.model_id)] = fallback_manifest
-
-    return bindings, targets, capability_results, manifests, errors, fallback_codes
-
-
-def _capability_lookup(
-    manifests: Mapping[CapabilityKey, CapabilityManifest],
-    injected: object,
-) -> Mapping[CapabilityKey, CapabilityManifest]:
-    if isinstance(injected, Mapping):
-        merged: dict[CapabilityKey, CapabilityManifest] = dict(manifests)
-        for key, value in injected.items():
-            merged[key] = value
-        return merged
-    if callable(injected):
-        injected_lookup = cast(
-            Callable[[CapabilityKey], CapabilityManifest | None], injected
-        )
-        return _CallableCapabilityLookup(injected_lookup, manifests)
-    return manifests
 
 
 async def _validate_fallback_bindings(
@@ -770,24 +537,21 @@ def install_character_speech(
                 for segment in plan.ir.segments
                 if isinstance(segment, VocalizationSegment)
             )
-            (
-                candidates,
-                targets,
-                capability_results,
-                manifests,
-                errors,
-                fallback_codes,
-            ) = await _preview_candidates(
+            candidates = await _preview_candidates(
                 app,
                 owner,
                 character,
                 profile,
                 request_trace_id,
             )
+            errors = list(candidates.errors)
+            fallback_codes = list(candidates.fallback_codes)
             injected_manifests = getattr(app.state, "speech_capability_manifests", None)
-            lookup = _capability_lookup(manifests, injected_manifests)
+            lookup = _capability_lookup(candidates.manifests, injected_manifests)
             resolver = CapabilityResolver()
-            resolution = resolver.resolve(plan.ir, profile, candidates, lookup)
+            resolution = resolver.resolve(
+                plan.ir, profile, candidates.bindings, lookup
+            )
             deadline = asyncio.get_running_loop().time() + PREVIEW_TIMEOUT_SECONDS
             failures: list[BindingFailure] = []
             usage = _UsageState()
@@ -799,8 +563,8 @@ def install_character_speech(
                 selected_index = resolution.selected_index
                 if selected is None or selected_index is None:
                     break
-                target = targets[selected_index]
-                capabilities = capability_results[selected_index]
+                target = candidates.targets[selected_index]
+                capabilities = candidates.capabilities[selected_index]
                 compilation = resolution.compilation
                 if target is None or capabilities is None or compilation is None:
                     code = "tts_unavailable"
@@ -831,7 +595,7 @@ def install_character_speech(
                     resolution = resolver.resolve(
                         plan.ir,
                         profile,
-                        candidates,
+                        candidates.bindings,
                         lookup,
                         failures=tuple(failures),
                     )
@@ -873,7 +637,7 @@ def install_character_speech(
                     resolution = resolver.resolve(
                         plan.ir,
                         profile,
-                        candidates,
+                        candidates.bindings,
                         lookup,
                         failures=tuple(failures),
                     )
@@ -933,7 +697,7 @@ def install_character_speech(
                     resolution = resolver.resolve(
                         plan.ir,
                         profile,
-                        candidates,
+                        candidates.bindings,
                         lookup,
                         failures=tuple(failures),
                     )

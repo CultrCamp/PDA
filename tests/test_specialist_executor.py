@@ -32,6 +32,7 @@ from pda_providers.llm import (
     CancelResult,
     LLMCompleted,
     LLMEvent,
+    LLMProviderError,
     LLMRequest,
     LLMRequestCancelled,
     LLMTextDelta,
@@ -110,6 +111,8 @@ class _FakeGateway:
                 raise LLMTimeout("timeout")
             if script.get("raise") == "cancelled":
                 raise LLMRequestCancelled("cancelled")
+            if script.get("raise") == "provider_error":
+                raise LLMProviderError("provider error")
             for text in script.get("deltas", ()):
                 yield LLMTextDelta(request.request_id, text)
             if script.get("hang"):
@@ -920,5 +923,110 @@ def test_usage_and_clock_metadata_are_included() -> None:
         )
         text = "\n".join(message.text for message in gateway.requests[0].messages)
         assert "2026-12-26T03:00:00+00:00" in text
+
+    asyncio.run(exercise())
+
+
+def test_llm_flags_success_error_timeout_unavailable_fallback() -> None:
+    async def exercise() -> None:
+        payload = {"request": "add", "timezone": "UTC", "resources": []}
+        registry = _registry()
+
+        success = _FakeGateway(
+            [{"deltas": (json.dumps(SECRETARY_OUTPUT),), "finish_reason": "stop"}]
+        )
+        result = await RoleExecutor(success, MODEL, registry=registry).execute(
+            _request(AgentRole.SECRETARY, payload)
+        )
+        assert result.status is RoleExecutionStatus.SUCCEEDED
+        assert result.llm_called is True
+        assert result.llm_failed is False
+
+        error = _FakeGateway([{"raise": "provider_error"}])
+        result_error = await RoleExecutor(error, MODEL, registry=registry).execute(
+            _request(AgentRole.SECRETARY, payload)
+        )
+        assert result_error.status is RoleExecutionStatus.FAILED
+        assert result_error.error_code == "provider_error"
+        assert result_error.llm_called is True
+        assert result_error.llm_failed is True
+
+        timeout = _FakeGateway(
+            [{"raise": "timeout"}], cancel_result=CancelResult.CONFIRMED
+        )
+        result_timeout = await RoleExecutor(timeout, MODEL, registry=registry).execute(
+            _request(AgentRole.SECRETARY, payload)
+        )
+        assert result_timeout.status is RoleExecutionStatus.FAILED
+        assert result_timeout.error_code == "provider_timeout"
+        assert result_timeout.llm_called is True
+        assert result_timeout.llm_failed is True
+
+        timeout_pending = _FakeGateway(
+            [{"raise": "timeout"}], cancel_result=CancelResult.UNCONFIRMED
+        )
+        result_pending = await RoleExecutor(
+            timeout_pending, MODEL, registry=registry
+        ).execute(_request(AgentRole.SECRETARY, payload))
+        assert result_pending.status is RoleExecutionStatus.CANCEL_PENDING
+        assert result_pending.llm_called is True
+        assert result_pending.llm_failed is False
+
+        invalid = _FakeGateway(
+            [{"deltas": ("not-json",)}, {"deltas": ("still-not-json",)}]
+        )
+        result_invalid = await RoleExecutor(
+            invalid, MODEL, registry=registry, max_output_retries=1
+        ).execute(_request(AgentRole.SECRETARY, payload))
+        assert result_invalid.status is RoleExecutionStatus.FAILED
+        assert result_invalid.error_code == "invalid_output"
+        assert result_invalid.llm_called is True
+        assert result_invalid.llm_failed is True
+
+        unavailable = RoleExecutor(None, None, registry=registry)
+        result_unavailable = await unavailable.execute(
+            _request(AgentRole.SECRETARY, payload)
+        )
+        assert result_unavailable.status is RoleExecutionStatus.FAILED
+        assert result_unavailable.error_code == "llm_unavailable"
+        assert result_unavailable.llm_called is False
+        assert result_unavailable.llm_failed is True
+
+        fallback = _FakeGateway(
+            [{"deltas": ("SECRET_RAW_1",)}, {"deltas": ("SECRET_RAW_2",)}]
+        )
+        result_fallback = await RoleExecutor(
+            fallback, MODEL, registry=registry, max_output_retries=1
+        ).execute(
+            _request(
+                AgentRole.INFRASTRUCTURE,
+                {
+                    "target": "api",
+                    "window": "15m",
+                    "signals": ["cpu"],
+                    "incident_ref": "inc-1",
+                },
+            )
+        )
+        assert result_fallback.status is RoleExecutionStatus.FALLBACK
+        assert result_fallback.llm_called is True
+        assert result_fallback.llm_failed is False
+
+        deterministic = RoleExecutor(None, None, registry=registry)
+        result_deterministic = await deterministic.execute(
+            _request(
+                AgentRole.MEMORY,
+                {
+                    "content": "I like tea",
+                    "origin_character_id": str(uuid4()),
+                    "scope_kind": "owner_shared",
+                    "temporary": False,
+                    "retention": "default",
+                },
+            )
+        )
+        assert result_deterministic.status is RoleExecutionStatus.SUCCEEDED
+        assert result_deterministic.llm_called is False
+        assert result_deterministic.llm_failed is False
 
     asyncio.run(exercise())

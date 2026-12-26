@@ -7,6 +7,7 @@ export default defineConfig({
     "auth.spec.ts",
     "voice.spec.ts",
     "capture.spec.ts",
+    "diagnostics.spec.ts",
     "issue32-*.spec.ts",
   ],
   use: {

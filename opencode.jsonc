@@ -33,7 +33,11 @@
         "semgrep",
         "mcp"
       ],
-      "cwd": "."
+      "cwd": ".",
+      "environment": {
+        "SEMGREP_SEND_METRICS": "off",
+        "OTEL_SDK_DISABLED": "true"
+      }
     },
     "git": {
       "type": "local",
@@ -276,6 +280,27 @@
       "resource": "*/git.exe *",
       "effect": "deny"
     },
+    // Submodule 관련 Git 명령은 사용자 확인 후 허용
+    {
+      "action": "shell",
+      "resource": "git submodule *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git.exe submodule *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "*/git submodule *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "*/git.exe submodule *",
+      "effect": "ask"
+    },
     // 읽기 전용 코드 검색 및 파일 목록 조회
     {
       "action": "shell",
@@ -392,11 +417,6 @@
     {
       "action": "shell",
       "resource": "gh pr create *--base master*",
-      "effect": "deny"
-    },
-    {
-      "action": "shell",
-      "resource": "gh pr create *-B*",
       "effect": "deny"
     },
     // 파괴적 시스템 명령 차단
