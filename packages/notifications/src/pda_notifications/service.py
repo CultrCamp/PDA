@@ -84,8 +84,16 @@ class NotificationService:
     def routing(self, severity: Severity, now: datetime | None = None):
         return decide_routing(severity, self._policy, now=now or self._now())
 
-    async def create(self, owner_id: UUID, data: NotificationCreate) -> Notification:
-        notification, _created = await self._store.create(owner_id, data, self._now())
+    async def create(
+        self,
+        owner_id: UUID,
+        data: NotificationCreate,
+        *,
+        trace_id: UUID | None = None,
+    ) -> Notification:
+        notification, _created = await self._store.create(
+            owner_id, data, self._now(), trace_id=trace_id
+        )
         return notification
 
     async def get(self, owner_id: UUID, notification_id: UUID) -> Notification:
@@ -104,11 +112,27 @@ class NotificationService:
             owner_id, status=status, severity=severity, after=after, limit=limit
         )
 
-    async def mark_read(self, owner_id: UUID, notification_id: UUID) -> Notification:
-        return await self._store.mark_read(owner_id, notification_id, self._now())
+    async def mark_read(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        *,
+        trace_id: UUID | None = None,
+    ) -> Notification:
+        return await self._store.mark_read(
+            owner_id, notification_id, self._now(), trace_id=trace_id
+        )
 
-    async def ack(self, owner_id: UUID, notification_id: UUID) -> Notification:
-        return await self._store.ack(owner_id, notification_id, self._now())
+    async def ack(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        *,
+        trace_id: UUID | None = None,
+    ) -> Notification:
+        return await self._store.ack(
+            owner_id, notification_id, self._now(), trace_id=trace_id
+        )
 
     async def due_renotifications(
         self, owner_id: UUID, *, now: datetime | None = None

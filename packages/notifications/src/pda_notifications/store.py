@@ -26,7 +26,12 @@ class NotificationConflict(Exception):
 
 class NotificationStore(Protocol):
     async def create(
-        self, owner_id: UUID, data: NotificationCreate, now: datetime
+        self,
+        owner_id: UUID,
+        data: NotificationCreate,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> tuple[Notification, bool]: ...
 
     async def get(self, owner_id: UUID, notification_id: UUID) -> Notification: ...
@@ -42,11 +47,21 @@ class NotificationStore(Protocol):
     ) -> list[Notification]: ...
 
     async def mark_read(
-        self, owner_id: UUID, notification_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> Notification: ...
 
     async def ack(
-        self, owner_id: UUID, notification_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> Notification: ...
 
     async def set_delivered(
@@ -109,8 +124,14 @@ class InMemoryNotificationStore:
         self._order: dict[UUID, list[UUID]] = {}
 
     async def create(
-        self, owner_id: UUID, data: NotificationCreate, now: datetime
+        self,
+        owner_id: UUID,
+        data: NotificationCreate,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> tuple[Notification, bool]:
+        del trace_id
         async with self._lock:
             key = (owner_id, data.dedup_key)
             existing_id = self._dedup.get(key)
@@ -158,8 +179,14 @@ class InMemoryNotificationStore:
         return items[after : after + limit]
 
     async def mark_read(
-        self, owner_id: UUID, notification_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> Notification:
+        del trace_id
         async with self._lock:
             notification = await self.get(owner_id, notification_id)
             if notification.read_at is None:
@@ -170,8 +197,14 @@ class InMemoryNotificationStore:
             return notification
 
     async def ack(
-        self, owner_id: UUID, notification_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> Notification:
+        del trace_id
         async with self._lock:
             notification = await self.get(owner_id, notification_id)
             if notification.ack_at is None:

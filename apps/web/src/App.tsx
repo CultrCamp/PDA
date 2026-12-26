@@ -9,7 +9,7 @@ import {
   readAttachmentLimits,
   readDiagnostics,
   readEphemeralStatus,
-  readEventsSince,
+  readEventsPage,
   readMessages,
   readRetention,
   setEphemeralRecall,
@@ -42,7 +42,9 @@ import type { AsyncUiState } from "./HistoryView";
 import { InboxView } from "./InboxView.tsx";
 import { MemoryView } from "./MemoryView";
 import { KnowledgeView, useKnowledgeCharacter } from "./KnowledgeView";
-import { idleMotionFromPlan } from "./emotion.ts";
+import { AgenticTasksView } from "./AgenticTasksView";
+import { InfraView } from "./InfraView";
+import { idleMotionFromPlan, mergeEmotionSnapshot } from "./emotion.ts";
 import { readEmotionState } from "./emotionApi.ts";
 import type { EmotionSnapshot } from "./emotion.ts";
 import { useExpressionIntensity } from "./useExpressionIntensity";
@@ -78,9 +80,15 @@ import {
   mergeMessages,
   RealtimeEventTracker,
 } from "./realtime";
-import type { RealtimeTransport, SpeechEvent, TransportPreference } from "./realtime";
+import type {
+  RealtimeEvent,
+  RealtimeTransport,
+  SpeechEvent,
+  TransportPreference,
+} from "./realtime";
 import { speechChunkAudio, voiceFailedMessage } from "./voice";
 import { VoicePlayer } from "./voicePlayer";
+import type { ConversationChangedPayload } from "./events.ts";
 import { ChatTopBar, PdaShell, ReadySoonView } from "./ui/shell";
 import { Badge, Button } from "./ui/primitives";
 import { ChevronRightIcon } from "./ui/icons";
@@ -138,6 +146,7 @@ export function App() {
   const [voiceStatus, setVoiceStatus] = useState("중지됨");
   const [speechOutput, setSpeechOutput] = useState(true);
   const [chatMode, setChatMode] = useState<ChatMode>(readChatMode);
+  const [inboxSyncRevision, setInboxSyncRevision] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [drawerCollapsed, setDrawerCollapsed] = useState(false);
   const [retentionDays, setRetentionDays] = useState(30);
@@ -210,6 +219,11 @@ export function App() {
   const diagnosticsIssueRef = useRef<string | null>(null);
   const catchUpRef = useRef<(fullSync: boolean) => void>(() => {});
   const conversationEpochRef = useRef(0);
+  const chatModeRef = useRef<ChatMode>(chatMode);
+  chatModeRef.current = chatMode;
+  const expressionIntensityRef = useRef(expressionIntensity);
+  expressionIntensityRef.current = expressionIntensity;
+  const activeIdentityRef = useRef<string | null>(null);
   const visionRefreshIdRef = useRef(0);
 
   const refreshVisionCapabilities = useCallback(async (): Promise<boolean> => {
@@ -229,6 +243,10 @@ export function App() {
   function changeChatMode(mode: ChatMode) {
     setChatMode(mode);
     writeChatMode(mode);
+    if (mode === "sfw") {
+      setVoiceCancel((value) => value + 1);
+      textPlayerRef.current?.stop();
+    }
   }
 
   function toggleSidebar() {
@@ -354,6 +372,7 @@ export function App() {
     const handleUnauthorized = (message: string) => {
       streamHandle?.close();
       trackerRef.current.reset();
+      activeIdentityRef.current = null;
       setLastEventSeq(0);
       setConversation(undefined);
       setMessages([]);
@@ -395,6 +414,17 @@ export function App() {
         });
     };
 
+    const refreshEphemeral = () => {
+      if (controller.signal.aborted) return;
+      void readEphemeralStatus(controller.signal)
+        .then((status) => {
+          if (!controller.signal.aborted) setEphemeral(status);
+        })
+        .catch(() => {
+          // Temporary mode is optional in isolated fixtures.
+        });
+    };
+
     const catchUpMessages = (fullSync: boolean) => {
       clearTimeout(refreshTimer);
       const current = ++generation;
@@ -426,12 +456,118 @@ export function App() {
     };
     catchUpRef.current = catchUpMessages;
 
+    const applyActiveConversation = (active: Conversation): boolean => {
+      const identity = `${active.id}:${active.ephemeral ? "1" : "0"}`;
+      const previousIdentity = activeIdentityRef.current;
+      activeIdentityRef.current = identity;
+      setConversation(active);
+      if (previousIdentity === null || previousIdentity === identity) return false;
+      trackerRef.current.resetConversation(0);
+      conversationEpochRef.current += 1;
+      pending.current = null;
+      setLastEventSeq(0);
+      setMessages([]);
+      setPartials({});
+      setPartialWidgets({});
+      setWidgetRailParts([]);
+      setAttachments([]);
+      setAwaitingTurnId(null);
+      setCancelling([]);
+      catchUpMessages(true);
+      return true;
+    };
+
+    const refreshActiveConversation = async () => {
+      if (controller.signal.aborted) return;
+      try {
+        const active = await chatRequest<Conversation>("/conversations/active", {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const replaced = applyActiveConversation(active);
+        refreshDiagnostics();
+        refreshEmotion();
+        if (!replaced) catchUpMessages(false);
+      } catch (error: unknown) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ChatRequestError && error.status === 401) {
+          handleUnauthorized(error.message);
+        }
+      }
+    };
+
+    const matchesCurrentActiveConversation = (payload: ConversationChangedPayload): boolean => {
+      const identity = activeIdentityRef.current;
+      const conversationId = payload.conversation_id;
+      if (!identity || !conversationId) return false;
+      const separator = identity.lastIndexOf(":");
+      const currentId = identity.slice(0, separator);
+      const currentEphemeral = identity.slice(separator + 1) === "1";
+      if (currentId !== conversationId) return false;
+      if (typeof payload.ephemeral === "boolean" && payload.ephemeral !== currentEphemeral) {
+        return false;
+      }
+      return payload.active !== false;
+    };
+
+    const applyRealtimeEvent = (event: RealtimeEvent) => {
+      if (controller.signal.aborted) return;
+      if (event.kind === "chat") {
+        const chatEvent = event.event;
+        const result = trackerRef.current.apply(chatEvent);
+        if (!result.applied) return;
+        setLastEventSeq(trackerRef.current.lastSeq);
+        setPartials(trackerRef.current.partials);
+        setPartialWidgets(trackerRef.current.parts);
+        if (result.terminal) {
+          setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
+        }
+        if (chatEvent.type !== "chat.delta" && chatEvent.type !== "chat.voice") {
+          catchUpMessages(false);
+          refreshEmotion();
+        }
+        if (result.terminal) {
+          refreshDiagnostics();
+        }
+        return;
+      }
+      if (event.kind === "speech") {
+        handleSpeechEvent(event.event);
+        return;
+      }
+      const ownerEvent = event.event;
+      if (!trackerRef.current.applyOwner(ownerEvent)) return;
+      if (ownerEvent.type === "emotion.updated") {
+        setEmotion((previous) =>
+          mergeEmotionSnapshot(previous, ownerEvent.payload, expressionIntensityRef.current),
+        );
+      } else if (
+        ownerEvent.type === "notification.created" ||
+        ownerEvent.type === "notification.read" ||
+        ownerEvent.type === "notification.ack"
+      ) {
+        setInboxSyncRevision((value) => value + 1);
+      } else if (ownerEvent.type === "conversation.changed") {
+        if (matchesCurrentActiveConversation(ownerEvent.payload)) return;
+        trackerRef.current.resetConversation(ownerEvent.payload.event_seq ?? 0);
+        setLastEventSeq(trackerRef.current.lastSeq);
+        setPartials(trackerRef.current.partials);
+        setPartialWidgets(trackerRef.current.parts);
+        void refreshActiveConversation();
+      }
+    };
+
     const catchUpEvents = async () => {
       try {
-        const missed = await readEventsSince(trackerRef.current.lastSeq, controller.signal);
-        if (controller.signal.aborted || missed.length === 0) return;
+        const missed = await readEventsPage(
+          trackerRef.current.lastSeq,
+          trackerRef.current.lastOwnerSeq,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        if (missed.chat.length === 0 && missed.owner.length === 0) return;
         let sawLifecycle = false;
-        for (const event of missed) {
+        for (const event of missed.chat) {
           const result = trackerRef.current.apply(event);
           if (!result.applied) continue;
           if (result.terminal) {
@@ -448,6 +584,23 @@ export function App() {
           catchUpMessages(false);
           refreshDiagnostics();
           refreshEmotion();
+        }
+        let lastConversationChanged = -1;
+        for (let index = 0; index < missed.owner.length; index += 1) {
+          if (missed.owner[index].type === "conversation.changed") {
+            lastConversationChanged = index;
+          }
+        }
+        for (let index = 0; index < missed.owner.length; index += 1) {
+          const ownerEvent = missed.owner[index];
+          if (
+            ownerEvent.type === "conversation.changed" &&
+            index !== lastConversationChanged
+          ) {
+            trackerRef.current.applyOwner(ownerEvent);
+            continue;
+          }
+          applyRealtimeEvent({ kind: "owner", event: ownerEvent });
         }
       } catch (error: unknown) {
         if (controller.signal.aborted) return;
@@ -501,48 +654,39 @@ export function App() {
     void chatRequest<Conversation>("/conversations/active", { signal: controller.signal })
       .then((active) => {
         if (controller.signal.aborted) return;
-        setConversation(active);
+        const replaced = applyActiveConversation(active);
         setLoadError(false);
         setAuthDenied(false);
         refreshDiagnostics();
         refreshEmotion();
-        catchUpMessages(false);
+        if (!replaced) catchUpMessages(false);
         void catchUpEvents();
 
         streamHandle = connectRealtimeStream({
           preference: transportPreference,
           getAfterSeq: () => trackerRef.current.lastSeq,
+          getOwnerAfterSeq: () => trackerRef.current.lastOwnerSeq,
           onOpen: (transport) => {
             if (controller.signal.aborted) return;
             retryDelay.current = 1000;
             setActiveTransport(transport);
             setConnection("연결됨");
+            setInboxSyncRevision((value) => value + 1);
+            void refreshActiveConversation();
+            refreshEphemeral();
             catchUpMessages(false);
             void catchUpEvents();
             refreshDiagnostics();
             refreshEmotion();
           },
           onEvent: (event) => {
-            if (controller.signal.aborted) return;
-            const result = trackerRef.current.apply(event);
-            if (!result.applied) return;
-            setLastEventSeq(trackerRef.current.lastSeq);
-            setPartials(trackerRef.current.partials);
-            setPartialWidgets(trackerRef.current.parts);
-            if (result.terminal) {
-              setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
-            }
-            if (event.type !== "chat.delta" && event.type !== "chat.voice") {
-              catchUpMessages(false);
-              refreshEmotion();
-            }
-            if (result.terminal) {
-              refreshDiagnostics();
-            }
+            applyRealtimeEvent({ kind: "chat", event });
           },
           onSpeech: (speech) => {
-            if (controller.signal.aborted) return;
-            handleSpeechEvent(speech);
+            applyRealtimeEvent({ kind: "speech", event: speech });
+          },
+          onOwnerEvent: (event) => {
+            applyRealtimeEvent({ kind: "owner", event });
           },
           onError: ({ transport, policyClosed }) => {
             if (controller.signal.aborted) return;
@@ -631,6 +775,7 @@ export function App() {
   }
 
   function handleSpeechEvent(speech: SpeechEvent) {
+    if (chatModeRef.current === "sfw") return;
     const player = textPlayerRef.current;
     if (!player) return;
     if (speech.type === "speech.chunk") {
@@ -646,7 +791,8 @@ export function App() {
   }
 
   function resetConversationView() {
-    trackerRef.current.reset();
+    trackerRef.current.resetConversation(0);
+    activeIdentityRef.current = null;
     conversationEpochRef.current += 1;
     pending.current = null;
     setLastEventSeq(0);
@@ -810,6 +956,7 @@ export function App() {
         body: JSON.stringify({
           text,
           speech: speechRequested,
+          mode: chatMode,
           attachment_ids: submission.attachmentIds,
         }),
       });
@@ -999,6 +1146,19 @@ export function App() {
             }
             online={online}
             backendMode={backendMode}
+            syncRevision={inboxSyncRevision}
+          />
+        ) : route.kind === "agentic-tasks" || route.kind === "agentic-task" ? (
+          <AgenticTasksView
+            taskId={route.kind === "agentic-task" ? route.taskId : undefined}
+            online={online}
+            backendMode={backendMode}
+          />
+        ) : route.kind === "infra" || route.kind === "incident" ? (
+          <InfraView
+            incidentId={route.kind === "incident" ? route.incidentId : undefined}
+            online={online}
+            backendMode={backendMode}
           />
         ) : route.kind === "knowledge" ? (
           knowledgeCharacter?.error ? (
@@ -1084,17 +1244,19 @@ export function App() {
             )}
 
             <div className="chat-workspace" data-mode={chatMode}>
-              <section className="companion-stage" aria-label="캐릭터 스테이지">
-                <AvatarStage
-                  character={conversation?.character}
-                  motionState={avatarMotion}
-                  expressionPlan={emotion?.expression ?? null}
-                  expressionIntensity={expressionIntensity}
-                  voiceAvailable={voiceAvailable && chatMode === "normal"}
-                  personaName={conversation?.persona_name ?? "Main"}
-                  externalGaze={captureGaze}
-                />
-              </section>
+              {chatMode === "normal" && (
+                <section className="companion-stage" aria-label="캐릭터 스테이지">
+                  <AvatarStage
+                    character={conversation?.character}
+                    motionState={avatarMotion}
+                    expressionPlan={emotion?.expression ?? null}
+                    expressionIntensity={expressionIntensity}
+                    voiceAvailable={voiceAvailable && chatMode === "normal"}
+                    personaName={conversation?.persona_name ?? "Main"}
+                    externalGaze={captureGaze}
+                  />
+                </section>
+              )}
               <div className="chat-pane">
                 <header className="drawer-header">
                   <div className="drawer-title-group">

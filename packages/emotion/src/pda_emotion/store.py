@@ -36,6 +36,7 @@ class EmotionStore(Protocol):
         limits: EmotionLimits,
         instance_id: UUID,
         now: datetime,
+        trace_id: UUID | None = None,
     ) -> ApplyOutcome: ...
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot: ...
@@ -113,7 +114,9 @@ class InMemoryEmotionStore:
         limits: EmotionLimits,
         instance_id: UUID,
         now: datetime,
+        trace_id: UUID | None = None,
     ) -> ApplyOutcome:
+        del trace_id  # process-local store publishes no durable owner events
         async with self._lock:
             stored = self._stored(persona_id, now)
             if temporary:

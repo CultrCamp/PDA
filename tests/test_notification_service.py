@@ -6,11 +6,14 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from pda_notifications.model import (
     Notification,
     NotificationCreate,
     PushSubscriptionInput,
     Severity,
+    validate_deep_link,
 )
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore, NotificationMissing
@@ -270,6 +273,52 @@ def test_notification_deep_link_allowlist_rejects_external_and_javascript() -> N
         assert good.deep_link == "/app/inbox"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "/app",
+        "/app/inbox",
+        "/app/inbox/notifications/abc",
+        "/app/agentic-tasks/1",
+        "/app/infra/incidents/1",
+        "/app/inbox?filter=unread",
+        "/app/inbox?tab=all#top",
+    ],
+)
+def test_deep_link_allowlist_accepts_app_paths(link: str) -> None:
+    assert validate_deep_link(link) == link
+
+
+def test_deep_link_allowlist_accepts_none() -> None:
+    assert validate_deep_link(None) is None
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "/",
+        "/login",
+        "/settings",
+        "/settings/security",
+        "/app2",
+        "/application",
+        "/app/../x",
+        "/app/%2e%2e/x",
+        "/app/%2E%2E/x",
+        "/app/%2e/x",
+        "//evil.test/app",
+        "https://evil.test/app",
+        "javascript:alert(1)",
+        "/app\\evil",
+        "/app/\x00x",
+        "/app/" + "a" * 2050,
+    ],
+)
+def test_deep_link_allowlist_rejects_non_app_or_unsafe_paths(link: str) -> None:
+    with pytest.raises(ValueError):
+        validate_deep_link(link)
 
 
 def test_generic_push_payload_never_contains_summary_text() -> None:

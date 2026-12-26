@@ -23,6 +23,7 @@ from pda_notifications.model import (
 from pda_notifications.policy import NotificationPolicy
 from pda_notifications.store import NotificationConflict, NotificationMissing
 from pda_persistence.db import affected_rows, session_scope
+from pda_persistence.realtime import OwnerEventType, append_owner_event
 from pda_persistence.schema import (
     notification,
     notification_delivery,
@@ -125,8 +126,39 @@ class PostgresNotificationStore:
             updated_at=row["updated_at"],
         )
 
+    async def _append_notification_event(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        event_type: OwnerEventType,
+        notification: Notification,
+        *,
+        trace_id: UUID | None,
+        occurred_at: datetime,
+    ) -> None:
+        await append_owner_event(
+            session,
+            owner_id,
+            event_type,
+            stream_id=owner_id,
+            payload={
+                "notification_id": str(notification.id),
+                "severity": notification.severity,
+                "status": notification.status,
+                "deep_link": notification.deep_link,
+            },
+            trace_id=trace_id if trace_id is not None else uuid4(),
+            occurred_at=occurred_at,
+            dedup_key=f"{event_type}:{notification.id}",
+        )
+
     async def create(
-        self, owner_id: UUID, data: NotificationCreate, now: datetime
+        self,
+        owner_id: UUID,
+        data: NotificationCreate,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> tuple[Notification, bool]:
         notification_id = uuid4()
         async with self._connection() as session, session.begin():
@@ -173,7 +205,16 @@ class PostgresNotificationStore:
                 ):  # pragma: no cover - conflict target guarantees a row
                     raise NotificationMissing
                 return self._notification_from_row(existing), False
-            return self._notification_from_row(row), True
+            created = self._notification_from_row(row)
+            await self._append_notification_event(
+                session,
+                owner_id,
+                "notification.created",
+                created,
+                trace_id=trace_id,
+                occurred_at=now,
+            )
+            return created, True
 
     async def get(self, owner_id: UUID, notification_id: UUID) -> Notification:
         async with self._connection() as session:
@@ -227,9 +268,30 @@ class PostgresNotificationStore:
         return [self._notification_from_row(row) for row in rows]
 
     async def mark_read(
-        self, owner_id: UUID, notification_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> Notification:
         async with self._connection() as session, session.begin():
+            current = (
+                (
+                    await session.execute(
+                        select(notification)
+                        .where(
+                            notification.c.id == notification_id,
+                            notification.c.owner_id == owner_id,
+                        )
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if current is None:
+                raise NotificationMissing
             row = (
                 (
                     await session.execute(
@@ -246,16 +308,45 @@ class PostgresNotificationStore:
                     )
                 )
                 .mappings()
-                .first()
+                .one()
             )
-        if row is None:
-            raise NotificationMissing
-        return self._notification_from_row(row)
+            updated = self._notification_from_row(row)
+            if current["read_at"] is None:
+                await self._append_notification_event(
+                    session,
+                    owner_id,
+                    "notification.read",
+                    updated,
+                    trace_id=trace_id,
+                    occurred_at=now,
+                )
+            return updated
 
     async def ack(
-        self, owner_id: UUID, notification_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> Notification:
         async with self._connection() as session, session.begin():
+            current = (
+                (
+                    await session.execute(
+                        select(notification)
+                        .where(
+                            notification.c.id == notification_id,
+                            notification.c.owner_id == owner_id,
+                        )
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if current is None:
+                raise NotificationMissing
             row = (
                 (
                     await session.execute(
@@ -273,11 +364,19 @@ class PostgresNotificationStore:
                     )
                 )
                 .mappings()
-                .first()
+                .one()
             )
-        if row is None:
-            raise NotificationMissing
-        return self._notification_from_row(row)
+            updated = self._notification_from_row(row)
+            if current["ack_at"] is None:
+                await self._append_notification_event(
+                    session,
+                    owner_id,
+                    "notification.ack",
+                    updated,
+                    trace_id=trace_id,
+                    occurred_at=now,
+                )
+            return updated
 
     async def set_delivered(
         self, owner_id: UUID, notification_id: UUID, now: datetime

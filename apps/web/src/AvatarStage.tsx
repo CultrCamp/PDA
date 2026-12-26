@@ -14,7 +14,18 @@ import { subscribeLipSync } from "./lipSync.ts";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import type { CharacterBundle } from "./characters";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
-import { resolveAvatarViewport } from "./avatarView";
+import {
+  AVATAR_ZOOM_STEP,
+  clampAvatarViewport,
+  clearStoredAvatarViewport,
+  panAvatarViewport,
+  readStoredAvatarViewport,
+  resolveEffectiveAvatarViewport,
+  writeStoredAvatarViewport,
+  zoomAvatarViewport,
+} from "./avatarView";
+import type { StoredAvatarViewport } from "./avatarView";
+import { ResetViewIcon, ZoomInIcon, ZoomOutIcon } from "./ui/icons";
 
 const ERROR_COPY: Record<AvatarErrorCode, string> = {
   WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
@@ -43,6 +54,13 @@ export function resolveAvatarGaze(
   return reducedPlanGaze;
 }
 
+interface DragState {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly base: StoredAvatarViewport;
+}
+
 export function AvatarStage({
   character,
   motionState,
@@ -58,6 +76,11 @@ export function AvatarStage({
     [character, legacyModel],
   );
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [storedViewport, setStoredViewport] = useState<StoredAvatarViewport | null>(() =>
+    readStoredAvatarViewport(),
+  );
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const [dragging, setDragging] = useState(false);
   const [avatarState, setAvatarState] = useState<AvatarControllerState>({
     status: "idle",
     modelId: selectedModel.id,
@@ -78,6 +101,8 @@ export function AvatarStage({
   const controllerRef = useRef<Live2DAvatarController | null>(null);
   const initialReducedRef = useRef(reducedMotion);
   const pointerActiveRef = useRef(false);
+  const storedViewportRef = useRef<StoredAvatarViewport | null>(storedViewport);
+  const dragRef = useRef<DragState | null>(null);
   const reducedPlan = useMemo(
     () =>
       expressionPlan
@@ -93,6 +118,11 @@ export function AvatarStage({
   const externalGazeRef = useRef<AvatarGazeTarget | null>(externalGaze ?? null);
   externalGazeRef.current = externalGaze ?? null;
 
+  const effectiveViewport = useMemo(
+    () => resolveEffectiveAvatarViewport(stageSize.width, stageSize.height, storedViewport),
+    [stageSize.width, stageSize.height, storedViewport],
+  );
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -100,8 +130,14 @@ export function AvatarStage({
     const controller = createLive2DAvatarController(canvas, {
       reducedMotion: initialReducedRef.current,
       autoPlay: true,
-      resolveViewport: (target) =>
-        target ? resolveAvatarViewport(target.width, target.height) : undefined,
+      resolveViewport: (target) => {
+        const rect = target?.getBoundingClientRect();
+        return resolveEffectiveAvatarViewport(
+          rect?.width ?? 0,
+          rect?.height ?? 0,
+          storedViewportRef.current,
+        ).viewport;
+      },
     });
     controllerRef.current = controller;
     const unsubscribe = controller.subscribe((next) => setAvatarState(next));
@@ -128,6 +164,11 @@ export function AvatarStage({
         canvas.width = width;
         canvas.height = height;
       }
+      setStageSize((prev) =>
+        prev.width === rect.width && prev.height === rect.height
+          ? prev
+          : { width: rect.width, height: rect.height },
+      );
     };
 
     syncCanvasSize();
@@ -184,7 +225,55 @@ export function AvatarStage({
     };
   }, []);
 
+  function updateStoredViewport(next: StoredAvatarViewport | null) {
+    storedViewportRef.current = next;
+    setStoredViewport(next);
+  }
+
+  function currentBaseViewport(rect?: DOMRect): StoredAvatarViewport {
+    const fallbackRect = stageRef.current?.getBoundingClientRect();
+    const width =
+      rect && rect.width > 0 ? rect.width : (fallbackRect?.width ?? stageSize.width);
+    const height =
+      rect && rect.height > 0 ? rect.height : (fallbackRect?.height ?? stageSize.height);
+    return clampAvatarViewport(
+      resolveEffectiveAvatarViewport(width, height, storedViewportRef.current).viewport,
+    );
+  }
+
+  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || reducedMotion || avatarState.status !== "ready") return;
+    const target = event.target as Element | null;
+    if (target?.closest?.(".avatar-viewport-controls")) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      base: currentBaseViewport(rect),
+    };
+    pointerActiveRef.current = true;
+    setDragging(true);
+    controllerRef.current?.setGaze(reducedPlanRef.current?.gaze ?? { x: 0, y: 0 });
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture may be unavailable in synthetic environments.
+    }
+  }
+
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (drag) {
+      if (drag.pointerId !== event.pointerId) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const deltaX = ((event.clientX - drag.startX) / rect.width) * 2;
+      const deltaY = -((event.clientY - drag.startY) / rect.height) * 2;
+      updateStoredViewport(panAvatarViewport(drag.base, deltaX, deltaY));
+      return;
+    }
     if (reducedMotion) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -194,16 +283,50 @@ export function AvatarStage({
     controllerRef.current?.setGaze({ x: nx, y: ny });
   }
 
-  function handlePointerLeave() {
+  function handlePointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore capture release failures.
+    }
+    const finalViewport = storedViewportRef.current;
+    if (finalViewport) {
+      writeStoredAvatarViewport(finalViewport);
+    }
     pointerActiveRef.current = false;
     const fallback = reducedPlanRef.current?.gaze ?? { x: 0, y: 0 };
     controllerRef.current?.setGaze(resolveAvatarGaze(reducedMotion, externalGazeRef.current, fallback));
+  }
+
+  function handlePointerLeave() {
+    if (dragRef.current) return;
+    pointerActiveRef.current = false;
+    controllerRef.current?.setGaze(reducedPlanRef.current?.gaze ?? { x: 0, y: 0 });
+  }
+
+  function applyZoom(factor: number) {
+    const next = writeStoredAvatarViewport(
+      zoomAvatarViewport(currentBaseViewport(), factor),
+    );
+    updateStoredViewport(next);
+  }
+
+  function resetViewport() {
+    clearStoredAvatarViewport();
+    updateStoredViewport(null);
   }
 
   const errorText = avatarState.errorCode ? ERROR_COPY[avatarState.errorCode] : null;
   const appliedIntensity = reducedPlan
     ? effectiveExpressionIntensity(reducedPlan, expressionIntensity)
     : avatarState.expressionIntensity;
+  const appliedViewport = effectiveViewport.viewport;
 
   return (
     <section
@@ -217,11 +340,19 @@ export function AvatarStage({
       data-character-id={character?.id}
       data-bundle-version={character?.version}
       data-reduced-motion={String(reducedMotion)}
+      data-avatar-zoom={String(appliedViewport?.zoom ?? 1)}
+      data-avatar-pan-x={String(appliedViewport?.panX ?? 0)}
+      data-avatar-pan-y={String(appliedViewport?.panY ?? 0)}
+      data-avatar-viewport-source={effectiveViewport.source}
     >
       <div
         ref={stageRef}
         className="avatar-stage"
+        data-dragging={String(dragging)}
+        onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
         onPointerLeave={handlePointerLeave}
       >
         <div className="avatar-render-area">
@@ -254,6 +385,35 @@ export function AvatarStage({
               )}
               <button type="button" onClick={() => setReloadNonce((n) => n + 1)}>
                 아바타 다시 불러오기
+              </button>
+            </div>
+          )}
+
+          {avatarState.status === "ready" && (
+            <div className="avatar-viewport-controls" role="group" aria-label="아바타 보기">
+              <button
+                type="button"
+                className="avatar-viewport-control"
+                aria-label="아바타 축소"
+                onClick={() => applyZoom(1 / AVATAR_ZOOM_STEP)}
+              >
+                <ZoomOutIcon />
+              </button>
+              <button
+                type="button"
+                className="avatar-viewport-control"
+                aria-label="아바타 확대"
+                onClick={() => applyZoom(AVATAR_ZOOM_STEP)}
+              >
+                <ZoomInIcon />
+              </button>
+              <button
+                type="button"
+                className="avatar-viewport-control"
+                aria-label="아바타 위치 초기화"
+                onClick={resetViewport}
+              >
+                <ResetViewIcon />
               </button>
             </div>
           )}
