@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
+from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,19 +18,29 @@ type DeliveryStatus = Literal[
 type DeliveryChannel = Literal["inbox", "push", "smtp", "webhook", "mqtt"]
 
 
+_MAX_DEEP_LINK_LENGTH = 2048
+
+
 def validate_deep_link(value: str | None) -> str | None:
-    """Allow only same-origin absolute paths (IA §1 deep-link allowlist)."""
+    """Allow only same-origin `/app` paths (IA §1 deep-link allowlist)."""
     if value is None:
         return None
+    if len(value) > _MAX_DEEP_LINK_LENGTH:
+        raise ValueError("deep_link is too long")
     if not value.startswith("/") or value.startswith("//"):
         raise ValueError("deep_link must be an allowlisted same-origin path")
-    if "\\" in value or any(ord(ch) < 0x20 for ch in value):
+    if "\\" in value or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
         raise ValueError("deep_link contains invalid characters")
-    from urllib.parse import urlsplit
 
     parts = urlsplit(value)
     if parts.scheme or parts.netloc:
         raise ValueError("deep_link must be same-origin")
+    path = parts.path
+    if path != "/app" and not path.startswith("/app/"):
+        raise ValueError("deep_link must target an /app path")
+    for candidate in (path, unquote(path)):
+        if any(segment in {".", ".."} for segment in candidate.split("/")):
+            raise ValueError("deep_link must not contain dot segments")
     return value
 
 

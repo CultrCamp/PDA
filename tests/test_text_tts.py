@@ -117,10 +117,14 @@ class _FixedReplyProvider:
         return CancelResult.CONFIRMED
 
 
-def start_turn(client, text: str, *, speech: bool | None = None):
+def start_turn(
+    client, text: str, *, speech: bool | None = None, mode: str | None = None
+):
     body: dict[str, object] = {"text": text}
     if speech is not None:
         body["speech"] = speech
+    if mode is not None:
+        body["mode"] = mode
     return client.post(
         "/api/v1/turns",
         json=body,
@@ -864,3 +868,45 @@ def test_text_turn_omits_emotion_voice_style_when_intensity_is_zero(tmp_path):
         assert turn.status_code == 202
         receive_until(socket, "speech.completed")
     assert tts.styles == [None, None]
+
+
+def test_text_turn_sfw_mode_skips_server_tts_even_when_speech_true(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = start_turn(client, "SFW 응답 요청", speech=True, mode="sfw")
+        assert response.status_code == 202
+        for _ in range(30):
+            messages = client.get("/api/v1/messages").json()["items"]
+            assistant = [m for m in messages if m["role"] == "assistant"]
+            if assistant and assistant[-1]["state"] == "succeeded":
+                break
+            time.sleep(0.1)
+        assert assistant[-1]["text"] == "모의 응답입니다. 메시지를 받았어요."
+        events = client.get("/api/v1/events?after=0").json()["items"]
+        assert any(event["type"] == "chat.completed" for event in events)
+        assert all(event["type"].startswith("chat.") for event in events)
+    assert tts.requests == []
+
+
+def test_text_turn_normal_mode_with_speech_enabled_still_speaks(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        response = start_turn(client, "일반 모드 확인", speech=True, mode="normal")
+        assert response.status_code == 202
+        events = receive_until(socket, "speech.completed")
+    assert any(event["type"] == "speech.chunk" for event in events)
+    assert len(tts.requests) == 2
+
+
+def test_text_turn_rejects_unknown_mode_without_starting_tts(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = start_turn(client, "잘못된 모드", speech=True, mode="unsafe")
+        assert response.status_code == 422
+    assert tts.requests == []

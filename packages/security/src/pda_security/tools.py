@@ -158,7 +158,7 @@ TOOL_ERROR_MESSAGES: dict[str, str] = {
     "tool_disabled": "비활성화된 도구입니다. 도구를 활성화한 뒤 다시 시도해 주세요.",
     "tool_scope_denied": "현재 역할로는 이 도구를 사용할 수 없습니다. 서버 도구 범위를 확인해 주세요.",
     "resource_scope_denied": "허용된 리소스 범위를 벗어난 요청입니다. 대상 리소스 범위를 확인해 주세요.",
-    "mail_read_state_not_verified": "이메일 조회는 read-state를 변경하지 않는 MCP 도구만 허용됩니다.",
+    "mail_read_state_not_verified": "이메일 조회·읽음 처리는 MCP 도구만 허용됩니다.",
     "tool_arguments_changed": "요청된 인수 또는 리소스가 호출 생성 시점과 다릅니다. 새 호출을 생성해 주세요.",
     "tool_call_expired": "호출 유효 시간이 지났습니다. 새 호출을 생성해 주세요.",
     "tool_call_already_claimed": "이미 실행되었거나 실행 중인 호출입니다. 중복 실행하지 않습니다.",
@@ -246,9 +246,9 @@ class Policy:
             raise ToolError("tool_scope_denied")
         if arguments.resource_id not in definition.resources:
             raise ToolError("resource_scope_denied")
-        if definition.effect == Effect.EMAIL_READ and (
-            definition.transport != "mcp" or not definition.mail_read_state_preserved
-        ):
+        # ADR-021: mail read/search and explicit mark-read are MCP-only; account
+        # R/W and the recipient allowlist are enforced by the mail policy layer.
+        if definition.effect == Effect.EMAIL_READ and definition.transport != "mcp":
             raise ToolError("mail_read_state_not_verified")
         if definition.effect in ALLOW:
             return "allow"

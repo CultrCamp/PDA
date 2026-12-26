@@ -1,6 +1,10 @@
-import { csrfToken } from "./authApi";
+import { csrfToken } from "./authApi.ts";
 import type { OpsDiagnostics } from "./slotDiagnostics";
 import type { CharacterBundle } from "./characters";
+import { isChatEvent, isOwnerEvent } from "./events.ts";
+import type { ChatEvent, OwnerEvent } from "./events.ts";
+
+export type { ChatEvent, ChatEventEnvelope, OwnerEvent } from "./events.ts";
 
 export type TurnState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
@@ -110,33 +114,15 @@ export type RetentionSetting = {
   backup_delay_note: string;
 };
 
-export type ChatEventEnvelope = {
-  event_id: string;
-  schema_version: 1;
-  occurred_at: string;
-  trace_id: string;
-  stream_id: string;
-  seq: number;
-};
-
-export type ChatEvent = ChatEventEnvelope &
-  (
-    | { type: "chat.delta" | "chat.voice"; payload: { text: string } }
-    | { type: "chat.part"; payload: { part: WidgetPart } }
-    | { type: "chat.failed"; payload: { code: string } }
-    | {
-        type: "chat.queued" | "chat.started" | "chat.completed" | "chat.cancelled";
-        payload: Record<string, never>;
-      }
-  );
-
 export class ChatRequestError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-    public readonly code: string = "request_error",
-  ) {
+  public readonly status: number;
+  public readonly code: string;
+
+  constructor(status: number, message: string, code: string = "request_error") {
     super(message);
+    this.name = "ChatRequestError";
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -227,18 +213,61 @@ export async function searchHistoryMessages(
   return page.items;
 }
 
-export async function readEventsSince(after: number, signal: AbortSignal): Promise<ChatEvent[]> {
-  const events: ChatEvent[] = [];
-  let cursor: number | null = after;
-  while (cursor !== null) {
-    const page: { items: ChatEvent[]; next_cursor: number | null } = await chatRequest(
-      `/events?after=${cursor}&limit=100`,
-      { signal },
-    );
-    events.push(...page.items);
-    cursor = page.next_cursor;
+export type EventsBatch = {
+  readonly chat: ChatEvent[];
+  readonly owner: OwnerEvent[];
+};
+
+const MAX_EVENT_PAGES = 100;
+
+function normalizeCursor(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
+
+function nextCursor(value: unknown, current: number): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return value > current ? value : null;
+}
+
+export async function readEventsPage(
+  after: number,
+  ownerAfter: number,
+  signal: AbortSignal,
+): Promise<EventsBatch> {
+  const chat: ChatEvent[] = [];
+  const owner: OwnerEvent[] = [];
+  let chatCursor = normalizeCursor(after);
+  let ownerCursor = normalizeCursor(ownerAfter);
+  let pages = 0;
+  while (pages < MAX_EVENT_PAGES) {
+    const query = `after=${chatCursor}&limit=100${
+      ownerCursor > 0 ? `&owner_after=${ownerCursor}` : ""
+    }`;
+    const page = await chatRequest<{
+      items?: unknown[];
+      next_cursor?: number | null;
+      next_owner_cursor?: number | null;
+    }>(`/events?${query}`, { signal });
+    pages += 1;
+    if (Array.isArray(page.items)) {
+      for (const item of page.items) {
+        if (isChatEvent(item)) chat.push(item);
+        else if (isOwnerEvent(item)) owner.push(item);
+      }
+    }
+    const advancedChat = nextCursor(page.next_cursor, chatCursor);
+    const advancedOwner = nextCursor(page.next_owner_cursor, ownerCursor);
+    if (advancedChat === null && advancedOwner === null) break;
+    if (advancedChat !== null) chatCursor = advancedChat;
+    if (advancedOwner !== null) ownerCursor = advancedOwner;
   }
-  return events;
+  return { chat, owner };
+}
+
+export async function readEventsSince(after: number, signal: AbortSignal): Promise<ChatEvent[]> {
+  const batch = await readEventsPage(after, 0, signal);
+  return batch.chat;
 }
 
 export async function readEphemeralStatus(signal: AbortSignal): Promise<EphemeralStatus> {

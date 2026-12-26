@@ -55,6 +55,7 @@
   "provider",
   "provider_audit",
   "push_subscription",
+  "realtime_event",
   "relationship_state",
   "retention_policy",
   "search_vector",
@@ -2761,6 +2762,14 @@
    "owner"
   ],
   [
+   "owner_event_sequence_check",
+   "owner"
+  ],
+  [
+   "owner_event_sequence_not_null",
+   "owner"
+  ],
+  [
    "owner_id_not_null",
    "owner"
   ],
@@ -3383,6 +3392,74 @@
   [
    "push_subscription_updated_at_not_null",
    "push_subscription"
+  ],
+  [
+   "realtime_event_dedup_key_check",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_event_id_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_occurred_at_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_owner_id_fkey",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_owner_id_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_owner_id_seq_key",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_payload_check",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_payload_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_pkey",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_schema_version_check",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_schema_version_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_seq_check",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_seq_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_stream_id_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_trace_id_not_null",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_type_check",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_type_not_null",
+   "realtime_event"
   ],
   [
    "relationship_state_affection_check",
@@ -4913,6 +4990,22 @@
   [
    "push_subscription_pkey",
    "push_subscription"
+  ],
+  [
+   "realtime_event_owner_dedup",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_owner_id_seq_key",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_owner_occurred",
+   "realtime_event"
+  ],
+  [
+   "realtime_event_pkey",
+   "realtime_event"
   ],
   [
    "relationship_state_pkey",
@@ -7998,6 +8091,12 @@
   ],
   [
    "owner",
+   "event_sequence",
+   "bigint",
+   "NO"
+  ],
+  [
+   "owner",
    "id",
    "uuid",
    "NO"
@@ -8636,6 +8735,66 @@
    "push_subscription",
    "updated_at",
    "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "dedup_key",
+   "text",
+   "YES"
+  ],
+  [
+   "realtime_event",
+   "event_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "occurred_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "payload",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "schema_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "seq",
+   "bigint",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "stream_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "trace_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "realtime_event",
+   "type",
+   "text",
    "NO"
   ],
   [
@@ -9737,5 +9896,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "36df79151ab25aa267e311385a55010b070e97d3efb33061c8c2ec7468ea498b"
+ "definitions_digest": "bf04ec5ecf1f8d80eff065a49eb1f635a0088cd9dab46fd7aab4ad89d413a5c0"
 }

@@ -51,7 +51,7 @@ from pda_providers.vision import (
 )
 from pda_scheduler import Priority, PriorityJobScheduler
 from pda_security.service import ToolService
-from pda_worker.chat import ChatWorker
+from pda_worker.chat import ChatWorker, FrameContextResolver
 from pda_worker.proactive import ProactiveRuntime, ProactiveSpecialistExecutor
 from pda_worker.reconciler import SlotReconciler
 from pda_worker.specialist import (
@@ -183,6 +183,7 @@ def build_chat_worker(
     mcp_manager: MCPManager | None = None,
     vision: VisionProvider | None = None,
     vision_model: str = "",
+    frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
 ) -> ChatWorker:
@@ -204,6 +205,7 @@ def build_chat_worker(
         mcp_manager=mcp_manager,
         vision=vision,
         vision_model=vision_model,
+        frame_context=frame_context,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
     )
@@ -441,6 +443,7 @@ async def build_worker_from_provider_store(
     mcp_manager: MCPManager | None = None,
     vision: VisionProvider | None = None,
     vision_model: str = "",
+    frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
 ) -> ChatWorker:
@@ -463,6 +466,7 @@ async def build_worker_from_provider_store(
         mcp_manager=mcp_manager,
         vision=vision,
         vision_model=vision_model,
+        frame_context=frame_context,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
     )
@@ -486,6 +490,7 @@ class DynamicProviderChatWorker:
         widget_engine: WidgetEngine | None = None,
         tool_service: ToolService | None = None,
         mcp_manager: MCPManager | None = None,
+        frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
     ) -> None:
@@ -501,6 +506,7 @@ class DynamicProviderChatWorker:
         self._widget_engine = widget_engine
         self._tool_service = tool_service
         self._mcp_manager = mcp_manager
+        self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
 
@@ -555,6 +561,7 @@ class DynamicProviderChatWorker:
             mcp_manager=self._mcp_manager,
             vision=vision[0] if vision is not None else None,
             vision_model=vision[1] if vision is not None else "",
+            frame_context=self._frame_context,
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
         )
@@ -579,6 +586,7 @@ class DynamicAgentWorker:
         widget_engine: WidgetEngine | None = None,
         tool_service: ToolService | None = None,
         mcp_manager: MCPManager | None = None,
+        frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
         scheduler: PriorityJobScheduler | None = None,
@@ -600,6 +608,7 @@ class DynamicAgentWorker:
         self._widget_engine = widget_engine
         self._tool_service = tool_service
         self._mcp_manager = mcp_manager
+        self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
         self._scheduler = scheduler
@@ -735,6 +744,7 @@ class DynamicAgentWorker:
             mcp_manager=self._mcp_manager,
             vision=vision[0] if vision is not None else None,
             vision_model=vision[1] if vision is not None else "",
+            frame_context=self._frame_context,
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
         )

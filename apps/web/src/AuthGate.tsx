@@ -21,6 +21,7 @@ import {
   navigateTo,
   settingsPageTitle,
 } from "./navigation";
+import { safeReturnPath } from "./notificationPolicy";
 import { useAppearance } from "./useAppearance";
 import { useCommandAction } from "./useCommandAction";
 import {
@@ -35,13 +36,6 @@ import { AuthLayout, MobileTopBar, ReadySoonView } from "./ui/shell";
 import { Button } from "./ui/primitives";
 
 type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
-
-function safeReturnPath(pathname: string): string {
-  if (pathname === "/app" || pathname.startsWith("/app/")) {
-    return pathname;
-  }
-  return "/app";
-}
 
 export function AuthGate({ children }: { children: ReactNode }) {
   useAppearance();
@@ -126,7 +120,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  function navigate(path: string) { navigateTo(path, { replace: true }); setPage(path); setPasskeyName(""); }
+  function navigate(path: string) {
+    navigateTo(path, { replace: true });
+    setPage(path.split(/[?#]/, 1)[0] || "/app");
+    setPasskeyName("");
+  }
   function toggleSidebar() {
     setSidebarCollapsed((previous) => {
       const next = !previous;
@@ -263,7 +261,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  const returnPath = safeReturnPath(page);
+  const returnPath = safeReturnPath(page, location.search, location.hash);
 
   return (
     <AuthLayout label={loggedIn ? settingsPageTitle(page) : "소유자 인증"}>

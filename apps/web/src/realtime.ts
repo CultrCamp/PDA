@@ -1,4 +1,19 @@
-import type { ChatEvent, ChatEventEnvelope, Message, TurnState, WidgetPart } from "./chat";
+import type { Message, TurnState, WidgetPart } from "./chat";
+import { isChatEvent, isOwnerEvent, isSpeechEvent } from "./events.ts";
+import type { ChatEvent, OwnerEvent, RealtimeEvent, SpeechEvent } from "./events.ts";
+
+export {
+  isChatEvent,
+  isOwnerEvent,
+  isSpeechEvent,
+  type ChatEvent,
+  type ChatEventEnvelope,
+  type OwnerEvent,
+  type OwnerEventType,
+  type RealtimeEvent,
+  type SpeechEvent,
+  type SpeechEventType,
+} from "./events.ts";
 
 export type RealtimeTransport = "ws" | "sse";
 export type TransportPreference = "auto" | RealtimeTransport;
@@ -9,19 +24,27 @@ export interface ApplyEventResult {
   readonly streamId: string;
 }
 
+const MAX_SEEN_IDS = 4000;
+
 /**
  * Tracks monotonic event sequence and event IDs across WS, SSE, and REST catch-up
  * so reconnect replays never duplicate deltas or state transitions.
  */
 export class RealtimeEventTracker {
   private _lastSeq = 0;
+  private _lastOwnerSeq = 0;
   private readonly seenIds = new Set<string>();
+  private readonly seenOwnerIds = new Set<string>();
   private readonly _partials: Record<string, string> = {};
   private readonly _parts: Record<string, WidgetPart[]> = {};
   private readonly _states: Record<string, TurnState> = {};
 
   get lastSeq(): number {
     return this._lastSeq;
+  }
+
+  get lastOwnerSeq(): number {
+    return this._lastOwnerSeq;
   }
 
   get partials(): Record<string, string> {
@@ -39,7 +62,13 @@ export class RealtimeEventTracker {
   }
 
   reset(): void {
-    this._lastSeq = 0;
+    this.resetConversation();
+    this._lastOwnerSeq = 0;
+    this.seenOwnerIds.clear();
+  }
+
+  resetConversation(resumeSeq = 0): void {
+    this._lastSeq = Number.isFinite(resumeSeq) ? Math.max(0, Math.floor(resumeSeq)) : 0;
     this.seenIds.clear();
     for (const key of Object.keys(this._partials)) delete this._partials[key];
     for (const key of Object.keys(this._parts)) delete this._parts[key];
@@ -54,7 +83,7 @@ export class RealtimeEventTracker {
       return { applied: false, terminal: false, streamId: event.stream_id };
     }
     this.seenIds.add(event.event_id);
-    if (this.seenIds.size > 4000) {
+    if (this.seenIds.size > MAX_SEEN_IDS) {
       const oldest = this.seenIds.values().next().value;
       if (oldest !== undefined) this.seenIds.delete(oldest);
     }
@@ -93,6 +122,20 @@ export class RealtimeEventTracker {
     else if (event.type === "chat.failed") this._states[id] = "failed";
     return { applied: true, terminal: true, streamId: id };
   }
+
+  applyOwner(event: OwnerEvent): boolean {
+    if (event.schema_version !== 1 || typeof event.seq !== "number") return false;
+    if (this.seenOwnerIds.has(event.event_id)) return false;
+    // Transient owner events use seq === 0 and are deduplicated by event_id only.
+    if (event.seq > 0 && event.seq <= this._lastOwnerSeq) return false;
+    this.seenOwnerIds.add(event.event_id);
+    if (this.seenOwnerIds.size > MAX_SEEN_IDS) {
+      const oldest = this.seenOwnerIds.values().next().value;
+      if (oldest !== undefined) this.seenOwnerIds.delete(oldest);
+    }
+    if (event.seq > 0) this._lastOwnerSeq = event.seq;
+    return true;
+  }
 }
 
 export function mergeMessages(existing: Message[], incoming: Message[]): Message[] {
@@ -113,79 +156,33 @@ export function buildRealtimeUrl(
   transport: RealtimeTransport,
   afterSeq: number,
   locationLike: { protocol: string; host: string },
+  ownerAfterSeq = 0,
 ): string {
   const cursor = Math.max(0, Math.floor(afterSeq));
+  const ownerCursor = Math.max(0, Math.floor(ownerAfterSeq));
+  const ownerQuery = ownerCursor > 0 ? `&owner_after=${ownerCursor}` : "";
   if (transport === "ws") {
     const scheme = locationLike.protocol === "https:" ? "wss:" : "ws:";
-    return `${scheme}//${locationLike.host}/api/v1/events/ws?after=${cursor}`;
+    return `${scheme}//${locationLike.host}/api/v1/events/ws?after=${cursor}${ownerQuery}`;
   }
-  return `/api/v1/events/stream?after=${cursor}`;
+  return `/api/v1/events/stream?after=${cursor}${ownerQuery}`;
 }
-
-export function isChatEvent(value: unknown): value is ChatEvent {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
-  return (
-    candidate.schema_version === 1 &&
-    typeof candidate.event_id === "string" &&
-    typeof candidate.trace_id === "string" &&
-    typeof candidate.stream_id === "string" &&
-    typeof candidate.seq === "number" &&
-    typeof candidate.type === "string" &&
-    candidate.type.startsWith("chat.")
-  );
-}
-
-export type SpeechEventType =
-  | "speech.chunk"
-  | "speech.completed"
-  | "speech.stopped"
-  | "voice.failed";
-
-const SPEECH_EVENT_TYPES: ReadonlySet<string> = new Set([
-  "speech.chunk",
-  "speech.completed",
-  "speech.stopped",
-  "voice.failed",
-]);
-
-export type SpeechEvent = ChatEventEnvelope & {
-  type: SpeechEventType;
-  payload: Record<string, unknown>;
-};
-
-export function isSpeechEvent(value: unknown): value is SpeechEvent {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
-  return (
-    candidate.schema_version === 1 &&
-    typeof candidate.event_id === "string" &&
-    typeof candidate.trace_id === "string" &&
-    typeof candidate.stream_id === "string" &&
-    typeof candidate.seq === "number" &&
-    typeof candidate.type === "string" &&
-    SPEECH_EVENT_TYPES.has(candidate.type) &&
-    typeof candidate.payload === "object" &&
-    candidate.payload !== null
-  );
-}
-
-export type RealtimeEvent =
-  | { readonly kind: "chat"; readonly event: ChatEvent }
-  | { readonly kind: "speech"; readonly event: SpeechEvent };
 
 export function parseRealtimeEvent(value: unknown): RealtimeEvent | null {
   if (isChatEvent(value)) return { kind: "chat", event: value };
   if (isSpeechEvent(value)) return { kind: "speech", event: value };
+  if (isOwnerEvent(value)) return { kind: "owner", event: value };
   return null;
 }
 
 export interface RealtimeConnectionOptions {
   readonly preference: TransportPreference;
   readonly getAfterSeq: () => number;
+  readonly getOwnerAfterSeq?: () => number;
   readonly onOpen: (transport: RealtimeTransport, fallbackFromWs: boolean) => void;
   readonly onEvent: (event: ChatEvent) => void;
   readonly onSpeech?: (event: SpeechEvent) => void;
+  readonly onOwnerEvent?: (event: OwnerEvent) => void;
   readonly onError: (detail: { transport: RealtimeTransport; policyClosed: boolean }) => void;
 }
 
@@ -219,9 +216,16 @@ export function connectRealtimeStream(
     }
   };
 
+  const ownerCursor = () => options.getOwnerAfterSeq?.() ?? 0;
+
   const openSse = (fallbackFromWs: boolean) => {
     if (closed) return;
-    const url = buildRealtimeUrl("sse", options.getAfterSeq(), window.location);
+    const url = buildRealtimeUrl(
+      "sse",
+      options.getAfterSeq(),
+      window.location,
+      ownerCursor(),
+    );
     source = new EventSource(url);
     source.onopen = () => {
       if (!closed) options.onOpen("sse", fallbackFromWs);
@@ -232,6 +236,7 @@ export function connectRealtimeStream(
         const parsed = parseRealtimeEvent(JSON.parse(data));
         if (parsed?.kind === "chat") options.onEvent(parsed.event);
         else if (parsed?.kind === "speech") options.onSpeech?.(parsed.event);
+        else if (parsed?.kind === "owner") options.onOwnerEvent?.(parsed.event);
       } catch {
         // Ignore malformed non-JSON comments/keepalives.
       }
@@ -251,7 +256,7 @@ export function connectRealtimeStream(
       return;
     }
     let opened = false;
-    const url = buildRealtimeUrl("ws", options.getAfterSeq(), window.location);
+    const url = buildRealtimeUrl("ws", options.getAfterSeq(), window.location, ownerCursor());
     socket = new WebSocket(url);
     socket.onopen = () => {
       if (closed) return;
@@ -264,6 +269,7 @@ export function connectRealtimeStream(
         const parsed = parseRealtimeEvent(JSON.parse(data));
         if (parsed?.kind === "chat") options.onEvent(parsed.event);
         else if (parsed?.kind === "speech") options.onSpeech?.(parsed.event);
+        else if (parsed?.kind === "owner") options.onOwnerEvent?.(parsed.event);
       } catch {
         // Ignore keepalive or invalid frame.
       }

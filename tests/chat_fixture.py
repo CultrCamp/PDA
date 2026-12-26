@@ -10,19 +10,26 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.security import HTTPBasic
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, insert, select
 
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_api.main import create_app
+from pda_api.static_routes import install_pwa_static_routes
+from pda_emotion import EmotionEngine
+from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.emotion import PostgresEmotionStore
+from pda_persistence.notifications import (
+    PostgresNotificationPolicyStore,
+    PostgresNotificationStore,
+)
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.resources import open_chat
 from pda_persistence.schema import conversation, owner, persona, persona_traits
-from pda_persistence.settings import ChatSettings
+from pda_persistence.settings import ChatCipher, ChatSettings
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
@@ -148,7 +155,11 @@ async def seed(settings: ChatSettings, migrations_dir: Path | None = None) -> No
 
 
 def worker(
-    store: PostgresChat, settings: ChatSettings, *, request_timeout_seconds: float = 4.0
+    store: PostgresChat,
+    settings: ChatSettings,
+    *,
+    request_timeout_seconds: float = 4.0,
+    emotion: EmotionEngine | None = None,
 ) -> ChatWorker:
     directory = settings.gateway_slot_directory
     provider = SmokeProvider()
@@ -157,7 +168,9 @@ def worker(
         slot_store=LLMSlotStore(directory, subscription_id=settings.owner_id),
         timeout_seconds=request_timeout_seconds,
     )
-    return ChatWorker(store, MainAgent(gateway, MODEL), settings.owner_id)
+    return ChatWorker(
+        store, MainAgent(gateway, MODEL), settings.owner_id, emotion=emotion
+    )
 
 
 def fixture_app(
@@ -181,11 +194,27 @@ def fixture_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        async with open_chat(settings) as (store, wakeup):
-            app.state.chat = store
-            app.state.diagnostics = store
-            app.state.wakeup = wakeup
-            yield
+        dsn = settings.postgres_ref.read_text().strip()
+        engine = create_engine(dsn, pool_size=8, pool_timeout=3.0, command_timeout=3.0)
+        try:
+            sessions = create_sessionmaker(engine)
+            cipher = ChatCipher.read(
+                settings.chat_keys_ref, settings.active_key_version
+            )
+            async with open_chat(settings) as (store, wakeup):
+                notification_store = PostgresNotificationStore(sessions, cipher)
+                app.state.chat = store
+                app.state.diagnostics = store
+                app.state.wakeup = wakeup
+                app.state.emotion = EmotionEngine(PostgresEmotionStore(sessions))
+                app.state.notification_store = notification_store
+                app.state.notifications = NotificationService(notification_store)
+                app.state.notification_policy_store = PostgresNotificationPolicyStore(
+                    sessions
+                )
+                yield
+        finally:
+            await engine.dispose()
 
     return create_app(authorize=authorize, origin=origin, lifespan=lifespan)
 
@@ -205,14 +234,21 @@ def compose_app() -> FastAPI:
     )
     web = Path("/app/web")
     if web.is_dir():
-        app.mount("/", StaticFiles(directory=web, html=True), name="web")
+        install_pwa_static_routes(app, dist_path=web, models_path=web / "models")
     return app
 
 
 async def run_worker() -> None:
     settings = read_settings()
-    async with open_chat(settings) as (store, wakeup):
-        await worker(store, settings).run(wakeup)
+    dsn = settings.postgres_ref.read_text().strip()
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    try:
+        sessions = create_sessionmaker(engine)
+        emotion = EmotionEngine(PostgresEmotionStore(sessions))
+        async with open_chat(settings) as (store, wakeup):
+            await worker(store, settings, emotion=emotion).run(wakeup)
+    finally:
+        await engine.dispose()
 
 
 if __name__ == "__main__":

@@ -8,14 +8,42 @@ export type PushSupport = {
   reason: string;
 };
 
+const MAX_DEEP_LINK_LENGTH = 2048;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function hasDotSegment(pathPart: string): boolean {
+  return pathPart.split("/").some((segment) => segment === "." || segment === "..");
+}
+
 export function isAllowlistedDeepLink(value: string | null | undefined): value is string {
-  if (!value) return false;
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.length > MAX_DEEP_LINK_LENGTH) return false;
   if (!value.startsWith("/") || value.startsWith("//")) return false;
   if (value.includes("\\")) return false;
-  for (let i = 0; i < value.length; i += 1) {
-    if (value.charCodeAt(i) < 0x20) return false;
+  if (hasControlChar(value)) return false;
+  const pathPart = value.split(/[?#]/, 1)[0];
+  if (pathPart !== "/app" && !pathPart.startsWith("/app/")) return false;
+  if (hasDotSegment(pathPart)) return false;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch {
+    return false;
   }
+  if (hasDotSegment(decoded)) return false;
   return true;
+}
+
+export function safeReturnPath(pathname: string, search = "", hash = ""): string {
+  const candidate = `${pathname}${search}${hash}`;
+  return isAllowlistedDeepLink(candidate) ? candidate : "/app";
 }
 
 export function urlBase64ToUint8Array(value: string): Uint8Array<ArrayBuffer> {

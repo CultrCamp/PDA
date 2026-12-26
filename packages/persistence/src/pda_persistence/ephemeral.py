@@ -123,14 +123,23 @@ class EphemeralConversationStore:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._sessions: dict[UUID, EphemeralSession] = {}
         self._lock = asyncio.Lock()
+        self._expire_listeners: list[Callable[[UUID], None]] = []
 
     def _now(self) -> datetime:
         return self._clock()
+
+    def add_expire_listener(self, callback: Callable[[UUID], None]) -> None:
+        self._expire_listeners.append(callback)
+
+    def _notify_expired(self, owner_id: UUID) -> None:
+        for callback in list(self._expire_listeners):
+            callback(owner_id)
 
     def _drop_expired(self, owner_id: UUID) -> None:
         session = self._sessions.get(owner_id)
         if session is not None and session.expires_at <= self._now():
             del self._sessions[owner_id]
+            self._notify_expired(owner_id)
 
     def _touch(self, session: EphemeralSession) -> None:
         session.expires_at = self._now() + timedelta(seconds=self.ttl_seconds)
@@ -271,6 +280,8 @@ class EphemeralConversationStore:
             ]
             for owner_id in expired:
                 del self._sessions[owner_id]
+            for owner_id in expired:
+                self._notify_expired(owner_id)
             return len(expired)
 
     def _attachment_view(self, attachment: EphemeralAttachment) -> AttachmentView:
@@ -715,6 +726,14 @@ class EphemeralConversationStore:
             updated = self._set_turn(session, turn, "running")
             self._add_event(session, updated, "chat.started")
             self._touch(session)
+            idempotency_key = next(
+                (
+                    key
+                    for key, turn_id in session.admitted.items()
+                    if turn_id == updated.id
+                ),
+                None,
+            )
             return Claim(
                 turn=updated,
                 request_id=uuid4(),
@@ -730,6 +749,7 @@ class EphemeralConversationStore:
                 ephemeral=True,
                 temporary=True,
                 recall_existing_memories=session.recall_existing_memories,
+                idempotency_key=idempotency_key,
             )
 
     def _lease(self, session: EphemeralSession, claim: Claim) -> bool:

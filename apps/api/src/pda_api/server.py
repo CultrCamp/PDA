@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.character_card import CharacterCardService
+from pda_api.frames import FrameAnalysisStore
 from pda_api.integrations import seed_bundled_integrations
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
@@ -47,7 +48,9 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_mail.client import MailService
 from pda_mail.service import MailAccountService
+from pda_mail.sidechannel import SidechannelMailDispatcher
 from pda_mcp.bundled.seeding import resolve_bundled_command
 from pda_mcp.manager import MCPManager
 from pda_mcp.transports import build_transport
@@ -95,6 +98,7 @@ from pda_persistence.notifications import (
     PostgresNotificationStore,
 )
 from pda_persistence.personality import PostgresPersonalityStore
+from pda_persistence.postgres import Claim
 from pda_persistence.proactive import (
     PostgresProactiveDeliveryStore,
     PostgresProactivePolicyStore,
@@ -242,6 +246,10 @@ def create_server_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        frame_analysis = getattr(app.state, "frame_analysis", None)
+        if frame_analysis is None:
+            frame_analysis = FrameAnalysisStore()
+            app.state.frame_analysis = frame_analysis
         applied = await apply_migrations(config.postgres_dsn, migrations_path)
         logger.info("database_migrations_ready applied=%s", applied)
 
@@ -344,8 +352,9 @@ def create_server_app(
             )
             tool_store = PostgresToolStore(sessions)
             mail_store = PostgresMailStore(sessions, chat_cipher)
+            mail_accounts = MailAccountService(mail_store)
             app.state.mail = mail_store
-            app.state.tools.mail_send = MailPolicyBridge(MailAccountService(mail_store))
+            app.state.tools.mail_send = MailPolicyBridge(mail_accounts)
             command_allowlist = frozenset(config.mcp_command_allowlist)
             bundled_command = resolve_bundled_command()
             if bundled_command is not None:
@@ -393,6 +402,9 @@ def create_server_app(
             )
             app.state.notification_store = notification_store
             app.state.notifications = notification_service
+            app.state.sidechannel_mail = SidechannelMailDispatcher(
+                mail_accounts, MailService(mail_store), notification_service
+            )
             notification_policy_store = PostgresNotificationPolicyStore(sessions)
             app.state.notification_policy_store = notification_policy_store
             app.state.vapid_keys = vapid_keys
@@ -578,6 +590,15 @@ def create_server_app(
                 create_job_scheduler(owner_exists) if owner_exists is not None else None
             )
 
+            async def frame_context(claim: Claim) -> tuple[str, str] | None:
+                if claim.owner_id is None or claim.idempotency_key is None:
+                    return None
+                return frame_analysis.consume_for_turn(
+                    claim.owner_id,
+                    claim.turn.conversation_id,
+                    claim.idempotency_key,
+                )
+
             worker = DynamicAgentWorker(
                 chat_store,
                 provider_store,
@@ -591,6 +612,7 @@ def create_server_app(
                 widget_engine=widget_engine,
                 tool_service=app.state.tools,
                 mcp_manager=app.state.mcp_manager,
+                frame_context=frame_context,
                 principal_mode=config.auth_mode,
                 scheduler=initial_scheduler,
                 proactive_runtime=proactive_runtime,
@@ -681,6 +703,9 @@ def create_server_app(
                     await worker_task
                 with suppress(Exception):
                     await worker.aclose()
+                with suppress(Exception):
+                    frame_analysis.close()
+                app.state.frame_analysis = None
                 job_scheduler = getattr(app.state, "job_scheduler", None)
                 if job_scheduler is not None:
                     with suppress(Exception):
@@ -708,6 +733,7 @@ def create_server_app(
                 app.state.widget_engine = None
                 app.state.notification_store = None
                 app.state.notifications = None
+                app.state.sidechannel_mail = None
                 app.state.notification_policy_store = None
                 app.state.vapid_keys = None
                 app.state.push_dispatcher = None
