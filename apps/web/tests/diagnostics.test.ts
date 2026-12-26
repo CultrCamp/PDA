@@ -6,14 +6,20 @@ import {
   captureKindLabel,
   captureOutcomeLabel,
   componentBodyText,
+  deleteAllCaptures,
   downloadCaptureExport,
   exportFilename,
+  formatByteSize,
   groupStepsByTurn,
+  readCaptureConfig,
   readCaptureStep,
   readCaptureSteps,
   readCaptureStreams,
+  readCaptureSummary,
+  updateCaptureConfig,
 } from "../src/diagnostics.ts";
-import type { CaptureStep } from "../src/diagnostics.ts";
+import type { CaptureConfig, CaptureStep } from "../src/diagnostics.ts";
+import { ChatRequestError } from "../src/chat.ts";
 
 function step(overrides: Partial<CaptureStep> = {}): CaptureStep {
   return {
@@ -275,6 +281,156 @@ test("downloadCaptureExport requests the selected mode", async () => {
     }
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
+  }
+});
+
+test("formatByteSize formats binary units and guards invalid input", () => {
+  assert.equal(formatByteSize(0), "0 B");
+  assert.equal(formatByteSize(1023), "1023 B");
+  assert.equal(formatByteSize(1024), "1 KB");
+  assert.equal(formatByteSize(1536), "1.5 KB");
+  assert.equal(formatByteSize(1048576), "1 MB");
+  assert.equal(formatByteSize(1073741824), "1 GB");
+  assert.equal(formatByteSize(1099511627776), "1 TB");
+  assert.equal(formatByteSize(-1), "0 B");
+  assert.equal(formatByteSize(Number.NaN), "0 B");
+  assert.equal(formatByteSize(Number.POSITIVE_INFINITY), "0 B");
+});
+
+test("capture settings helpers use the diagnostics endpoints with CSRF and no-store", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    cookie: "__Host-pda-csrf=synthetic-csrf",
+  } as Document;
+  const config: CaptureConfig = {
+    enabled: true,
+    retention_days: 7,
+    default_retention_days: 7,
+    min_retention_days: 1,
+    max_retention_days: 30,
+    version: 1,
+    updated_at: "2026-12-26T01:00:00Z",
+  };
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    calls.push({ url, init });
+    if (url.endsWith("/settings")) {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      return jsonResponse({
+        ...config,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : config.enabled,
+        retention_days:
+          typeof body.retention_days === "number"
+            ? body.retention_days
+            : config.retention_days,
+        version: init?.method === "PUT" ? config.version + 1 : config.version,
+      });
+    }
+    if (url.endsWith("/summary")) {
+      return jsonResponse({
+        capture_count: 2,
+        total_bytes: 1536,
+        oldest_captured_at: "2026-12-26T01:00:00Z",
+      });
+    }
+    return jsonResponse({ deleted_count: 2 });
+  }) as typeof fetch;
+  try {
+    const signal = new AbortController().signal;
+    assert.deepEqual(await readCaptureConfig(signal), config);
+    assert.deepEqual(await readCaptureSummary(signal), {
+      capture_count: 2,
+      total_bytes: 1536,
+      oldest_captured_at: "2026-12-26T01:00:00Z",
+    });
+    const updated = await updateCaptureConfig({
+      enabled: false,
+      retention_days: 14,
+      expected_version: 1,
+    });
+    assert.equal(updated.enabled, false);
+    assert.equal(updated.retention_days, 14);
+    assert.equal(updated.version, 2);
+    assert.deepEqual(await deleteAllCaptures(), { deleted_count: 2 });
+
+    assert.deepEqual(
+      calls.map((call) => [call.url, call.init?.method ?? "GET"]),
+      [
+        ["/api/v1/diagnostics/context/settings", "GET"],
+        ["/api/v1/diagnostics/context/summary", "GET"],
+        ["/api/v1/diagnostics/context/settings", "PUT"],
+        ["/api/v1/diagnostics/context/captures", "DELETE"],
+      ],
+    );
+    for (const call of calls) {
+      assert.equal(call.init?.cache, "no-store");
+      assert.ok(call.init?.signal instanceof AbortSignal);
+      assert.equal(
+        new Headers(call.init?.headers).get("X-CSRF-Token"),
+        "synthetic-csrf",
+      );
+    }
+    assert.equal(
+      new Headers(calls[2].init?.headers).get("Content-Type"),
+      "application/json",
+    );
+    assert.deepEqual(JSON.parse(String(calls[2].init?.body)), {
+      enabled: false,
+      retention_days: 14,
+      expected_version: 1,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+  }
+});
+
+test("capture settings helpers propagate server errors", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    cookie: "__Host-pda-csrf=synthetic-csrf",
+  } as Document;
+  let status = 409;
+  let body: Record<string, string> = {
+    code: "context_capture_version_conflict",
+    message: "다른 기기에서 캡처 설정이 변경되었습니다.",
+  };
+  globalThis.fetch = (async () => jsonResponse(body, status)) as typeof fetch;
+  try {
+    await assert.rejects(
+      updateCaptureConfig({ enabled: true, retention_days: 7, expected_version: 1 }),
+      (error: unknown) => {
+        assert.ok(error instanceof ChatRequestError);
+        assert.equal(error.status, 409);
+        assert.equal(error.code, "context_capture_version_conflict");
+        assert.equal(error.message, "다른 기기에서 캡처 설정이 변경되었습니다.");
+        return true;
+      },
+    );
+    status = 500;
+    body = { code: "storage_unavailable", message: "캡처 저장소를 사용할 수 없습니다." };
+    await assert.rejects(deleteAllCaptures(), (error: unknown) => {
+      assert.ok(error instanceof ChatRequestError);
+      assert.equal(error.status, 500);
+      assert.equal(error.code, "storage_unavailable");
+      assert.equal(error.message, "캡처 저장소를 사용할 수 없습니다.");
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      globalThis.document = originalDocument;
+    }
   }
 });
 
