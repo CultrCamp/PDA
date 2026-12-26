@@ -39,11 +39,15 @@ export function DiagnosticsSettings() {
     try {
       const items = await readCaptureStreams(combined);
       setStreams(items);
-      setSelectedStream((current) =>
-        current && items.some((item) => item.stream_id === current.stream_id)
-          ? items.find((item) => item.stream_id === current.stream_id) ?? null
-          : null,
-      );
+      setSelectedStream((current) => {
+        if (!current) return null;
+        return (
+          items.find(
+            (item) =>
+              item.kind === current.kind && item.stream_id === current.stream_id,
+          ) ?? null
+        );
+      });
     } catch (failure) {
       if (combined.aborted) return;
       setStreams(null);
@@ -90,7 +94,10 @@ export function DiagnosticsSettings() {
         );
       },
     );
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      stepRequest.current?.abort();
+    };
   }, [selectedStream]);
 
   const turns = useMemo(() => groupStepsByTurn(steps?.steps ?? []), [steps]);
@@ -161,7 +168,10 @@ export function DiagnosticsSettings() {
                 <button
                   type="button"
                   className="diagnostics-stream-item"
-                  aria-pressed={selectedStream?.stream_id === stream.stream_id}
+                  aria-pressed={
+                    selectedStream?.kind === stream.kind &&
+                    selectedStream?.stream_id === stream.stream_id
+                  }
                   onClick={() => setSelectedStream(stream)}
                 >
                   <strong>{stream.character?.name ?? "캐릭터 없음"}</strong>

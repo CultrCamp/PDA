@@ -581,7 +581,14 @@ def test_capture_excludes_model_output_and_estimates_usage(tmp_path) -> None:
         output_secret = "synthetic-model-output-secret"
         remote_reasoning = "synthetic-remote-reasoning-field"
 
+        provider_secret = "synthetic-provider-secret"
+        authorization_header = "Bearer synthetic-auth-header"
+
         class _OutputProvider:
+            def __init__(self) -> None:
+                self.api_key = provider_secret
+                self.headers = {"Authorization": authorization_header}
+
             async def capabilities(self) -> LLMCapabilities:
                 return LLMCapabilities(frozenset({MODEL}))
 
@@ -615,6 +622,8 @@ def test_capture_excludes_model_output_and_estimates_usage(tmp_path) -> None:
         serialized = json.dumps(asdict(step), default=str, ensure_ascii=False)
         assert output_secret not in serialized
         assert remote_reasoning not in serialized
+        assert provider_secret not in serialized
+        assert authorization_header not in serialized
         assert step.usage.measured is False
         assert step.usage.input_tokens == sum(
             component.tokens for component in step.components

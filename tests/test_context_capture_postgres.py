@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 from fastapi import Request
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
@@ -26,7 +26,13 @@ from pda_persistence.context_capture import (
 )
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.postgres import PostgresChat
-from pda_persistence.schema import context_capture, owner, settings
+from pda_persistence.schema import (
+    character_bundle,
+    context_capture,
+    owner,
+    settings,
+)
+from pda_persistence.schema import conversation as conversation_table
 from pda_persistence.settings import ChatCipher
 from pda_providers.capture import (
     CaptureComponent,
@@ -647,6 +653,24 @@ def test_chat_worker_captures_conversation_turn_into_postgres(
             cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
             chat = PostgresChat(sessions, cipher)
             conversation = await chat.ensure_owner_conversation(owner_id)
+            character_id = uuid4()
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(character_bundle).values(
+                        id=character_id,
+                        owner_id=owner_id,
+                        persona_id=conversation.persona_id,
+                        name="Aria",
+                        version=3,
+                        model_id="hiyori",
+                        rig_path="/models/hiyori/hiyori.json",
+                    )
+                )
+                await session.execute(
+                    update(conversation_table)
+                    .where(conversation_table.c.id == conversation.id)
+                    .values(character_id=character_id)
+                )
             store = PostgresContextCapture(sessions, cipher)
             provider_id = uuid4()
             gateway = LLMGateway(
@@ -683,6 +707,13 @@ def test_chat_worker_captures_conversation_turn_into_postgres(
             assert step.provider_id == provider_id
             assert step.settings.core_prompt_version == 1
             assert len(step.settings.prompt_hash) == 64
+            assert step.settings.character_id == character_id
+            assert step.settings.character_name == "Aria"
+            assert step.settings.bundle_version == 3
+            assert steps.stream.character is not None
+            assert steps.stream.character.id == character_id
+            assert steps.stream.character.name == "Aria"
+            assert steps.stream.character.bundle_version == 3
             bodies = [
                 component.body
                 for component in step.components
