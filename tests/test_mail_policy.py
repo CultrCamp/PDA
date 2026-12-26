@@ -169,6 +169,7 @@ def test_sidechannel_policy_allows_only_send():
     policy.check(MailOperation.SEND)
     assert policy.check_recipients(["ops@example.test"]) == ("ops@example.test",)
     for operation in (
+        MailOperation.LIST_ACCOUNTS,
         MailOperation.SEARCH,
         MailOperation.FETCH,
         MailOperation.MARK_READ,

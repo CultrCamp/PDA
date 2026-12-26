@@ -130,6 +130,8 @@ def _assert_tools_and_accounts(tools, result, account_id: UUID) -> None:
         "mail_list_accounts",
         "mail_search",
         "mail_get",
+        "mail_mark_read",
+        "mail_send",
     }
     for tool in tools:
         assert tool.input_schema["type"] == "object"
@@ -151,6 +153,22 @@ def _assert_tools_and_accounts(tools, result, account_id: UUID) -> None:
         "uid",
         "mark_read",
     }
+    mark_read = next(tool for tool in tools if tool.name == "mail_mark_read")
+    assert set(mark_read.input_schema["properties"]) == {
+        "account_id",
+        "folder",
+        "uid",
+    }
+    send = next(tool for tool in tools if tool.name == "mail_send")
+    assert set(send.input_schema["properties"]) == {
+        "account_id",
+        "to",
+        "cc",
+        "bcc",
+        "subject",
+        "body",
+    }
+    assert send.input_schema["required"] == ["account_id", "to"]
     accounts = result.structured_content["accounts"]
     assert accounts == [
         {

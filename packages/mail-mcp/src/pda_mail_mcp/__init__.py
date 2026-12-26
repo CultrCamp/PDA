@@ -1,10 +1,12 @@
-"""Mail MCP server: read tools over the async mail library (ADR-021)."""
+"""Mail MCP server: read/send tools over the async mail library (ADR-021)."""
 
 from pda_mail_mcp.models import (
     MailAccountsResult,
     MailAccountSummary,
     MailGetResult,
+    MailMarkReadResult,
     MailSearchResult,
+    MailSendResult,
 )
 from pda_mail_mcp.server import (
     MAX_TOOL_RESULT_BYTES,
@@ -19,7 +21,9 @@ __all__ = [
     "MailAccountsResult",
     "MailGetResult",
     "MailMCPDependencies",
+    "MailMarkReadResult",
     "MailSearchResult",
+    "MailSendResult",
     "build_mail_server",
     "create_mail_server",
 ]

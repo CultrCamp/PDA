@@ -11,6 +11,7 @@ from pda_api.mail_policy import MailPolicyBridge
 from pda_api.tools import install_tools
 from pda_mail.model import MailAccountCreate
 from pda_mail.service import MailAccountService
+from pda_mcp.registry import MCPToolArguments
 from pda_persistence.mail_memory import InMemoryMailStore
 from pda_persistence.tools import MemoryToolStore
 from pda_security.tools import (
@@ -338,7 +339,7 @@ def test_idempotency_deduplicates_proposals_and_rejects_changed_arguments():
         assert stored.json()["status"] == "succeeded"
 
 
-def test_unverified_mail_reads_are_denied_while_verified_mcp_reads_are_allowed():
+def test_mail_reads_require_mcp_transport_and_allow_explicit_mark_read():
     app, _, token, service, _, calls = tool_fixture(Effect.EMAIL_READ)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
@@ -347,6 +348,20 @@ def test_unverified_mail_reads_are_denied_while_verified_mcp_reads_are_allowed()
         assert response.json()["code"] == "mail_read_state_not_verified"
         assert calls == []
         tool = service.registry.tools["fixture"]
+        # ADR-021: an explicit mark-read MCP tool does not preserve read state,
+        # but the MCP path is allowed; account read is enforced by mail policy.
+        service.registry = ToolRegistry(
+            [
+                replace(
+                    tool,
+                    definition=tool.definition.model_copy(update={"transport": "mcp"}),
+                )
+            ]
+        )
+        proposal = tool_post(client)
+        assert proposal.status_code == 201
+        assert proposal.json()["status"] == "ready"
+        # A read-state-preserving MCP reader remains allowed as well.
         service.registry = ToolRegistry(
             [
                 replace(
@@ -357,9 +372,7 @@ def test_unverified_mail_reads_are_denied_while_verified_mcp_reads_are_allowed()
                 )
             ]
         )
-        proposal = tool_post(client)
-        assert proposal.status_code == 201
-        assert proposal.json()["status"] == "ready"
+        assert tool_post(client).status_code == 201
 
 
 class MailArguments(ToolArguments):
@@ -495,6 +508,77 @@ def test_mail_send_policy_denies_without_write_access_or_allowlist():
         empty = mail_post(client, account_id)
         assert empty.status_code == 403
         assert empty.json()["code"] == "mail_allowlist_empty"
+        assert calls == []
+
+
+def test_mail_send_policy_enforces_mcp_payload_arguments():
+    app, auth_store, token, service, _store, calls = tool_fixture(Effect.EMAIL_WRITE)
+
+    async def invoke(arguments, context):
+        calls.append((arguments.model_dump(), context))
+        return {"message_id": "synthetic"}
+
+    service.registry = ToolRegistry(
+        [
+            RegisteredTool(
+                ToolDefinition(
+                    tool_id="fixture",
+                    effect=Effect.EMAIL_WRITE,
+                    argument_type=MCPToolArguments,
+                    roles=frozenset({"owner"}),
+                    resources=frozenset({"doc-1"}),
+                    transport="mcp",
+                ),
+                invoke,
+            )
+        ]
+    )
+    mail_service = MailAccountService(InMemoryMailStore())
+    service.mail_send = MailPolicyBridge(mail_service)
+
+    async def seed() -> str:
+        owner_id = auth_store.state.owner_id
+        assert owner_id is not None
+        account = await mail_service.create_account(
+            owner_id,
+            MailAccountCreate.model_validate(
+                {
+                    "label": "work",
+                    "mode": "smtp_imap",
+                    "enabled": True,
+                    "access": {"read": False, "write": True},
+                    "smtp": {"host": "smtp.example.test"},
+                    "imap": {"host": "imap.example.test"},
+                }
+            ),
+        )
+        await mail_service.add_allowlist(owner_id, "ops@example.test")
+        return str(account.id)
+
+    def payload_post(client, payload):
+        return tool_post(
+            client,
+            body={
+                "tool_id": "fixture",
+                "arguments": {"resource_id": "doc-1", "payload": payload},
+            },
+        )
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        account_id = asyncio.run(seed())
+        ok = payload_post(
+            client,
+            {"account_id": account_id, "to": ["ops@example.test"], "subject": "Hi"},
+        )
+        assert ok.status_code == 201
+        assert ok.json()["status"] == "ready"
+        denied = payload_post(
+            client,
+            {"account_id": account_id, "to": ["intruder@example.test"]},
+        )
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "mail_recipient_not_allowed"
         assert calls == []
 
 
