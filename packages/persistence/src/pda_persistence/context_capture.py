@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -14,13 +14,29 @@ from uuid import UUID, uuid4
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import func, insert, select, tuple_, update
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy import (
+    and_,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    tuple_,
+    update,
+)
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from pda_persistence.db import affected_rows, session_scope
-from pda_persistence.schema import auth_audit, context_capture, settings
+from pda_persistence.schema import (
+    auth_audit,
+    context_capture,
+    deletion_tombstone,
+    settings,
+)
 from pda_persistence.settings import ChatCipher
 from pda_providers.capture import (
     CaptureKind,
@@ -47,6 +63,13 @@ def _redacted_body(body: JsonValue | None) -> JsonValue | None:
         "length": len(text),
         "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
+
+
+def _export_target_id(
+    kind: CaptureStreamKind, stream_id: UUID, *, redacted: bool
+) -> str:
+    mode = "redacted" if redacted else "raw"
+    return f"context_capture:{kind}:{stream_id}:{mode}"
 
 
 class ContextCaptureUnavailable(Exception):
@@ -222,6 +245,137 @@ class CaptureDeleteResultView(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     deleted_count: int
+
+
+async def _soft_delete_captures(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    match: ColumnElement[bool],
+    now: datetime,
+) -> int:
+    deleted = (
+        (
+            await session.execute(
+                update(context_capture)
+                .where(
+                    context_capture.c.owner_id == owner_id,
+                    context_capture.c.deleted_at.is_(None),
+                    match,
+                )
+                .values(deleted_at=now, components_cipher=b"")
+                .returning(context_capture.c.id, context_capture.c.character_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if not deleted:
+        return 0
+    statement = insert(deletion_tombstone).values(
+        [
+            {
+                "entity_type": "context_capture",
+                "entity_id": row["id"],
+                "deleted_at": now,
+                "scope_kind": (
+                    "character" if row["character_id"] is not None else "owner_shared"
+                ),
+                "version": 1,
+                "propagation_state": "propagated",
+            }
+            for row in deleted
+        ]
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=["entity_type", "entity_id"],
+        set_={
+            "deleted_at": statement.excluded.deleted_at,
+            "scope_kind": statement.excluded.scope_kind,
+            "version": statement.excluded.version,
+            "propagation_state": "propagated",
+        },
+    )
+    await session.execute(statement)
+    return len(deleted)
+
+
+async def soft_delete_captures_for_conversation(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    conversation_id: UUID,
+    now: datetime,
+) -> int:
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=and_(
+            context_capture.c.stream_kind == "conversation",
+            context_capture.c.stream_id == conversation_id,
+        ),
+        now=now,
+    )
+
+
+async def soft_delete_captures_for_turns(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    turn_ids: Iterable[UUID],
+    now: datetime,
+) -> int:
+    ids = list(dict.fromkeys(turn_ids))
+    if not ids:
+        return 0
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=and_(
+            context_capture.c.stream_kind == "conversation",
+            context_capture.c.turn_id.in_(ids),
+        ),
+        now=now,
+    )
+
+
+async def soft_delete_captures_for_memory(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    memory_id: UUID,
+    scope_kind: str,
+    character_id: UUID | None,
+    now: datetime,
+) -> int:
+    if scope_kind == "owner_shared":
+        scope_match: ColumnElement[bool] = true()
+    elif scope_kind == "character":
+        scope_match = (
+            context_capture.c.character_id == character_id
+            if character_id is not None
+            else false()
+        )
+    else:
+        raise ValueError(f"unsupported scope_kind: {scope_kind}")
+    match = or_(
+        context_capture.c.recalled_memory_ids.contains(
+            literal(
+                [memory_id],
+                type_=context_capture.c.recalled_memory_ids.type,
+            )
+        ),
+        and_(
+            func.cardinality(context_capture.c.recalled_memory_ids) == 0,
+            scope_match,
+        ),
+    )
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=match,
+        now=now,
+    )
 
 
 class PostgresContextCapture:
@@ -834,6 +988,30 @@ class PostgresContextCapture:
                 raise ContextCaptureMissing
             return self._step_view(row, include_bodies=include_bodies)
 
+    async def _audit_export(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        kind: CaptureStreamKind,
+        stream_id: UUID,
+        *,
+        redacted: bool,
+        trace_id: UUID,
+    ) -> None:
+        await session.execute(
+            insert(auth_audit).values(
+                event="diagnostics.context_exported",
+                outcome="ok",
+                trace_id=trace_id,
+                occurred_at=func.clock_timestamp(),
+                actor_id=owner_id,
+                session_id=None,
+                target_id=_export_target_id(kind, stream_id, redacted=redacted),
+                status_code=200,
+                error_code=None,
+            )
+        )
+
     async def export(
         self,
         owner_id: UUID,
@@ -841,8 +1019,9 @@ class PostgresContextCapture:
         stream_id: UUID,
         *,
         redacted: bool = False,
+        trace_id: UUID | None = None,
     ) -> CaptureExportView:
-        async with self._connection() as session:
+        async with self._connection() as session, session.begin():
             summary = await self._stream_summary(session, owner_id, kind, stream_id)
             if redacted and summary.character is not None:
                 summary = summary.model_copy(
@@ -869,7 +1048,7 @@ class PostgresContextCapture:
                 .mappings()
                 .all()
             )
-            return CaptureExportView(
+            view = CaptureExportView(
                 format_version=1,
                 exported_at=datetime.now(UTC),
                 redacted=redacted,
@@ -883,3 +1062,12 @@ class PostgresContextCapture:
                     for row in rows
                 ],
             )
+            await self._audit_export(
+                session,
+                owner_id,
+                kind,
+                stream_id,
+                redacted=view.redacted,
+                trace_id=trace_id or uuid4(),
+            )
+            return view

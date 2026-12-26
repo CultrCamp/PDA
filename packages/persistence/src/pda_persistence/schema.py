@@ -1387,7 +1387,7 @@ deletion_tombstone = Table(
     PrimaryKeyConstraint("entity_type", "entity_id"),
     CheckConstraint(
         "entity_type IN ('memory', 'conversation', 'message', 'character', "
-        "'knowledge_document', 'knowledge_chunk', 'target')",
+        "'knowledge_document', 'knowledge_chunk', 'target', 'context_capture')",
         name="deletion_tombstone_entity_type_check",
     ),
     CheckConstraint(
