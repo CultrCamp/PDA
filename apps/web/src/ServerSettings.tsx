@@ -2,6 +2,7 @@ import {
   ServerConnectionSection,
   useServerConnectionForm,
 } from "./ServerConnectionSection";
+import { ServerTimezoneSection } from "./ServerTimezoneSection";
 import type { SetupStatus } from "./setupApi";
 import { Button } from "./ui/primitives";
 
@@ -33,6 +34,7 @@ function ServerSettingsBody({ status }: { status: SetupStatus }) {
   const connection = useServerConnectionForm(status.server);
   return (
     <div className="ui-card settings-card setup-wizard">
+      <ServerTimezoneSection />
       <ServerConnectionSection
         server={status.server}
         title="DB/Redis 연결 설정"

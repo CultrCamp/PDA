@@ -9,6 +9,7 @@ import { NotificationSettings } from "./NotificationSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings";
 import { SecuritySettings } from "./SecuritySettings";
 import { ServerSettings } from "./ServerSettings";
+import { ServerTimezoneProvider } from "./ServerTimezoneContext";
 import { SettingsFrame } from "./SettingsFrame";
 import { SettingsHub } from "./SettingsHub";
 import { SetupWizard } from "./SetupWizard";
@@ -143,32 +144,38 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (legacy) {
     if (settingsPath) {
       return (
-        <AuthLayout label={settingsPageTitle(page)} wide>
-          <h1>{settingsPageTitle(page)}</h1>
-          {appearance ? (
-            <AppearanceSettings />
-          ) : character ? (
-            <CharacterSettings />
-          ) : notifications ? (
-            <NotificationSettings />
-          ) : (
-            <ReadySoonView title={settingsPageTitle(page)} />
-          )}
-          <Button onClick={() => navigate("/app")}>돌아가기</Button>
-        </AuthLayout>
+        <ServerTimezoneProvider mode="unavailable">
+          <AuthLayout label={settingsPageTitle(page)} wide>
+            <h1>{settingsPageTitle(page)}</h1>
+            {appearance ? (
+              <AppearanceSettings />
+            ) : character ? (
+              <CharacterSettings />
+            ) : notifications ? (
+              <NotificationSettings />
+            ) : (
+              <ReadySoonView title={settingsPageTitle(page)} />
+            )}
+            <Button onClick={() => navigate("/app")}>돌아가기</Button>
+          </AuthLayout>
+        </ServerTimezoneProvider>
       );
     }
-    return <div className="app-shell">{children}</div>;
+    return (
+      <ServerTimezoneProvider mode="unavailable">
+        <div className="app-shell">{children}</div>
+      </ServerTimezoneProvider>
+    );
   }
 
   const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
 
   if (loggedIn && !settingsPath && !setup && !licenses && !unavailable) {
     return (
-      <>
+      <ServerTimezoneProvider mode="authenticated">
         {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
         {children}
-      </>
+      </ServerTimezoneProvider>
     );
   }
 
@@ -180,48 +187,50 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const isHub = page === "/settings";
     const meta: Partial<Record<string, string>> = { "/settings/security": authMode };
     return (
-      <SettingsFrame
-        page={page}
-        title={title}
-        meta={meta}
-        connection={connection}
-        sidebarCollapsed={sidebarCollapsed}
-        onToggleSidebar={toggleSidebar}
-        mobileTopBar={
-          isHub ? (
-            <MobileTopBar title="설정" badge={`인증: ${authMode}`} />
+      <ServerTimezoneProvider mode="authenticated">
+        <SettingsFrame
+          page={page}
+          title={title}
+          meta={meta}
+          connection={connection}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          mobileTopBar={
+            isHub ? (
+              <MobileTopBar title="설정" badge={`인증: ${authMode}`} />
+            ) : (
+              <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
+            )
+          }
+        >
+          {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
+          {error && <p role="alert">{error}</p>}
+          {isHub ? (
+            <SettingsHub authMode={authMode} online={online} />
+          ) : character ? (
+            <CharacterSettings />
+          ) : appearance ? (
+            <AppearanceSettings />
+          ) : providers ? (
+            <ProviderSettings />
+          ) : integrations ? (
+            <IntegrationsSettings />
+          ) : notifications ? (
+            <NotificationSettings />
+          ) : server ? (
+            <ServerSettings status={setupStatus} onRefresh={refresh} />
+          ) : security ? (
+            <SecuritySettings onChanged={refresh} />
+          ) : diagnostics ? (
+            <DiagnosticsSettings />
+          ) : automation ? (
+            <AutomationSettings />
           ) : (
-            <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
-          )
-        }
-      >
-        {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
-        {error && <p role="alert">{error}</p>}
-        {isHub ? (
-          <SettingsHub authMode={authMode} online={online} />
-        ) : character ? (
-          <CharacterSettings />
-        ) : appearance ? (
-          <AppearanceSettings />
-        ) : providers ? (
-          <ProviderSettings />
-        ) : integrations ? (
-          <IntegrationsSettings />
-        ) : notifications ? (
-          <NotificationSettings />
-        ) : server ? (
-          <ServerSettings status={setupStatus} onRefresh={refresh} />
-        ) : security ? (
-          <SecuritySettings onChanged={refresh} />
-        ) : diagnostics ? (
-          <DiagnosticsSettings />
-        ) : automation ? (
-          <AutomationSettings />
-        ) : (
-          <ReadySoonView title={title} />
-        )}
-        {busy && <p role="status">인증 요청 처리 중</p>}
-      </SettingsFrame>
+            <ReadySoonView title={title} />
+          )}
+          {busy && <p role="status">인증 요청 처리 중</p>}
+        </SettingsFrame>
+      </ServerTimezoneProvider>
     );
   }
 

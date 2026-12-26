@@ -95,7 +95,11 @@ def install_diagnostics(app: FastAPI, owner: Authorize) -> None:
         redacted: bool = False,
     ) -> Response:
         export: CaptureExportView = await store(request).export(
-            owner_id, stream_kind, stream_id, redacted=redacted
+            owner_id,
+            stream_kind,
+            stream_id,
+            redacted=redacted,
+            trace_id=request.state.trace_id,
         )
         filename = _export_filename(
             stream_kind,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
@@ -16,17 +17,21 @@ import httpx2
 import pytest
 from fastapi import Request
 from sqlalchemy import insert, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_memory import MemoryEngine, MemoryProposal, MemorySource
 from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.context_capture import (
     ContextCaptureMissing,
     ContextCaptureUnavailable,
     PostgresContextCapture,
+    _export_target_id,
     soft_delete_captures_for_conversation,
     soft_delete_captures_for_memory,
     soft_delete_captures_for_turns,
@@ -35,6 +40,7 @@ from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.schema import (
+    auth_audit,
     character_bundle,
     context_capture,
     deletion_tombstone,
@@ -386,6 +392,24 @@ def _capture_app(store: PostgresContextCapture, owner_id: UUID):
     return app
 
 
+async def _audit_rows(sessions, trace_id: UUID) -> list[dict[str, Any]]:
+    async with sessions() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(auth_audit).where(auth_audit.c.trace_id == trace_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return [dict(row) for row in rows]
+
+
+def _serialized_audit(rows: list[dict[str, Any]]) -> str:
+    return json.dumps(rows, default=str)
+
+
 def test_capture_store_encrypts_components_and_requires_data_key(
     postgres_dsn: str,
 ) -> None:
@@ -469,7 +493,11 @@ def test_capture_store_encrypts_components_and_requires_data_key(
     asyncio.run(exercise())
 
 
-def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None:
+def test_api_lists_streams_steps_and_exports_raw_json(
+    postgres_dsn: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
     async def exercise() -> None:
         await apply_migrations(postgres_dsn)
         engine = create_engine(
@@ -548,6 +576,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     "/api/v1/diagnostics/context/streams?kind=conversation"
                 )
                 assert listed.status_code == 200, listed.text
+                assert listed.headers["cache-control"] == "no-store"
                 items = listed.json()["items"]
                 assert [item["stream_id"] for item in items] == [
                     str(stream_b),
@@ -586,6 +615,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps"
                 )
                 assert steps.status_code == 200, steps.text
+                assert steps.headers["cache-control"] == "no-store"
                 body = steps.json()
                 assert body["stream"]["stream_id"] == str(stream_a)
                 assert [item["id"] for item in body["steps"]] == [
@@ -608,6 +638,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps?include_bodies=true"
                 )
                 assert with_bodies.status_code == 200
+                assert with_bodies.headers["cache-control"] == "no-store"
                 assert (
                     with_bodies.json()["steps"][0]["components"][0]["body"]
                     == "SYNTHETIC-CORE-PROMPT"
@@ -621,6 +652,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps/{second.id}"
                 )
                 assert detail.status_code == 200, detail.text
+                assert detail.headers["cache-control"] == "no-store"
                 assert detail.json()["components"][0]["body"] == "SYNTHETIC-TOOL-RESULT"
 
                 exported = await client.get(
@@ -669,6 +701,29 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     == "lookup"
                 )
 
+                missing = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/{uuid4()}/export"
+                )
+                assert missing.status_code == 404
+                assert missing.json()["code"] == "not_found"
+                assert missing.headers["cache-control"] == "no-store"
+
+            exported_trace = UUID(exported.headers["x-trace-id"])
+            audit_rows = await _audit_rows(sessions, exported_trace)
+            assert len(audit_rows) == 1
+            audit = audit_rows[0]
+            assert audit["event"] == "diagnostics.context_exported"
+            assert audit["outcome"] == "ok"
+            assert audit["actor_id"] == owner_id
+            assert audit["target_id"] == f"context_capture:conversation:{stream_a}:raw"
+            assert audit["status_code"] == 200
+            assert audit["error_code"] is None
+            assert audit["occurred_at"].utcoffset() is not None
+            assert "SYNTHETIC-" not in _serialized_audit(audit_rows)
+
+            missing_trace = UUID(missing.headers["x-trace-id"])
+            assert await _audit_rows(sessions, missing_trace) == []
+
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=other_app), base_url=ORIGIN
             ) as other_client:
@@ -681,24 +736,28 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps"
                 )
                 assert other_steps.status_code == 404
+                assert other_steps.headers["cache-control"] == "no-store"
                 other_export = await other_client.get(
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/export"
                 )
                 assert other_export.status_code == 404
                 assert other_export.json()["code"] == "not_found"
+                assert other_export.headers["cache-control"] == "no-store"
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=unauthenticated),
                 base_url=ORIGIN,
             ) as anonymous:
-                assert (
-                    await anonymous.get("/api/v1/diagnostics/context/streams")
-                ).status_code == 401
-                assert (
-                    await anonymous.get(
-                        f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/export"
-                    )
-                ).status_code == 401
+                anonymous_streams = await anonymous.get(
+                    "/api/v1/diagnostics/context/streams"
+                )
+                assert anonymous_streams.status_code == 401
+                assert anonymous_streams.headers["cache-control"] == "no-store"
+                anonymous_export = await anonymous.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/export"
+                )
+                assert anonymous_export.status_code == 401
+                assert anonymous_export.headers["cache-control"] == "no-store"
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=unavailable_app),
@@ -707,6 +766,8 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                 response = await unavailable.get("/api/v1/diagnostics/context/streams")
                 assert response.status_code == 503
                 assert response.json()["code"] == "storage_unavailable"
+                assert response.headers["cache-control"] == "no-store"
+            assert "SYNTHETIC-" not in caplog.text
         finally:
             await engine.dispose()
 
@@ -1237,6 +1298,9 @@ def test_api_exports_redacted_json_without_raw_bodies(
                     rf'\d{{8}}-raw\.json"',
                     explicit_raw.headers["content-disposition"],
                 )
+                redacted_trace = UUID(redacted.headers["x-trace-id"])
+                default_trace = UUID(default.headers["x-trace-id"])
+                explicit_trace = UUID(explicit_raw.headers["x-trace-id"])
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=other_app), base_url=ORIGIN
@@ -1247,6 +1311,7 @@ def test_api_exports_redacted_json_without_raw_bodies(
                 )
                 assert other_export.status_code == 404
                 assert other_export.json()["code"] == "not_found"
+                assert other_export.headers["cache-control"] == "no-store"
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=unauthenticated),
@@ -1257,6 +1322,27 @@ def test_api_exports_redacted_json_without_raw_bodies(
                     f"{stream_id}/export?redacted=true"
                 )
                 assert anonymous_export.status_code == 401
+                assert anonymous_export.headers["cache-control"] == "no-store"
+
+            redacted_audits = await _audit_rows(sessions, redacted_trace)
+            default_audits = await _audit_rows(sessions, default_trace)
+            explicit_audits = await _audit_rows(sessions, explicit_trace)
+            audits = [*redacted_audits, *default_audits, *explicit_audits]
+            assert len(audits) == 3
+            assert [row["target_id"] for row in audits] == [
+                f"context_capture:conversation:{stream_id}:redacted",
+                f"context_capture:conversation:{stream_id}:raw",
+                f"context_capture:conversation:{stream_id}:raw",
+            ]
+            for row in audits:
+                assert row["event"] == "diagnostics.context_exported"
+                assert row["outcome"] == "ok"
+                assert row["actor_id"] == owner_id
+                assert row["status_code"] == 200
+                assert row["error_code"] is None
+            serialized = _serialized_audit(audits)
+            for marker in REDACTION_MARKERS:
+                assert marker not in serialized
         finally:
             await engine.dispose()
 
@@ -2055,3 +2141,148 @@ def test_capture_soft_delete_helpers_are_idempotent_and_handle_empty_turns(
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+def test_context_capture_export_fails_closed_when_audit_insert_fails(
+    postgres_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            stream_id = uuid4()
+            step = _step(
+                owner_id,
+                stream_id=stream_id,
+                started_at=datetime(2026, 12, 26, 4, 0, tzinfo=UTC),
+            )
+            await store.record(step)
+
+            async def fail_audit(
+                self: PostgresContextCapture,
+                session: Any,
+                owner_id: UUID,
+                kind: CaptureStreamKind,
+                stream_id: UUID,
+                *,
+                redacted: bool,
+                trace_id: UUID,
+            ) -> None:
+                del self, session, owner_id, kind, stream_id, redacted, trace_id
+                raise SQLAlchemyError("synthetic audit failure")
+
+            monkeypatch.setattr(PostgresContextCapture, "_audit_export", fail_audit)
+
+            with pytest.raises(ContextCaptureUnavailable):
+                await store.export(owner_id, "conversation", stream_id)
+
+            async def authorize(_request: Request) -> UUID:
+                return owner_id
+
+            app = create_app(authorize=authorize, origin=ORIGIN)
+            app.state.context_capture = store
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(
+                transport=transport, base_url=ORIGIN
+            ) as client:
+                response = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export"
+                )
+                assert response.status_code == 503
+                assert response.json()["code"] == "storage_unavailable"
+                assert response.headers["cache-control"] == "no-store"
+
+            async with sessions() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(auth_audit).where(auth_audit.c.actor_id == owner_id)
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            assert not rows
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_export_audits_when_auth_disabled(postgres_dsn: str) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            stream_id = uuid4()
+            step = _step(
+                owner_id,
+                stream_id=stream_id,
+                started_at=datetime(2026, 12, 26, 5, 0, tzinfo=UTC),
+            )
+            await store.record(step)
+
+            auth_store = MemoryAuthStore()
+            auth_store.state.owner_id = owner_id
+            app = create_app()
+            install_auth(
+                app,
+                AuthSettings(origin="https://testserver", mode="disabled"),
+                auth_store,
+            )
+            app.state.context_capture = store
+
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(
+                transport=transport, base_url="https://testserver"
+            ) as client:
+                response = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export"
+                )
+                assert response.status_code == 200, response.text
+                assert response.headers["cache-control"] == "no-store"
+
+            trace_id = UUID(response.headers["x-trace-id"])
+            rows = await _audit_rows(sessions, trace_id)
+            assert len(rows) == 1
+            assert rows[0]["event"] == "diagnostics.context_exported"
+            assert rows[0]["outcome"] == "ok"
+            assert rows[0]["actor_id"] == owner_id
+            assert rows[0]["target_id"] == (
+                f"context_capture:conversation:{stream_id}:raw"
+            )
+            assert rows[0]["status_code"] == 200
+            assert any(item.event == "disabled_access" for item in auth_store.audit)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("kind", ["conversation", "agentic_task_run"])
+@pytest.mark.parametrize("redacted", [False, True])
+def test_export_audit_target_id_fits_for_all_stream_kinds(
+    kind: CaptureStreamKind, redacted: bool
+) -> None:
+    stream_id = uuid4()
+    mode = "redacted" if redacted else "raw"
+    target_id = _export_target_id(kind, stream_id, redacted=redacted)
+    assert len(target_id) <= 128
+    assert target_id == f"context_capture:{kind}:{stream_id}:{mode}"
+    assert target_id.endswith(f":{mode}")
