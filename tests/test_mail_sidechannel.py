@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from email.message import EmailMessage
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import insert
 
 from pda_api.main import create_app
 from pda_mail import (
@@ -31,7 +33,13 @@ from pda_mail.sidechannel import SidechannelMailOutcome
 from pda_notifications.model import Notification, NotificationCreate
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.mail import PostgresMailStore
 from pda_persistence.mail_memory import InMemoryMailStore
+from pda_persistence.notifications import PostgresNotificationStore
+from pda_persistence.schema import owner
+from pda_persistence.settings import ChatCipher
 
 ORIGIN = "http://testserver"
 
@@ -69,6 +77,7 @@ class FakeSender:
         self.calls: list[tuple[SmtpEndpoint, object, EmailMessage]] = []
 
     async def send(self, endpoint: SmtpEndpoint, credentials, message) -> None:
+        await asyncio.sleep(0)
         self.calls.append((endpoint, credentials, message))
         if self.error is not None:
             raise self.error
@@ -97,6 +106,7 @@ class SpyMailService(MailService):
 class Harness:
     owner_id: UUID
     account: MailAccount
+    accounts: MailAccountService
     sender: FakeSender
     notifications: NotificationService
     notification: Notification
@@ -136,6 +146,7 @@ async def _setup(
     return Harness(
         owner_id=owner_id,
         account=account,
+        accounts=accounts,
         sender=sender,
         notifications=notifications,
         notification=notification,
@@ -337,24 +348,79 @@ def test_sidechannel_delivery_rejects_unsupported_or_disabled_accounts() -> None
 def test_sidechannel_path_policy_denies_receive_search_and_mark_read() -> None:
     async def scenario() -> None:
         harness = await _setup()
-        await harness.dispatcher.authorize(harness.owner_id, MailOperation.SEND)
+        policy = await harness.dispatcher.policy_for(harness.owner_id)
+        policy.check(MailOperation.SEND)
         for operation in (
             MailOperation.SEARCH,
             MailOperation.FETCH,
             MailOperation.MARK_READ,
         ):
             with pytest.raises(MailPolicyDenied) as denied:
-                await harness.dispatcher.authorize(harness.owner_id, operation)
+                policy.check(operation)
             assert denied.value.code == "mail_policy_operation_not_allowed"
         assert not hasattr(harness.dispatcher, "search")
         assert not hasattr(harness.dispatcher, "fetch")
         assert not hasattr(harness.dispatcher, "mark_read")
 
         empty = await _setup(allowlist=())
+        empty_policy = await empty.dispatcher.policy_for(empty.owner_id)
         with pytest.raises(MailPolicyDenied) as empty_denied:
-            await empty.dispatcher.authorize(empty.owner_id, MailOperation.SEND)
+            empty_policy.check(MailOperation.SEND)
         assert empty_denied.value.code == "mail_allowlist_empty"
         assert harness.sender.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_sidechannel_delivery_is_idempotent_for_already_sent_notification() -> None:
+    async def scenario() -> None:
+        harness = await _setup()
+        first = await _deliver(harness)
+        second = await _deliver(harness)
+        assert first.status == "sent"
+        assert second.status == "sent"
+        assert second.message_id is None
+        assert len(harness.mail.send_calls) == 1
+        assert len(harness.sender.calls) == 1
+        records = await harness.notifications.list_deliveries(
+            harness.owner_id, harness.notification.id
+        )
+        assert len(records) == 1
+        assert records[0].attempt == 1
+
+    asyncio.run(scenario())
+
+
+def test_sidechannel_delivery_serializes_concurrent_attempts() -> None:
+    async def scenario() -> None:
+        harness = await _setup()
+        outcomes = await asyncio.gather(_deliver(harness), _deliver(harness))
+        assert [outcome.status for outcome in outcomes] == ["sent", "sent"]
+        assert len(harness.mail.send_calls) == 1
+        assert len(harness.sender.calls) == 1
+        records = await harness.notifications.list_deliveries(
+            harness.owner_id, harness.notification.id
+        )
+        assert len(records) == 1
+
+    asyncio.run(scenario())
+
+
+def test_sidechannel_retry_after_failure_increments_attempt() -> None:
+    async def scenario() -> None:
+        harness = await _setup(sender_error=RuntimeError("smtp failure"))
+        failed = await _deliver(harness)
+        assert failed.status == "failed"
+        harness.sender.error = None
+        sent = await _deliver(harness)
+        assert sent.status == "sent"
+        assert len(harness.sender.calls) == 2
+        records = await harness.notifications.list_deliveries(
+            harness.owner_id, harness.notification.id
+        )
+        assert [record.status for record in records] == ["failed", "sent"]
+        assert [record.attempt for record in records] == [1, 2]
+        assert records[1].sent_at is not None
 
     asyncio.run(scenario())
 
@@ -495,3 +561,62 @@ def test_sidechannel_outcome_is_json_serializable() -> None:
         "message_id": None,
         "recipient_count": 0,
     }
+
+
+def test_sidechannel_delivery_persists_postgres_delivery_record(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_postgres(postgres_dsn))
+
+
+async def _exercise_postgres(dsn: str) -> None:
+    assert await apply_migrations(dsn, Path("migrations")) != []
+    owner_id = uuid4()
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        mail_store = PostgresMailStore(sessions, cipher)
+        accounts = MailAccountService(mail_store)
+        account = await accounts.create_account(
+            owner_id, MailAccountCreate.model_validate(_account_payload("smtp"))
+        )
+        await accounts.add_allowlist(owner_id, "ops@example.test")
+        notifications = NotificationService(PostgresNotificationStore(sessions, cipher))
+        notification = await notifications.create(
+            owner_id,
+            NotificationCreate(
+                severity="HIGH",
+                type="monitor.alert",
+                source_ref="incident:pg",
+                summary="synthetic alert body",
+                dedup_key="pg-alert-1",
+            ),
+        )
+        sender = FakeSender()
+        dispatcher = SidechannelMailDispatcher(
+            accounts, SpyMailService(mail_store, sender=sender), notifications
+        )
+        outcome = await dispatcher.deliver(
+            owner_id,
+            notification.id,
+            account_id=account.id,
+            recipients=("ops@example.test",),
+            subject="PDA alert",
+            body="synthetic alert body",
+        )
+        assert outcome.status == "sent"
+        assert len(sender.calls) == 1
+        records = await notifications.list_deliveries(owner_id, notification.id)
+        assert len(records) == 1
+        assert records[0].channel == "smtp"
+        assert records[0].status == "sent"
+        assert records[0].attempt == 1
+        assert records[0].destination_ref == str(account.id)
+        assert records[0].sent_at is not None
+        refreshed = await notifications.get(owner_id, notification.id)
+        assert refreshed.delivered_at is not None
+    finally:
+        await engine.dispose()

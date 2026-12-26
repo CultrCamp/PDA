@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Iterable
+import weakref
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
@@ -14,7 +16,7 @@ from pda_mail.client import MailService
 from pda_mail.errors import MailClientError
 from pda_mail.messages import MailDraft
 from pda_mail.model import MailMissing, MailUnavailable
-from pda_mail.policy import MailAccessPolicy, MailOperation, MailPolicyDenied, MailUsage
+from pda_mail.policy import MailAccessPolicy, MailPolicyDenied, MailUsage
 from pda_mail.service import MailAccountService
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,19 @@ class SidechannelMailOutcome(BaseModel):
     recipient_count: int = 0
 
 
+class SidechannelDeliveryRecord(Protocol):
+    """Read-only view of a notification delivery record."""
+
+    @property
+    def channel(self) -> str: ...
+
+    @property
+    def status(self) -> str: ...
+
+    @property
+    def attempt(self) -> int: ...
+
+
 class SidechannelDeliveryRecorder(Protocol):
     """Structural seam satisfied by ``pda_notifications.NotificationService``."""
 
@@ -58,6 +73,10 @@ class SidechannelDeliveryRecorder(Protocol):
         provider_id: str | None = None,
         error: str | None = None,
     ) -> object: ...
+
+    async def list_deliveries(
+        self, owner_id: UUID, notification_id: UUID
+    ) -> Sequence[SidechannelDeliveryRecord]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,9 +98,11 @@ def _status_for_error(code: str) -> SidechannelDeliveryStatus:
 class SidechannelMailDispatcher:
     """Deliver notification mail through the send-only sidechannel usage policy.
 
-    The dispatcher only exposes delivery and operation authorization. Receive,
+    The dispatcher only exposes the send path and its sidechannel policy. Receive,
     search, and mark-read operations are denied by ``MailAccessPolicy`` for
-    ``MailUsage.SIDECHANNEL`` before any mail library call.
+    ``MailUsage.SIDECHANNEL`` before any mail library call. Delivery for a
+    notification that already has a sent ``smtp`` record is skipped so replays
+    do not send the same notification twice.
     """
 
     def __init__(
@@ -93,13 +114,21 @@ class SidechannelMailDispatcher:
         self._accounts = accounts
         self._mail = mail
         self._recorder = recorder
+        self._locks: weakref.WeakValueDictionary[tuple[UUID, UUID], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
-    async def authorize(self, owner_id: UUID, operation: MailOperation) -> None:
-        policy = await self._sidechannel_policy(owner_id)
-        policy.check(operation)
-
-    async def _sidechannel_policy(self, owner_id: UUID) -> MailAccessPolicy:
+    async def policy_for(self, owner_id: UUID) -> MailAccessPolicy:
+        """Return the send-only usage policy for the sidechannel path."""
         return await self._accounts.policy_for(owner_id, None, MailUsage.SIDECHANNEL)
+
+    def _lock_for(self, owner_id: UUID, notification_id: UUID) -> asyncio.Lock:
+        key = (owner_id, notification_id)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
 
     async def deliver(
         self,
@@ -119,54 +148,88 @@ class SidechannelMailDispatcher:
             account_id=account_id,
             correlation_id=correlation_id or notification_id,
         )
+        async with self._lock_for(owner_id, notification_id):
+            return await self._deliver_locked(
+                context,
+                recipients=tuple(recipients),
+                subject=subject,
+                body=body,
+            )
+
+    async def _deliver_locked(
+        self,
+        context: _DeliveryContext,
+        *,
+        recipients: tuple[str, ...],
+        subject: str,
+        body: str,
+    ) -> SidechannelMailOutcome:
+        deliveries = await self._recorder.list_deliveries(
+            context.owner_id, context.notification_id
+        )
+        smtp_deliveries = [record for record in deliveries if record.channel == "smtp"]
+        if any(record.status == "sent" for record in smtp_deliveries):
+            logger.info(
+                "sidechannel_mail_delivery status=sent duplicate=true account_id=%s "
+                "notification_id=%s correlation_id=%s",
+                context.account_id,
+                context.notification_id,
+                context.correlation_id,
+            )
+            return SidechannelMailOutcome(status="sent")
+        attempt = max((record.attempt for record in smtp_deliveries), default=0) + 1
+
         try:
-            policy = await self._sidechannel_policy(owner_id)
-            normalized = policy.check_recipients(tuple(recipients))
+            policy = await self.policy_for(context.owner_id)
+            normalized = policy.check_recipients(recipients)
         except MailPolicyDenied as exc:
-            return await self._record_failure(context, "rejected", exc.code)
+            return await self._record_failure(context, attempt, "rejected", exc.code)
         except MailUnavailable:
             return await self._record_failure(
-                context, "failed", "mail_storage_unavailable"
+                context, attempt, "failed", "mail_storage_unavailable"
             )
 
         try:
             draft = MailDraft(to=normalized, subject=subject, body=body)
         except ValidationError:
             return await self._record_failure(
-                context, "rejected", "mail_message_invalid"
+                context, attempt, "rejected", "mail_message_invalid"
             )
 
         try:
-            result = await self._mail.send(owner_id, account_id, draft)
+            result = await self._mail.send(context.owner_id, context.account_id, draft)
         except MailPolicyDenied as exc:
-            return await self._record_failure(context, "rejected", exc.code)
+            return await self._record_failure(context, attempt, "rejected", exc.code)
         except MailClientError as exc:
             return await self._record_failure(
-                context, _status_for_error(exc.code), exc.code
+                context, attempt, _status_for_error(exc.code), exc.code
             )
         except MailMissing:
             return await self._record_failure(
-                context, "rejected", "mail_account_not_found"
+                context, attempt, "rejected", "mail_account_not_found"
             )
         except MailUnavailable:
             return await self._record_failure(
-                context, "failed", "mail_storage_unavailable"
+                context, attempt, "failed", "mail_storage_unavailable"
             )
         except Exception:  # noqa: BLE001 - never leak transport error text
-            return await self._record_failure(context, "failed", "mail_send_failed")
+            return await self._record_failure(
+                context, attempt, "failed", "mail_send_failed"
+            )
 
         await self._recorder.record_delivery(
-            owner_id,
-            notification_id,
+            context.owner_id,
+            context.notification_id,
             channel="smtp",
-            destination_ref=str(account_id),
+            destination_ref=str(context.account_id),
             status="sent",
+            attempt=attempt,
         )
         logger.info(
             "sidechannel_mail_delivery status=sent account_id=%s notification_id=%s "
             "correlation_id=%s recipients=%d",
-            account_id,
-            notification_id,
+            context.account_id,
+            context.notification_id,
             context.correlation_id,
             len(result.recipients),
         )
@@ -179,6 +242,7 @@ class SidechannelMailDispatcher:
     async def _record_failure(
         self,
         context: _DeliveryContext,
+        attempt: int,
         status: SidechannelDeliveryStatus,
         code: str,
     ) -> SidechannelMailOutcome:
@@ -188,6 +252,7 @@ class SidechannelMailDispatcher:
             channel="smtp",
             destination_ref=str(context.account_id),
             status=status,
+            attempt=attempt,
             error=code,
         )
         logger.info(
@@ -203,6 +268,7 @@ class SidechannelMailDispatcher:
 
 
 __all__ = [
+    "SidechannelDeliveryRecord",
     "SidechannelDeliveryRecorder",
     "SidechannelDeliveryStatus",
     "SidechannelMailDispatcher",
