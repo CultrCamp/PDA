@@ -5,34 +5,54 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from secrets import token_bytes
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import httpx2
 import pytest
 from fastapi import Request
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
+from pda_memory import MemoryEngine, MemoryProposal, MemorySource
 from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.capture_limits import prepare_capture_payload
 from pda_persistence.context_capture import (
+    CaptureConfigView,
+    CaptureRetentionConfig,
+    ContextCaptureConflict,
+    ContextCaptureInvalid,
+    ContextCaptureMissing,
     ContextCaptureUnavailable,
     PostgresContextCapture,
+    _export_target_id,
+    soft_delete_captures_for_conversation,
+    soft_delete_captures_for_memory,
+    soft_delete_captures_for_turns,
 )
 from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.memory import PostgresMemoryStore
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.schema import (
+    auth_audit,
     character_bundle,
     context_capture,
+    deletion_tombstone,
+    message,
     owner,
+    persona,
+    persona_traits,
     settings,
 )
 from pda_persistence.schema import conversation as conversation_table
@@ -43,6 +63,7 @@ from pda_providers.capture import (
     CaptureLocation,
     CaptureOutcome,
     CaptureStepRecord,
+    CaptureStreamKind,
     CaptureUsage,
 )
 from pda_providers.llm import (
@@ -94,12 +115,14 @@ def _components(
 def _step(
     owner_id: UUID,
     *,
+    stream_kind: CaptureStreamKind = "conversation",
     stream_id: UUID | None = None,
     turn_id: UUID | None = None,
     request_id: UUID | None = None,
     started_at: datetime,
     outcome: CaptureOutcome = "succeeded",
     error_code: str | None = None,
+    character_id: UUID | None = None,
     character_name: str | None = "Aria",
     bundle_version: int | None = 3,
     memory_ids: tuple[UUID, ...] = (),
@@ -141,7 +164,7 @@ def _step(
     return CaptureStepRecord(
         id=uuid4(),
         owner_id=owner_id,
-        stream_kind="conversation",
+        stream_kind=stream_kind,
         stream_id=stream_id,
         turn_id=turn_id,
         trace_id=uuid4(),
@@ -151,7 +174,11 @@ def _step(
         provider_key="synthetic-provider",
         core_prompt_version=1,
         prompt_hash="b" * 64,
-        character_id=uuid4() if character_name else None,
+        character_id=(
+            character_id
+            if character_id is not None
+            else (uuid4() if character_name else None)
+        ),
         character_name=character_name,
         bundle_version=bundle_version,
         outcome=outcome,
@@ -297,6 +324,97 @@ async def _insert_owner(sessions, owner_id: UUID) -> None:
         await session.execute(insert(owner).values(id=owner_id))
 
 
+async def _capture_state(
+    sessions, owner_id: UUID
+) -> dict[UUID, tuple[datetime | None, bytes]]:
+    async with sessions() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(
+                        context_capture.c.id,
+                        context_capture.c.deleted_at,
+                        context_capture.c.components_cipher,
+                    ).where(context_capture.c.owner_id == owner_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return {row["id"]: (row["deleted_at"], row["components_cipher"]) for row in rows}
+
+
+async def _capture_tombstones(
+    sessions, entity_ids: list[UUID]
+) -> dict[UUID, dict[str, Any]]:
+    async with sessions() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(
+                        deletion_tombstone.c.entity_id,
+                        deletion_tombstone.c.scope_kind,
+                        deletion_tombstone.c.propagation_state,
+                        deletion_tombstone.c.deleted_at,
+                        deletion_tombstone.c.version,
+                    ).where(
+                        deletion_tombstone.c.entity_type == "context_capture",
+                        deletion_tombstone.c.entity_id.in_(entity_ids),
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return {row["entity_id"]: dict(row) for row in rows}
+
+
+def _assert_soft_deleted(
+    state: dict[UUID, tuple[datetime | None, bytes]],
+    step_id: UUID,
+    now: datetime,
+) -> None:
+    deleted_at, components_cipher = state[step_id]
+    assert deleted_at == now
+    assert components_cipher == b""
+
+
+def _assert_intact(
+    state: dict[UUID, tuple[datetime | None, bytes]],
+    step_id: UUID,
+) -> None:
+    deleted_at, components_cipher = state[step_id]
+    assert deleted_at is None
+    assert components_cipher != b""
+
+
+def _capture_app(store: PostgresContextCapture, owner_id: UUID):
+    async def authorize(_request: Request) -> UUID:
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    app.state.context_capture = store
+    return app
+
+
+async def _audit_rows(sessions, trace_id: UUID) -> list[dict[str, Any]]:
+    async with sessions() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(auth_audit).where(auth_audit.c.trace_id == trace_id)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return [dict(row) for row in rows]
+
+
+def _serialized_audit(rows: list[dict[str, Any]]) -> str:
+    return json.dumps(rows, default=str)
+
+
 def test_capture_store_encrypts_components_and_requires_data_key(
     postgres_dsn: str,
 ) -> None:
@@ -380,7 +498,11 @@ def test_capture_store_encrypts_components_and_requires_data_key(
     asyncio.run(exercise())
 
 
-def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None:
+def test_api_lists_streams_steps_and_exports_raw_json(
+    postgres_dsn: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
     async def exercise() -> None:
         await apply_migrations(postgres_dsn)
         engine = create_engine(
@@ -459,6 +581,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     "/api/v1/diagnostics/context/streams?kind=conversation"
                 )
                 assert listed.status_code == 200, listed.text
+                assert listed.headers["cache-control"] == "no-store"
                 items = listed.json()["items"]
                 assert [item["stream_id"] for item in items] == [
                     str(stream_b),
@@ -497,6 +620,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps"
                 )
                 assert steps.status_code == 200, steps.text
+                assert steps.headers["cache-control"] == "no-store"
                 body = steps.json()
                 assert body["stream"]["stream_id"] == str(stream_a)
                 assert [item["id"] for item in body["steps"]] == [
@@ -519,6 +643,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps?include_bodies=true"
                 )
                 assert with_bodies.status_code == 200
+                assert with_bodies.headers["cache-control"] == "no-store"
                 assert (
                     with_bodies.json()["steps"][0]["components"][0]["body"]
                     == "SYNTHETIC-CORE-PROMPT"
@@ -532,6 +657,7 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps/{second.id}"
                 )
                 assert detail.status_code == 200, detail.text
+                assert detail.headers["cache-control"] == "no-store"
                 assert detail.json()["components"][0]["body"] == "SYNTHETIC-TOOL-RESULT"
 
                 exported = await client.get(
@@ -580,6 +706,29 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     == "lookup"
                 )
 
+                missing = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/{uuid4()}/export"
+                )
+                assert missing.status_code == 404
+                assert missing.json()["code"] == "not_found"
+                assert missing.headers["cache-control"] == "no-store"
+
+            exported_trace = UUID(exported.headers["x-trace-id"])
+            audit_rows = await _audit_rows(sessions, exported_trace)
+            assert len(audit_rows) == 1
+            audit = audit_rows[0]
+            assert audit["event"] == "diagnostics.context_exported"
+            assert audit["outcome"] == "ok"
+            assert audit["actor_id"] == owner_id
+            assert audit["target_id"] == f"context_capture:conversation:{stream_a}:raw"
+            assert audit["status_code"] == 200
+            assert audit["error_code"] is None
+            assert audit["occurred_at"].utcoffset() is not None
+            assert "SYNTHETIC-" not in _serialized_audit(audit_rows)
+
+            missing_trace = UUID(missing.headers["x-trace-id"])
+            assert await _audit_rows(sessions, missing_trace) == []
+
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=other_app), base_url=ORIGIN
             ) as other_client:
@@ -592,24 +741,28 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/steps"
                 )
                 assert other_steps.status_code == 404
+                assert other_steps.headers["cache-control"] == "no-store"
                 other_export = await other_client.get(
                     f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/export"
                 )
                 assert other_export.status_code == 404
                 assert other_export.json()["code"] == "not_found"
+                assert other_export.headers["cache-control"] == "no-store"
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=unauthenticated),
                 base_url=ORIGIN,
             ) as anonymous:
-                assert (
-                    await anonymous.get("/api/v1/diagnostics/context/streams")
-                ).status_code == 401
-                assert (
-                    await anonymous.get(
-                        f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/export"
-                    )
-                ).status_code == 401
+                anonymous_streams = await anonymous.get(
+                    "/api/v1/diagnostics/context/streams"
+                )
+                assert anonymous_streams.status_code == 401
+                assert anonymous_streams.headers["cache-control"] == "no-store"
+                anonymous_export = await anonymous.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/{stream_a}/export"
+                )
+                assert anonymous_export.status_code == 401
+                assert anonymous_export.headers["cache-control"] == "no-store"
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=unavailable_app),
@@ -620,6 +773,8 @@ def test_api_lists_streams_steps_and_exports_raw_json(postgres_dsn: str) -> None
                 assert response.json()["code"] == "storage_unavailable"
                 assert response.json()["reason"] == "store_not_configured"
                 assert "reason" not in listed.json()
+                assert response.headers["cache-control"] == "no-store"
+            assert "SYNTHETIC-" not in caplog.text
         finally:
             await engine.dispose()
 
@@ -1150,6 +1305,9 @@ def test_api_exports_redacted_json_without_raw_bodies(
                     rf'\d{{8}}-raw\.json"',
                     explicit_raw.headers["content-disposition"],
                 )
+                redacted_trace = UUID(redacted.headers["x-trace-id"])
+                default_trace = UUID(default.headers["x-trace-id"])
+                explicit_trace = UUID(explicit_raw.headers["x-trace-id"])
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=other_app), base_url=ORIGIN
@@ -1160,6 +1318,7 @@ def test_api_exports_redacted_json_without_raw_bodies(
                 )
                 assert other_export.status_code == 404
                 assert other_export.json()["code"] == "not_found"
+                assert other_export.headers["cache-control"] == "no-store"
 
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=unauthenticated),
@@ -1170,10 +1329,1812 @@ def test_api_exports_redacted_json_without_raw_bodies(
                     f"{stream_id}/export?redacted=true"
                 )
                 assert anonymous_export.status_code == 401
+                assert anonymous_export.headers["cache-control"] == "no-store"
+
+            redacted_audits = await _audit_rows(sessions, redacted_trace)
+            default_audits = await _audit_rows(sessions, default_trace)
+            explicit_audits = await _audit_rows(sessions, explicit_trace)
+            audits = [*redacted_audits, *default_audits, *explicit_audits]
+            assert len(audits) == 3
+            assert [row["target_id"] for row in audits] == [
+                f"context_capture:conversation:{stream_id}:redacted",
+                f"context_capture:conversation:{stream_id}:raw",
+                f"context_capture:conversation:{stream_id}:raw",
+            ]
+            for row in audits:
+                assert row["event"] == "diagnostics.context_exported"
+                assert row["outcome"] == "ok"
+                assert row["actor_id"] == owner_id
+                assert row["status_code"] == 200
+                assert row["error_code"] is None
+            serialized = _serialized_audit(audits)
+            for marker in REDACTION_MARKERS:
+                assert marker not in serialized
         finally:
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+def test_capture_retention_config_rejects_invalid_bounds() -> None:
+    assert CaptureRetentionConfig() == CaptureRetentionConfig(
+        default_days=7, min_days=1, max_days=30
+    )
+    for case in (
+        {"min_days": 0},
+        {"default_days": 0},
+        {"max_days": 0},
+        {"min_days": 5, "default_days": 4},
+        {"default_days": 31},
+        {"min_days": 2, "default_days": 1, "max_days": 30},
+        {"min_days": 1, "default_days": 7, "max_days": 6},
+        {"min_days": True},
+        {"default_days": True},
+        {"max_days": True},
+        {"min_days": "1"},
+    ):
+        with pytest.raises(ValueError):
+            CaptureRetentionConfig(**cast(Any, case))
+
+
+def test_capture_settings_defaults_legacy_row_and_audit(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+
+            default = await store.get_settings(owner_id)
+            assert default.model_dump() == {
+                "enabled": True,
+                "retention_days": 7,
+                "default_retention_days": 7,
+                "min_retention_days": 1,
+                "max_retention_days": 30,
+                "version": 0,
+                "updated_at": None,
+            }
+
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(settings).values(
+                        scope="diagnostics",
+                        key="context_capture",
+                        value={"enabled": False},
+                        schema_version=1,
+                        version=3,
+                    )
+                )
+            legacy = await store.get_settings(owner_id)
+            assert legacy.enabled is False
+            assert legacy.retention_days == 7
+            assert legacy.version == 3
+            assert legacy.updated_at is not None
+            assert await store.enabled(owner_id) is False
+
+            trace_id = uuid4()
+            updated = await store.update_settings(
+                owner_id,
+                enabled=True,
+                retention_days=10,
+                expected_version=3,
+                trace_id=trace_id,
+            )
+            assert updated.enabled is True
+            assert updated.retention_days == 10
+            assert updated.default_retention_days == 7
+            assert updated.min_retention_days == 1
+            assert updated.max_retention_days == 30
+            assert updated.version == 4
+            assert updated.updated_at is not None
+            assert (await store.get_settings(owner_id)).enabled is True
+
+            async with sessions() as session:
+                row = (
+                    await session.execute(
+                        select(settings.c.value, settings.c.version).where(
+                            settings.c.scope == "diagnostics",
+                            settings.c.key == "context_capture",
+                        )
+                    )
+                ).one()
+                assert row.value == {"enabled": True, "retention_days": 10}
+                assert row.version == 4
+                audit_rows = (
+                    (
+                        await session.execute(
+                            select(auth_audit).where(
+                                auth_audit.c.event
+                                == "diagnostics.capture_settings_updated"
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            assert len(audit_rows) == 1
+            audit = audit_rows[0]
+            assert audit["outcome"] == "ok"
+            assert audit["status_code"] == 200
+            assert audit["trace_id"] == trace_id
+            assert audit["actor_id"] == owner_id
+            assert audit["target_id"] == "context_capture"
+            assert audit["occurred_at"] is not None
+            assert "SYNTHETIC" not in json.dumps(dict(audit), default=str)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_capture_settings_legacy_out_of_bounds_retention_falls_back(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            store = PostgresContextCapture(
+                sessions,
+                ChatCipher({1: token_bytes(32)}, active_version=1),
+                CaptureRetentionConfig(default_days=4, min_days=2, max_days=5),
+            )
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(settings).values(
+                        scope="diagnostics",
+                        key="context_capture",
+                        value={"enabled": "yes", "retention_days": 99},
+                        schema_version=1,
+                        version=2,
+                    )
+                )
+            legacy = await store.get_settings(owner_id)
+            assert legacy.enabled is True
+            assert legacy.retention_days == 4
+            assert legacy.default_retention_days == 4
+            assert legacy.min_retention_days == 2
+            assert legacy.max_retention_days == 5
+            assert legacy.version == 2
+
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(settings)
+                    .where(
+                        settings.c.scope == "diagnostics",
+                        settings.c.key == "context_capture",
+                    )
+                    .values(value={"enabled": True, "retention_days": True})
+                )
+            bool_days = await store.get_settings(owner_id)
+            assert bool_days.retention_days == 4
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_update_settings_validates_and_keeps_custom_bounds(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            store = PostgresContextCapture(
+                sessions,
+                ChatCipher({1: token_bytes(32)}, active_version=1),
+                CaptureRetentionConfig(default_days=4, min_days=2, max_days=5),
+            )
+            default = await store.get_settings(owner_id)
+            assert default.retention_days == 4
+            assert default.default_retention_days == 4
+            assert default.min_retention_days == 2
+            assert default.max_retention_days == 5
+
+            for kwargs in (
+                {"enabled": "yes", "retention_days": 4},
+                {"enabled": True, "retention_days": True},
+                {"enabled": True, "retention_days": 1},
+                {"enabled": True, "retention_days": 6},
+                {"enabled": True, "retention_days": 4, "expected_version": -1},
+                {"enabled": True, "retention_days": 4, "expected_version": True},
+            ):
+                with pytest.raises(ContextCaptureInvalid):
+                    await store.update_settings(owner_id, **cast(Any, kwargs))
+
+            first = await store.update_settings(
+                owner_id, enabled=True, retention_days=5, expected_version=0
+            )
+            assert first.version == 1
+            assert first.retention_days == 5
+
+            with pytest.raises(ContextCaptureConflict):
+                await store.update_settings(
+                    owner_id,
+                    enabled=False,
+                    retention_days=2,
+                    expected_version=0,
+                )
+
+            current = await store.get_settings(owner_id)
+            assert current.enabled is True
+            assert current.retention_days == 5
+            assert current.version == 1
+            async with sessions() as session:
+                audit_count = await session.scalar(
+                    select(func.count())
+                    .select_from(auth_audit)
+                    .where(auth_audit.c.event == "diagnostics.capture_settings_updated")
+                )
+            assert audit_count == 1
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_update_settings_concurrent_first_save_conflicts(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            store = PostgresContextCapture(
+                sessions,
+                ChatCipher({1: token_bytes(32)}, active_version=1),
+            )
+            results = await asyncio.gather(
+                store.update_settings(
+                    owner_id,
+                    enabled=True,
+                    retention_days=5,
+                    expected_version=0,
+                ),
+                store.update_settings(
+                    owner_id,
+                    enabled=False,
+                    retention_days=3,
+                    expected_version=0,
+                ),
+                return_exceptions=True,
+            )
+            successes = [
+                result for result in results if isinstance(result, CaptureConfigView)
+            ]
+            conflicts = [
+                result
+                for result in results
+                if isinstance(result, ContextCaptureConflict)
+            ]
+            assert len(successes) >= 1
+            assert successes[0].version == 1
+            assert len(successes) + len(conflicts) == len(results)
+            for result in results:
+                assert not isinstance(result, ContextCaptureUnavailable)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_capture_toggle_applies_to_next_request_without_restart(
+    postgres_dsn: str, tmp_path
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=3, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            chat = PostgresChat(sessions, cipher)
+            conversation = await chat.ensure_owner_conversation(owner_id)
+            store = PostgresContextCapture(sessions, cipher)
+            gateway = LLMGateway(
+                MockLLMProvider(model=MODEL, deltas=("확인 응답입니다.",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "slot", subscription_id=owner_id
+                ),
+                timeout_seconds=2,
+                capture=store,
+                provider_id=uuid4(),
+                provider_key="synthetic-provider",
+            )
+            worker = ChatWorker(chat, MainAgent(gateway, MODEL), owner_id)
+
+            off = await store.update_settings(owner_id, enabled=False, retention_days=7)
+            assert off.enabled is False
+            await chat.submit(owner_id, uuid4(), "SYNTHETIC-OFF-REQUEST", uuid4())
+            assert await worker.tick() is True
+            assert (await store.streams(owner_id)).items == []
+
+            on = await store.update_settings(owner_id, enabled=True, retention_days=7)
+            assert on.enabled is True
+            await chat.submit(owner_id, uuid4(), "SYNTHETIC-ON-REQUEST", uuid4())
+            assert await worker.tick() is True
+            page = await store.streams(owner_id)
+            assert len(page.items) == 1
+            assert page.items[0].stream_id == conversation.id
+            assert page.items[0].step_count == 1
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_cleanup_expired_uses_updated_retention_and_scrubs(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=3, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            other_owner = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+            old_step = _step(owner_id, started_at=now - timedelta(days=4))
+            fresh_step = _step(
+                owner_id,
+                started_at=now - timedelta(days=1),
+                memory_ids=(uuid4(),),
+            )
+            for item in (old_step, fresh_step):
+                await store.record(item)
+
+            assert await store.cleanup_expired(owner_id, now) == 0
+            assert await store.cleanup_expired(other_owner, now) == 0
+            assert len((await store.streams(owner_id)).items) == 2
+
+            updated = await store.update_settings(
+                owner_id, enabled=False, retention_days=3
+            )
+            assert updated.retention_days == 3
+            assert await store.cleanup_expired(owner_id, now) == 1
+
+            async with sessions() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(context_capture).where(
+                                context_capture.c.owner_id == owner_id
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            by_id = {row["id"]: row for row in rows}
+            deleted = by_id[old_step.id]
+            assert deleted["deleted_at"] == now
+            assert deleted["components_cipher"] == b""
+            assert deleted["recalled_memory_ids"] == []
+            fresh = by_id[fresh_step.id]
+            assert fresh["deleted_at"] is None
+            assert fresh["components_cipher"] != b""
+            assert fresh["recalled_memory_ids"] != []
+
+            page = await store.streams(owner_id)
+            assert [item.stream_id for item in page.items] == [fresh_step.stream_id]
+            with pytest.raises(ContextCaptureMissing):
+                await store.export(owner_id, "conversation", old_step.stream_id)
+            with pytest.raises(ContextCaptureMissing):
+                await store.steps(owner_id, "conversation", old_step.stream_id)
+            assert (await store.streams(other_owner)).items == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_storage_summary_counts_active_owner_captures_only(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=3, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            other_owner = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            base = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
+            first = _step(owner_id, started_at=base)
+            second = _step(owner_id, started_at=base + timedelta(hours=1))
+            deleted = _step(owner_id, started_at=base - timedelta(days=2))
+            for item in (first, second, deleted):
+                await store.record(item)
+            await store.delete_all(
+                owner_id,
+                now=base + timedelta(hours=2),
+            )
+            # The above deletes all owner captures; record fresh ones afterwards.
+            third = _step(owner_id, started_at=base + timedelta(hours=3))
+            fourth = _step(owner_id, started_at=base + timedelta(hours=4))
+            await store.record(third)
+            await store.record(fourth)
+
+            async with sessions() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(context_capture.c.components_cipher).where(
+                                context_capture.c.owner_id == owner_id,
+                                context_capture.c.deleted_at.is_(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            summary = await store.storage_summary(owner_id)
+            assert summary.capture_count == 2
+            assert summary.total_bytes == sum(len(value) for value in rows)
+            assert summary.oldest_captured_at == base + timedelta(hours=3)
+            other_summary = await store.storage_summary(other_owner)
+            assert other_summary.capture_count == 0
+            assert other_summary.total_bytes == 0
+            assert other_summary.oldest_captured_at is None
+
+            await store.cleanup_expired(owner_id, base + timedelta(days=30))
+            empty = await store.storage_summary(owner_id)
+            assert empty.capture_count == 0
+            assert empty.total_bytes == 0
+            assert empty.oldest_captured_at is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_api_capture_settings_summary_delete_and_audit(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            other_owner = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            base = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
+            first = _step(
+                owner_id,
+                started_at=base,
+                components=_components(
+                    uuid4(),
+                    [
+                        (
+                            "messages",
+                            "conversation_history",
+                            "SYNTHETIC-CAPTURE-SECRET-197",
+                            {"turn_id": str(uuid4()), "message_index": 0},
+                        )
+                    ],
+                ),
+            )
+            second = _step(owner_id, started_at=base + timedelta(seconds=1))
+            for item in (first, second):
+                await store.record(item)
+            async with sessions() as session:
+                owner_rows = (
+                    (
+                        await session.execute(
+                            select(
+                                context_capture.c.id,
+                                context_capture.c.components_cipher,
+                            ).where(
+                                context_capture.c.owner_id == owner_id,
+                                context_capture.c.deleted_at.is_(None),
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            expected_bytes = sum(len(row["components_cipher"]) for row in owner_rows)
+
+            async def authorize(_request: Request) -> UUID:
+                return owner_id
+
+            async def authorize_other(_request: Request) -> UUID:
+                return other_owner
+
+            app = create_app(authorize=authorize, origin=ORIGIN)
+            app.state.context_capture = store
+            other_app = create_app(authorize=authorize_other, origin=ORIGIN)
+            other_app.state.context_capture = store
+            unauthenticated = create_app()
+
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(
+                transport=transport, base_url=ORIGIN
+            ) as client:
+                settings_response = await client.get(
+                    "/api/v1/diagnostics/context/settings"
+                )
+                assert settings_response.status_code == 200, settings_response.text
+                assert settings_response.json() == {
+                    "enabled": True,
+                    "retention_days": 7,
+                    "default_retention_days": 7,
+                    "min_retention_days": 1,
+                    "max_retention_days": 30,
+                    "version": 0,
+                    "updated_at": None,
+                }
+
+                no_origin = await client.put(
+                    "/api/v1/diagnostics/context/settings",
+                    json={"enabled": False, "retention_days": 5},
+                )
+                assert no_origin.status_code == 403
+                assert no_origin.json()["code"] == "origin_denied"
+
+                updated = await client.put(
+                    "/api/v1/diagnostics/context/settings",
+                    json={
+                        "enabled": False,
+                        "retention_days": 5,
+                        "expected_version": 0,
+                    },
+                    headers={"Origin": ORIGIN},
+                )
+                assert updated.status_code == 200, updated.text
+                updated_body = updated.json()
+                assert updated_body["enabled"] is False
+                assert updated_body["retention_days"] == 5
+                assert updated_body["version"] == 1
+                assert updated_body["updated_at"] is not None
+
+                stale = await client.put(
+                    "/api/v1/diagnostics/context/settings",
+                    json={
+                        "enabled": True,
+                        "retention_days": 5,
+                        "expected_version": 0,
+                    },
+                    headers={"Origin": ORIGIN},
+                )
+                assert stale.status_code == 409
+                assert stale.json()["code"] == "context_capture_version_conflict"
+
+                for invalid_days in (0, 31):
+                    invalid = await client.put(
+                        "/api/v1/diagnostics/context/settings",
+                        json={"enabled": True, "retention_days": invalid_days},
+                        headers={"Origin": ORIGIN},
+                    )
+                    assert invalid.status_code == 422
+                    assert invalid.json()["code"] == "invalid_request"
+
+                extra = await client.put(
+                    "/api/v1/diagnostics/context/settings",
+                    json={
+                        "enabled": True,
+                        "retention_days": 5,
+                        "unexpected": True,
+                    },
+                    headers={"Origin": ORIGIN},
+                )
+                assert extra.status_code == 422
+                assert extra.json()["code"] == "invalid_request"
+
+                summary = await client.get("/api/v1/diagnostics/context/summary")
+                assert summary.status_code == 200, summary.text
+                summary_body = summary.json()
+                assert summary_body["capture_count"] == 2
+                assert summary_body["total_bytes"] == expected_bytes
+                assert summary_body["oldest_captured_at"].startswith(
+                    "2026-12-26T01:00:00"
+                )
+
+                no_origin_delete = await client.delete(
+                    "/api/v1/diagnostics/context/captures"
+                )
+                assert no_origin_delete.status_code == 403
+                assert no_origin_delete.json()["code"] == "origin_denied"
+
+                deleted = await client.delete(
+                    "/api/v1/diagnostics/context/captures",
+                    headers={"Origin": ORIGIN},
+                )
+                assert deleted.status_code == 200, deleted.text
+                assert deleted.json() == {"deleted_count": 2}
+                delete_trace_id = UUID(deleted.headers["x-trace-id"])
+
+                streams = await client.get("/api/v1/diagnostics/context/streams")
+                assert streams.json()["items"] == []
+                export = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{first.stream_id}/export"
+                )
+                assert export.status_code == 404
+                assert export.json()["code"] == "not_found"
+                empty_summary = await client.get("/api/v1/diagnostics/context/summary")
+                assert empty_summary.json() == {
+                    "capture_count": 0,
+                    "total_bytes": 0,
+                    "oldest_captured_at": None,
+                }
+                again = await client.delete(
+                    "/api/v1/diagnostics/context/captures",
+                    headers={"Origin": ORIGIN},
+                )
+                assert again.status_code == 200
+                assert again.json() == {"deleted_count": 0}
+
+                async with sessions() as session:
+                    deleted_rows = (
+                        (
+                            await session.execute(
+                                select(context_capture).where(
+                                    context_capture.c.owner_id == owner_id
+                                )
+                            )
+                        )
+                        .mappings()
+                        .all()
+                    )
+                assert len(deleted_rows) == 2
+                for row in deleted_rows:
+                    assert row["deleted_at"] is not None
+                    assert row["components_cipher"] == b""
+                    assert row["recalled_memory_ids"] == []
+
+                async with sessions() as session:
+                    audit_rows = (
+                        (
+                            await session.execute(
+                                select(auth_audit).order_by(auth_audit.c.id)
+                            )
+                        )
+                        .mappings()
+                        .all()
+                    )
+                settings_audits = [
+                    row
+                    for row in audit_rows
+                    if row["event"] == "diagnostics.capture_settings_updated"
+                ]
+                delete_audits = [
+                    row
+                    for row in audit_rows
+                    if row["event"] == "diagnostics.captures_deleted_all"
+                ]
+                assert len(settings_audits) == 1
+                assert len(delete_audits) == 2
+                settings_audit = settings_audits[0]
+                assert settings_audit["outcome"] == "ok"
+                assert settings_audit["status_code"] == 200
+                assert settings_audit["target_id"] == "context_capture"
+                assert settings_audit["actor_id"] == owner_id
+                assert settings_audit["trace_id"] == UUID(updated.headers["x-trace-id"])
+                assert delete_audits[0]["outcome"] == "ok"
+                assert delete_audits[0]["status_code"] == 200
+                assert delete_audits[0]["target_id"] == "context_capture"
+                assert delete_audits[0]["actor_id"] == owner_id
+                assert delete_audits[0]["trace_id"] == delete_trace_id
+                audit_dump = json.dumps([dict(row) for row in audit_rows], default=str)
+                assert "SYNTHETIC-CAPTURE-SECRET-197" not in audit_dump
+                assert "SYNTHETIC-" not in audit_dump
+
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=other_app),
+                base_url=ORIGIN,
+            ) as other_client:
+                other_summary = await other_client.get(
+                    "/api/v1/diagnostics/context/summary"
+                )
+                assert other_summary.status_code == 200
+                assert other_summary.json() == {
+                    "capture_count": 0,
+                    "total_bytes": 0,
+                    "oldest_captured_at": None,
+                }
+                other_streams = await other_client.get(
+                    "/api/v1/diagnostics/context/streams"
+                )
+                assert other_streams.json()["items"] == []
+                other_delete = await other_client.delete(
+                    "/api/v1/diagnostics/context/captures",
+                    headers={"Origin": ORIGIN},
+                )
+                assert other_delete.status_code == 200
+                assert other_delete.json() == {"deleted_count": 0}
+
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=unauthenticated),
+                base_url=ORIGIN,
+            ) as anonymous:
+                assert (
+                    await anonymous.get("/api/v1/diagnostics/context/settings")
+                ).status_code == 401
+                assert (
+                    await anonymous.get("/api/v1/diagnostics/context/summary")
+                ).status_code == 401
+                assert (
+                    await anonymous.put(
+                        "/api/v1/diagnostics/context/settings",
+                        json={"enabled": True, "retention_days": 7},
+                        headers={"Origin": ORIGIN},
+                    )
+                ).status_code == 401
+                assert (
+                    await anonymous.delete(
+                        "/api/v1/diagnostics/context/captures",
+                        headers={"Origin": ORIGIN},
+                    )
+                ).status_code == 401
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_delete_conversation_soft_deletes_its_captures_and_keeps_others(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            chat = PostgresChat(sessions, cipher)
+            target = await chat.ensure_owner_conversation(owner_id)
+            other_conversation_id = uuid4()
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(conversation_table).values(
+                        id=other_conversation_id,
+                        owner_id=owner_id,
+                        persona_id=target.persona_id,
+                        active=False,
+                    )
+                )
+            now = datetime(2026, 12, 26, 4, 0, tzinfo=UTC)
+            base = now - timedelta(minutes=10)
+            target_character_step = _step(
+                owner_id,
+                stream_id=target.id,
+                turn_id=uuid4(),
+                started_at=base,
+                character_name="Aria",
+            )
+            target_shared_step = _step(
+                owner_id,
+                stream_id=target.id,
+                turn_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            other_conversation_step = _step(
+                owner_id,
+                stream_id=other_conversation_id,
+                started_at=base + timedelta(seconds=2),
+            )
+            agentic_step = _step(
+                owner_id,
+                stream_kind="agentic_task_run",
+                stream_id=target.id,
+                turn_id=target_character_step.turn_id,
+                started_at=base + timedelta(seconds=3),
+            )
+            for item in (
+                target_character_step,
+                target_shared_step,
+                other_conversation_step,
+                agentic_step,
+            ):
+                await store.record(item)
+
+            await chat.delete_conversation(owner_id, target.id, now)
+
+            state = await _capture_state(sessions, owner_id)
+            _assert_soft_deleted(state, target_character_step.id, now)
+            _assert_soft_deleted(state, target_shared_step.id, now)
+            _assert_intact(state, other_conversation_step.id)
+            _assert_intact(state, agentic_step.id)
+
+            tombstones = await _capture_tombstones(
+                sessions,
+                [target_character_step.id, target_shared_step.id],
+            )
+            assert set(tombstones) == {
+                target_character_step.id,
+                target_shared_step.id,
+            }
+            assert tombstones[target_character_step.id]["scope_kind"] == "character"
+            assert tombstones[target_shared_step.id]["scope_kind"] == "owner_shared"
+            for item in tombstones.values():
+                assert item["propagation_state"] == "propagated"
+                assert item["deleted_at"] == now
+                assert item["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [other_conversation_step.id, agentic_step.id],
+                )
+                == {}
+            )
+
+            streams = await store.streams(owner_id, kind="conversation")
+            assert [item.stream_id for item in streams.items] == [other_conversation_id]
+            with pytest.raises(ContextCaptureMissing):
+                await store.steps(owner_id, "conversation", target.id)
+            with pytest.raises(ContextCaptureMissing):
+                await store.step(
+                    owner_id,
+                    "conversation",
+                    target.id,
+                    target_character_step.id,
+                )
+            with pytest.raises(ContextCaptureMissing):
+                await store.export(owner_id, "conversation", target.id)
+            kept_steps = await store.steps(
+                owner_id, "conversation", other_conversation_id
+            )
+            assert [item.id for item in kept_steps.steps] == [
+                other_conversation_step.id
+            ]
+            agentic_steps = await store.steps(owner_id, "agentic_task_run", target.id)
+            assert [item.id for item in agentic_steps.steps] == [agentic_step.id]
+
+            app = _capture_app(store, owner_id)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+            ) as client:
+                listed = await client.get(
+                    "/api/v1/diagnostics/context/streams?kind=conversation"
+                )
+                assert listed.status_code == 200, listed.text
+                assert [item["stream_id"] for item in listed.json()["items"]] == [
+                    str(other_conversation_id)
+                ]
+                deleted_steps = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{target.id}/steps"
+                )
+                assert deleted_steps.status_code == 404
+                deleted_export = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{target.id}/export"
+                )
+                assert deleted_export.status_code == 404
+                kept_response = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{other_conversation_id}/steps"
+                )
+                assert kept_response.status_code == 200
+                assert [item["id"] for item in kept_response.json()["steps"]] == [
+                    str(other_conversation_step.id)
+                ]
+
+            other_app = _capture_app(store, uuid4())
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=other_app), base_url=ORIGIN
+            ) as other_client:
+                other_list = await other_client.get(
+                    "/api/v1/diagnostics/context/streams"
+                )
+                assert other_list.status_code == 200
+                assert other_list.json()["items"] == []
+                other_steps = await other_client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{other_conversation_id}/steps"
+                )
+                assert other_steps.status_code == 404
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_api_capture_settings_respects_custom_retention_bounds(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=3, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            store = PostgresContextCapture(
+                sessions,
+                ChatCipher({1: token_bytes(32)}, active_version=1),
+                CaptureRetentionConfig(default_days=4, min_days=2, max_days=5),
+            )
+
+            async def authorize(_request: Request) -> UUID:
+                return owner_id
+
+            app = create_app(authorize=authorize, origin=ORIGIN)
+            app.state.context_capture = store
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+            ) as client:
+                settings_response = await client.get(
+                    "/api/v1/diagnostics/context/settings"
+                )
+                assert settings_response.status_code == 200
+                body = settings_response.json()
+                assert body["retention_days"] == 4
+                assert body["default_retention_days"] == 4
+                assert body["min_retention_days"] == 2
+                assert body["max_retention_days"] == 5
+                for invalid_days in (1, 6):
+                    invalid = await client.put(
+                        "/api/v1/diagnostics/context/settings",
+                        json={"enabled": True, "retention_days": invalid_days},
+                        headers={"Origin": ORIGIN},
+                    )
+                    assert invalid.status_code == 422
+                    assert invalid.json()["code"] == "invalid_request"
+                accepted = await client.put(
+                    "/api/v1/diagnostics/context/settings",
+                    json={
+                        "enabled": True,
+                        "retention_days": 5,
+                        "expected_version": 0,
+                    },
+                    headers={"Origin": ORIGIN},
+                )
+                assert accepted.status_code == 200
+                assert accepted.json()["retention_days"] == 5
+                assert accepted.json()["version"] == 1
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_cleanup_expired_soft_deletes_captures_for_expired_turns_only(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            chat = PostgresChat(sessions, cipher)
+            conversation = await chat.ensure_owner_conversation(owner_id)
+
+            expired_turn = await chat.submit(
+                owner_id, uuid4(), "SYNTHETIC-EXPIRED", uuid4()
+            )
+            expired_claim = await chat.claim(owner_id, uuid4())
+            assert expired_claim is not None
+            await chat.finish(expired_claim, "chat.completed", reply="expired reply")
+
+            kept_turn = await chat.submit(owner_id, uuid4(), "SYNTHETIC-KEPT", uuid4())
+            kept_claim = await chat.claim(owner_id, uuid4())
+            assert kept_claim is not None
+            await chat.finish(kept_claim, "chat.completed", reply="kept reply")
+
+            now = datetime(2026, 12, 26, 5, 0, tzinfo=UTC)
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(message)
+                    .where(message.c.turn_id == expired_turn.id)
+                    .values(expires_at=now - timedelta(minutes=1))
+                )
+                await session.execute(
+                    update(message)
+                    .where(message.c.turn_id == kept_turn.id)
+                    .values(expires_at=now + timedelta(days=1))
+                )
+            base = now - timedelta(minutes=10)
+            expired_first = _step(
+                owner_id,
+                stream_id=conversation.id,
+                turn_id=expired_turn.id,
+                started_at=base,
+            )
+            expired_second = _step(
+                owner_id,
+                stream_id=conversation.id,
+                turn_id=expired_turn.id,
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            kept_step = _step(
+                owner_id,
+                stream_id=conversation.id,
+                turn_id=kept_turn.id,
+                started_at=base + timedelta(seconds=2),
+            )
+            agentic_step = _step(
+                owner_id,
+                stream_kind="agentic_task_run",
+                stream_id=conversation.id,
+                turn_id=expired_turn.id,
+                started_at=base + timedelta(seconds=3),
+            )
+            for item in (
+                expired_first,
+                expired_second,
+                kept_step,
+                agentic_step,
+            ):
+                await store.record(item)
+
+            result = await chat.cleanup_expired(owner_id, now)
+            assert result.messages_expired == 2
+
+            state = await _capture_state(sessions, owner_id)
+            _assert_soft_deleted(state, expired_first.id, now)
+            _assert_soft_deleted(state, expired_second.id, now)
+            _assert_intact(state, kept_step.id)
+            _assert_intact(state, agentic_step.id)
+
+            tombstones = await _capture_tombstones(
+                sessions, [expired_first.id, expired_second.id]
+            )
+            assert set(tombstones) == {expired_first.id, expired_second.id}
+            assert tombstones[expired_first.id]["scope_kind"] == "character"
+            assert tombstones[expired_second.id]["scope_kind"] == "owner_shared"
+            for item in tombstones.values():
+                assert item["propagation_state"] == "propagated"
+                assert item["deleted_at"] == now
+                assert item["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [kept_step.id, agentic_step.id],
+                )
+                == {}
+            )
+
+            steps = await store.steps(owner_id, "conversation", conversation.id)
+            assert [item.id for item in steps.steps] == [kept_step.id]
+            with pytest.raises(ContextCaptureMissing):
+                await store.step(
+                    owner_id,
+                    "conversation",
+                    conversation.id,
+                    expired_first.id,
+                )
+            agentic_steps = await store.steps(
+                owner_id, "agentic_task_run", conversation.id
+            )
+            assert [item.id for item in agentic_steps.steps] == [agentic_step.id]
+
+            app = _capture_app(store, owner_id)
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+            ) as client:
+                listed = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{conversation.id}/steps"
+                )
+                assert listed.status_code == 200, listed.text
+                assert [item["id"] for item in listed.json()["steps"]] == [
+                    str(kept_step.id)
+                ]
+                deleted_detail = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{conversation.id}/steps/{expired_first.id}"
+                )
+                assert deleted_detail.status_code == 404
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_connection_preserves_context_capture_invalid(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            store = PostgresContextCapture(
+                sessions,
+                ChatCipher({1: token_bytes(32)}, active_version=1),
+            )
+            with pytest.raises(ContextCaptureInvalid):
+                async with store._connection():
+                    raise ContextCaptureInvalid("invalid")
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_memory_delete_shared_soft_deletes_recalled_and_empty_list_captures(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            now = datetime(2026, 12, 26, 6, 0, tzinfo=UTC)
+            memory_engine = MemoryEngine(
+                PostgresMemoryStore(sessions), clock=lambda: now
+            )
+            created = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    type="semantic",
+                    area="personal",
+                    scope_kind="owner_shared",
+                    content="Synthetic shared memory.",
+                    sources=(MemorySource(source_kind="manual"),),
+                ),
+                actor="user",
+                now=now,
+            )
+            assert created.applied and created.memory is not None
+            memory_id = created.memory.id
+            base = now - timedelta(minutes=10)
+            explicit_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base,
+                character_name="Aria",
+                memory_ids=(memory_id,),
+            )
+            explicit_shared = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(memory_id,),
+            )
+            empty_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=2),
+                character_name="Aria",
+                memory_ids=(),
+            )
+            empty_shared = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=3),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(),
+            )
+            agentic_recall = _step(
+                owner_id,
+                stream_kind="agentic_task_run",
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=4),
+                memory_ids=(memory_id,),
+            )
+            explicit_other_memory = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=5),
+                character_name="Aria",
+                memory_ids=(uuid4(),),
+            )
+            for item in (
+                explicit_character,
+                explicit_shared,
+                empty_character,
+                empty_shared,
+                agentic_recall,
+                explicit_other_memory,
+            ):
+                await store.record(item)
+
+            delete_now = now + timedelta(seconds=1)
+            deleted = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    op="delete",
+                    type="semantic",
+                    area="personal",
+                    scope_kind="owner_shared",
+                    existing_id=memory_id,
+                    expected_version=created.memory.version,
+                ),
+                actor="user",
+                now=delete_now,
+            )
+            assert deleted.applied is True
+
+            state = await _capture_state(sessions, owner_id)
+            for item in (
+                explicit_character,
+                explicit_shared,
+                empty_character,
+                empty_shared,
+                agentic_recall,
+            ):
+                _assert_soft_deleted(state, item.id, delete_now)
+            _assert_intact(state, explicit_other_memory.id)
+
+            deleted_ids = [
+                explicit_character.id,
+                explicit_shared.id,
+                empty_character.id,
+                empty_shared.id,
+                agentic_recall.id,
+            ]
+            tombstones = await _capture_tombstones(sessions, deleted_ids)
+            assert set(tombstones) == set(deleted_ids)
+            expected_scopes = {
+                explicit_character.id: "character",
+                explicit_shared.id: "owner_shared",
+                empty_character.id: "character",
+                empty_shared.id: "owner_shared",
+                agentic_recall.id: "character",
+            }
+            for step_id, scope_kind in expected_scopes.items():
+                assert tombstones[step_id]["scope_kind"] == scope_kind
+                assert tombstones[step_id]["propagation_state"] == "propagated"
+                assert tombstones[step_id]["deleted_at"] == delete_now
+                assert tombstones[step_id]["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [explicit_other_memory.id],
+                )
+                == {}
+            )
+
+            with pytest.raises(ContextCaptureMissing):
+                await store.steps(owner_id, "conversation", explicit_shared.stream_id)
+            with pytest.raises(ContextCaptureMissing):
+                await store.steps(
+                    owner_id, "agentic_task_run", agentic_recall.stream_id
+                )
+            kept = await store.step(
+                owner_id,
+                "conversation",
+                explicit_other_memory.stream_id,
+                explicit_other_memory.id,
+            )
+            assert kept.id == explicit_other_memory.id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_memory_delete_character_soft_deletes_recalled_and_same_character_empty_captures(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            persona_id = uuid4()
+            character_id = uuid4()
+            other_character_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    insert(persona).values(
+                        id=persona_id,
+                        owner_id=owner_id,
+                        name="Main",
+                        core_version=1,
+                    )
+                )
+                await session.execute(
+                    insert(persona_traits).values(persona_id=persona_id, tone="concise")
+                )
+                await session.execute(
+                    insert(character_bundle).values(
+                        id=character_id,
+                        owner_id=owner_id,
+                        persona_id=persona_id,
+                        name="Main",
+                        model_id="hanaka-haru",
+                        rig_path="/models/hanaka-haru/rig.json",
+                    )
+                )
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            now = datetime(2026, 12, 26, 7, 0, tzinfo=UTC)
+            memory_engine = MemoryEngine(
+                PostgresMemoryStore(sessions), clock=lambda: now
+            )
+            created = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    type="relational",
+                    area="self",
+                    scope_kind="character",
+                    character_id=character_id,
+                    content="Character prefers synthetic quiet.",
+                    sources=(MemorySource(source_kind="manual"),),
+                ),
+                actor="user",
+                now=now,
+            )
+            assert created.applied and created.memory is not None
+            memory_id = created.memory.id
+            base = now - timedelta(minutes=10)
+            explicit_matching = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base,
+                character_id=character_id,
+                character_name="Aria",
+                memory_ids=(memory_id,),
+            )
+            explicit_other_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_id=other_character_id,
+                character_name="Other",
+                memory_ids=(memory_id,),
+            )
+            explicit_no_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=2),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(memory_id,),
+            )
+            empty_matching = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=3),
+                character_id=character_id,
+                character_name="Aria",
+                memory_ids=(),
+            )
+            empty_other_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=4),
+                character_id=other_character_id,
+                character_name="Other",
+                memory_ids=(),
+            )
+            empty_no_character = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=5),
+                character_name=None,
+                bundle_version=None,
+                memory_ids=(),
+            )
+            explicit_non_matching = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=6),
+                character_id=character_id,
+                character_name="Aria",
+                memory_ids=(uuid4(),),
+            )
+            for item in (
+                explicit_matching,
+                explicit_other_character,
+                explicit_no_character,
+                empty_matching,
+                empty_other_character,
+                empty_no_character,
+                explicit_non_matching,
+            ):
+                await store.record(item)
+
+            delete_now = now + timedelta(seconds=1)
+            deleted = await memory_engine.apply(
+                owner_id,
+                MemoryProposal(
+                    op="delete",
+                    type="relational",
+                    area="self",
+                    scope_kind="character",
+                    character_id=character_id,
+                    existing_id=memory_id,
+                    expected_version=created.memory.version,
+                ),
+                actor="user",
+                now=delete_now,
+            )
+            assert deleted.applied is True
+
+            state = await _capture_state(sessions, owner_id)
+            for item in (
+                explicit_matching,
+                explicit_other_character,
+                explicit_no_character,
+                empty_matching,
+            ):
+                _assert_soft_deleted(state, item.id, delete_now)
+            for item in (
+                empty_other_character,
+                empty_no_character,
+                explicit_non_matching,
+            ):
+                _assert_intact(state, item.id)
+
+            deleted_ids = [
+                explicit_matching.id,
+                explicit_other_character.id,
+                explicit_no_character.id,
+                empty_matching.id,
+            ]
+            tombstones = await _capture_tombstones(sessions, deleted_ids)
+            assert set(tombstones) == set(deleted_ids)
+            expected_scopes = {
+                explicit_matching.id: "character",
+                explicit_other_character.id: "character",
+                explicit_no_character.id: "owner_shared",
+                empty_matching.id: "character",
+            }
+            for step_id, scope_kind in expected_scopes.items():
+                assert tombstones[step_id]["scope_kind"] == scope_kind
+                assert tombstones[step_id]["propagation_state"] == "propagated"
+                assert tombstones[step_id]["deleted_at"] == delete_now
+                assert tombstones[step_id]["version"] == 1
+            assert (
+                await _capture_tombstones(
+                    sessions,
+                    [
+                        empty_other_character.id,
+                        empty_no_character.id,
+                        explicit_non_matching.id,
+                    ],
+                )
+                == {}
+            )
+
+            with pytest.raises(ContextCaptureMissing):
+                await store.step(
+                    owner_id,
+                    "conversation",
+                    explicit_matching.stream_id,
+                    explicit_matching.id,
+                )
+            kept = await store.step(
+                owner_id,
+                "conversation",
+                explicit_non_matching.stream_id,
+                explicit_non_matching.id,
+            )
+            assert kept.id == explicit_non_matching.id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_capture_soft_delete_helpers_are_idempotent_and_handle_empty_turns(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            base = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+            stream_id = uuid4()
+            step = _step(
+                owner_id,
+                stream_id=stream_id,
+                turn_id=uuid4(),
+                started_at=base,
+            )
+            shared_step = _step(
+                owner_id,
+                stream_id=uuid4(),
+                turn_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            await store.record(step)
+            await store.record(shared_step)
+            first_now = base + timedelta(minutes=1)
+            second_now = base + timedelta(minutes=2)
+            async with sessions() as session, session.begin():
+                assert (
+                    await soft_delete_captures_for_conversation(
+                        session,
+                        owner_id=uuid4(),
+                        conversation_id=stream_id,
+                        now=first_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_memory(
+                        session,
+                        owner_id=uuid4(),
+                        memory_id=uuid4(),
+                        scope_kind="owner_shared",
+                        character_id=None,
+                        now=first_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_memory(
+                        session,
+                        owner_id=owner_id,
+                        memory_id=uuid4(),
+                        scope_kind="character",
+                        character_id=None,
+                        now=first_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_conversation(
+                        session,
+                        owner_id=owner_id,
+                        conversation_id=stream_id,
+                        now=first_now,
+                    )
+                    == 1
+                )
+                assert (
+                    await soft_delete_captures_for_conversation(
+                        session,
+                        owner_id=owner_id,
+                        conversation_id=stream_id,
+                        now=second_now,
+                    )
+                    == 0
+                )
+                assert (
+                    await soft_delete_captures_for_turns(
+                        session,
+                        owner_id=owner_id,
+                        turn_ids=[],
+                        now=second_now,
+                    )
+                    == 0
+                )
+            state = await _capture_state(sessions, owner_id)
+            _assert_soft_deleted(state, step.id, first_now)
+            _assert_intact(state, shared_step.id)
+            tombstones = await _capture_tombstones(sessions, [step.id, shared_step.id])
+            assert set(tombstones) == {step.id}
+            assert tombstones[step.id]["deleted_at"] == first_now
+            assert tombstones[step.id]["scope_kind"] == "character"
+            assert tombstones[step.id]["propagation_state"] == "propagated"
+            async with sessions() as session, session.begin():
+                with pytest.raises(ValueError):
+                    await soft_delete_captures_for_memory(
+                        session,
+                        owner_id=owner_id,
+                        memory_id=uuid4(),
+                        scope_kind="unsupported",
+                        character_id=None,
+                        now=second_now,
+                    )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_export_fails_closed_when_audit_insert_fails(
+    postgres_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            stream_id = uuid4()
+            step = _step(
+                owner_id,
+                stream_id=stream_id,
+                started_at=datetime(2026, 12, 26, 4, 0, tzinfo=UTC),
+            )
+            await store.record(step)
+
+            async def fail_audit(
+                self: PostgresContextCapture,
+                session: Any,
+                owner_id: UUID,
+                kind: CaptureStreamKind,
+                stream_id: UUID,
+                *,
+                redacted: bool,
+                trace_id: UUID,
+            ) -> None:
+                del self, session, owner_id, kind, stream_id, redacted, trace_id
+                raise SQLAlchemyError("synthetic audit failure")
+
+            monkeypatch.setattr(PostgresContextCapture, "_audit_export", fail_audit)
+
+            with pytest.raises(ContextCaptureUnavailable):
+                await store.export(owner_id, "conversation", stream_id)
+
+            async def authorize(_request: Request) -> UUID:
+                return owner_id
+
+            app = create_app(authorize=authorize, origin=ORIGIN)
+            app.state.context_capture = store
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(
+                transport=transport, base_url=ORIGIN
+            ) as client:
+                response = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export"
+                )
+                assert response.status_code == 503
+                assert response.json()["code"] == "storage_unavailable"
+                assert response.headers["cache-control"] == "no-store"
+
+            async with sessions() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(auth_audit).where(auth_audit.c.actor_id == owner_id)
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            assert not rows
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_export_audits_when_auth_disabled(postgres_dsn: str) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            stream_id = uuid4()
+            step = _step(
+                owner_id,
+                stream_id=stream_id,
+                started_at=datetime(2026, 12, 26, 5, 0, tzinfo=UTC),
+            )
+            await store.record(step)
+
+            auth_store = MemoryAuthStore()
+            auth_store.state.owner_id = owner_id
+            app = create_app()
+            install_auth(
+                app,
+                AuthSettings(origin="https://testserver", mode="disabled"),
+                auth_store,
+            )
+            app.state.context_capture = store
+
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(
+                transport=transport, base_url="https://testserver"
+            ) as client:
+                response = await client.get(
+                    f"/api/v1/diagnostics/context/streams/conversation/"
+                    f"{stream_id}/export"
+                )
+                assert response.status_code == 200, response.text
+                assert response.headers["cache-control"] == "no-store"
+
+            trace_id = UUID(response.headers["x-trace-id"])
+            rows = await _audit_rows(sessions, trace_id)
+            assert len(rows) == 1
+            assert rows[0]["event"] == "diagnostics.context_exported"
+            assert rows[0]["outcome"] == "ok"
+            assert rows[0]["actor_id"] == owner_id
+            assert rows[0]["target_id"] == (
+                f"context_capture:conversation:{stream_id}:raw"
+            )
+            assert rows[0]["status_code"] == 200
+            assert any(item.event == "disabled_access" for item in auth_store.audit)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("kind", ["conversation", "agentic_task_run"])
+@pytest.mark.parametrize("redacted", [False, True])
+def test_export_audit_target_id_fits_for_all_stream_kinds(
+    kind: CaptureStreamKind, redacted: bool
+) -> None:
+    stream_id = uuid4()
+    mode = "redacted" if redacted else "raw"
+    target_id = _export_target_id(kind, stream_id, redacted=redacted)
+    assert len(target_id) <= 128
+    assert target_id == f"context_capture:{kind}:{stream_id}:{mode}"
+    assert target_id.endswith(f":{mode}")
 
 
 def test_context_capture_store_validates_size_limits() -> None:

@@ -156,6 +156,25 @@ test("PWA cache policy caches static shell only and blocks API and no-store resp
   assert.equal(isCacheableShellPath("/api/v1/events/stream"), false);
   assert.equal(isCacheableShellPath("/health/ready"), false);
   assert.equal(isCacheableShellPath("/sw.js"), false);
+  assert.equal(isCacheableShellPath("/api/v1/diagnostics/context/streams"), false);
+  assert.equal(
+    isCacheableShellPath(
+      "/api/v1/diagnostics/context/streams/conversation/00000000-0000-4000-8000-000000000001/steps",
+    ),
+    false,
+  );
+  assert.equal(
+    isCacheableShellPath(
+      "/api/v1/diagnostics/context/streams/conversation/00000000-0000-4000-8000-000000000001/steps/00000000-0000-4000-8000-000000000002",
+    ),
+    false,
+  );
+  assert.equal(
+    isCacheableShellPath(
+      "/api/v1/diagnostics/context/streams/conversation/00000000-0000-4000-8000-000000000001/export",
+    ),
+    false,
+  );
 
   const okHeaders = new Headers({ "Cache-Control": "public, max-age=31536000, immutable" });
   const noStoreHeaders = new Headers({ "Cache-Control": "no-store" });
@@ -186,6 +205,28 @@ test("PWA cache policy caches static shell only and blocks API and no-store resp
   assert.equal(
     shouldCacheResponse(
       { method: "POST", url: "https://companion.test/assets/app.js" },
+      { ok: true, status: 200, type: "basic", headers: okHeaders },
+      "https://companion.test",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldCacheResponse(
+      {
+        method: "GET",
+        url: "https://companion.test/api/v1/diagnostics/context/streams/conversation/00000000-0000-4000-8000-000000000001/export",
+      },
+      { ok: true, status: 200, type: "basic", headers: noStoreHeaders },
+      "https://companion.test",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldCacheResponse(
+      {
+        method: "GET",
+        url: "https://companion.test/api/v1/diagnostics/context/streams/conversation/00000000-0000-4000-8000-000000000001/steps",
+      },
       { ok: true, status: 200, type: "basic", headers: okHeaders },
       "https://companion.test",
     ),

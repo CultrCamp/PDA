@@ -525,6 +525,14 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .diagnostics-export-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .diagnostics-export-option { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); font-size: 12px; }
 .diagnostics-export-option input { min-height: 0; padding: 0; }
+.diagnostics-capture-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; }
+.diagnostics-capture-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); font-size: 12px; }
+.diagnostics-capture-toggle input { min-height: 0; padding: 0; }
+.diagnostics-capture-retention { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); font-size: 12px; }
+.diagnostics-capture-retention input { min-height: 0; padding: 4px 8px; }
+.diagnostics-capture-summary { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.diagnostics-capture-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.diagnostics-capture-notice { font-size: 12px; color: var(--color-text-muted); }
 .diagnostics-turns { display: flex; flex-direction: column; gap: 12px; }
 .diagnostics-turn { display: flex; flex-direction: column; gap: 6px; }
 .diagnostics-turn-title { margin: 0; font-size: 12px; font-weight: 700; color: var(--color-text-muted); }

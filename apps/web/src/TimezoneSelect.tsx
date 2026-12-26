@@ -7,9 +7,21 @@ type Props = {
   id: string;
   value: string;
   onChange: (value: string) => void;
+  required?: boolean;
+  disabled?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
 };
 
-export function TimezoneSelect({ id, value, onChange }: Props) {
+export function TimezoneSelect({
+  id,
+  value,
+  onChange,
+  required = true,
+  disabled = false,
+  invalid = false,
+  describedBy,
+}: Props) {
   const listId = `${id}-listbox`;
   const [inputValue, setInputValue] = useState(value);
   const [open, setOpen] = useState(false);
@@ -108,7 +120,10 @@ export function TimezoneSelect({ id, value, onChange }: Props) {
         }}
         onBlur={() => setOpen(false)}
         onKeyDown={handleKeyDown}
-        required
+        required={required}
+        disabled={disabled}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
       />
       <Button
         type="button"
@@ -116,6 +131,7 @@ export function TimezoneSelect({ id, value, onChange }: Props) {
         className="timezone-toggle"
         aria-label="시간대 목록 열기"
         tabIndex={-1}
+        disabled={disabled}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
           if (open) {

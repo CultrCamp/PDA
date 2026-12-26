@@ -1,7 +1,7 @@
-"""0034_context_capture_limits.sql
+"""0035_context_capture_limits.sql
 
 Revision ID: d4a1e7c9b2f3
-Revises: b6f1d9a3c8e2
+Revises: e2c7a9d4f1b8
 Create Date: 2026-12-27
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "d4a1e7c9b2f3"
-down_revision = "b6f1d9a3c8e2"
+down_revision = "e2c7a9d4f1b8"
 branch_labels = None
 depends_on = None
 
@@ -102,6 +102,7 @@ def upgrade() -> None:
     op.create_check_constraint(
         "context_capture_payload_check",
         "context_capture",
+        "deleted_at IS NOT NULL OR "
         "(capture_status = 'captured' AND components_cipher IS NOT NULL AND "
         "key_version IS NOT NULL AND key_version > 0 AND stored_bytes > 0) OR "
         "(capture_status = 'missing' AND components_cipher IS NULL AND "

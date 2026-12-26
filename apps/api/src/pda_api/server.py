@@ -83,7 +83,10 @@ from pda_persistence.auth import PostgresAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
-from pda_persistence.context_capture import PostgresContextCapture
+from pda_persistence.context_capture import (
+    CaptureRetentionConfig,
+    PostgresContextCapture,
+)
 from pda_persistence.db import (
     create_engine,
     create_null_pool_engine,
@@ -382,6 +385,11 @@ def create_server_app(
             context_capture_store = PostgresContextCapture(
                 sessions,
                 chat_cipher,
+                CaptureRetentionConfig(
+                    default_days=config.capture_retention_default_days,
+                    min_days=config.capture_retention_min_days,
+                    max_days=config.capture_retention_max_days,
+                ),
                 step_max_bytes=config.context_capture_step_max_bytes,
                 total_max_bytes=config.context_capture_total_max_bytes,
             )
@@ -811,6 +819,13 @@ def create_server_app(
                                 )
                             except Exception:
                                 logger.exception("chat_cleanup_error")
+                            try:
+                                await context_capture_store.cleanup_expired(
+                                    owner_id,
+                                    datetime.datetime.now(datetime.UTC),
+                                )
+                            except Exception:
+                                logger.exception("context_capture_cleanup_error")
                     except ChatUnavailable:
                         logger.warning("chat_worker_storage_unavailable")
                     except Exception:

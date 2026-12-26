@@ -69,6 +69,8 @@ from pda_persistence.chat import (
     WorkerStatus,
 )
 from pda_persistence.context_capture import (
+    ContextCaptureConflict,
+    ContextCaptureInvalid,
     ContextCaptureMissing,
     ContextCaptureUnavailable,
 )
@@ -565,6 +567,23 @@ def create_app(
         request: Request, _exc: ContextCaptureMissing
     ) -> Response:
         return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+
+    @app.exception_handler(ContextCaptureConflict)
+    async def context_capture_conflict(
+        request: Request, _exc: ContextCaptureConflict
+    ) -> Response:
+        return error(
+            request,
+            409,
+            "context_capture_version_conflict",
+            "다른 곳에서 캡처 설정이 변경되었습니다. 다시 확인한 뒤 저장해 주세요.",
+        )
+
+    @app.exception_handler(ContextCaptureInvalid)
+    async def context_capture_invalid(
+        request: Request, _exc: ContextCaptureInvalid
+    ) -> Response:
+        return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
 
     @app.exception_handler(ContextCaptureUnavailable)
     async def context_capture_unavailable(

@@ -108,6 +108,83 @@ def test_install_config_round_trips_and_excludes_unrelated_data(tmp_path: Path) 
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
+def test_install_config_loads_capture_retention_defaults_on_existing_yaml(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "legacy.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "server": {
+                    "postgres_host": "db.example.test",
+                    "postgres_database": "pda",
+                    "postgres_username": "owner",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_install_config(path)
+    assert loaded.server.capture_retention_default_days == 7
+    assert loaded.server.capture_retention_min_days == 1
+    assert loaded.server.capture_retention_max_days == 30
+
+    round_trip = tmp_path / "round-trip.yaml"
+    write_install_config(round_trip, loaded)
+    assert load_install_config(round_trip) == loaded
+
+
+def test_install_config_capture_retention_custom_values_round_trip(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yaml"
+    config = _config().model_copy(
+        update={
+            "server": _server(
+                capture_retention_default_days=5,
+                capture_retention_min_days=2,
+                capture_retention_max_days=10,
+            )
+        }
+    )
+    write_install_config(path, config)
+
+    loaded = load_install_config(path)
+    assert loaded == config
+    assert loaded.server.capture_retention_default_days == 5
+    assert loaded.server.capture_retention_min_days == 2
+    assert loaded.server.capture_retention_max_days == 10
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["server"]["capture_retention_default_days"] == 5
+    assert raw["server"]["capture_retention_min_days"] == 2
+    assert raw["server"]["capture_retention_max_days"] == 10
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"capture_retention_default_days": 0},
+        {"capture_retention_min_days": 0},
+        {"capture_retention_max_days": 0},
+        {"capture_retention_default_days": 31},
+        {"capture_retention_min_days": 5, "capture_retention_default_days": 4},
+        {"capture_retention_min_days": 2, "capture_retention_default_days": 1},
+        {
+            "capture_retention_min_days": 1,
+            "capture_retention_default_days": 7,
+            "capture_retention_max_days": 6,
+        },
+    ],
+)
+def test_server_env_config_rejects_invalid_capture_retention_order(
+    overrides: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        _server(**overrides)
+
+
 def test_install_config_reports_distinct_errors_without_secret_values(
     tmp_path: Path,
 ) -> None:

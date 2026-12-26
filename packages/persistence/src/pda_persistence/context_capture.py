@@ -4,20 +4,33 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import (
+    and_,
+    delete,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from pda_persistence.capture_limits import (
     DEFAULT_CAPTURE_STEP_MAX_BYTES,
@@ -25,8 +38,13 @@ from pda_persistence.capture_limits import (
     MIN_CAPTURE_MAX_BYTES,
     prepare_capture_payload,
 )
-from pda_persistence.db import session_scope
-from pda_persistence.schema import context_capture, settings
+from pda_persistence.db import affected_rows, session_scope
+from pda_persistence.schema import (
+    auth_audit,
+    context_capture,
+    deletion_tombstone,
+    settings,
+)
 from pda_persistence.settings import ChatCipher
 from pda_providers.capture import (
     CaptureKind,
@@ -59,8 +77,56 @@ def _redacted_body(body: JsonValue | None) -> JsonValue | None:
     }
 
 
+def _export_target_id(
+    kind: CaptureStreamKind, stream_id: UUID, *, redacted: bool
+) -> str:
+    mode = "redacted" if redacted else "raw"
+    return f"context_capture:{kind}:{stream_id}:{mode}"
+
+
 class ContextCaptureMissing(Exception):
     """The requested stream or step does not exist for the owner."""
+
+
+class ContextCaptureConflict(RuntimeError):
+    """The capture settings version conflicts with stored state."""
+
+
+class ContextCaptureInvalid(ValueError):
+    """The supplied capture settings value is invalid."""
+
+
+@dataclass(frozen=True)
+class CaptureRetentionConfig:
+    default_days: int = 7
+    min_days: int = 1
+    max_days: int = 30
+
+    def __post_init__(self) -> None:
+        for name in ("default_days", "min_days", "max_days"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(  # noqa: TRY004 - contract requires ValueError
+                    f"capture retention {name} must be an integer"
+                )
+        if self.min_days < 1:
+            raise ValueError("capture retention min_days must be at least 1")
+        if not self.min_days <= self.default_days <= self.max_days:
+            raise ValueError(
+                "capture retention bounds must satisfy "
+                "min_days <= default_days <= max_days"
+            )
+
+
+def _resolve_trace_id(trace_id: UUID | str | None) -> UUID:
+    if isinstance(trace_id, UUID):
+        return trace_id
+    if isinstance(trace_id, str):
+        try:
+            return UUID(trace_id)
+        except ValueError:
+            return uuid4()
+    return uuid4()
 
 
 class CaptureCharacterView(BaseModel):
@@ -169,6 +235,163 @@ class CaptureExportView(BaseModel):
     steps: list[CaptureStepView]
 
 
+class CaptureConfigView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    retention_days: int
+    default_retention_days: int
+    min_retention_days: int
+    max_retention_days: int
+    version: int
+    updated_at: datetime | None = None
+
+
+class CaptureStorageSummaryView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    capture_count: int
+    total_bytes: int
+    oldest_captured_at: datetime | None = None
+
+
+class CaptureDeleteResultView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deleted_count: int
+
+
+async def _soft_delete_captures(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    match: ColumnElement[bool],
+    now: datetime,
+) -> int:
+    deleted = (
+        (
+            await session.execute(
+                update(context_capture)
+                .where(
+                    context_capture.c.owner_id == owner_id,
+                    context_capture.c.deleted_at.is_(None),
+                    match,
+                )
+                .values(deleted_at=now, components_cipher=b"")
+                .returning(context_capture.c.id, context_capture.c.character_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if not deleted:
+        return 0
+    statement = pg_insert(deletion_tombstone).values(
+        [
+            {
+                "entity_type": "context_capture",
+                "entity_id": row["id"],
+                "deleted_at": now,
+                "scope_kind": (
+                    "character" if row["character_id"] is not None else "owner_shared"
+                ),
+                "version": 1,
+                "propagation_state": "propagated",
+            }
+            for row in deleted
+        ]
+    )
+    statement = statement.on_conflict_do_update(
+        index_elements=["entity_type", "entity_id"],
+        set_={
+            "deleted_at": statement.excluded.deleted_at,
+            "scope_kind": statement.excluded.scope_kind,
+            "version": statement.excluded.version,
+            "propagation_state": "propagated",
+        },
+    )
+    await session.execute(statement)
+    return len(deleted)
+
+
+async def soft_delete_captures_for_conversation(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    conversation_id: UUID,
+    now: datetime,
+) -> int:
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=and_(
+            context_capture.c.stream_kind == "conversation",
+            context_capture.c.stream_id == conversation_id,
+        ),
+        now=now,
+    )
+
+
+async def soft_delete_captures_for_turns(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    turn_ids: Iterable[UUID],
+    now: datetime,
+) -> int:
+    ids = list(dict.fromkeys(turn_ids))
+    if not ids:
+        return 0
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=and_(
+            context_capture.c.stream_kind == "conversation",
+            context_capture.c.turn_id.in_(ids),
+        ),
+        now=now,
+    )
+
+
+async def soft_delete_captures_for_memory(
+    session: AsyncSession,
+    *,
+    owner_id: UUID,
+    memory_id: UUID,
+    scope_kind: str,
+    character_id: UUID | None,
+    now: datetime,
+) -> int:
+    if scope_kind == "owner_shared":
+        scope_match: ColumnElement[bool] = true()
+    elif scope_kind == "character":
+        scope_match = (
+            context_capture.c.character_id == character_id
+            if character_id is not None
+            else false()
+        )
+    else:
+        raise ValueError(f"unsupported scope_kind: {scope_kind}")
+    match = or_(
+        context_capture.c.recalled_memory_ids.contains(
+            literal(
+                [memory_id],
+                type_=context_capture.c.recalled_memory_ids.type,
+            )
+        ),
+        and_(
+            func.cardinality(context_capture.c.recalled_memory_ids) == 0,
+            scope_match,
+        ),
+    )
+    return await _soft_delete_captures(
+        session,
+        owner_id=owner_id,
+        match=match,
+        now=now,
+    )
+
+
 class PostgresContextCapture:
     """Owner-scoped encrypted context capture repository."""
 
@@ -179,6 +402,7 @@ class PostgresContextCapture:
         self,
         session_factory,
         cipher: ChatCipher,
+        config: CaptureRetentionConfig | None = None,
         *,
         step_max_bytes: int = DEFAULT_CAPTURE_STEP_MAX_BYTES,
         total_max_bytes: int = DEFAULT_CAPTURE_TOTAL_MAX_BYTES,
@@ -190,6 +414,7 @@ class PostgresContextCapture:
             )
         self._sessions = session_factory
         self._cipher = cipher
+        self._config = config or CaptureRetentionConfig()
         self._step_max_bytes = step_max_bytes
         self._total_max_bytes = total_max_bytes
 
@@ -199,6 +424,8 @@ class PostgresContextCapture:
             async with session_scope(self._sessions) as session:
                 yield session
         except ContextCaptureUnavailable:
+            raise
+        except ContextCaptureInvalid:
             raise
         except KeyError, InvalidUnwrap:
             raise ContextCaptureUnavailable("encryption_unavailable") from None
@@ -213,22 +440,238 @@ class PostgresContextCapture:
 
     async def enabled(self, owner_id: UUID) -> bool:
         """Capture is enabled by default; a stored owner setting can turn it off."""
+        return (await self.get_settings(owner_id)).enabled
+
+    async def get_settings(self, owner_id: UUID) -> CaptureConfigView:
         del owner_id  # single-owner product; settings scope is global
         async with self._connection() as session:
-            raw = await session.scalar(
-                select(settings.c.value).where(
-                    settings.c.scope == self.SETTINGS_SCOPE,
-                    settings.c.key == self.SETTINGS_KEY,
+            row = (
+                (
+                    await session.execute(
+                        select(
+                            settings.c.value,
+                            settings.c.version,
+                            settings.c.updated_at,
+                        ).where(
+                            settings.c.scope == self.SETTINGS_SCOPE,
+                            settings.c.key == self.SETTINGS_KEY,
+                        )
+                    )
                 )
+                .mappings()
+                .first()
             )
-        if raw is None:
-            return True
+        if row is None:
+            return CaptureConfigView(
+                enabled=True,
+                retention_days=self._config.default_days,
+                default_retention_days=self._config.default_days,
+                min_retention_days=self._config.min_days,
+                max_retention_days=self._config.max_days,
+                version=0,
+                updated_at=None,
+            )
+        raw = row["value"]
         payload = json.loads(raw) if isinstance(raw, str) else raw
+        enabled = True
+        retention_days = self._config.default_days
         if isinstance(payload, dict):
             value = payload.get("enabled")
             if isinstance(value, bool):
-                return value
-        return True
+                enabled = value
+            stored_days = payload.get("retention_days")
+            if (
+                isinstance(stored_days, int)
+                and not isinstance(stored_days, bool)
+                and self._config.min_days <= stored_days <= self._config.max_days
+            ):
+                retention_days = stored_days
+        return CaptureConfigView(
+            enabled=enabled,
+            retention_days=retention_days,
+            default_retention_days=self._config.default_days,
+            min_retention_days=self._config.min_days,
+            max_retention_days=self._config.max_days,
+            version=int(row["version"]),
+            updated_at=row["updated_at"],
+        )
+
+    async def update_settings(
+        self,
+        owner_id: UUID,
+        *,
+        enabled: bool,
+        retention_days: int,
+        expected_version: int | None = None,
+        trace_id: UUID | str | None = None,
+    ) -> CaptureConfigView:
+        if not isinstance(enabled, bool):
+            raise ContextCaptureInvalid("enabled must be a boolean")
+        if (
+            isinstance(retention_days, bool)
+            or not isinstance(retention_days, int)
+            or not (self._config.min_days <= retention_days <= self._config.max_days)
+        ):
+            raise ContextCaptureInvalid("retention_days is out of range")
+        if expected_version is not None and (
+            isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+            or expected_version < 0
+        ):
+            raise ContextCaptureInvalid(
+                "expected_version must be a non-negative integer"
+            )
+        resolved_trace_id = _resolve_trace_id(trace_id)
+        now = datetime.now(UTC)
+        async with self._connection() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(settings.c.version)
+                    .where(
+                        settings.c.scope == self.SETTINGS_SCOPE,
+                        settings.c.key == self.SETTINGS_KEY,
+                    )
+                    .with_for_update()
+                )
+            ).first()
+            current_version = 0 if row is None else int(row[0])
+            if expected_version is not None and expected_version != current_version:
+                raise ContextCaptureConflict("context_capture_version_conflict")
+            next_version = current_version + 1
+            values = {
+                "value": {"enabled": enabled, "retention_days": retention_days},
+                "schema_version": 1,
+                "version": next_version,
+                "updated_at": now,
+            }
+            if row is None:
+                try:
+                    await session.execute(
+                        pg_insert(settings).values(
+                            scope=self.SETTINGS_SCOPE,
+                            key=self.SETTINGS_KEY,
+                            **values,
+                        )
+                    )
+                except IntegrityError:
+                    raise ContextCaptureConflict("capture settings conflict") from None
+            else:
+                await session.execute(
+                    update(settings)
+                    .where(
+                        settings.c.scope == self.SETTINGS_SCOPE,
+                        settings.c.key == self.SETTINGS_KEY,
+                    )
+                    .values(**values)
+                )
+            await session.execute(
+                auth_audit.insert().values(
+                    event="diagnostics.capture_settings_updated",
+                    outcome="ok",
+                    trace_id=resolved_trace_id,
+                    occurred_at=func.clock_timestamp(),
+                    actor_id=owner_id,
+                    target_id="context_capture",
+                    status_code=200,
+                )
+            )
+        return CaptureConfigView(
+            enabled=enabled,
+            retention_days=retention_days,
+            default_retention_days=self._config.default_days,
+            min_retention_days=self._config.min_days,
+            max_retention_days=self._config.max_days,
+            version=next_version,
+            updated_at=now,
+        )
+
+    async def storage_summary(self, owner_id: UUID) -> CaptureStorageSummaryView:
+        async with self._connection() as session:
+            row = (
+                (
+                    await session.execute(
+                        select(
+                            func.count().label("capture_count"),
+                            func.coalesce(
+                                func.sum(
+                                    func.octet_length(
+                                        context_capture.c.components_cipher
+                                    )
+                                ),
+                                0,
+                            ).label("total_bytes"),
+                            func.min(context_capture.c.started_at).label(
+                                "oldest_captured_at"
+                            ),
+                        ).where(
+                            context_capture.c.owner_id == owner_id,
+                            context_capture.c.deleted_at.is_(None),
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        return CaptureStorageSummaryView(
+            capture_count=int(row["capture_count"]),
+            total_bytes=int(row["total_bytes"]),
+            oldest_captured_at=row["oldest_captured_at"],
+        )
+
+    async def delete_all(
+        self,
+        owner_id: UUID,
+        *,
+        trace_id: UUID | str | None = None,
+        now: datetime | None = None,
+    ) -> CaptureDeleteResultView:
+        resolved_trace_id = _resolve_trace_id(trace_id)
+        timestamp = now or datetime.now(UTC)
+        async with self._connection() as session, session.begin():
+            result = await session.execute(
+                update(context_capture)
+                .where(
+                    context_capture.c.owner_id == owner_id,
+                    context_capture.c.deleted_at.is_(None),
+                )
+                .values(
+                    deleted_at=timestamp,
+                    components_cipher=b"",
+                    recalled_memory_ids=[],
+                )
+            )
+            deleted_count = affected_rows(result)
+            await session.execute(
+                auth_audit.insert().values(
+                    event="diagnostics.captures_deleted_all",
+                    outcome="ok",
+                    trace_id=resolved_trace_id,
+                    occurred_at=func.clock_timestamp(),
+                    actor_id=owner_id,
+                    target_id="context_capture",
+                    status_code=200,
+                )
+            )
+        return CaptureDeleteResultView(deleted_count=deleted_count)
+
+    async def cleanup_expired(self, owner_id: UUID, now: datetime) -> int:
+        current = await self.get_settings(owner_id)
+        cutoff = now - timedelta(days=current.retention_days)
+        async with self._connection() as session, session.begin():
+            result = await session.execute(
+                update(context_capture)
+                .where(
+                    context_capture.c.owner_id == owner_id,
+                    context_capture.c.deleted_at.is_(None),
+                    context_capture.c.started_at <= cutoff,
+                )
+                .values(
+                    deleted_at=now,
+                    components_cipher=b"",
+                    recalled_memory_ids=[],
+                )
+            )
+            return affected_rows(result)
 
     @staticmethod
     def _base_step_values(step: CaptureStepRecord) -> dict[str, object]:
@@ -661,6 +1104,30 @@ class PostgresContextCapture:
                 raise ContextCaptureMissing
             return self._step_view(row, include_bodies=include_bodies)
 
+    async def _audit_export(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        kind: CaptureStreamKind,
+        stream_id: UUID,
+        *,
+        redacted: bool,
+        trace_id: UUID,
+    ) -> None:
+        await session.execute(
+            pg_insert(auth_audit).values(
+                event="diagnostics.context_exported",
+                outcome="ok",
+                trace_id=trace_id,
+                occurred_at=func.clock_timestamp(),
+                actor_id=owner_id,
+                session_id=None,
+                target_id=_export_target_id(kind, stream_id, redacted=redacted),
+                status_code=200,
+                error_code=None,
+            )
+        )
+
     async def export(
         self,
         owner_id: UUID,
@@ -668,8 +1135,9 @@ class PostgresContextCapture:
         stream_id: UUID,
         *,
         redacted: bool = False,
+        trace_id: UUID | None = None,
     ) -> CaptureExportView:
-        async with self._connection() as session:
+        async with self._connection() as session, session.begin():
             summary = await self._stream_summary(session, owner_id, kind, stream_id)
             if redacted and summary.character is not None:
                 summary = summary.model_copy(
@@ -696,7 +1164,7 @@ class PostgresContextCapture:
                 .mappings()
                 .all()
             )
-            return CaptureExportView(
+            view = CaptureExportView(
                 format_version=1,
                 exported_at=datetime.now(UTC),
                 redacted=redacted,
@@ -710,3 +1178,12 @@ class PostgresContextCapture:
                     for row in rows
                 ],
             )
+            await self._audit_export(
+                session,
+                owner_id,
+                kind,
+                stream_id,
+                redacted=view.redacted,
+                trace_id=trace_id or uuid4(),
+            )
+            return view

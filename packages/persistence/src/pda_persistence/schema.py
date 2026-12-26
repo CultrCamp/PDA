@@ -1387,7 +1387,7 @@ deletion_tombstone = Table(
     PrimaryKeyConstraint("entity_type", "entity_id"),
     CheckConstraint(
         "entity_type IN ('memory', 'conversation', 'message', 'character', "
-        "'knowledge_document', 'knowledge_chunk', 'target')",
+        "'knowledge_document', 'knowledge_chunk', 'target', 'context_capture')",
         name="deletion_tombstone_entity_type_check",
     ),
     CheckConstraint(
@@ -3071,6 +3071,7 @@ context_capture = Table(
         name="context_capture_stored_bytes_check",
     ),
     CheckConstraint(
+        "deleted_at IS NOT NULL OR "
         "(capture_status = 'captured' AND components_cipher IS NOT NULL AND "
         "key_version IS NOT NULL AND key_version > 0 AND stored_bytes > 0) OR "
         "(capture_status = 'missing' AND components_cipher IS NULL AND "

@@ -163,6 +163,10 @@ class ServerEnvConfig(BaseModel):
 
     notifications: NotificationsConfig | None = None
 
+    capture_retention_default_days: PositiveInt = 7
+    capture_retention_min_days: PositiveInt = 1
+    capture_retention_max_days: PositiveInt = 30
+
     chat_logging: bool = False
     debug: bool = False
 
@@ -226,6 +230,15 @@ class ServerEnvConfig(BaseModel):
             raise ValueError(
                 "context_capture_step_max_bytes must not exceed "
                 "context_capture_total_max_bytes"
+            )
+        if not (
+            self.capture_retention_min_days
+            <= self.capture_retention_default_days
+            <= self.capture_retention_max_days
+        ):
+            raise ValueError(
+                "capture_retention_min_days must be <= "
+                "capture_retention_default_days <= capture_retention_max_days"
             )
         return self
 

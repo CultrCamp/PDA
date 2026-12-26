@@ -59,6 +59,10 @@ from pda_persistence.chat import (
     WorkerHealth,
     WorkerStatus,
 )
+from pda_persistence.context_capture import (
+    soft_delete_captures_for_conversation,
+    soft_delete_captures_for_turns,
+)
 from pda_persistence.db import affected_rows, connection_scope, session_scope
 from pda_persistence.parts import (
     MessagePart,
@@ -1845,6 +1849,12 @@ class PostgresChat:
             await session.execute(
                 delete(conversation).where(conversation.c.id == conversation_id)
             )
+            await soft_delete_captures_for_conversation(
+                session,
+                owner_id=owner_id,
+                conversation_id=conversation_id,
+                now=now,
+            )
             scope_kind = (
                 "character" if row["character_id"] is not None else "owner_shared"
             )
@@ -1985,6 +1995,12 @@ class PostgresChat:
                         )
                     )
                     .values(source_deleted=True)
+                )
+                await soft_delete_captures_for_turns(
+                    session,
+                    owner_id=owner_id,
+                    turn_ids=[row.turn_id for row in expired],
+                    now=now,
                 )
             attachments_expired = await expire_message_attachments(
                 session, [row.id for row in expired], now

@@ -6,11 +6,15 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 from pda_persistence.context_capture import (
+    CaptureConfigView,
+    CaptureDeleteResultView,
     CaptureExportView,
     CaptureStepsView,
     CaptureStepView,
+    CaptureStorageSummaryView,
     CaptureStreamPage,
     ContextCaptureUnavailable,
     PostgresContextCapture,
@@ -18,6 +22,21 @@ from pda_persistence.context_capture import (
 from pda_providers.capture import CaptureStreamKind
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
+
+
+class CaptureConfigInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    retention_days: int
+    expected_version: int | None = Field(default=None, ge=0)
+
+
+def _trace_id(request: Request) -> UUID | str | None:
+    value = getattr(request.state, "trace_id", None)
+    if isinstance(value, (UUID, str)):
+        return value
+    return None
 
 
 def _export_filename(
@@ -40,6 +59,36 @@ def install_diagnostics(app: FastAPI, owner: Authorize) -> None:
         if value is None:
             raise ContextCaptureUnavailable("store_not_configured")
         return value
+
+    @app.get("/api/v1/diagnostics/context/settings")
+    async def context_settings(request: Request, owner_id: Owner) -> CaptureConfigView:
+        return await store(request).get_settings(owner_id)
+
+    @app.put("/api/v1/diagnostics/context/settings")
+    async def update_context_settings(
+        request: Request,
+        body: CaptureConfigInput,
+        owner_id: Owner,
+    ) -> CaptureConfigView:
+        return await store(request).update_settings(
+            owner_id,
+            enabled=body.enabled,
+            retention_days=body.retention_days,
+            expected_version=body.expected_version,
+            trace_id=_trace_id(request),
+        )
+
+    @app.get("/api/v1/diagnostics/context/summary")
+    async def context_summary(
+        request: Request, owner_id: Owner
+    ) -> CaptureStorageSummaryView:
+        return await store(request).storage_summary(owner_id)
+
+    @app.delete("/api/v1/diagnostics/context/captures")
+    async def delete_context_captures(
+        request: Request, owner_id: Owner
+    ) -> CaptureDeleteResultView:
+        return await store(request).delete_all(owner_id, trace_id=_trace_id(request))
 
     @app.get("/api/v1/diagnostics/context/streams")
     async def context_streams(
@@ -95,7 +144,11 @@ def install_diagnostics(app: FastAPI, owner: Authorize) -> None:
         redacted: bool = False,
     ) -> Response:
         export: CaptureExportView = await store(request).export(
-            owner_id, stream_kind, stream_id, redacted=redacted
+            owner_id,
+            stream_kind,
+            stream_id,
+            redacted=redacted,
+            trace_id=request.state.trace_id,
         )
         filename = _export_filename(
             stream_kind,
