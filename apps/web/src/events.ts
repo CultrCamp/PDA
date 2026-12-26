@@ -24,6 +24,7 @@ export type ChatEvent = ChatEventEnvelope &
   );
 
 export type SpeechEventType =
+  | "voice.plan"
   | "speech.chunk"
   | "speech.completed"
   | "speech.stopped"
@@ -75,6 +76,7 @@ export type RealtimeEvent =
   | { readonly kind: "owner"; readonly event: OwnerEvent };
 
 const SPEECH_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "voice.plan",
   "speech.chunk",
   "speech.completed",
   "speech.stopped",

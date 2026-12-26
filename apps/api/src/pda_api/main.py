@@ -1058,7 +1058,12 @@ def create_app(
             attachment_ids=tuple(body.attachment_ids),
         )
         speech_enabled = body.speech and body.mode == "normal"
-        speech_output.start_turn(owner_id, turn.id, enabled=speech_enabled)
+        speech_output.start_turn(
+            owner_id,
+            turn.id,
+            enabled=speech_enabled,
+            mode=body.mode,
+        )
         wakeup = getattr(request.app.state, "wakeup", None)
         if wakeup is not None:
             await wakeup.signal()

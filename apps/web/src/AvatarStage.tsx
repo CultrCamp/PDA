@@ -11,6 +11,8 @@ import type {
 import { effectiveExpressionIntensity, reduceExpressionPlan } from "./emotion.ts";
 import type { ExpressionPlan } from "./emotion.ts";
 import { subscribeLipSync } from "./lipSync.ts";
+import { subscribeSpeechCue } from "./speechSync.ts";
+import type { SpeechDirectionCue } from "./speechSync.ts";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import type { CharacterBundle } from "./characters";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
@@ -117,6 +119,31 @@ export function AvatarStage({
   reducedPlanRef.current = reducedPlan;
   const externalGazeRef = useRef<AvatarGazeTarget | null>(externalGaze ?? null);
   externalGazeRef.current = externalGaze ?? null;
+  const expressionIntensityRef = useRef(expressionIntensity);
+  expressionIntensityRef.current = expressionIntensity;
+  const motionStateRef = useRef(motionState);
+  motionStateRef.current = motionState;
+  const activeCueRef = useRef<SpeechDirectionCue | null>(null);
+
+  function applyCue(controller: Live2DAvatarController, cue: SpeechDirectionCue) {
+    const intensity = Math.max(
+      0,
+      Math.min(1, cue.intensity * expressionIntensityRef.current),
+    );
+    controller.setExpression(cue.expression, intensity);
+    controller.setMotion(cue.motion);
+  }
+
+  function restorePlan(controller: Live2DAvatarController) {
+    const plan = reducedPlanRef.current;
+    if (plan) {
+      controller.setExpression(
+        plan.expression,
+        effectiveExpressionIntensity(plan, expressionIntensityRef.current),
+      );
+    }
+    controller.setMotion(motionStateRef.current);
+  }
 
   const effectiveViewport = useMemo(
     () => resolveEffectiveAvatarViewport(stageSize.width, stageSize.height, storedViewport),
@@ -142,6 +169,7 @@ export function AvatarStage({
     controllerRef.current = controller;
     const unsubscribe = controller.subscribe((next) => setAvatarState(next));
     setAvatarState(controller.getState());
+    if (activeCueRef.current) applyCue(controller, activeCueRef.current);
 
     return () => {
       unsubscribe();
@@ -193,12 +221,13 @@ export function AvatarStage({
   }, [reducedMotion]);
 
   useEffect(() => {
+    if (activeCueRef.current) return;
     controllerRef.current?.setMotion(motionState);
   }, [motionState]);
 
   useEffect(() => {
     const controller = controllerRef.current;
-    if (!controller || !reducedPlan) return;
+    if (!controller || !reducedPlan || activeCueRef.current) return;
     controller.setExpression(
       reducedPlan.expression,
       effectiveExpressionIntensity(reducedPlan, expressionIntensity),
@@ -222,6 +251,20 @@ export function AvatarStage({
     return () => {
       unsubscribe();
       controllerRef.current?.setLipSync(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeSpeechCue((cue) => {
+      activeCueRef.current = cue;
+      const controller = controllerRef.current;
+      if (!controller) return;
+      if (cue) applyCue(controller, cue);
+      else restorePlan(controller);
+    });
+    return () => {
+      unsubscribe();
+      activeCueRef.current = null;
     };
   }, []);
 
