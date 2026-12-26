@@ -195,6 +195,7 @@ class Job:
     paused_reason: str | None = None
     cancel_reason: str | None = None
     result_ref: str | None = None
+    version: int = 0
 
     def __post_init__(self) -> None:
         _require_non_empty_str(self.id, "id")
@@ -212,6 +213,7 @@ class Job:
         _require_int(self.sequence, "sequence")
         _require_int(self.attempts, "attempts")
         _require_int(self.lease_epoch, "lease_epoch")
+        _require_int(self.version, "version")
         _require_aware(self.created_at, "created_at")
         _require_aware(self.updated_at, "updated_at")
         _optional_aware(self.due_at, "due_at")

@@ -71,14 +71,14 @@ def _trace_uuid(trace_id: str | None, fallback: str) -> UUID:
     candidate = trace_id if trace_id is not None else fallback
     try:
         return UUID(candidate)
-    except (TypeError, ValueError, AttributeError):
+    except TypeError, ValueError, AttributeError:
         return uuid5(NAMESPACE_URL, f"pda:job-trace:{candidate}")
 
 
 def _event_uuid(event_id: str) -> UUID:
     try:
         return UUID(event_id)
-    except (TypeError, ValueError, AttributeError):
+    except TypeError, ValueError, AttributeError:
         return uuid5(NAMESPACE_URL, f"pda:outbox-event:{event_id}")
 
 
@@ -158,6 +158,7 @@ def _job_from_row(row: Mapping[str, Any]) -> Job:
         paused_reason=row["paused_reason"],
         cancel_reason=row["cancel_reason"],
         result_ref=row["result_ref"],
+        version=int(row["version"]),
     )
 
 
@@ -308,18 +309,13 @@ class PostgresJobRepository:
             return None
 
         async def operation(session: AsyncSession) -> Job | None:
-            row = (
-                (
-                    await session.execute(
-                        select(job).where(
-                            job.c.id == job_uuid,
-                            job.c.owner_id == self._owner_id,
-                        )
-                    )
-                )
-                .mappings()
-                .first()
+            statement = select(job).where(
+                job.c.id == job_uuid,
+                job.c.owner_id == self._owner_id,
             )
+            if getattr(self._local, "session", None) is not None:
+                statement = statement.with_for_update()
+            row = (await session.execute(statement)).mappings().first()
             return _job_from_row(row) if row is not None else None
 
         return self._execute(operation, write=False)
@@ -410,6 +406,7 @@ class PostgresJobRepository:
                                 .where(
                                     job.c.id == job_uuid,
                                     job.c.owner_id == self._owner_id,
+                                    job.c.version == int(job_value.version),
                                 )
                                 .values(
                                     **values,
@@ -421,6 +418,8 @@ class PostgresJobRepository:
                         .mappings()
                         .first()
                     )
+                    if row is None:
+                        raise JobConflict("stale job version")
                     old_state = existing["state"]
             except SQLAlchemyError as error:
                 if is_unique_violation(error):
@@ -441,12 +440,10 @@ class PostgresJobRepository:
         new_state = JobState(job_value.state).value
         usage = _usage_to_json(job_value.usage)
         if new_state == "running" and old_state != "running":
-            next_attempt = (
-                await session.scalar(
-                    select(func.coalesce(func.max(job_attempt.c.attempt_no), 0) + 1)
-                    .select_from(job_attempt)
-                    .where(job_attempt.c.job_id == job_uuid)
-                )
+            next_attempt = await session.scalar(
+                select(func.coalesce(func.max(job_attempt.c.attempt_no), 0) + 1)
+                .select_from(job_attempt)
+                .where(job_attempt.c.job_id == job_uuid)
             )
             await session.execute(
                 insert(job_attempt).values(
@@ -481,6 +478,7 @@ class PostgresJobRepository:
                 "succeeded": "succeeded",
                 "cancelled": "cancelled",
                 "paused": "paused",
+                "queued": "paused",
             }.get(new_state, "failed")
             await session.execute(
                 update(job_attempt)
@@ -497,7 +495,7 @@ class PostgresJobRepository:
             )
 
     def list_jobs(
-        self, states: Collection[JobState] | None = None
+        self, states: Collection[JobState] | None = None, *, for_update: bool = False
     ) -> list[Job]:
         selected = (
             [JobState(state).value for state in states] if states is not None else None
@@ -508,10 +506,11 @@ class PostgresJobRepository:
                 select(job)
                 .where(job.c.owner_id == self._owner_id)
                 .order_by(job.c.sequence)
-                .with_for_update()
             )
             if selected is not None:
                 statement = statement.where(job.c.state.in_(selected))
+            if for_update and getattr(self._local, "session", None) is not None:
+                statement = statement.with_for_update()
             rows = (await session.execute(statement)).mappings().all()
             return [_job_from_row(row) for row in rows]
 
@@ -548,7 +547,7 @@ class PostgresJobRepository:
         job_id = payload.get("job_id")
         try:
             entity_id = UUID(str(job_id)) if job_id is not None else None
-        except (TypeError, ValueError, AttributeError):
+        except TypeError, ValueError, AttributeError:
             entity_id = None
 
         async def operation(session: AsyncSession) -> None:
@@ -743,9 +742,7 @@ class PostgresJobRepository:
                 .values(
                     status=status.value,
                     sanitized_result=(
-                        dict(sanitized_result)
-                        if sanitized_result is not None
-                        else None
+                        dict(sanitized_result) if sanitized_result is not None else None
                     ),
                     error_code=error_code,
                     ended_at=ended_at,

@@ -26,9 +26,7 @@ ORIGIN = "http://testserver"
 
 class _FakeDiagnostics:
     def __init__(self, health: WorkerHealth | None = None) -> None:
-        self._health = health or WorkerHealth(
-            status="ready", heartbeat_age_seconds=1.0
-        )
+        self._health = health or WorkerHealth(status="ready", heartbeat_age_seconds=1.0)
 
     async def worker_health(self) -> WorkerHealth:
         return self._health
@@ -38,9 +36,7 @@ class _FakeDiagnostics:
         return {}
 
 
-def _scheduler(
-    *, max_attempts: int = 3
-) -> PriorityJobScheduler:
+def _scheduler(*, max_attempts: int = 3) -> PriorityJobScheduler:
     return PriorityJobScheduler(
         InMemoryJobRepository(),
         policy=SchedulerPolicy(
@@ -170,9 +166,7 @@ def test_jobs_list_and_detail_hide_payload_checkpoint_and_owner() -> None:
 def test_pause_and_resume_validate_version_state_and_budget() -> None:
     owner_id = uuid4()
     scheduler = _scheduler()
-    job_id = _enqueue(
-        scheduler, "pause-resume", budget=JobBudget(max_tokens=10)
-    )
+    job_id = _enqueue(scheduler, "pause-resume", budget=JobBudget(max_tokens=10))
     app = _app(owner_id, scheduler)
     with TestClient(app) as client:
         detail = client.get(f"/api/v1/jobs/{job_id}").json()
@@ -227,9 +221,7 @@ def test_pause_and_resume_validate_version_state_and_budget() -> None:
             )
         assert running_pause.status_code == 409
 
-        budget_id = _enqueue(
-            scheduler, "budget-pause", budget=JobBudget(max_tokens=10)
-        )
+        budget_id = _enqueue(scheduler, "budget-pause", budget=JobBudget(max_tokens=10))
         # Claim the budget job after pausing? There are queued jobs above; claim
         # until the budget job is leased.
         lease = None

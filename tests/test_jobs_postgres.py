@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -42,6 +45,7 @@ from pda_scheduler import (
     JobMissing,
     JobState,
     JobUsage,
+    LeaseLost,
     NewJob,
     Priority,
     PriorityJobScheduler,
@@ -85,9 +89,7 @@ def _policy(
 async def _prepare(dsn: str):
     await apply_migrations(dsn, Path("migrations"))
     owner_id = uuid4()
-    db_engine = create_engine(
-        dsn, pool_size=6, pool_timeout=5.0, command_timeout=5.0
-    )
+    db_engine = create_engine(dsn, pool_size=6, pool_timeout=5.0, command_timeout=5.0)
     sessions = create_sessionmaker(db_engine)
     async with sessions() as session, session.begin():
         await session.execute(insert(owner).values(id=owner_id))
@@ -167,7 +169,9 @@ async def _migration_exercise(dsn: str) -> None:
                 lambda sync: set(inspect(sync).get_table_names())
             )
             outbox_columns = await connection.run_sync(
-                lambda sync: {column["name"] for column in inspect(sync).get_columns("outbox")}
+                lambda sync: {
+                    column["name"] for column in inspect(sync).get_columns("outbox")
+                }
             )
         assert not {"job", "job_attempt", "agent_run", "inbox_consumption"} & tables
         assert "trace_id" not in outbox_columns
@@ -234,9 +238,7 @@ async def _constraint_exercise(dsn: str) -> None:
             {"priority_base": 2, "priority_effective": 0},
             "job_priority_aging_check",
         )
-        await expect_check(
-            {"state": "running"}, "job_lease_state_check"
-        )
+        await expect_check({"state": "running"}, "job_lease_state_check")
         await expect_check(
             {"state": "queued", "lease_owner": "w", "lease_until": T0},
             "job_lease_state_check",
@@ -290,14 +292,10 @@ async def _constraint_exercise(dsn: str) -> None:
         with pytest.raises(IntegrityError) as inbox_info:
             async with sessions() as session, session.begin():
                 await session.execute(
-                    inbox_consumption.insert().values(
-                        consumer="c", event_id="e"
-                    )
+                    inbox_consumption.insert().values(consumer="c", event_id="e")
                 )
                 await session.execute(
-                    inbox_consumption.insert().values(
-                        consumer="c", event_id="e"
-                    )
+                    inbox_consumption.insert().values(consumer="c", event_id="e")
                 )
         assert not is_check_violation(inbox_info.value)
     finally:
@@ -367,9 +365,7 @@ async def _round_trip_exercise(dsn: str) -> None:
         assert running.lease_expires_at == T0 + timedelta(seconds=30)
         assert lease.epoch == 1
         async with sessions() as session:
-            attempts = (
-                (await session.execute(select(job_attempt))).mappings().all()
-            )
+            attempts = (await session.execute(select(job_attempt))).mappings().all()
         assert len(attempts) == 1
         assert attempts[0]["attempt_no"] == 1
         assert attempts[0]["worker_id"] == "worker-1"
@@ -403,9 +399,7 @@ async def _round_trip_exercise(dsn: str) -> None:
         assert completed.lease_owner is None
         assert completed.lease_expires_at is None
         async with sessions() as session:
-            attempt_row = (
-                (await session.execute(select(job_attempt))).mappings().one()
-            )
+            attempt_row = (await session.execute(select(job_attempt))).mappings().one()
             stored_row = (
                 (
                     await session.execute(
@@ -490,9 +484,7 @@ async def _concurrent_claim_exercise(dsn: str) -> None:
         assert stored.attempts == 1
         assert stored.lease_epoch == 1
         async with sessions() as session:
-            attempts = (
-                (await session.execute(select(job_attempt))).mappings().all()
-            )
+            attempts = (await session.execute(select(job_attempt))).mappings().all()
         assert len(attempts) == 1
         assert attempts[0]["attempt_no"] == 1
     finally:
@@ -527,12 +519,8 @@ async def _inbox_exercise(dsn: str) -> None:
         assert repo.inbox_consumed(key) is False
         assert repo.outbox() == ()
         async with sessions() as session:
-            job_count = (
-                await session.execute(select(job.c.id))
-            ).all()
-            outbox_count = (
-                await session.execute(select(outbox.c.event_id))
-            ).all()
+            job_count = (await session.execute(select(job.c.id))).all()
+            outbox_count = (await session.execute(select(outbox.c.event_id))).all()
             inbox_count = (
                 await session.execute(select(inbox_consumption.c.consumer))
             ).all()
@@ -574,9 +562,7 @@ async def _retry_exercise(dsn: str) -> None:
         claimed = scheduler.claim("worker-1", now=T0)
         assert claimed is not None
         _, lease = claimed
-        waiting = scheduler.fail(
-            lease, error_code="E_TEMP", retryable=True, now=T0
-        )
+        waiting = scheduler.fail(lease, error_code="E_TEMP", retryable=True, now=T0)
         assert waiting.state is JobState.RETRY_WAIT
         assert waiting.next_attempt_at == T0 + timedelta(seconds=1)
         assert waiting.last_error_code == "E_TEMP"
@@ -608,9 +594,7 @@ async def _retry_exercise(dsn: str) -> None:
         third, third_lease = third_claim
         assert third.attempts == 1
         assert third.lease_epoch == 3
-        scheduler.complete(
-            third_lease, now=T0 + timedelta(seconds=5)
-        )
+        scheduler.complete(third_lease, now=T0 + timedelta(seconds=5))
         async with sessions() as session:
             attempts = (
                 (
@@ -667,18 +651,14 @@ async def _pause_exercise(dsn: str) -> None:
         assert paused.lease_owner is None
         assert paused.lease_expires_at is None
         async with sessions() as session:
-            attempt = (
-                (await session.execute(select(job_attempt))).mappings().one()
-            )
+            attempt = (await session.execute(select(job_attempt))).mappings().one()
         assert attempt["status"] == "paused"
         assert attempt["ended_at"] is not None
 
         with pytest.raises(JobConflict):
             scheduler.resume(enqueued.job.id)
         with pytest.raises(JobConflict):
-            scheduler.resume(
-                enqueued.job.id, budget=JobBudget(max_tokens=10)
-            )
+            scheduler.resume(enqueued.job.id, budget=JobBudget(max_tokens=10))
         resumed = scheduler.resume(
             enqueued.job.id,
             budget=JobBudget(max_tokens=50),
@@ -692,9 +672,7 @@ async def _pause_exercise(dsn: str) -> None:
         second, second_lease = again
         assert second.attempts == 2
         assert second.lease_epoch == 2
-        completed = scheduler.complete(
-            second_lease, now=T0 + timedelta(seconds=4)
-        )
+        completed = scheduler.complete(second_lease, now=T0 + timedelta(seconds=4))
         assert completed.state is JobState.SUCCEEDED
     finally:
         await _cleanup(repo, db_engine)
@@ -746,9 +724,7 @@ async def _cancel_exercise(dsn: str) -> None:
             )
         assert attempt["status"] == "running"
         assert attempt["ended_at"] is None
-        confirmed = scheduler.confirm_cancelled(
-            lease, now=T0 + timedelta(seconds=2)
-        )
+        confirmed = scheduler.confirm_cancelled(lease, now=T0 + timedelta(seconds=2))
         assert confirmed.state is JobState.CANCELLED
         assert confirmed.lease_owner is None
         async with sessions() as session:
@@ -845,9 +821,7 @@ async def _recover_exercise(dsn: str) -> None:
         assert second[0].attempts == 2
         second_expired_at = second[1].expires_at
         assert second_expired_at is not None
-        report = scheduler.recover_expired(
-            now=second_expired_at + timedelta(seconds=1)
-        )
+        report = scheduler.recover_expired(now=second_expired_at + timedelta(seconds=1))
         assert report.dead_lettered == (idle.job.id,)
         stored = repo.get(idle.job.id)
         assert stored is not None
@@ -987,5 +961,159 @@ async def _agent_run_exercise(dsn: str) -> None:
         assert second_row["status"] == "started"
         assert second_row["provider_request_id"] == "prov-2"
         assert second_row["ended_at"] is None
+    finally:
+        await _cleanup(repo, db_engine)
+
+
+def test_stale_worker_snapshot_cannot_overwrite_operator_cancel(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_stale_cancel_exercise(postgres_dsn))
+
+
+async def _stale_cancel_exercise(dsn: str) -> None:
+    owner_id, repo, sessions, db_engine = await _prepare(dsn)
+    del owner_id, sessions
+    try:
+        clock = FakeClock()
+        scheduler = PriorityJobScheduler(
+            repo, policy=_policy(), clock=clock, rng=lambda: 0.0
+        )
+        enqueued = scheduler.enqueue(
+            NewJob(
+                kind="research",
+                idempotency_key="stale",
+                priority=Priority.P2,
+                request_id="req-stale",
+            )
+        )
+        job_id = enqueued.job.id
+        claimed = scheduler.claim("worker-1", now=T0)
+        assert claimed is not None
+        _, lease = claimed
+        stale = repo.get(job_id)
+        assert stale is not None
+        assert stale.state is JobState.RUNNING
+
+        cancelled = scheduler.request_cancel(
+            job_id, reason="operator", now=T0 + timedelta(seconds=1)
+        )
+        assert cancelled.state is JobState.CANCEL_PENDING
+
+        with pytest.raises(LeaseLost):
+            scheduler.checkpoint(
+                lease, checkpoint_ref="cp-stale", now=T0 + timedelta(seconds=2)
+            )
+        with pytest.raises(LeaseLost):
+            scheduler.complete(
+                lease, usage=JobUsage(tokens=9), now=T0 + timedelta(seconds=2)
+            )
+        stored = repo.get(job_id)
+        assert stored is not None
+        assert stored.state is JobState.CANCEL_PENDING
+
+        overwritten_running = replace(
+            stale,
+            state=JobState.RUNNING,
+            checkpoint_ref="cp-stale",
+            updated_at=T0 + timedelta(seconds=3),
+        )
+        overwritten_succeeded = replace(
+            stale,
+            state=JobState.SUCCEEDED,
+            lease_owner=None,
+            lease_expires_at=None,
+            result_ref="stale",
+            updated_at=T0 + timedelta(seconds=3),
+        )
+        for overwritten in (overwritten_running, overwritten_succeeded):
+            with pytest.raises(JobConflict), repo.transaction():
+                repo.put(overwritten)
+        stored = repo.get(job_id)
+        assert stored is not None
+        assert stored.state is JobState.CANCEL_PENDING
+    finally:
+        await _cleanup(repo, db_engine)
+
+
+def test_operator_cancel_transaction_blocks_stale_worker_write(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_concurrent_lock_exercise(postgres_dsn))
+
+
+async def _concurrent_lock_exercise(dsn: str) -> None:
+    owner_id, repo, sessions, db_engine = await _prepare(dsn)
+    del owner_id, sessions
+    try:
+
+        def run_case(action: str) -> None:
+            clock = FakeClock()
+            scheduler = PriorityJobScheduler(
+                repo, policy=_policy(), clock=clock, rng=lambda: 0.0
+            )
+            enqueued = scheduler.enqueue(
+                NewJob(
+                    kind="research",
+                    idempotency_key=f"lock-{action}",
+                    priority=Priority.P2,
+                )
+            )
+            job_id = enqueued.job.id
+            claimed = scheduler.claim("worker-1", now=T0)
+            assert claimed is not None
+            _, lease = claimed
+            operator_locked = threading.Event()
+            release = threading.Event()
+            worker_attempting = threading.Event()
+            results: list[str] = []
+
+            def operator() -> None:
+                with repo.transaction():
+                    current = repo.get(job_id)
+                    assert current is not None
+                    repo.put(
+                        replace(
+                            current,
+                            state=JobState.CANCEL_PENDING,
+                            cancel_reason="operator",
+                            updated_at=T0 + timedelta(seconds=1),
+                        )
+                    )
+                    operator_locked.set()
+                    release.wait(timeout=5)
+
+            def worker() -> None:
+                operator_locked.wait(timeout=5)
+                worker_attempting.set()
+                try:
+                    if action == "checkpoint":
+                        scheduler.checkpoint(
+                            lease,
+                            checkpoint_ref="cp-lock",
+                            now=T0 + timedelta(seconds=2),
+                        )
+                    else:
+                        scheduler.complete(lease, now=T0 + timedelta(seconds=2))
+                    results.append("ok")
+                except LeaseLost:
+                    results.append("lease_lost")
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                operator_future = pool.submit(operator)
+                assert operator_locked.wait(timeout=5)
+                worker_future = pool.submit(worker)
+                assert worker_attempting.wait(timeout=5)
+                time.sleep(0.3)
+                release.set()
+                operator_future.result(timeout=10)
+                worker_future.result(timeout=10)
+            assert results == ["lease_lost"], action
+            stored = repo.get(job_id)
+            assert stored is not None
+            assert stored.state is JobState.CANCEL_PENDING
+
+        for action in ("checkpoint", "complete"):
+            run_case(action)
     finally:
         await _cleanup(repo, db_engine)

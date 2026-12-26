@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Collection, Generator
 from contextlib import contextmanager
+from dataclasses import replace
 from threading import RLock
 
 from pda_scheduler.model import (
@@ -46,16 +47,22 @@ class InMemoryJobRepository:
         with self._lock:
             existing_id = self._idempotency.get(job.idempotency_key)
             if existing_id is not None and existing_id != job.id:
-                raise JobConflict(
-                    "idempotency key already belongs to another job"
-                )
-            self._jobs[job.id] = copy.deepcopy(job)
+                raise JobConflict("idempotency key already belongs to another job")
+            existing = self._jobs.get(job.id)
+            if existing is not None:
+                if existing.version != job.version:
+                    raise JobConflict("stale job version")
+                stored = replace(job, version=existing.version + 1)
+            else:
+                stored = replace(job, version=1)
+            self._jobs[job.id] = copy.deepcopy(stored)
             self._idempotency[job.idempotency_key] = job.id
-            return copy.deepcopy(job)
+            return copy.deepcopy(stored)
 
     def list_jobs(
-        self, states: Collection[JobState] | None = None
+        self, states: Collection[JobState] | None = None, *, for_update: bool = False
     ) -> list[Job]:
+        del for_update
         with self._lock:
             selected = set(states) if states is not None else None
             jobs = [

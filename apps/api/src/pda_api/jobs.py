@@ -1,11 +1,8 @@
 """Operator job and dead-letter API for the durable priority scheduler."""
 
 import asyncio
-import hashlib
-import json
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -22,6 +19,7 @@ from pda_scheduler import (
     JobUnavailable,
     PriorityJobScheduler,
     budget_exhausted,
+    job_version,
 )
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
@@ -110,56 +108,7 @@ class JobReleaseInput(BaseModel):
 
 
 def _job_version(job: Job) -> int:
-    material = {
-        "id": job.id,
-        "state": job.state.value,
-        "priority": job.priority_effective.value,
-        "attempts": job.attempts,
-        "lease_owner": job.lease_owner,
-        "lease_epoch": job.lease_epoch,
-        "lease_expires_at": (
-            job.lease_expires_at.isoformat()
-            if job.lease_expires_at is not None
-            else None
-        ),
-        "budget": (
-            {
-                "max_tokens": job.budget.max_tokens,
-                "max_time_ms": job.budget.max_time_ms,
-                "max_cost_micros": job.budget.max_cost_micros,
-                "max_calls": job.budget.max_calls,
-            }
-            if job.budget is not None
-            else None
-        ),
-        "usage": {
-            "tokens": job.usage.tokens,
-            "time_ms": job.usage.time_ms,
-            "cost_micros": job.usage.cost_micros,
-            "calls": job.usage.calls,
-        },
-        "checkpoint_ref": job.checkpoint_ref,
-        "last_error_code": job.last_error_code,
-        "next_attempt_at": (
-            job.next_attempt_at.isoformat()
-            if job.next_attempt_at is not None
-            else None
-        ),
-        "paused_reason": job.paused_reason,
-        "cancel_reason": job.cancel_reason,
-        "result_ref": job.result_ref,
-        "updated_at": job.updated_at.isoformat(),
-    }
-    digest = hashlib.sha256(
-        json.dumps(
-            material,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode("utf-8")
-    ).digest()
-    return int.from_bytes(digest[:8], "big") & ((1 << 63) - 1)
+    return job_version(job)
 
 
 def _job_view(job: Job) -> JobView:
@@ -256,33 +205,12 @@ class OpsJobAPI:
         scheduler = self._scheduler(request)
         self._require_owner(request, owner_id)
         expected_version = body.expected_version if body is not None else None
-
-        def pause() -> Job:
-            with scheduler.repository.transaction():
-                job = scheduler.repository.get(job_id)
-                if job is None:
-                    raise JobMissing(f"job not found: {job_id}")
-                _require_version(job, expected_version)
-                if job.state is JobState.RUNNING:
-                    raise JobConflict("running job cannot be paused")
-                if job.state is JobState.PAUSED:
-                    return job
-                if job.state not in {JobState.QUEUED, JobState.RETRY_WAIT}:
-                    raise JobConflict(
-                        f"job {job_id} cannot be paused from {job.state.value}"
-                    )
-                updated = replace(
-                    job,
-                    state=JobState.PAUSED,
-                    paused_reason="operator",
-                    lease_owner=None,
-                    lease_expires_at=None,
-                    next_attempt_at=None,
-                    updated_at=datetime.now(UTC),
-                )
-                return scheduler.repository.put(updated)
-
-        job = await asyncio.to_thread(pause)
+        job = await asyncio.to_thread(
+            scheduler.pause_queued,
+            owner_id,
+            job_id,
+            expected_version=expected_version,
+        )
         return _job_view(job)
 
     async def resume_job(
@@ -330,9 +258,7 @@ class OpsJobAPI:
         scheduler = self._scheduler(request)
         self._require_owner(request, owner_id)
         reason = body.reason if body is not None else None
-        job = await asyncio.to_thread(
-            scheduler.request_cancel, job_id, reason=reason
-        )
+        job = await asyncio.to_thread(scheduler.request_cancel, job_id, reason=reason)
         return _job_view(job)
 
     async def release_job(
@@ -356,18 +282,14 @@ class OpsJobAPI:
         job = await asyncio.to_thread(release)
         return _job_view(job)
 
-    async def list_dead_letters(
-        self, request: Request, owner_id: UUID
-    ) -> JobPage:
+    async def list_dead_letters(self, request: Request, owner_id: UUID) -> JobPage:
         scheduler = self._scheduler(request)
         if not self._owner_allowed(request, owner_id):
             return JobPage(items=[])
 
         def load() -> list[Job]:
             with scheduler.repository.transaction():
-                return scheduler.repository.list_jobs(
-                    states=(JobState.DEAD_LETTER,)
-                )
+                return scheduler.repository.list_jobs(states=(JobState.DEAD_LETTER,))
 
         jobs = await asyncio.to_thread(load)
         return JobPage(items=[_job_view(job) for job in jobs])
@@ -393,9 +315,7 @@ class OpsJobAPI:
             return await self.list_jobs(request, owner_id, state)
 
         @app.get("/api/v1/jobs/{job_id}")
-        async def get_job(
-            request: Request, owner_id: Owner, job_id: str
-        ) -> JobView:
+        async def get_job(request: Request, owner_id: Owner, job_id: str) -> JobView:
             return await self.get_job(request, owner_id, job_id)
 
         @app.post("/api/v1/jobs/{job_id}/pause")
@@ -435,9 +355,7 @@ class OpsJobAPI:
             return await self.release_job(request, owner_id, job_id, body)
 
         @app.get("/api/v1/dead-letters")
-        async def list_dead_letters(
-            request: Request, owner_id: Owner
-        ) -> JobPage:
+        async def list_dead_letters(request: Request, owner_id: Owner) -> JobPage:
             return await self.list_dead_letters(request, owner_id)
 
         @app.post("/api/v1/dead-letters/{job_id}/retry")

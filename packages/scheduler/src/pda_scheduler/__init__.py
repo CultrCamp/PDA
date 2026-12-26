@@ -29,7 +29,7 @@ from pda_scheduler.policy import (
     retry_due_at,
 )
 from pda_scheduler.repository import JobRepository
-from pda_scheduler.scheduler import PriorityJobScheduler
+from pda_scheduler.scheduler import PriorityJobScheduler, job_version
 
 __all__ = [
     "AgentRunStart",
@@ -57,5 +57,6 @@ __all__ = [
     "SchedulerPolicy",
     "budget_exhausted",
     "effective_priority",
+    "job_version",
     "retry_due_at",
 ]

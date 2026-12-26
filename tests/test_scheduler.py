@@ -27,6 +27,7 @@ from pda_scheduler import (
     SchedulerPolicy,
     budget_exhausted,
     effective_priority,
+    job_version,
     retry_due_at,
 )
 
@@ -73,9 +74,7 @@ def make_scheduler(
     )
 
 
-def claim_one(
-    scheduler: PriorityJobScheduler, owner: str = "worker-1"
-) -> tuple:
+def claim_one(scheduler: PriorityJobScheduler, owner: str = "worker-1") -> tuple:
     claimed = scheduler.claim(owner)
     assert claimed is not None
     return claimed
@@ -131,9 +130,7 @@ def test_state_transitions_and_counts_cover_all_states() -> None:
         )
     )
     _, cancel_lease = claim_one(scheduler)
-    cancel_pending = scheduler.request_cancel(
-        cancel_pending_new.job.id, reason="user"
-    )
+    cancel_pending = scheduler.request_cancel(cancel_pending_new.job.id, reason="user")
     assert cancel_pending.state is JobState.CANCEL_PENDING
 
     cancelled_new = scheduler.enqueue(
@@ -154,9 +151,7 @@ def test_state_transitions_and_counts_cover_all_states() -> None:
         NewJob(kind="failed", idempotency_key="failed", priority=Priority.P0)
     )
     _, failed_lease = claim_one(scheduler)
-    failed = scheduler.fail(
-        failed_lease, error_code="E_PERMANENT", retryable=False
-    )
+    failed = scheduler.fail(failed_lease, error_code="E_PERMANENT", retryable=False)
     assert failed.id == failed_new.job.id
     assert failed.state is JobState.FAILED
 
@@ -164,9 +159,7 @@ def test_state_transitions_and_counts_cover_all_states() -> None:
         NewJob(kind="dead", idempotency_key="dead", priority=Priority.P0)
     )
     _, dead_lease = claim_one(scheduler)
-    first_failure = scheduler.fail(
-        dead_lease, error_code="E_TEMP", retryable=True
-    )
+    first_failure = scheduler.fail(dead_lease, error_code="E_TEMP", retryable=True)
     assert first_failure.state is JobState.RETRY_WAIT
     clock.advance(seconds=2)
     _, dead_lease_2 = claim_one(scheduler)
@@ -365,9 +358,7 @@ def test_bounded_aging_promotes_but_never_above_p1() -> None:
     assert claimed.id == low.id
     assert claimed.priority_effective is Priority.P3
 
-    scheduler2, clock2 = make_scheduler(
-        aging_interval_seconds=60.0, aging_max_steps=10
-    )
+    scheduler2, clock2 = make_scheduler(aging_interval_seconds=60.0, aging_max_steps=10)
     old = scheduler2.enqueue(
         NewJob(kind="research", idempotency_key="old", priority=Priority.P5)
     ).job
@@ -410,9 +401,7 @@ def test_claim_fifo_lease_epoch_attempts_and_fencing() -> None:
     assert scheduler.get(job_a.id).lease_expires_at == renewed.expires_at
 
     with pytest.raises(LeaseLost):
-        scheduler.renew_lease(
-            JobLease(job_id=job_a.id, owner="worker-1", epoch=0)
-        )
+        scheduler.renew_lease(JobLease(job_id=job_a.id, owner="worker-1", epoch=0))
     with pytest.raises(LeaseLost):
         scheduler.renew_lease(
             JobLease(job_id=job_a.id, owner="other", epoch=lease_a.epoch)
@@ -511,13 +500,9 @@ def test_budget_exhaustion_pauses_and_resume_requires_new_budget() -> None:
     assert budget_exhausted(None, JobUsage(tokens=10**9)) is False
     assert budget_exhausted(JobBudget(max_tokens=10), JobUsage(tokens=9)) is False
     assert budget_exhausted(JobBudget(max_tokens=10), JobUsage(tokens=10)) is True
+    assert budget_exhausted(JobBudget(max_time_ms=100), JobUsage(time_ms=100)) is True
     assert (
-        budget_exhausted(JobBudget(max_time_ms=100), JobUsage(time_ms=100)) is True
-    )
-    assert (
-        budget_exhausted(
-            JobBudget(max_cost_micros=50), JobUsage(cost_micros=51)
-        )
+        budget_exhausted(JobBudget(max_cost_micros=50), JobUsage(cost_micros=51))
         is True
     )
     assert budget_exhausted(JobBudget(max_calls=2), JobUsage(calls=2)) is True
@@ -806,3 +791,61 @@ def test_agent_run_models_and_missing_jobs() -> None:
     repository = InMemoryJobRepository()
     assert isinstance(repository, InMemoryJobRepository)
     assert repository.counts()[JobState.QUEUED] == 0
+
+
+def test_yield_job_requeues_with_checkpoint_usage_and_outbox() -> None:
+    scheduler, _clock = make_scheduler(lease_seconds=30.0)
+    job = scheduler.enqueue(
+        NewJob(kind="research", idempotency_key="yield", priority=Priority.P2)
+    ).job
+    claimed, lease = claim_one(scheduler)
+    assert claimed.id == job.id
+
+    yielded = scheduler.yield_job(
+        lease,
+        checkpoint_ref="cp-yield",
+        usage=JobUsage(tokens=4, calls=1),
+        now=T0 + timedelta(seconds=5),
+    )
+    assert yielded.state is JobState.QUEUED
+    assert yielded.lease_owner is None
+    assert yielded.lease_expires_at is None
+    assert yielded.checkpoint_ref == "cp-yield"
+    assert yielded.usage == JobUsage(tokens=4, calls=1)
+    assert yielded.attempts == 1
+    assert yielded.lease_epoch == 1
+    assert scheduler.outbox()[-1].topic == "job.yielded"
+
+    reclaimed, new_lease = claim_one(scheduler, "worker-2")
+    assert reclaimed.id == job.id
+    assert reclaimed.checkpoint_ref == "cp-yield"
+    assert reclaimed.attempts == 2
+    assert new_lease.epoch == 2
+
+
+def test_yield_job_rejects_stale_lease() -> None:
+    scheduler, _ = make_scheduler()
+    scheduler.enqueue(
+        NewJob(kind="research", idempotency_key="yield-stale", priority=Priority.P2)
+    )
+    _, lease = claim_one(scheduler)
+    with pytest.raises(LeaseLost):
+        scheduler.yield_job(
+            JobLease(job_id=lease.job_id, owner="other", epoch=lease.epoch),
+            checkpoint_ref="cp",
+        )
+
+
+def test_pause_queued_records_outbox_and_validates_version() -> None:
+    scheduler, _ = make_scheduler()
+    job = scheduler.enqueue(
+        NewJob(kind="research", idempotency_key="pause-q", priority=Priority.P2)
+    ).job
+    version = job_version(job)
+    with pytest.raises(JobConflict):
+        scheduler.pause_queued("owner", job.id, expected_version=version + 1)
+    paused = scheduler.pause_queued("owner", job.id, expected_version=version)
+    assert paused.state is JobState.PAUSED
+    assert paused.paused_reason == "operator"
+    assert paused.lease_owner is None
+    assert scheduler.outbox()[-1].topic == "job.paused"

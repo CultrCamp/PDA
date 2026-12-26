@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -41,6 +43,58 @@ def _require_non_empty(value: str, name: str) -> str:
     return value
 
 
+def job_version(job: Job) -> int:
+    """Return an opaque optimistic-concurrency version for one job snapshot."""
+    material = {
+        "id": job.id,
+        "state": job.state.value,
+        "priority": job.priority_effective.value,
+        "attempts": job.attempts,
+        "lease_owner": job.lease_owner,
+        "lease_epoch": job.lease_epoch,
+        "lease_expires_at": (
+            job.lease_expires_at.isoformat()
+            if job.lease_expires_at is not None
+            else None
+        ),
+        "budget": (
+            {
+                "max_tokens": job.budget.max_tokens,
+                "max_time_ms": job.budget.max_time_ms,
+                "max_cost_micros": job.budget.max_cost_micros,
+                "max_calls": job.budget.max_calls,
+            }
+            if job.budget is not None
+            else None
+        ),
+        "usage": {
+            "tokens": job.usage.tokens,
+            "time_ms": job.usage.time_ms,
+            "cost_micros": job.usage.cost_micros,
+            "calls": job.usage.calls,
+        },
+        "checkpoint_ref": job.checkpoint_ref,
+        "last_error_code": job.last_error_code,
+        "next_attempt_at": (
+            job.next_attempt_at.isoformat() if job.next_attempt_at is not None else None
+        ),
+        "paused_reason": job.paused_reason,
+        "cancel_reason": job.cancel_reason,
+        "result_ref": job.result_ref,
+        "updated_at": job.updated_at.isoformat(),
+    }
+    digest = hashlib.sha256(
+        json.dumps(
+            material,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    ).digest()
+    return int.from_bytes(digest[:8], "big") & ((1 << 63) - 1)
+
+
 class PriorityJobScheduler:
     def __init__(
         self,
@@ -50,9 +104,7 @@ class PriorityJobScheduler:
         clock: Callable[[], datetime] | None = None,
         rng: Callable[[], float] | None = None,
     ) -> None:
-        self._repo = (
-            repository if repository is not None else InMemoryJobRepository()
-        )
+        self._repo = repository if repository is not None else InMemoryJobRepository()
         self._policy = policy if policy is not None else SchedulerPolicy()
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._rng = rng
@@ -64,6 +116,10 @@ class PriorityJobScheduler:
     @property
     def policy(self) -> SchedulerPolicy:
         return self._policy
+
+    @property
+    def clock(self) -> Callable[[], datetime]:
+        return self._clock
 
     def close(self) -> None:
         self._repo.close()
@@ -113,9 +169,7 @@ class PriorityJobScheduler:
         state: JobState = JobState.RUNNING,
     ) -> None:
         if job.state is not state:
-            raise LeaseLost(
-                f"job {job.id} is {job.state.value}, not {state.value}"
-            )
+            raise LeaseLost(f"job {job.id} is {job.state.value}, not {state.value}")
         if (
             lease.job_id != job.id
             or job.lease_owner != lease.owner
@@ -126,14 +180,10 @@ class PriorityJobScheduler:
         if job.lease_expires_at is None or now >= job.lease_expires_at:
             raise LeaseLost(f"lease expired for job {job.id}")
 
-    def enqueue(
-        self, request: NewJob, *, now: datetime | None = None
-    ) -> EnqueueResult:
+    def enqueue(self, request: NewJob, *, now: datetime | None = None) -> EnqueueResult:
         resolved_now = self._now(now)
         with self._repo.transaction():
-            existing = self._repo.find_by_idempotency_key(
-                request.idempotency_key
-            )
+            existing = self._repo.find_by_idempotency_key(request.idempotency_key)
             if existing is not None:
                 if existing.idempotency_hash != request.idempotency_hash:
                     raise JobConflict(
@@ -144,9 +194,7 @@ class PriorityJobScheduler:
             if request.parent_job_id is not None:
                 parent = self._repo.get(request.parent_job_id)
                 if parent is None:
-                    raise JobMissing(
-                        f"parent job not found: {request.parent_job_id}"
-                    )
+                    raise JobMissing(f"parent job not found: {request.parent_job_id}")
                 inherited = parent.priority_effective
                 if request.priority is not None and request.priority != inherited:
                     raise JobConflict(
@@ -155,9 +203,7 @@ class PriorityJobScheduler:
                 priority = inherited
             else:
                 priority = (
-                    request.priority
-                    if request.priority is not None
-                    else Priority.P2
+                    request.priority if request.priority is not None else Priority.P2
                 )
 
             sequence = self._repo.next_sequence()
@@ -192,28 +238,23 @@ class PriorityJobScheduler:
         with self._repo.transaction():
             candidates: list[tuple[int, int, Job, Priority]] = []
             for job in self._repo.list_jobs(
-                states=(JobState.QUEUED, JobState.RETRY_WAIT)
+                states=(JobState.QUEUED, JobState.RETRY_WAIT), for_update=True
             ):
-                if job.next_attempt_at is not None and job.next_attempt_at > resolved_now:
+                if (
+                    job.next_attempt_at is not None
+                    and job.next_attempt_at > resolved_now
+                ):
                     continue
                 if job.due_at is not None and job.due_at > resolved_now:
                     continue
-                waited = max(
-                    (resolved_now - job.created_at).total_seconds(), 0.0
-                )
-                effective = effective_priority(
-                    job.priority_base, waited, self._policy
-                )
-                candidates.append(
-                    (effective.rank, job.sequence, job, effective)
-                )
+                waited = max((resolved_now - job.created_at).total_seconds(), 0.0)
+                effective = effective_priority(job.priority_base, waited, self._policy)
+                candidates.append((effective.rank, job.sequence, job, effective))
             if not candidates:
                 return None
             candidates.sort(key=lambda item: (item[0], item[1]))
             _, _, selected, effective = candidates[0]
-            expires_at = resolved_now + timedelta(
-                seconds=self._policy.lease_seconds
-            )
+            expires_at = resolved_now + timedelta(seconds=self._policy.lease_seconds)
             updated = replace(
                 selected,
                 state=JobState.RUNNING,
@@ -244,9 +285,7 @@ class PriorityJobScheduler:
     ) -> JobLease:
         resolved_now = self._now(now)
         seconds = (
-            extend_seconds
-            if extend_seconds is not None
-            else self._policy.lease_seconds
+            extend_seconds if extend_seconds is not None else self._policy.lease_seconds
         )
         if seconds <= 0:
             raise ValueError("extend_seconds must be positive")
@@ -328,13 +367,9 @@ class PriorityJobScheduler:
                 state=JobState.SUCCEEDED,
                 usage=usage if usage is not None else job.usage,
                 checkpoint_ref=(
-                    checkpoint_ref
-                    if checkpoint_ref is not None
-                    else job.checkpoint_ref
+                    checkpoint_ref if checkpoint_ref is not None else job.checkpoint_ref
                 ),
-                result_ref=(
-                    result_ref if result_ref is not None else job.result_ref
-                ),
+                result_ref=(result_ref if result_ref is not None else job.result_ref),
                 lease_owner=None,
                 lease_expires_at=None,
                 next_attempt_at=None,
@@ -405,6 +440,81 @@ class PriorityJobScheduler:
             self._emit(stored, "job.retry_wait", resolved_now)
             return stored
 
+    def yield_job(
+        self,
+        lease: JobLease,
+        *,
+        checkpoint_ref: str | None = None,
+        usage: JobUsage | None = None,
+        now: datetime | None = None,
+    ) -> Job:
+        """Preempt a running job back to queued without counting a failure."""
+        if usage is not None and not isinstance(usage, JobUsage):
+            raise ValueError("usage must be a JobUsage")
+        if checkpoint_ref is not None:
+            _require_non_empty(checkpoint_ref, "checkpoint_ref")
+        resolved_now = self._now(now)
+        with self._repo.transaction():
+            job = self._require_job(lease.job_id)
+            self._require_lease(job, lease, resolved_now)
+            updated = replace(
+                job,
+                state=JobState.QUEUED,
+                usage=usage if usage is not None else job.usage,
+                checkpoint_ref=(
+                    checkpoint_ref if checkpoint_ref is not None else job.checkpoint_ref
+                ),
+                lease_owner=None,
+                lease_expires_at=None,
+                next_attempt_at=None,
+                priority_effective=job.priority_base,
+                updated_at=resolved_now,
+            )
+            stored = self._repo.put(updated)
+            self._emit(stored, "job.yielded", resolved_now)
+            return stored
+
+    def pause_queued(
+        self,
+        owner_id: object,
+        job_id: str,
+        *,
+        expected_version: int | None = None,
+        now: datetime | None = None,
+    ) -> Job:
+        """Pause a queued/retry-wait job with an outbox event.
+
+        The repository instance is already owner-scoped, so `owner_id` is
+        accepted for caller symmetry with the operator API and not persisted.
+        """
+        del owner_id
+        _require_non_empty(job_id, "job_id")
+        resolved_now = self._now(now)
+        with self._repo.transaction():
+            job = self._require_job(job_id)
+            if expected_version is not None and job_version(job) != expected_version:
+                raise JobConflict("job version conflict")
+            if job.state is JobState.RUNNING:
+                raise JobConflict("running job cannot be paused")
+            if job.state is JobState.PAUSED:
+                return job
+            if job.state not in {JobState.QUEUED, JobState.RETRY_WAIT}:
+                raise JobConflict(
+                    f"job {job_id} cannot be paused from {job.state.value}"
+                )
+            updated = replace(
+                job,
+                state=JobState.PAUSED,
+                paused_reason="operator",
+                lease_owner=None,
+                lease_expires_at=None,
+                next_attempt_at=None,
+                updated_at=resolved_now,
+            )
+            stored = self._repo.put(updated)
+            self._emit(stored, "job.paused", resolved_now)
+            return stored
+
     def resume(
         self,
         job_id: str,
@@ -454,9 +564,7 @@ class PriorityJobScheduler:
                 )
             if job.state is JobState.CANCEL_PENDING:
                 return job
-            cancel_reason = (
-                reason if reason is not None else job.cancel_reason
-            )
+            cancel_reason = reason if reason is not None else job.cancel_reason
             if job.state is JobState.RUNNING:
                 updated = replace(
                     job,
@@ -489,19 +597,13 @@ class PriorityJobScheduler:
                 f"job {job_id} cannot be cancelled from {job.state.value}"
             )
 
-    def confirm_cancelled(
-        self, lease: JobLease, *, now: datetime | None = None
-    ) -> Job:
+    def confirm_cancelled(self, lease: JobLease, *, now: datetime | None = None) -> Job:
         resolved_now = self._now(now)
         with self._repo.transaction():
             job = self._require_job(lease.job_id)
             if job.state is not JobState.CANCEL_PENDING:
-                raise JobUnavailable(
-                    f"job {job.id} is not cancel_pending"
-                )
-            self._require_lease(
-                job, lease, resolved_now, state=JobState.CANCEL_PENDING
-            )
+                raise JobUnavailable(f"job {job.id} is not cancel_pending")
+            self._require_lease(job, lease, resolved_now, state=JobState.CANCEL_PENDING)
             updated = replace(
                 job,
                 state=JobState.CANCELLED,
@@ -520,9 +622,7 @@ class PriorityJobScheduler:
         with self._repo.transaction():
             job = self._require_job(job_id)
             if job.state is not JobState.CANCEL_PENDING:
-                raise JobUnavailable(
-                    f"job {job_id} is not cancel_pending"
-                )
+                raise JobUnavailable(f"job {job_id} is not cancel_pending")
             updated = replace(
                 job,
                 state=JobState.CANCELLED,
@@ -534,9 +634,7 @@ class PriorityJobScheduler:
             self._emit(stored, "job.cancelled", resolved_now)
             return stored
 
-    def retry_dead_letter(
-        self, job_id: str, *, now: datetime | None = None
-    ) -> Job:
+    def retry_dead_letter(self, job_id: str, *, now: datetime | None = None) -> Job:
         resolved_now = self._now(now)
         with self._repo.transaction():
             job = self._require_job(job_id)
@@ -577,11 +675,16 @@ class PriorityJobScheduler:
         dead_lettered: list[str] = []
         cancel_pending: list[str] = []
         with self._repo.transaction():
-            for job in self._repo.list_jobs(states=(JobState.RUNNING,)):
+            for listed in self._repo.list_jobs(states=(JobState.RUNNING,)):
                 if (
-                    job.lease_expires_at is None
-                    or job.lease_expires_at > resolved_now
+                    listed.lease_expires_at is None
+                    or listed.lease_expires_at > resolved_now
                 ):
+                    continue
+                job = self._require_job(listed.id)
+                if job.state is not JobState.RUNNING:
+                    continue
+                if job.lease_expires_at is None or job.lease_expires_at > resolved_now:
                     continue
                 if job.request_id is not None and job.request_id in blocked:
                     updated = replace(
