@@ -1,6 +1,7 @@
 import {
   analyzeFrame as requestFrameAnalysis,
   cancelCaptureSession as requestCancelCaptureSession,
+  VisionRequestError,
   type AnalyzeFrameInput,
   type FrameAnalysisResult,
   type FrameSource,
@@ -65,6 +66,11 @@ export type FrameSamplerLike = {
   sample(options: SampleFrameOptions): Promise<SampledFrame | null>;
 };
 
+export const DEFAULT_SCREEN_MASK_RECTS: readonly MaskRect[] = [
+  { x: 0, y: 0, width: 1, height: 0.08 },
+  { x: 0, y: 0.92, width: 1, height: 0.08 },
+];
+
 export type CaptureControllerOptions = {
   mediaDevices: CaptureMediaDevices;
   video: CaptureVideo;
@@ -79,6 +85,7 @@ export type CaptureControllerOptions = {
   onStatusChange?: (status: CaptureStatus) => void;
   onGazeChange?: (gaze: GazePoint | null) => void;
   maskRects?: readonly MaskRect[];
+  maskSensitiveBars?: boolean;
   reducedMotion?: boolean;
 };
 
@@ -98,6 +105,7 @@ export type CaptureFrameOutcome =
         | "sample_failed"
         | "stale"
         | "analysis_failed";
+      errorCode?: string;
       message?: string;
     };
 
@@ -110,6 +118,15 @@ function errorName(error: unknown): string {
     if (typeof name === "string") return name;
   }
   return "";
+}
+
+function visionErrorCode(error: unknown): string | undefined {
+  if (error instanceof VisionRequestError) return error.code;
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string" && code) return code;
+  }
+  return undefined;
 }
 
 function captureErrorStatus(error: unknown): CaptureStatus {
@@ -164,6 +181,7 @@ export class CaptureController {
   private frameSeq = 0;
   private sessionSentFrames = false;
   private maskRects: MaskRect[];
+  private maskSensitiveBars: boolean;
   private reducedMotion: boolean;
 
   constructor(options: CaptureControllerOptions) {
@@ -181,9 +199,10 @@ export class CaptureController {
     this.onStatusChange = options.onStatusChange;
     this.onGazeChange = options.onGazeChange;
     this.maskRects = [...(options.maskRects ?? [])];
+    this.maskSensitiveBars = options.maskSensitiveBars ?? true;
     this.reducedMotion = options.reducedMotion ?? false;
     this.faceTracker.setUpdateListener?.((snapshot) => {
-      if (this.currentStatus !== "active") return;
+      if (this.currentStatus !== "active" || this.currentKind !== "camera") return;
       this.setGaze(snapshot.gaze);
     });
     this.faceTracker.setReducedMotion?.(this.reducedMotion);
@@ -211,6 +230,10 @@ export class CaptureController {
 
   setMaskRects(rects: readonly MaskRect[]): void {
     this.maskRects = [...rects];
+  }
+
+  setMaskSensitiveBars(value: boolean): void {
+    this.maskSensitiveBars = value;
   }
 
   setReducedMotion(value: boolean): void {
@@ -345,7 +368,7 @@ export class CaptureController {
           videoWidth: this.video.videoWidth,
           videoHeight: this.video.videoHeight,
           faceTracker: this.faceTracker,
-          maskRects: this.maskRects,
+          maskRects: this.activeMaskRects(kind),
           isStale,
         });
       } catch (error) {
@@ -387,9 +410,11 @@ export class CaptureController {
         return { ok: true, analysis };
       } catch (error) {
         if (isStale()) return { ok: false, reason: "stale" };
+        const errorCode = visionErrorCode(error);
         return {
           ok: false,
           reason: "analysis_failed",
+          ...(errorCode ? { errorCode } : {}),
           message:
             error instanceof Error && error.message
               ? error.message
@@ -424,8 +449,18 @@ export class CaptureController {
     this.currentSessionId = this.createSessionId();
     this.frameSeq = 0;
     this.sessionSentFrames = false;
-    this.faceTracker.start(this.video);
+    if (this.currentKind === "camera") {
+      this.faceTracker.start(this.video);
+    } else {
+      this.setGaze(null);
+    }
     this.setStatus("active");
+  }
+
+  private activeMaskRects(kind: FrameSource): MaskRect[] {
+    if (kind !== "screen") return [];
+    if (!this.maskSensitiveBars) return [...this.maskRects];
+    return [...DEFAULT_SCREEN_MASK_RECTS, ...this.maskRects];
   }
 
   private handleTrackEvent(generation: number, reason: CaptureStopReason): void {

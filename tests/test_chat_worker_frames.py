@@ -215,12 +215,13 @@ def test_worker_injects_single_use_frame_context_only_into_latest_user_message(
         owner_id,
         conversation_id,
         turn_key,
+        capture_session_id=uuid4(),
         text="Frame shows SECRET-42",
         model="vision-model",
     )
     calls: list[Claim] = []
 
-    async def frame_context(c: Claim) -> str | None:
+    async def frame_context(c: Claim) -> tuple[str, str] | None:
         calls.append(c)
         if c.owner_id is None or c.idempotency_key is None:
             return None
@@ -290,6 +291,56 @@ def test_worker_injects_single_use_frame_context_only_into_latest_user_message(
     asyncio.run(second())
     assert provider2.request is not None
     assert "Frame shows SECRET-42" not in provider2.request.messages[-1].text
+
+
+def test_worker_uses_uploaded_frame_mime_in_attachment_context(
+    tmp_path: Path,
+) -> None:
+    from pda_api.frames import FrameAnalysisStore
+
+    owner_id = uuid4()
+    conversation_id = uuid4()
+    turn_key = uuid4()
+    claim = _claim(
+        owner_id=owner_id,
+        conversation_id=conversation_id,
+        idempotency_key=turn_key,
+    )
+    frame_store = FrameAnalysisStore(clock=lambda: 1000.0)
+    frame_store.save(
+        owner_id,
+        conversation_id,
+        turn_key,
+        capture_session_id=uuid4(),
+        text="Frame shows a WebP capture",
+        model="vision-model",
+        mime="image/webp",
+    )
+
+    async def frame_context(c: Claim) -> tuple[str, str] | None:
+        if c.owner_id is None or c.idempotency_key is None:
+            return None
+        return frame_store.consume_for_turn(
+            c.owner_id, c.turn.conversation_id, c.idempotency_key
+        )
+
+    store = _FakeStore(
+        claim=claim, history=[("user", "What is in this frame?")]
+    )
+    worker, provider = _worker(
+        tmp_path, store, owner_id=owner_id, frame_context=frame_context
+    )
+    asyncio.run(worker.tick())
+    assert provider.request is not None
+    latest_user = provider.request.messages[-1]
+    assert latest_user.role == "user"
+    assert (
+        'name="capture-frame" kind="image" mime="image/webp" source="vision"'
+        in latest_user.text
+    )
+    assert 'mime="image/jpeg"' not in latest_user.text
+    assert "Frame shows a WebP capture" in latest_user.text
+    assert store.finished == [("chat.completed", "done", None)]
 
 
 def test_worker_combines_attachment_and_frame_context_and_caps_text(

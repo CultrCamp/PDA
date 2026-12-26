@@ -210,6 +210,16 @@ export function App() {
   const diagnosticsIssueRef = useRef<string | null>(null);
   const catchUpRef = useRef<(fullSync: boolean) => void>(() => {});
   const conversationEpochRef = useRef(0);
+  const visionRefreshIdRef = useRef(0);
+
+  const refreshVisionCapabilities = useCallback(async (): Promise<boolean> => {
+    const id = ++visionRefreshIdRef.current;
+    const capabilities = await readVisionCapabilities(fetch);
+    if (id === visionRefreshIdRef.current) {
+      setVisionAvailable(capabilities.available);
+    }
+    return capabilities.available;
+  }, []);
 
   useEffect(() => {
     setChatMode(readChatMode());
@@ -247,16 +257,11 @@ export function App() {
     return () => controller.abort();
   }, []);
 
-  // Vision capability is queried once on load; capture falls back to text-only when unavailable.
+  // Vision capability is re-queried non-blockingly whenever the chat screen is entered.
   useEffect(() => {
-    const controller = new AbortController();
-    void readVisionCapabilities(fetch, controller.signal)
-      .then((capabilities) => {
-        if (!controller.signal.aborted) setVisionAvailable(capabilities.available);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
+    if (route.kind !== "companion") return;
+    void refreshVisionCapabilities();
+  }, [route.kind, refreshVisionCapabilities]);
 
   useEffect(() => {
     if (capture.kind) lastActiveCaptureKindRef.current = capture.kind;
@@ -775,7 +780,11 @@ export function App() {
     try {
       let fallbackNotice = "";
       if (capture.status === "active") {
-        if (visionAvailable === false) {
+        let visionReady = visionAvailable;
+        if (visionReady === false) {
+          visionReady = await refreshVisionCapabilities();
+        }
+        if (!visionReady) {
           fallbackNotice = VISION_UNAVAILABLE_MESSAGE;
         } else {
           const outcome = await capture.captureFrameForTurn({
@@ -785,10 +794,12 @@ export function App() {
           if (!outcome.ok) {
             submission = { ...submission, key: crypto.randomUUID() };
             pending.current = submission;
-            fallbackNotice =
-              outcome.message === VISION_UNAVAILABLE_MESSAGE
-                ? VISION_UNAVAILABLE_MESSAGE
-                : VISION_FAILURE_MESSAGE;
+            if (outcome.errorCode === "vision_unavailable") {
+              setVisionAvailable(false);
+              fallbackNotice = VISION_UNAVAILABLE_MESSAGE;
+            } else {
+              fallbackNotice = VISION_FAILURE_MESSAGE;
+            }
           }
         }
       }
@@ -1160,8 +1171,11 @@ export function App() {
                     kind: capture.kind,
                     stoppedKind: lastStoppedCaptureKind,
                     capabilities: captureCapabilities,
+                    maskSensitiveAreas: capture.maskSensitiveAreas,
+                    onMaskSensitiveAreasChange: capture.setMaskSensitiveAreas,
                     onStart: (kind) => {
                       if (!conversation || !online || authDenied) return;
+                      void refreshVisionCapabilities();
                       void capture.start(kind);
                     },
                     onStop: () => capture.stop(),

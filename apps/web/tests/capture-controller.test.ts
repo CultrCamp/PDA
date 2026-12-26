@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CaptureController,
+  DEFAULT_SCREEN_MASK_RECTS,
   type CaptureControllerOptions,
   type CaptureMediaDevices,
   type CaptureStatus,
@@ -11,9 +12,10 @@ import {
   type CaptureVideo,
   type FaceTrackerLike,
 } from "../src/capture/controller.ts";
-import type {
-  AnalyzeFrameInput,
-  FrameAnalysisResult,
+import {
+  VisionRequestError,
+  type AnalyzeFrameInput,
+  type FrameAnalysisResult,
 } from "../src/capture/api.ts";
 import type {
   FaceBox,
@@ -502,7 +504,10 @@ test("captureFrameForTurn only runs while active with a live track and sends one
   assert.equal(harness.sampler.calls[0].video, harness.video);
   assert.equal(harness.sampler.calls[0].videoWidth, 640);
   assert.equal(harness.sampler.calls[0].videoHeight, 480);
-  assert.deepEqual(harness.sampler.calls[0].maskRects, maskRects);
+  assert.deepEqual(harness.sampler.calls[0].maskRects, [
+    ...DEFAULT_SCREEN_MASK_RECTS,
+    ...maskRects,
+  ]);
   assert.equal(typeof harness.sampler.calls[0].isStale, "function");
   assert.equal(harness.sampler.calls[0].isStale?.(), false);
   assert.equal(harness.analyze.calls.length, 1);
@@ -706,6 +711,89 @@ test("late analysis rejection after stop is reported as stale and a new session 
   });
   assert.equal(restarted.analyze.calls[1].input.capture_session_id, "session-2");
   assert.equal(restarted.analyze.calls[1].input.frame_seq, 1);
+});
+
+test("screen capture masks sensitive bars by default and never starts face tracking", async () => {
+  const harness = setup();
+  await harness.controller.start("screen");
+  assert.equal(harness.controller.status, "active");
+  assert.equal(harness.face.state.started, 0);
+  assert.equal(harness.controller.gaze, null);
+
+  harness.face.emit({
+    present: true,
+    gaze: { x: 0.5, y: 0.5 },
+    faceBox: null,
+    updatedAt: 1,
+  });
+  assert.equal(harness.controller.gaze, null);
+  assert.deepEqual(harness.gazes, []);
+
+  await harness.controller.captureFrameForTurn({
+    conversationId: "c",
+    turnIdempotencyKey: "t1",
+  });
+  assert.deepEqual(harness.sampler.calls[0].maskRects, DEFAULT_SCREEN_MASK_RECTS);
+
+  harness.controller.setMaskSensitiveBars(false);
+  await harness.controller.captureFrameForTurn({
+    conversationId: "c",
+    turnIdempotencyKey: "t2",
+  });
+  assert.deepEqual(harness.sampler.calls[1].maskRects, []);
+
+  const custom: MaskRect[] = [{ x: 0.1, y: 0.1, width: 0.2, height: 0.2 }];
+  harness.controller.setMaskRects(custom);
+  harness.controller.setMaskSensitiveBars(true);
+  await harness.controller.captureFrameForTurn({
+    conversationId: "c",
+    turnIdempotencyKey: "t3",
+  });
+  assert.deepEqual(harness.sampler.calls[2].maskRects, [
+    ...DEFAULT_SCREEN_MASK_RECTS,
+    ...custom,
+  ]);
+
+  harness.controller.stop("user");
+
+  const cameraHarness = setup();
+  await cameraHarness.controller.start("camera");
+  assert.equal(cameraHarness.face.state.started, 1);
+  await cameraHarness.controller.captureFrameForTurn({
+    conversationId: "c",
+    turnIdempotencyKey: "t4",
+  });
+  assert.deepEqual(cameraHarness.sampler.calls[0].maskRects, []);
+  cameraHarness.face.emit({
+    present: true,
+    gaze: { x: 0.2, y: -0.4 },
+    faceBox: null,
+    updatedAt: 2,
+  });
+  assert.deepEqual(cameraHarness.controller.gaze, { x: 0.2, y: -0.4 });
+});
+
+test("analysis failures expose structured error codes such as vision_unavailable", async () => {
+  const harness = setup({
+    analyzeFrame: async () => {
+      throw new VisionRequestError(
+        503,
+        "Vision 미설정 · 텍스트만 전송",
+        "vision_unavailable",
+      );
+    },
+  });
+  await harness.controller.start("camera");
+  const outcome = await harness.controller.captureFrameForTurn({
+    conversationId: "c",
+    turnIdempotencyKey: "t1",
+  });
+  assert.deepEqual(outcome, {
+    ok: false,
+    reason: "analysis_failed",
+    errorCode: "vision_unavailable",
+    message: "Vision 미설정 · 텍스트만 전송",
+  });
 });
 
 test("gaze updates follow the tracker while active and reset on stop; reduced motion forwards", async () => {

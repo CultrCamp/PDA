@@ -42,6 +42,8 @@ MAX_FRAME_ANALYSES_PER_OWNER = 8
 MAX_FRAMES_PER_MINUTE = 12
 MIN_FRAME_INTERVAL_SECONDS = 0.5
 FRAME_RATE_WINDOW_SECONDS = 60.0
+FRAME_SESSION_TTL_SECONDS = 300.0
+MAX_FRAME_SESSIONS_PER_OWNER = 32
 
 FRAME_ERROR_MESSAGES: dict[str, str] = {
     "invalid_request": "프레임 요청 형식을 확인해 주세요.",
@@ -85,7 +87,9 @@ class FrameAnalysisRecord:
     owner_id: UUID
     conversation_id: UUID
     turn_idempotency_key: UUID
+    capture_session_id: UUID
     text: str = field(repr=False)
+    mime: str = "image/jpeg"
     model: str = ""
     analysis_id: UUID = field(default_factory=uuid4)
     source: Literal["vision"] = "vision"
@@ -101,6 +105,7 @@ class FrameAnalysisRecord:
             f"analysis_id={self.analysis_id!r}, owner_id={self.owner_id!r}, "
             f"conversation_id={self.conversation_id!r}, "
             f"turn_idempotency_key={self.turn_idempotency_key!r}, "
+            f"capture_session_id={self.capture_session_id!r}, mime={self.mime!r}, "
             f"model={self.model!r}, source={self.source!r}, "
             f"created_at={self.created_at!r}, expires_at={self.expires_at!r})"
         )
@@ -142,6 +147,7 @@ class _CaptureSessionState:
     in_flight: bool = False
     task: asyncio.Task[Any] | None = None
     cancelled: bool = False
+    last_activity: float = 0.0
 
 
 @dataclass
@@ -163,6 +169,8 @@ class FrameAnalysisStore:
         time_clock: Callable[[], float] | None = None,
         frames_per_minute: int = MAX_FRAMES_PER_MINUTE,
         min_interval_seconds: float = MIN_FRAME_INTERVAL_SECONDS,
+        session_ttl_seconds: float = FRAME_SESSION_TTL_SECONDS,
+        max_sessions_per_owner: int = MAX_FRAME_SESSIONS_PER_OWNER,
     ) -> None:
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
@@ -172,10 +180,16 @@ class FrameAnalysisStore:
             raise ValueError("frames_per_minute must be at least 1")
         if min_interval_seconds < 0:
             raise ValueError("min_interval_seconds must not be negative")
+        if session_ttl_seconds <= 0:
+            raise ValueError("session_ttl_seconds must be positive")
+        if max_sessions_per_owner < 1:
+            raise ValueError("max_sessions_per_owner must be at least 1")
         self._ttl_seconds = float(ttl_seconds)
         self._max_per_owner = max_per_owner
         self._frames_per_minute = frames_per_minute
         self._min_interval_seconds = float(min_interval_seconds)
+        self._session_ttl_seconds = float(session_ttl_seconds)
+        self._max_sessions_per_owner = max_sessions_per_owner
         self._clock = clock
         self._wall_clock = wall_clock
         self._time_clock = time_clock
@@ -214,14 +228,68 @@ class FrameAnalysisStore:
             self._records.pop(key, None)
             self._expires.pop(key, None)
 
+    def _purge_expired_sessions(
+        self, owner_id: UUID | None, now_seconds: float
+    ) -> None:
+        cutoff = now_seconds - self._session_ttl_seconds
+        expired = [
+            key
+            for key, state in self._sessions.items()
+            if (owner_id is None or key[0] == owner_id)
+            and not state.in_flight
+            and state.last_activity <= cutoff
+        ]
+        for key in expired:
+            state = self._sessions.pop(key, None)
+            if state is not None and state.task is not None and not state.task.done():
+                state.task.cancel()
+
+    def _evict_owner_sessions(
+        self, owner_id: UUID, now_seconds: float
+    ) -> None:
+        self._purge_expired_sessions(owner_id, now_seconds)
+        owner_total = sum(1 for key in self._sessions if key[0] == owner_id)
+        if owner_total < self._max_sessions_per_owner:
+            return
+        idle_keys = sorted(
+            (
+                key
+                for key, state in self._sessions.items()
+                if key[0] == owner_id and not state.in_flight
+            ),
+            key=lambda key: self._sessions[key].last_activity,
+        )
+        while owner_total >= self._max_sessions_per_owner and idle_keys:
+            victim = idle_keys.pop(0)
+            state = self._sessions.pop(victim, None)
+            owner_total -= 1
+            if state is not None and state.task is not None and not state.task.done():
+                state.task.cancel()
+
+    def _acquire_session(
+        self, owner_id: UUID, capture_session_id: UUID, now_seconds: float
+    ) -> _CaptureSessionState:
+        key = (owner_id, capture_session_id)
+        self._purge_expired_sessions(owner_id, now_seconds)
+        state = self._sessions.get(key)
+        if state is None:
+            self._evict_owner_sessions(owner_id, now_seconds)
+            state = _CaptureSessionState(last_activity=now_seconds)
+            self._sessions[key] = state
+        else:
+            state.last_activity = now_seconds
+        return state
+
     def save(
         self,
         owner_id: UUID,
         conversation_id: UUID,
         turn_idempotency_key: UUID,
         *,
+        capture_session_id: UUID,
         text: str,
         model: str,
+        mime: str = "image/jpeg",
     ) -> FrameAnalysisRecord:
         wall, now_seconds = self._now()
         self._purge_expired(now_seconds)
@@ -237,7 +305,9 @@ class FrameAnalysisStore:
             owner_id=owner_id,
             conversation_id=conversation_id,
             turn_idempotency_key=turn_idempotency_key,
+            capture_session_id=capture_session_id,
             text=text,
+            mime=mime,
             model=model,
             created_at=wall,
             expires_at=wall + timedelta(seconds=self._ttl_seconds),
@@ -251,7 +321,7 @@ class FrameAnalysisStore:
         owner_id: UUID,
         conversation_id: UUID,
         turn_idempotency_key: UUID | None,
-    ) -> str | None:
+    ) -> tuple[str, str] | None:
         if turn_idempotency_key is None:
             return None
         key = (owner_id, conversation_id, turn_idempotency_key)
@@ -261,18 +331,33 @@ class FrameAnalysisStore:
         self._expires.pop(key, None)
         if record is None:
             return None
-        return record.text
+        return record.text, record.mime
 
     def cancel_session(self, owner_id: UUID, capture_session_id: UUID) -> None:
+        _, now_seconds = self._now()
         key = (owner_id, capture_session_id)
         state = self._sessions.get(key)
         if state is None:
-            state = _CaptureSessionState()
+            self._purge_expired_sessions(owner_id, now_seconds)
+            self._evict_owner_sessions(owner_id, now_seconds)
+            state = _CaptureSessionState(last_activity=now_seconds)
             self._sessions[key] = state
+        else:
+            state.last_activity = now_seconds
         state.cancelled = True
         task = state.task
         if task is not None and not task.done():
             task.cancel()
+        self._purge_expired(now_seconds)
+        stale = [
+            record_key
+            for record_key, record in self._records.items()
+            if record.owner_id == owner_id
+            and record.capture_session_id == capture_session_id
+        ]
+        for record_key in stale:
+            self._records.pop(record_key, None)
+            self._expires.pop(record_key, None)
 
     def close(self) -> None:
         for state in self._sessions.values():
@@ -353,10 +438,8 @@ class FrameAnalysisStore:
             raise FrameAnalysisError("frame_too_large", 413)
 
         session_key = (owner_id, capture_session_id)
-        state = self._sessions.get(session_key)
-        if state is None:
-            state = _CaptureSessionState()
-            self._sessions[session_key] = state
+        _, now_seconds = self._now()
+        state = self._acquire_session(owner_id, capture_session_id, now_seconds)
         if state.cancelled:
             raise FrameAnalysisError("capture_cancelled", 409)
         if frame_seq <= state.last_frame_seq:
@@ -367,6 +450,15 @@ class FrameAnalysisStore:
         target = await resolve_vision_target(app, owner_id)
         if target is None:
             raise FrameAnalysisError("vision_unavailable", 503)
+        _, now_seconds = self._now()
+        # The session may have been cancelled, expired or evicted while resolving.
+        current = self._sessions.get(session_key)
+        if current is None:
+            self._evict_owner_sessions(owner_id, now_seconds)
+            self._sessions[session_key] = state
+        elif current is not state:
+            state = current
+        state.last_activity = now_seconds
         # Re-check session state after the provider resolution await.
         if state.cancelled:
             raise FrameAnalysisError("capture_cancelled", 409)
@@ -374,8 +466,6 @@ class FrameAnalysisStore:
             raise FrameAnalysisError("frame_out_of_order", 409)
         if state.in_flight:
             raise FrameAnalysisError("frame_in_progress", 409)
-
-        _, now_seconds = self._now()
         rate = self._rates.setdefault(owner_id, _OwnerRateState())
         rate.timestamps = [
             stamp
@@ -417,8 +507,10 @@ class FrameAnalysisStore:
                 owner_id,
                 conversation_id,
                 turn_idempotency_key,
+                capture_session_id=capture_session_id,
                 text=text,
                 model=target.model,
+                mime=mime,
             )
         except FrameAnalysisError:
             raise
@@ -452,6 +544,8 @@ class FrameAnalysisStore:
                         await provider_task
                 state.task = None
             state.in_flight = False
+            _, finished_at = self._now()
+            state.last_activity = finished_at
 
 
 def decode_frame_image(

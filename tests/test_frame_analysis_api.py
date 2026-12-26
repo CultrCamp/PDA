@@ -234,7 +234,8 @@ def test_frame_post_returns_metadata_without_analysis_text() -> None:
 
         # The analysis text is only held in server memory keyed by the turn binding.
         assert store.consume_for_turn(owner_id, conversation_id, turn_key) == (
-            "SECRET FRAME OCR TEXT"
+            "SECRET FRAME OCR TEXT",
+            "image/png",
         )
         assert store.consume_for_turn(owner_id, conversation_id, turn_key) is None
 
@@ -282,6 +283,53 @@ def test_frame_post_maps_vision_errors_and_unavailable_provider() -> None:
         response = post_frame(client, payload())
     assert response.status_code == 502
     assert response.json()["code"] == "vision_failed"
+
+
+def test_delete_session_discards_stored_analysis_for_turn() -> None:
+    now = [100.0]
+    store = FrameAnalysisStore(clock=lambda: now[0])
+    provider = MockVisionProvider(
+        model="mock-vision", response="SECRET FRAME ANALYSIS"
+    )
+    client, owner_id = make_client(provider=provider, store=store)
+    session_id, conversation_id, turn_key = uuid4(), uuid4(), uuid4()
+    other_session, other_key = uuid4(), uuid4()
+    body = payload(
+        capture_session_id=str(session_id),
+        conversation_id=str(conversation_id),
+        turn_idempotency_key=str(turn_key),
+    )
+    with client:
+        posted = post_frame(client, body)
+        assert posted.status_code == 200, posted.text
+        store.save(
+            owner_id,
+            conversation_id,
+            other_key,
+            capture_session_id=other_session,
+            text="other session analysis",
+            model="mock-vision",
+            mime="image/webp",
+        )
+
+        deleted = client.delete(
+            f"/api/v1/vision/frames/sessions/{session_id}",
+            headers={"Origin": ORIGIN},
+        )
+        assert deleted.status_code == 204
+
+        # The stored analysis is removed immediately and cannot reach a later turn.
+        assert store.consume_for_turn(owner_id, conversation_id, turn_key) is None
+        assert store.consume_for_turn(owner_id, conversation_id, other_key) == (
+            "other session analysis",
+            "image/webp",
+        )
+        cancelled = post_frame(
+            client,
+            payload(capture_session_id=str(session_id), frame_seq=2),
+        )
+        assert cancelled.status_code == 409
+        assert cancelled.json()["code"] == "capture_cancelled"
 
 
 def test_frame_session_gate_and_delete_cancels_session() -> None:

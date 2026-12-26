@@ -7,6 +7,10 @@ const mediaDevices = {
   getDisplayMedia: () => Promise.reject(new Error("unused")),
 };
 
+const cameraOnlyMediaDevices = {
+  getUserMedia: () => Promise.reject(new Error("unused")),
+};
+
 test("insecure contexts report both capture kinds unsupported", () => {
   const result = detectCaptureCapabilities({
     isSecureContext: false,
@@ -47,10 +51,10 @@ test("missing media device APIs report the matching reason", () => {
   assert.equal(result.faceDetector, "fallback");
 });
 
-test("screen sharing is unsupported on mobile devices even when getDisplayMedia exists", () => {
+test("screen sharing is unsupported on mobile devices when getDisplayMedia is missing", () => {
   const fromClientHint = detectCaptureCapabilities({
     isSecureContext: true,
-    mediaDevices,
+    mediaDevices: cameraOnlyMediaDevices,
     userAgentDataMobile: true,
     userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0",
     coarsePointer: false,
@@ -68,7 +72,7 @@ test("screen sharing is unsupported on mobile devices even when getDisplayMedia 
   ]) {
     const result = detectCaptureCapabilities({
       isSecureContext: true,
-      mediaDevices,
+      mediaDevices: cameraOnlyMediaDevices,
       userAgentDataMobile: false,
       userAgent,
       coarsePointer: false,
@@ -81,10 +85,24 @@ test("screen sharing is unsupported on mobile devices even when getDisplayMedia 
   }
 });
 
+test("screen sharing is supported on mobile devices when getDisplayMedia is available", () => {
+  const result = detectCaptureCapabilities({
+    isSecureContext: true,
+    mediaDevices,
+    userAgentDataMobile: true,
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36",
+    coarsePointer: true,
+    viewportWidth: 390,
+  });
+  assert.deepEqual(result.camera, { supported: true });
+  assert.deepEqual(result.screen, { supported: true });
+});
+
 test("coarse pointer with a narrow viewport counts as mobile", () => {
   const narrow = detectCaptureCapabilities({
     isSecureContext: true,
-    mediaDevices,
+    mediaDevices: cameraOnlyMediaDevices,
     userAgentDataMobile: false,
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15",
     coarsePointer: true,

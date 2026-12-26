@@ -52,6 +52,8 @@ export interface ComposerCaptureState {
   readonly kind: CaptureKind | null;
   readonly stoppedKind?: CaptureKind | null;
   readonly capabilities: CaptureCapabilities;
+  readonly maskSensitiveAreas: boolean;
+  readonly onMaskSensitiveAreasChange: (enabled: boolean) => void;
   readonly onStart: (kind: CaptureKind) => void;
   readonly onStop: () => void;
 }
@@ -276,6 +278,18 @@ export function ChatComposer({
             >
               {screenLabel}
             </Button>
+            {screenActive && (
+              <label className="attachment-consent">
+                <input
+                  type="checkbox"
+                  checked={capture.maskSensitiveAreas}
+                  onChange={(event) =>
+                    capture.onMaskSensitiveAreasChange(event.target.checked)
+                  }
+                />
+                민감영역 가림
+              </label>
+            )}
             {cameraReason && (
               <span id={CAPTURE_CAMERA_REASON_ID} className="sr-only">
                 {cameraReason}

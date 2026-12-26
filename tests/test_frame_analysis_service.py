@@ -82,7 +82,9 @@ def test_frame_analysis_record_repr_omits_analysis_text() -> None:
         owner_id=uuid4(),
         conversation_id=uuid4(),
         turn_idempotency_key=uuid4(),
+        capture_session_id=uuid4(),
         text="SECRET OCR TEXT FROM CAMERA",
+        mime="image/webp",
         model="vision-model",
         expires_at=datetime(2026, 12, 26, 12, 2, tzinfo=UTC),
     )
@@ -91,6 +93,7 @@ def test_frame_analysis_record_repr_omits_analysis_text() -> None:
     assert "SECRET OCR TEXT FROM CAMERA" not in str(record)
     assert "analysis_id" in rendered
     assert "vision-model" in rendered
+    assert "image/webp" in rendered
 
 
 def test_frame_analysis_store_single_use_scope_expiry_eviction_and_close() -> None:
@@ -104,22 +107,35 @@ def test_frame_analysis_store_single_use_scope_expiry_eviction_and_close() -> No
         owner_id,
         conversation_id,
         key,
+        capture_session_id=uuid4(),
         text="frame analysis text",
         model="vision-model",
+        mime="image/png",
     )
     assert record.source == "vision"
     assert record.model == "vision-model"
+    assert record.mime == "image/png"
     assert record.expires_at.tzinfo is not None
     # Wrong owner/conversation/key never matches.
     assert store.consume_for_turn(other_owner, conversation_id, key) is None
     assert store.consume_for_turn(owner_id, other_conversation, key) is None
     assert store.consume_for_turn(owner_id, conversation_id, other_key) is None
-    assert store.consume_for_turn(owner_id, conversation_id, key) == "frame analysis text"
+    assert store.consume_for_turn(owner_id, conversation_id, key) == (
+        "frame analysis text",
+        "image/png",
+    )
     # Single use.
     assert store.consume_for_turn(owner_id, conversation_id, key) is None
 
     # TTL expiry.
-    store.save(owner_id, conversation_id, key, text="expiring", model="vision-model")
+    store.save(
+        owner_id,
+        conversation_id,
+        key,
+        capture_session_id=uuid4(),
+        text="expiring",
+        model="vision-model",
+    )
     now[0] += 120.1
     assert store.consume_for_turn(owner_id, conversation_id, key) is None
 
@@ -130,17 +146,176 @@ def test_frame_analysis_store_single_use_scope_expiry_eviction_and_close() -> No
             owner_id,
             conversation_id,
             item,
+            capture_session_id=uuid4(),
             text=f"text-{index}",
             model="vision-model",
         )
     assert store.consume_for_turn(owner_id, conversation_id, keys[0]) is None
-    assert (
-        store.consume_for_turn(owner_id, conversation_id, keys[-1]) == "text-8"
+    assert store.consume_for_turn(owner_id, conversation_id, keys[-1]) == (
+        "text-8",
+        "image/jpeg",
     )
 
-    store.save(owner_id, conversation_id, uuid4(), text="clear me", model="m")
+    store.save(
+        owner_id,
+        conversation_id,
+        uuid4(),
+        capture_session_id=uuid4(),
+        text="clear me",
+        model="m",
+    )
     store.close()
     assert store.consume_for_turn(owner_id, conversation_id, keys[-1]) is None
+
+
+def test_session_expiry_and_owner_cap_evict_oldest_idle() -> None:
+    owner_id, other_owner = uuid4(), uuid4()
+    conversation_id = uuid4()
+    now = [100.0]
+    store = FrameAnalysisStore(
+        clock=lambda: now[0],
+        session_ttl_seconds=10.0,
+        max_sessions_per_owner=2,
+    )
+    provider = MockVisionProvider(model="mock-vision", response="ok")
+    app = app_for(provider)
+
+    async def analyze(session: UUID, seq: int, *, owner: UUID = owner_id) -> None:
+        now[0] += 1.0
+        await store.analyze_frame(
+            app,
+            owner,
+            capture_session_id=session,
+            frame_seq=seq,
+            source="camera",
+            conversation_id=conversation_id,
+            turn_idempotency_key=uuid4(),
+            mime="image/png",
+            image=PNG,
+        )
+
+    async def exercise() -> None:
+        first, second, third = uuid4(), uuid4(), uuid4()
+        await analyze(first, 1)
+        await analyze(second, 1)
+        # Cap is 2; the oldest idle session is evicted and its sequence resets.
+        await analyze(third, 1)
+        await analyze(first, 1)
+
+        # Other owners have an independent session cap.
+        other_sessions = [uuid4() for _ in range(3)]
+        for session in other_sessions:
+            await analyze(session, 1, owner=other_owner)
+
+        # Idle sessions expire after the session TTL and their sequence resets.
+        expiring = uuid4()
+        await analyze(expiring, 5)
+        now[0] += 10.1
+        await analyze(expiring, 1)
+
+    asyncio.run(exercise())
+
+
+def test_in_flight_session_is_not_expired_or_evicted() -> None:
+    owner_id, conversation_id = uuid4(), uuid4()
+    now = [100.0]
+    store = FrameAnalysisStore(
+        clock=lambda: now[0],
+        session_ttl_seconds=5.0,
+        max_sessions_per_owner=1,
+    )
+    blocking = _BlockingProvider()
+    session = uuid4()
+
+    async def exercise() -> None:
+        task = asyncio.create_task(
+            store.analyze_frame(
+                app_for(blocking),
+                owner_id,
+                capture_session_id=session,
+                frame_seq=1,
+                source="camera",
+                conversation_id=conversation_id,
+                turn_idempotency_key=uuid4(),
+                mime="image/png",
+                image=PNG,
+            )
+        )
+        await blocking.started.wait()
+        now[0] += 100.0
+        # Triggers session expiry and owner-cap pruning while the frame is busy.
+        store.cancel_session(owner_id, uuid4())
+        assert (owner_id, session) in store._sessions
+        blocking.release.set()
+        record = await task
+        assert record.text == "blocked frame result"
+        now[0] += 1.0
+        with pytest.raises(FrameAnalysisError) as order:
+            await store.analyze_frame(
+                app_for(blocking),
+                owner_id,
+                capture_session_id=session,
+                frame_seq=1,
+                source="camera",
+                conversation_id=conversation_id,
+                turn_idempotency_key=uuid4(),
+                mime="image/png",
+                image=PNG,
+            )
+        assert order.value.status == 409
+        assert order.value.code == "frame_out_of_order"
+
+    asyncio.run(exercise())
+
+
+def test_cancel_session_deletes_stored_analysis_records_immediately() -> None:
+    owner_id, other_owner = uuid4(), uuid4()
+    conversation_id = uuid4()
+    session_id, other_session = uuid4(), uuid4()
+    key_1, key_2, key_3 = uuid4(), uuid4(), uuid4()
+    store = FrameAnalysisStore(clock=lambda: 100.0)
+    store.save(
+        owner_id,
+        conversation_id,
+        key_1,
+        capture_session_id=session_id,
+        text="SECRET FRAME TEXT",
+        model="vision-model",
+        mime="image/webp",
+    )
+    store.save(
+        owner_id,
+        conversation_id,
+        key_2,
+        capture_session_id=other_session,
+        text="other session text",
+        model="vision-model",
+        mime="image/png",
+    )
+    store.save(
+        other_owner,
+        conversation_id,
+        key_3,
+        capture_session_id=session_id,
+        text="other owner text",
+        model="vision-model",
+    )
+    assert any(
+        record.text == "SECRET FRAME TEXT" for record in store._records.values()
+    )
+    store.cancel_session(owner_id, session_id)
+    assert all(
+        record.text != "SECRET FRAME TEXT" for record in store._records.values()
+    )
+    assert store.consume_for_turn(owner_id, conversation_id, key_1) is None
+    assert store.consume_for_turn(owner_id, conversation_id, key_2) == (
+        "other session text",
+        "image/png",
+    )
+    assert store.consume_for_turn(other_owner, conversation_id, key_3) == (
+        "other owner text",
+        "image/jpeg",
+    )
 
 
 def test_decode_frame_image_validates_base64_type_magic_and_dimensions() -> None:
@@ -210,7 +385,8 @@ def test_analyze_frame_sends_isolated_vision_request_and_stores_text_once() -> N
             NAMESPACE_URL, f"pda:frame:{owner_id}:{session_id}:1"
         )
         assert store.consume_for_turn(owner_id, conversation_id, key) == (
-            "  Frame shows 42  "
+            "  Frame shows 42  ",
+            "image/png",
         )
         assert store.consume_for_turn(owner_id, conversation_id, key) is None
 

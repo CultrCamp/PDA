@@ -106,15 +106,20 @@ function installCaptureMediaMocks(): void {
       return makeStream();
     },
   });
+  const displayMediaMock = async () => {
+    state.stats.getDisplayMedia += 1;
+    if (mode() === "deny-screen") {
+      throw new DOMException("Permission denied", "NotAllowedError");
+    }
+    return makeStream();
+  };
   Object.defineProperty(mediaDevices, "getDisplayMedia", {
     configurable: true,
-    writable: true,
-    value: async () => {
-      state.stats.getDisplayMedia += 1;
-      if (mode() === "deny-screen") {
-        throw new DOMException("Permission denied", "NotAllowedError");
-      }
-      return makeStream();
+    get: () => {
+      const unsupported = (
+        window as unknown as { __pdaCaptureE2ENoDisplayMedia?: unknown }
+      ).__pdaCaptureE2ENoDisplayMedia;
+      return unsupported === true ? undefined : displayMediaMock;
     },
   });
 }
@@ -367,6 +372,12 @@ async function openApp(
         configurable: true,
         get: () => ({ mobile: true }),
       });
+      // Real mobile browsers do not expose getDisplayMedia; hide the desktop test double.
+      Object.defineProperty(window, "__pdaCaptureE2ENoDisplayMedia", {
+        configurable: true,
+        writable: true,
+        value: true,
+      });
     });
   }
   const capabilities = page.waitForResponse(
@@ -590,6 +601,7 @@ test("explicit camera and screen activation show active state and persistent sto
     expect(state.getUserMedia).toBe(1);
     expect(state.getDisplayMedia).toBe(0);
     expect(state.hasStream).toBe(true);
+    await expect(page.getByRole("checkbox", { name: "민감영역 가림" })).toHaveCount(0);
 
     await cameraStop.click();
     await expect(
@@ -606,6 +618,13 @@ test("explicit camera and screen activation show active state and persistent sto
     await expect(screenStop).toHaveAttribute("aria-pressed", "true");
     await expect(screenStop).toContainText("중지");
     await expect(page.locator(".composer-capture-caption")).toHaveText("화면 공유 중");
+    const maskToggle = page.getByRole("checkbox", { name: "민감영역 가림" });
+    await expect(maskToggle).toBeVisible();
+    await expect(maskToggle).toBeChecked();
+    await maskToggle.uncheck();
+    await expect(maskToggle).not.toBeChecked();
+    await maskToggle.check();
+    await expect(maskToggle).toBeChecked();
     state = await readCaptureState(page);
     expect(state.getDisplayMedia).toBe(1);
     expect(state.hasStream).toBe(true);
@@ -615,6 +634,7 @@ test("explicit camera and screen activation show active state and persistent sto
       page.getByRole("button", { name: "화면 공유", exact: true }),
     ).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator(".composer-capture-caption")).toHaveText("공유 종료됨");
+    await expect(maskToggle).toHaveCount(0);
     state = await readCaptureState(page);
     expect(state.stoppedTracks).toBeGreaterThanOrEqual(2);
     expect(state.hasStream).toBe(false);
@@ -863,6 +883,51 @@ test("unconfigured Vision shows fallback notice and sends text without frame POS
     );
     await page.waitForTimeout(300);
     expect(frames.requests).toHaveLength(0);
+  } finally {
+    await page.close();
+  }
+});
+
+test("enabling Vision after load takes effect without reload", async ({ harness }) => {
+  const page = await openApp(harness);
+  const frames = trackFramePosts(page);
+  try {
+    await patchProvider(page, harness.providerId, {
+      capabilities: ["llm"],
+      capability_models: { llm: LLM_MODEL },
+    });
+    const disabledCapabilities = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/v1/vision/capabilities" &&
+        response.request().method() === "GET",
+      { timeout: 20_000 },
+    );
+    await page.reload();
+    const disabledResponse = await disabledCapabilities;
+    expect(await disabledResponse.json()).toEqual({ available: false });
+    await expect(page.getByRole("status")).toHaveText("정상 · WS", {
+      timeout: 20_000,
+    });
+    await expect(page.getByRole("textbox", { name: "메시지" })).toBeEnabled({
+      timeout: 20_000,
+    });
+
+    await patchProvider(page, harness.providerId, {
+      capabilities: ["llm", "vision"],
+      capability_models: { llm: LLM_MODEL, vision: VISION_MODEL },
+    });
+    await page.getByRole("button", { name: "카메라", exact: true }).click();
+    await expect(page.getByRole("button", { name: "카메라 중지" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await waitForVideoFrames(page);
+    await sendAndAwaitReply(page, "Vision 활성화 후 즉시 전송");
+    await expect(page.locator(".chat-composer .notice[role='alert']")).toHaveText(
+      "프레임 분석 실패 · 텍스트만 전송",
+    );
+    expect(frames.requests).toHaveLength(1);
+    expect(frames.statuses).toEqual([502]);
   } finally {
     await page.close();
   }

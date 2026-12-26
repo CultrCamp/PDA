@@ -22,6 +22,8 @@ export type UseCaptureControllerOptions = {
 export type UseCaptureControllerResult = {
   status: CaptureStatus;
   kind: CaptureKind | null;
+  maskSensitiveAreas: boolean;
+  setMaskSensitiveAreas: (enabled: boolean) => void;
   start: (kind: CaptureKind) => Promise<CaptureStatus>;
   stop: (reason?: CaptureStopReason) => void;
   captureFrameForTurn: (request: CaptureFrameRequest) => Promise<CaptureFrameOutcome>;
@@ -36,12 +38,15 @@ export function useCaptureController({
 }: UseCaptureControllerOptions): UseCaptureControllerResult {
   const [status, setStatus] = useState<CaptureStatus>("idle");
   const [kind, setKind] = useState<CaptureKind | null>(null);
+  const [maskSensitiveAreas, setMaskSensitiveAreasState] = useState(true);
 
   const controllerRef = useRef<CaptureController | null>(null);
   const onGazeChangeRef = useRef(onGazeChange);
   onGazeChangeRef.current = onGazeChange;
   const reducedMotionRef = useRef(reducedMotion);
   reducedMotionRef.current = reducedMotion;
+  const maskSensitiveAreasRef = useRef(maskSensitiveAreas);
+  maskSensitiveAreasRef.current = maskSensitiveAreas;
 
   const ensureController = useCallback((): CaptureController | null => {
     if (controllerRef.current) return controllerRef.current;
@@ -54,6 +59,7 @@ export function useCaptureController({
       mediaDevices: navigator.mediaDevices as unknown as CaptureMediaDevices,
       video: video as unknown as CaptureVideo,
       faceTracker: tracker,
+      maskSensitiveBars: maskSensitiveAreasRef.current,
       reducedMotion: reducedMotionRef.current,
       onStatusChange: (next) => {
         setStatus(next);
@@ -84,6 +90,12 @@ export function useCaptureController({
 
   const stop = useCallback((reason: CaptureStopReason = "user") => {
     controllerRef.current?.stop(reason);
+  }, []);
+
+  const setMaskSensitiveAreas = useCallback((enabled: boolean) => {
+    maskSensitiveAreasRef.current = enabled;
+    setMaskSensitiveAreasState(enabled);
+    controllerRef.current?.setMaskSensitiveBars(enabled);
   }, []);
 
   const captureFrameForTurn = useCallback(
@@ -134,5 +146,13 @@ export function useCaptureController({
     controllerRef.current?.setReducedMotion(reducedMotion);
   }, [reducedMotion]);
 
-  return { status, kind, start, stop, captureFrameForTurn };
+  return {
+    status,
+    kind,
+    maskSensitiveAreas,
+    setMaskSensitiveAreas,
+    start,
+    stop,
+    captureFrameForTurn,
+  };
 }

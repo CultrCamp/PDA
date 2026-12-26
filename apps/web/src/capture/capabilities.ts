@@ -55,10 +55,10 @@ export function detectCaptureCapabilities(env: CaptureEnvironment): CaptureCapab
 
   const mobile = isMobileEnvironment(env);
   let screen: CaptureSupport;
-  if (mobile) {
-    screen = { supported: false, reason: "mobile_screen_share_unsupported" };
-  } else if (typeof env.mediaDevices?.getDisplayMedia === "function") {
+  if (typeof env.mediaDevices?.getDisplayMedia === "function") {
     screen = SUPPORTED;
+  } else if (mobile) {
+    screen = { supported: false, reason: "mobile_screen_share_unsupported" };
   } else {
     screen = { supported: false, reason: "display_media_unavailable" };
   }

@@ -512,7 +512,7 @@ def create_server_app(
                 create_job_scheduler(owner_exists) if owner_exists is not None else None
             )
 
-            async def frame_context(claim: Claim) -> str | None:
+            async def frame_context(claim: Claim) -> tuple[str, str] | None:
                 if claim.owner_id is None or claim.idempotency_key is None:
                     return None
                 return frame_analysis.consume_for_turn(

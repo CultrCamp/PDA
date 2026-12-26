@@ -62,6 +62,22 @@ VISION_FAILED_NOTE = (
     "Tell the owner the image could not be read.]"
 )
 NO_TEXT_NOTE = "[No extractable text was found in this document.]"
+DEFAULT_FRAME_MIME = "image/jpeg"
+
+FrameContextResult = str | tuple[str, str]
+FrameContextResolver = Callable[[Claim], Awaitable[FrameContextResult | None]]
+
+
+def _split_frame_context(value: object) -> tuple[str, str]:
+    """Accept the legacy text-only resolver and the (text, mime) form."""
+    if isinstance(value, str):
+        return value, DEFAULT_FRAME_MIME
+    if isinstance(value, tuple) and len(value) == 2:
+        text, mime = value
+        if isinstance(text, str):
+            normalized = mime.strip() if isinstance(mime, str) else ""
+            return text, normalized or DEFAULT_FRAME_MIME
+    return "", DEFAULT_FRAME_MIME
 
 
 def with_attachment_context(
@@ -115,7 +131,7 @@ class ChatWorker:
         mcp_manager: MCPManager | None = None,
         vision: VisionProvider | None = None,
         vision_model: str = "",
-        frame_context: Callable[[Claim], Awaitable[str | None]] | None = None,
+        frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
     ) -> None:
@@ -474,7 +490,7 @@ class ChatWorker:
         if self._frame_context is None:
             return ""
         try:
-            text = await self._frame_context(claim)
+            value = await self._frame_context(claim)
         except Exception:  # noqa: BLE001 - frame resolution must not break chat.
             logger.warning(
                 "frame_context_failed trace_id=%s job_id=%s",
@@ -482,7 +498,8 @@ class ChatWorker:
                 claim.turn.id,
             )
             return ""
-        if not isinstance(text, str) or not text.strip():
+        text, mime = _split_frame_context(value)
+        if not text.strip():
             return ""
         cleaned = clean_text(text, DEFAULT_LIMITS.max_extracted_chars)
         if not cleaned.strip():
@@ -492,7 +509,7 @@ class ChatWorker:
                 AttachmentContextItem(
                     filename="capture-frame",
                     kind="image",
-                    mime="image/jpeg",
+                    mime=mime,
                     source="vision",
                     content=cleaned,
                 )

@@ -32,7 +32,7 @@ from pda_emotion import EmotionEngine
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import WidgetEngine
 from pda_memory import MemoryEngine, PersonalityEngine
-from pda_persistence.postgres import Claim, PostgresChat
+from pda_persistence.postgres import PostgresChat
 from pda_persistence.providers import (
     ProviderAdapterType,
     ProviderQueueSettings,
@@ -50,7 +50,7 @@ from pda_providers.vision import (
 )
 from pda_scheduler import Priority, PriorityJobScheduler
 from pda_security.service import ToolService
-from pda_worker.chat import ChatWorker
+from pda_worker.chat import ChatWorker, FrameContextResolver
 from pda_worker.reconciler import SlotReconciler
 from pda_worker.specialist import (
     AgentRunRecorder,
@@ -181,7 +181,7 @@ def build_chat_worker(
     mcp_manager: MCPManager | None = None,
     vision: VisionProvider | None = None,
     vision_model: str = "",
-    frame_context: Callable[[Claim], Awaitable[str | None]] | None = None,
+    frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
 ) -> ChatWorker:
@@ -441,7 +441,7 @@ async def build_worker_from_provider_store(
     mcp_manager: MCPManager | None = None,
     vision: VisionProvider | None = None,
     vision_model: str = "",
-    frame_context: Callable[[Claim], Awaitable[str | None]] | None = None,
+    frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
 ) -> ChatWorker:
@@ -488,7 +488,7 @@ class DynamicProviderChatWorker:
         widget_engine: WidgetEngine | None = None,
         tool_service: ToolService | None = None,
         mcp_manager: MCPManager | None = None,
-        frame_context: Callable[[Claim], Awaitable[str | None]] | None = None,
+        frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
     ) -> None:
@@ -584,7 +584,7 @@ class DynamicAgentWorker:
         widget_engine: WidgetEngine | None = None,
         tool_service: ToolService | None = None,
         mcp_manager: MCPManager | None = None,
-        frame_context: Callable[[Claim], Awaitable[str | None]] | None = None,
+        frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
         scheduler: PriorityJobScheduler | None = None,
