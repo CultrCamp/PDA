@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from pda_persistence.db import session_scope
 from pda_persistence.env_config import DEFAULT_TIMEZONE, validate_timezone
 from pda_persistence.install_config import (
+    InstallConfig,
     InstallConfigError,
     load_install_config,
     write_install_config,
@@ -28,6 +29,8 @@ SERVER_TIMEZONE_KEY = "timezone"
 SERVER_TIMEZONE_SCHEMA_VERSION = 1
 
 logger = logging.getLogger(__name__)
+
+_DB_ERRORS = (SQLAlchemyError, OSError, TimeoutError, ValueError)
 
 
 class ServerTimezoneUnavailable(RuntimeError):
@@ -59,6 +62,13 @@ class ServerTimezoneSnapshot:
     zone: ZoneInfo
 
 
+@dataclass(frozen=True, slots=True)
+class _DecodedTimezoneRow:
+    record: ServerTimezoneRecord | None
+    raw_version: int
+    corrupt: bool
+
+
 class ServerTimezoneStore(Protocol):
     async def get(self) -> ServerTimezoneRecord | None: ...
 
@@ -74,9 +84,51 @@ class ServerTimezoneStore(Protocol):
     ) -> ServerTimezoneRecord: ...
 
 
-def _require_aware(instant: datetime) -> None:
+def _require_aware(instant: datetime, name: str = "instant") -> None:
     if instant.tzinfo is None or instant.utcoffset() is None:
-        raise ValueError("instant must be timezone-aware")
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _with_server_timezone(config: InstallConfig, timezone: str) -> InstallConfig:
+    return config.model_copy(
+        update={"server": config.server.model_copy(update={"timezone": timezone})}
+    )
+
+
+async def _write_timezone_row(
+    session: AsyncSession,
+    *,
+    exists: bool,
+    timezone: str,
+    version: int,
+    now: datetime,
+) -> None:
+    payload = {"timezone": timezone}
+    if not exists:
+        await session.execute(
+            insert(settings).values(
+                scope=SERVER_TIMEZONE_SCOPE,
+                key=SERVER_TIMEZONE_KEY,
+                value=payload,
+                schema_version=SERVER_TIMEZONE_SCHEMA_VERSION,
+                version=version,
+                updated_at=now,
+            )
+        )
+        return
+    await session.execute(
+        update(settings)
+        .where(
+            settings.c.scope == SERVER_TIMEZONE_SCOPE,
+            settings.c.key == SERVER_TIMEZONE_KEY,
+        )
+        .values(
+            value=payload,
+            schema_version=SERVER_TIMEZONE_SCHEMA_VERSION,
+            version=version,
+            updated_at=now,
+        )
+    )
 
 
 class PostgresServerTimezoneStore:
@@ -85,11 +137,9 @@ class PostgresServerTimezoneStore:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = session_factory
 
-    def _decode_timezone_row(
-        self, row: Any
-    ) -> tuple[ServerTimezoneRecord | None, int, bool]:
+    def _decode_timezone_row(self, row: Any) -> _DecodedTimezoneRow:
         if row is None:
-            return None, 0, False
+            return _DecodedTimezoneRow(None, 0, False)
         version_value = row[0]
         raw_version = (
             version_value
@@ -98,27 +148,29 @@ class PostgresServerTimezoneStore:
         )
         schema_version = row[2]
         if schema_version != SERVER_TIMEZONE_SCHEMA_VERSION or raw_version <= 0:
-            return None, raw_version, True
+            return _DecodedTimezoneRow(None, raw_version, True)
         value = row[1]
         if isinstance(value, str):
             try:
                 value = json.loads(value)
             except ValueError, TypeError:
-                return None, raw_version, True
+                return _DecodedTimezoneRow(None, raw_version, True)
         if not isinstance(value, dict):
-            return None, raw_version, True
+            return _DecodedTimezoneRow(None, raw_version, True)
         if set(value.keys()) != {"timezone"}:
-            return None, raw_version, True
+            return _DecodedTimezoneRow(None, raw_version, True)
         raw_timezone = value.get("timezone")
         if not isinstance(raw_timezone, str):
-            return None, raw_version, True
+            return _DecodedTimezoneRow(None, raw_version, True)
         try:
             cleaned = validate_timezone(raw_timezone)
         except ValueError:
-            return None, raw_version, True
+            return _DecodedTimezoneRow(None, raw_version, True)
         if cleaned != raw_timezone:
-            return None, raw_version, True
-        return ServerTimezoneRecord(cleaned, raw_version), raw_version, False
+            return _DecodedTimezoneRow(None, raw_version, True)
+        return _DecodedTimezoneRow(
+            ServerTimezoneRecord(cleaned, raw_version), raw_version, False
+        )
 
     async def get(self) -> ServerTimezoneRecord | None:
         try:
@@ -135,17 +187,16 @@ class PostgresServerTimezoneStore:
                         )
                     )
                 ).first()
-        except SQLAlchemyError, OSError, TimeoutError, ValueError:
+        except _DB_ERRORS:
             raise ServerTimezoneUnavailable from None
-        record, raw_version, corrupt = self._decode_timezone_row(row)
-        if corrupt:
-            raise ServerTimezoneCorrupt(raw_version)
-        return record
+        decoded = self._decode_timezone_row(row)
+        if decoded.corrupt:
+            raise ServerTimezoneCorrupt(decoded.raw_version)
+        return decoded.record
 
     async def sync_from_yaml(self, timezone: str) -> ServerTimezoneRecord:
         cleaned = validate_timezone(timezone)
         timestamp = datetime.now(UTC)
-        payload = {"timezone": cleaned}
         try:
             async with session_scope(self._sessions) as session, session.begin():
                 row = (
@@ -162,37 +213,23 @@ class PostgresServerTimezoneStore:
                         .with_for_update()
                     )
                 ).first()
-                record, raw_version, corrupt = self._decode_timezone_row(row)
-                if record is not None and not corrupt and record.timezone == cleaned:
-                    return record
-                if row is None:
-                    await session.execute(
-                        insert(settings).values(
-                            scope=SERVER_TIMEZONE_SCOPE,
-                            key=SERVER_TIMEZONE_KEY,
-                            value=payload,
-                            schema_version=SERVER_TIMEZONE_SCHEMA_VERSION,
-                            version=1,
-                            updated_at=timestamp,
-                        )
-                    )
-                    return ServerTimezoneRecord(cleaned, 1)
-                new_version = raw_version + 1
-                await session.execute(
-                    update(settings)
-                    .where(
-                        settings.c.scope == SERVER_TIMEZONE_SCOPE,
-                        settings.c.key == SERVER_TIMEZONE_KEY,
-                    )
-                    .values(
-                        value=payload,
-                        schema_version=SERVER_TIMEZONE_SCHEMA_VERSION,
-                        version=new_version,
-                        updated_at=timestamp,
-                    )
+                decoded = self._decode_timezone_row(row)
+                if (
+                    decoded.record is not None
+                    and not decoded.corrupt
+                    and decoded.record.timezone == cleaned
+                ):
+                    return decoded.record
+                new_version = 1 if row is None else max(decoded.raw_version, 0) + 1
+                await _write_timezone_row(
+                    session,
+                    exists=row is not None,
+                    timezone=cleaned,
+                    version=new_version,
+                    now=timestamp,
                 )
                 return ServerTimezoneRecord(cleaned, new_version)
-        except SQLAlchemyError, OSError, TimeoutError, ValueError:
+        except _DB_ERRORS:
             raise ServerTimezoneUnavailable from None
 
     async def update_with_yaml(
@@ -205,9 +242,7 @@ class PostgresServerTimezoneStore:
     ) -> ServerTimezoneRecord:
         cleaned = validate_timezone(timezone)
         timestamp = now if now is not None else datetime.now(UTC)
-        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-            raise ValueError("now must be timezone-aware")
-        payload = {"timezone": cleaned}
+        _require_aware(timestamp, name="now")
         async with session_scope(self._sessions) as session:
             try:
                 row = (
@@ -224,9 +259,10 @@ class PostgresServerTimezoneStore:
                         .with_for_update()
                     )
                 ).first()
-            except SQLAlchemyError, OSError, TimeoutError, ValueError:
+            except _DB_ERRORS:
                 raise ServerTimezoneUnavailable from None
-            record, raw_version, _corrupt = self._decode_timezone_row(row)
+            decoded = self._decode_timezone_row(row)
+            record = decoded.record
             exposed = record.version if record is not None else 0
             if exposed != expected_version:
                 raise ServerTimezoneConflict(
@@ -234,49 +270,25 @@ class PostgresServerTimezoneStore:
                     f"{expected_version}, found {exposed}"
                 )
             previous_config = load_install_config(config_path)
-            new_config = previous_config.model_copy(
-                update={
-                    "server": previous_config.server.model_copy(
-                        update={"timezone": cleaned}
-                    )
-                }
-            )
-            new_version = 1 if raw_version == 0 else raw_version + 1
+            new_config = _with_server_timezone(previous_config, cleaned)
+            new_version = max(decoded.raw_version, 0) + 1
             try:
-                if row is None:
-                    await session.execute(
-                        insert(settings).values(
-                            scope=SERVER_TIMEZONE_SCOPE,
-                            key=SERVER_TIMEZONE_KEY,
-                            value=payload,
-                            schema_version=SERVER_TIMEZONE_SCHEMA_VERSION,
-                            version=new_version,
-                            updated_at=timestamp,
-                        )
-                    )
-                else:
-                    await session.execute(
-                        update(settings)
-                        .where(
-                            settings.c.scope == SERVER_TIMEZONE_SCOPE,
-                            settings.c.key == SERVER_TIMEZONE_KEY,
-                        )
-                        .values(
-                            value=payload,
-                            schema_version=SERVER_TIMEZONE_SCHEMA_VERSION,
-                            version=new_version,
-                            updated_at=timestamp,
-                        )
-                    )
-            except SQLAlchemyError, OSError, TimeoutError, ValueError:
+                await _write_timezone_row(
+                    session,
+                    exists=row is not None,
+                    timezone=cleaned,
+                    version=new_version,
+                    now=timestamp,
+                )
+            except _DB_ERRORS:
                 raise ServerTimezoneUnavailable from None
             write_install_config(config_path, new_config)
             try:
                 await session.commit()
-            except SQLAlchemyError, OSError, TimeoutError, ValueError:
+            except _DB_ERRORS:
                 try:
                     await session.rollback()
-                except SQLAlchemyError, OSError, TimeoutError, ValueError:
+                except _DB_ERRORS:
                     logger.warning("server_timezone_db_rollback_failed")
                 try:
                     write_install_config(config_path, previous_config)
@@ -303,7 +315,7 @@ class InMemoryServerTimezoneStore:
     async def sync_from_yaml(self, timezone: str) -> ServerTimezoneRecord:
         cleaned = validate_timezone(timezone)
         if self._corrupt_version is not None:
-            new_version = self._corrupt_version + 1
+            new_version = max(self._corrupt_version, 0) + 1
         elif self._record is not None:
             if self._record.timezone == cleaned:
                 return self._record
@@ -324,8 +336,8 @@ class InMemoryServerTimezoneStore:
         now: datetime | None = None,
     ) -> ServerTimezoneRecord:
         cleaned = validate_timezone(timezone)
-        if now is not None and (now.tzinfo is None or now.utcoffset() is None):
-            raise ValueError("now must be timezone-aware")
+        timestamp = now if now is not None else datetime.now(UTC)
+        _require_aware(timestamp, name="now")
         if self._corrupt_version is not None:
             exposed = 0
             raw_version = self._corrupt_version
@@ -340,14 +352,8 @@ class InMemoryServerTimezoneStore:
                 f"expected server timezone version {expected_version}, found {exposed}"
             )
         previous_config = load_install_config(config_path)
-        new_config = previous_config.model_copy(
-            update={
-                "server": previous_config.server.model_copy(
-                    update={"timezone": cleaned}
-                )
-            }
-        )
-        new_version = 1 if raw_version == 0 else raw_version + 1
+        new_config = _with_server_timezone(previous_config, cleaned)
+        new_version = max(raw_version, 0) + 1
         write_install_config(config_path, new_config)
         record = ServerTimezoneRecord(cleaned, new_version)
         self._record = record
@@ -367,6 +373,7 @@ class ServerTimezoneResolver:
         self._config_path = config_path
         self._fallback_timezone = validate_timezone(fallback_timezone)
         self._snapshot: ServerTimezoneSnapshot | None = None
+        self._pending_yaml_sync: str | None = None
 
     @property
     def initialized(self) -> bool:
@@ -399,12 +406,14 @@ class ServerTimezoneResolver:
             version=snapshot.version,
             zone=ZoneInfo(cleaned),
         )
+        self._pending_yaml_sync = None
 
     def _snapshot_for(self, timezone: str, version: int) -> ServerTimezoneSnapshot:
         cleaned = validate_timezone(timezone)
         return ServerTimezoneSnapshot(cleaned, version, ZoneInfo(cleaned))
 
     async def initialize(self) -> ServerTimezoneSnapshot:
+        self._pending_yaml_sync = None
         try:
             config = load_install_config(self._config_path)
         except InstallConfigError as exc:
@@ -416,6 +425,7 @@ class ServerTimezoneResolver:
                 record = await self._store.sync_from_yaml(config.server.timezone)
             except ServerTimezoneUnavailable:
                 logger.warning("server_timezone_db_sync_unavailable")
+                self._pending_yaml_sync = config.server.timezone
                 snapshot = self._snapshot_for(config.server.timezone, 0)
             else:
                 snapshot = self._snapshot_for(record.timezone, record.version)
@@ -436,6 +446,12 @@ class ServerTimezoneResolver:
         return self._snapshot_for(record.timezone, record.version)
 
     async def resolve(self) -> ServerTimezoneSnapshot:
+        if self._pending_yaml_sync is not None:
+            record = await self._store.sync_from_yaml(self._pending_yaml_sync)
+            self._pending_yaml_sync = None
+            snapshot = self._snapshot_for(record.timezone, record.version)
+            self._snapshot = snapshot
+            return snapshot
         try:
             record = await self._store.get()
         except ServerTimezoneCorrupt as exc:
@@ -486,7 +502,7 @@ class ServerTimezoneResolver:
             local = self.to_local(instant)
         offset = local.utcoffset()
         if offset is None:
-            raise ValueError("instant must be timezone-aware")
+            raise ValueError("instant has no UTC offset")
         total_minutes = int(offset.total_seconds() // 60)
         sign = "+" if total_minutes >= 0 else "-"
         hours, minutes = divmod(abs(total_minutes), 60)

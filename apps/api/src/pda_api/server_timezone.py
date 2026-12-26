@@ -1,7 +1,6 @@
 """Server-wide IANA timezone settings API and service (ADR-033)."""
 
 import asyncio
-import inspect
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -11,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from pda_persistence.env_config import validate_timezone
 from pda_persistence.install_config import InstallConfigError
@@ -63,6 +62,21 @@ class ServerTimezoneError(Exception):
         self.fields = fields or []
 
 
+def _invalid_timezone_error() -> ServerTimezoneError:
+    return ServerTimezoneError(
+        422,
+        "invalid_timezone",
+        _INVALID_TIMEZONE_MESSAGE,
+        fields=[
+            ServerTimezoneFieldError(
+                field="timezone",
+                code="invalid_timezone",
+                message=_INVALID_TIMEZONE_MESSAGE,
+            )
+        ],
+    )
+
+
 class ServerTimezoneView(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -75,6 +89,13 @@ class ServerTimezoneUpdateInput(BaseModel):
 
     timezone: str
     expected_version: int = Field(ge=0)
+
+    @field_validator("timezone", mode="before")
+    @classmethod
+    def _validate_timezone_type(cls, value: object) -> object:
+        if not isinstance(value, str):
+            raise _invalid_timezone_error()
+        return value
 
 
 def _install_config_error(exc: InstallConfigError) -> ServerTimezoneError:
@@ -92,7 +113,7 @@ class ServerTimezoneService:
         resolver: ServerTimezoneResolver,
         config_path: Path,
         *,
-        on_changed: Callable[[str], Awaitable[None] | None] | None = None,
+        on_changed: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._store = store
         self._resolver = resolver
@@ -113,9 +134,7 @@ class ServerTimezoneService:
         if self._on_changed is None:
             return
         try:
-            result = self._on_changed(timezone)
-            if inspect.isawaitable(result):
-                await result
+            await self._on_changed(timezone)
         except Exception:
             logger.exception("server_timezone_change_hook_failed")
 
@@ -138,18 +157,7 @@ class ServerTimezoneService:
             try:
                 cleaned = validate_timezone(data.timezone)
             except ValueError:
-                raise ServerTimezoneError(
-                    422,
-                    "invalid_timezone",
-                    _INVALID_TIMEZONE_MESSAGE,
-                    fields=[
-                        ServerTimezoneFieldError(
-                            field="timezone",
-                            code="invalid_timezone",
-                            message=_INVALID_TIMEZONE_MESSAGE,
-                        )
-                    ],
-                ) from None
+                raise _invalid_timezone_error() from None
             try:
                 record = await self._store.update_with_yaml(
                     cleaned,

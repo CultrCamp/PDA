@@ -34,7 +34,6 @@ from pda_persistence.auth import MemoryAuthStore
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import (
     InstallConfig,
-    InstallConfigError,
     load_install_config,
     write_install_config,
 )
@@ -718,13 +717,43 @@ def test_setup_complete_sync_failure_restores_existing_yaml_and_retries(
         assert resolver.timezone_name == "Europe/Berlin"
 
 
+def test_setup_complete_sync_failure_restores_corrupt_existing_yaml(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_bytes = f"server: [unterminated\n# {SECRET}\n".encode()
+    config_path.write_bytes(corrupt_bytes)
+    tz_store = _FailingTimezoneStore()
+    _, resolver = _attach_timezone(
+        client,
+        config_path,
+        store=tz_store,
+        snapshot_timezone="Asia/Seoul",
+    )
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        body = _server_input(postgres_dsn, fake_redis_url)
+        body["timezone"] = "Europe/Berlin"
+
+        failed = _post_setup(client, "/complete", body)
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "storage_unavailable"
+        assert config_path.read_bytes() == corrupt_bytes
+        assert [item.name for item in config_path.parent.iterdir()] == ["config.yaml"]
+        assert client.get("/api/v1/setup/status").json()["completed"] is False
+        assert resolver.timezone_name == "Asia/Seoul"
+
+
 @pytest.mark.parametrize(
     "error",
     [
-        OSError("disk full"),
-        InstallConfigError("config_corrupt", "internal message"),
         ServerTimezoneError(503, "storage_unavailable", "unavailable"),
-        ServerTimezoneUnavailable("down"),
+        ServerTimezoneError(500, "invalid_config", "invalid"),
     ],
 )
 def test_setup_complete_maps_direct_timezone_sync_errors(

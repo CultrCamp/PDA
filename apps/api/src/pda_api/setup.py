@@ -1,6 +1,8 @@
 """Initial setup wizard API (ADR-026): server connection, providers, install YAML."""
 
 import logging
+import os
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -382,6 +384,26 @@ def _file_valid(path: Path) -> bool:
     return True
 
 
+def _restore_raw_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            descriptor = -1
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        if descriptor >= 0:
+            os.close(descriptor)
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 async def backfill_setup_completion(
     *,
     config_path: Path,
@@ -432,6 +454,14 @@ def _effective_timezone(request: Request, fallback: str) -> str:
     if isinstance(resolver, ServerTimezoneResolver) and resolver.initialized:
         return resolver.timezone_name
     return fallback
+
+
+def _server_with_effective_timezone(
+    request: Request, server: ServerEnvConfig
+) -> ServerEnvConfig:
+    return server.model_copy(
+        update={"timezone": _effective_timezone(request, server.timezone)}
+    )
 
 
 def _server_prefill(server: ServerEnvConfig) -> ServerPrefill:
@@ -548,11 +578,7 @@ def install_setup(
             config_error=config_error,
             provider_ready=ready,
             server=_server_prefill(
-                cfg.server.model_copy(
-                    update={
-                        "timezone": _effective_timezone(request, cfg.server.timezone)
-                    }
-                )
+                _server_with_effective_timezone(request, cfg.server)
             ),
         )
 
@@ -588,9 +614,7 @@ def install_setup(
                 "초기 설정이 이미 완료되었습니다.",
             )
         if body is None:
-            server = cfg.server.model_copy(
-                update={"timezone": _effective_timezone(request, cfg.server.timezone)}
-            )
+            server = _server_with_effective_timezone(request, cfg.server)
         else:
             server, errors = await validate_server_connection(cfg.server, body)
             if server is None or errors:
@@ -624,11 +648,16 @@ def install_setup(
             ) from None
         had_config_file = cfg.config_path.exists()
         previous_config: InstallConfig | None = None
+        previous_raw_bytes: bytes | None = None
         if had_config_file:
             try:
                 previous_config = load_install_config(cfg.config_path)
             except InstallConfigError:
                 previous_config = None
+                try:
+                    previous_raw_bytes = cfg.config_path.read_bytes()
+                except OSError:
+                    previous_raw_bytes = None
         try:
             write_install_config(cfg.config_path, install_config)
         except InstallConfigError as exc:
@@ -649,16 +678,16 @@ def install_setup(
         if timezone_service is not None:
             try:
                 await timezone_service.sync_after_setup_write(server.timezone)
-            except (
-                ServerTimezoneError,
-                ServerTimezoneUnavailable,
-                InstallConfigError,
-                OSError,
-            ) as exc:
+            except ServerTimezoneError as exc:
                 if previous_config is not None:
                     try:
                         write_install_config(cfg.config_path, previous_config)
                     except InstallConfigError, OSError:
+                        logger.exception("setup_timezone_yaml_restore_failed")
+                elif previous_raw_bytes is not None:
+                    try:
+                        _restore_raw_bytes(cfg.config_path, previous_raw_bytes)
+                    except OSError:
                         logger.exception("setup_timezone_yaml_restore_failed")
                 elif not had_config_file:
                     try:

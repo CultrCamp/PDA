@@ -186,6 +186,48 @@ def test_timezone_api_enforces_auth_csrf_origin_and_no_store(tmp_path: Path) -> 
     assert resolver.zoneinfo == ZoneInfo("Europe/Berlin")
 
 
+@pytest.mark.parametrize("bad_timezone", [None, 123])
+def test_timezone_api_rejects_non_string_timezone_with_invalid_timezone_envelope(
+    bad_timezone: object, tmp_path: Path
+) -> None:
+    client, config_path, token, store, resolver = _make_app(tmp_path)
+    before = config_path.read_bytes()
+    with client:
+        assert register_owner(client, token, Authenticator()).status_code == 200
+        response = client.put(
+            "/api/v1/settings/timezone",
+            json={"timezone": bad_timezone, "expected_version": 0},
+            headers=_headers(client),
+        )
+        assert response.status_code == 422
+        payload = response.json()
+        assert payload["code"] == "invalid_timezone"
+        assert payload["fields"] == [INVALID_TIMEZONE_ERROR]
+        assert "trace_id" in payload
+
+    assert config_path.read_bytes() == before
+    assert asyncio.run(store.get()) is None
+    assert resolver.initialized is False
+
+
+def test_timezone_api_missing_timezone_keeps_invalid_request(tmp_path: Path) -> None:
+    client, config_path, token, store, resolver = _make_app(tmp_path)
+    before = config_path.read_bytes()
+    with client:
+        assert register_owner(client, token, Authenticator()).status_code == 200
+        response = client.put(
+            "/api/v1/settings/timezone",
+            json={"expected_version": 0},
+            headers=_headers(client),
+        )
+        assert response.status_code == 422
+        assert response.json()["code"] == "invalid_request"
+
+    assert config_path.read_bytes() == before
+    assert asyncio.run(store.get()) is None
+    assert resolver.initialized is False
+
+
 @pytest.mark.parametrize("bad_timezone", INVALID_TIMEZONES)
 def test_timezone_api_rejects_invalid_iana_timezone(
     bad_timezone: str, tmp_path: Path
@@ -506,15 +548,17 @@ def test_timezone_service_maps_resolver_install_config_errors(
     asyncio.run(run())
 
 
-def test_timezone_service_accepts_sync_change_hook(tmp_path: Path) -> None:
+def test_timezone_service_accepts_async_change_hook(tmp_path: Path) -> None:
     config_path = tmp_path / "config.yaml"
     write_install_config(config_path, _config())
     store = InMemoryServerTimezoneStore()
     resolver = ServerTimezoneResolver(store, config_path)
     seen: list[str] = []
-    service = ServerTimezoneService(
-        store, resolver, config_path, on_changed=seen.append
-    )
+
+    async def hook(timezone: str) -> None:
+        seen.append(timezone)
+
+    service = ServerTimezoneService(store, resolver, config_path, on_changed=hook)
 
     async def run() -> None:
         await resolver.resolve()

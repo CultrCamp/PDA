@@ -344,6 +344,15 @@ async def _exercise_in_memory_store(tmp_path: Path) -> None:
     assert repaired == ServerTimezoneRecord("Asia/Seoul", 8)
     assert await store.get() == repaired
 
+    store.corrupt(-5)
+    assert await store.sync_from_yaml("Europe/Berlin") == ServerTimezoneRecord(
+        "Europe/Berlin", 1
+    )
+    store.corrupt(-3)
+    assert await store.update_with_yaml(
+        "Asia/Seoul", expected_version=0, config_path=config_path
+    ) == ServerTimezoneRecord("Asia/Seoul", 1)
+
 
 def test_in_memory_store_preserves_state_when_yaml_write_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -628,6 +637,63 @@ async def _exercise_postgres_corrupt(dsn: str, tmp_path: Path) -> None:
         assert corrupt_error.value.version == 0
         repaired = await store.sync_from_yaml("Asia/Seoul")
         assert repaired == ServerTimezoneRecord("Asia/Seoul", 1)
+
+        # Negative corrupt versions recover to version 1.
+        async with sessions() as session, session.begin():
+            await session.execute(
+                delete(settings).where(
+                    settings.c.scope == SERVER_TIMEZONE_SCOPE,
+                    settings.c.key == SERVER_TIMEZONE_KEY,
+                )
+            )
+            await session.execute(
+                insert(settings).values(
+                    scope=SERVER_TIMEZONE_SCOPE,
+                    key=SERVER_TIMEZONE_KEY,
+                    value={"timezone": "Asia/Seoul"},
+                    schema_version=1,
+                    version=-3,
+                    updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+                )
+            )
+        with pytest.raises(ServerTimezoneCorrupt) as corrupt_error:
+            await store.get()
+        assert corrupt_error.value.version == -3
+        repaired = await store.sync_from_yaml("Europe/Berlin")
+        assert repaired == ServerTimezoneRecord("Europe/Berlin", 1)
+        assert await store.get() == repaired
+        row = await _read_settings_row(sessions)
+        assert row is not None
+        assert row[2] == 1
+
+        async with sessions() as session, session.begin():
+            await session.execute(
+                delete(settings).where(
+                    settings.c.scope == SERVER_TIMEZONE_SCOPE,
+                    settings.c.key == SERVER_TIMEZONE_KEY,
+                )
+            )
+            await session.execute(
+                insert(settings).values(
+                    scope=SERVER_TIMEZONE_SCOPE,
+                    key=SERVER_TIMEZONE_KEY,
+                    value={"timezone": "Mars/Phobos"},
+                    schema_version=1,
+                    version=-2,
+                    updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+                )
+            )
+        with pytest.raises(ServerTimezoneCorrupt) as corrupt_error:
+            await store.get()
+        assert corrupt_error.value.version == -2
+        repaired = await store.update_with_yaml(
+            "America/New_York", expected_version=0, config_path=config_path
+        )
+        assert repaired == ServerTimezoneRecord("America/New_York", 1)
+        assert await store.get() == repaired
+        row = await _read_settings_row(sessions)
+        assert row is not None
+        assert row[2] == 1
     finally:
         await engine.dispose()
 
@@ -853,6 +919,63 @@ def test_resolver_initialize_syncs_yaml_and_handles_unavailable_db(
             "Europe/Berlin", 0, ZoneInfo("Europe/Berlin")
         )
         assert "server_timezone_db_sync_unavailable" in caplog.text
+
+    asyncio.run(run())
+
+
+def test_resolver_retries_pending_yaml_sync_after_db_recovery(tmp_path: Path) -> None:
+    async def run() -> None:
+        config_path = tmp_path / "config.yaml"
+        _write_config(config_path, "Asia/Seoul")
+
+        class _RecoveringStore(InMemoryServerTimezoneStore):
+            def __init__(self, failures: int) -> None:
+                super().__init__()
+                self.failures = failures
+
+            async def sync_from_yaml(self, timezone: str) -> ServerTimezoneRecord:
+                if self.failures > 0:
+                    self.failures -= 1
+                    raise ServerTimezoneUnavailable
+                return await super().sync_from_yaml(timezone)
+
+        store = _RecoveringStore(failures=1)
+        resolver = ServerTimezoneResolver(store, config_path)
+        await resolver.initialize()
+        assert resolver.snapshot == ServerTimezoneSnapshot(
+            "Asia/Seoul", 0, ZoneInfo("Asia/Seoul")
+        )
+        assert store.failures == 0
+
+        # The DB recovers with a different value; the next resolve retries the
+        # pending YAML sync and aligns the DB back to the YAML timezone.
+        assert await store.sync_from_yaml("Europe/Berlin") == ServerTimezoneRecord(
+            "Europe/Berlin", 1
+        )
+        resolved = await resolver.resolve()
+        assert resolved == ServerTimezoneSnapshot(
+            "Asia/Seoul", 2, ZoneInfo("Asia/Seoul")
+        )
+        assert await store.get() == ServerTimezoneRecord("Asia/Seoul", 2)
+        assert await resolver.resolve() == ServerTimezoneSnapshot(
+            "Asia/Seoul", 2, ZoneInfo("Asia/Seoul")
+        )
+
+        # set_snapshot clears any pending YAML sync.
+        cleared_store = _RecoveringStore(failures=1)
+        cleared_resolver = ServerTimezoneResolver(cleared_store, config_path)
+        await cleared_resolver.initialize()
+        cleared_resolver.set_snapshot(
+            ServerTimezoneSnapshot("Europe/Berlin", 7, ZoneInfo("Europe/Berlin"))
+        )
+        assert await cleared_store.sync_from_yaml(
+            "America/New_York"
+        ) == ServerTimezoneRecord("America/New_York", 1)
+        resolved = await cleared_resolver.resolve()
+        assert resolved == ServerTimezoneSnapshot(
+            "America/New_York", 1, ZoneInfo("America/New_York")
+        )
+        assert await cleared_store.get() == ServerTimezoneRecord("America/New_York", 1)
 
     asyncio.run(run())
 

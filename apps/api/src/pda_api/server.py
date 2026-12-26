@@ -266,26 +266,23 @@ def create_server_app(
             await timezone_resolver.initialize()
 
             async def reconcile_bundled_timezone(timezone: str) -> None:
-                try:
-                    manager = getattr(app.state, "mcp_manager", None)
-                    bundled_command = getattr(app.state, "bundled_mcp_command", None)
-                    if manager is None or bundled_command is None:
-                        return
-                    async with sessions() as session:
-                        owner_id = (
-                            await session.execute(select(owner.c.id).limit(1))
-                        ).scalar_one_or_none()
-                    if owner_id is None:
-                        return
-                    await seed_bundled_integrations(
-                        manager,
-                        owner_id,
-                        command=bundled_command,
-                        schedule_data_dir=config.mcp_schedule_data_dir,
-                        timezone=timezone,
-                    )
-                except Exception:
-                    logger.exception("bundled_mcp_timezone_reconcile_failed")
+                manager = getattr(app.state, "mcp_manager", None)
+                bundled_command = getattr(app.state, "bundled_mcp_command", None)
+                if manager is None or bundled_command is None:
+                    return
+                async with sessions() as session:
+                    owner_id = (
+                        await session.execute(select(owner.c.id).limit(1))
+                    ).scalar_one_or_none()
+                if owner_id is None:
+                    return
+                await seed_bundled_integrations(
+                    manager,
+                    owner_id,
+                    command=bundled_command,
+                    schedule_data_dir=config.mcp_schedule_data_dir,
+                    timezone=timezone,
+                )
 
             timezone_service = ServerTimezoneService(
                 timezone_store,
