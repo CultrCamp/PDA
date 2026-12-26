@@ -28,10 +28,21 @@ from pda_scheduler.policy import (
     effective_priority,
     retry_due_at,
 )
+from pda_scheduler.proactive import (
+    PROACTIVE_DELIVERY_KIND,
+    PROACTIVE_JOB_KIND,
+    PROACTIVE_JOB_KINDS,
+    ProactiveRuleScheduler,
+    ProactiveScheduleSpec,
+    RuleTrigger,
+)
 from pda_scheduler.repository import JobRepository
 from pda_scheduler.scheduler import PriorityJobScheduler, job_version
 
 __all__ = [
+    "PROACTIVE_DELIVERY_KIND",
+    "PROACTIVE_JOB_KIND",
+    "PROACTIVE_JOB_KINDS",
     "AgentRunStart",
     "AgentRunStatus",
     "EnqueueResult",
@@ -52,8 +63,11 @@ __all__ = [
     "NewJob",
     "Priority",
     "PriorityJobScheduler",
+    "ProactiveRuleScheduler",
+    "ProactiveScheduleSpec",
     "ReconcileReport",
     "RetryPolicy",
+    "RuleTrigger",
     "SchedulerPolicy",
     "budget_exhausted",
     "effective_priority",

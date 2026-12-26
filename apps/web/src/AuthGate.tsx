@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { AutomationSettings } from "./AutomationSettings";
 import { BootstrapSetup } from "./BootstrapSetup";
 import { CharacterSettings } from "./CharacterSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
@@ -155,6 +156,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const diagnostics = page === "/settings/diagnostics";
   const character = page === "/settings/character" || page.startsWith("/settings/character/");
   const appearance = page === "/settings/appearance";
+  const automation = page === "/settings/automation";
   const setup = page === "/setup";
   const licenses = page === "/licenses";
 
@@ -225,6 +227,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
           <SecuritySettings onChanged={refresh} />
         ) : diagnostics ? (
           <DiagnosticsSettings />
+        ) : automation ? (
+          <AutomationSettings />
         ) : (
           <ReadySoonView title={title} />
         )}

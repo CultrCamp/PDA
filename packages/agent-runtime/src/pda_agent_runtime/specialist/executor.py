@@ -8,7 +8,7 @@ import json
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
@@ -132,6 +132,8 @@ class RoleExecutionResult:
     usage: JobUsage = field(default_factory=JobUsage)
     checkpoint_ref: str | None = None
     cancel_confirmed: bool | None = None
+    llm_called: bool = False
+    llm_failed: bool = False
 
 
 def _updated_usage(
@@ -322,6 +324,8 @@ class RoleExecutor:
             usage=usage,
             checkpoint_ref=checkpoint_ref,
             cancel_confirmed=confirmed,
+            llm_called=True,
+            llm_failed=False,
         )
 
     def _failed(
@@ -335,6 +339,8 @@ class RoleExecutor:
         tool_calls: int,
         checkpoint_ref: str | None,
         cancel_confirmed: bool | None = None,
+        llm_called: bool = False,
+        llm_failed: bool = False,
     ) -> RoleExecutionResult:
         return RoleExecutionResult(
             status=RoleExecutionStatus.FAILED,
@@ -346,6 +352,8 @@ class RoleExecutor:
             usage=usage,
             checkpoint_ref=checkpoint_ref,
             cancel_confirmed=cancel_confirmed,
+            llm_called=llm_called,
+            llm_failed=llm_failed,
         )
 
     def _yielded(
@@ -368,6 +376,8 @@ class RoleExecutor:
             usage=usage,
             checkpoint_ref=checkpoint_ref,
             cancel_confirmed=None,
+            llm_called=True,
+            llm_failed=False,
         )
 
     async def _timeout_result(
@@ -392,6 +402,8 @@ class RoleExecutor:
                 tool_calls=tool_calls,
                 checkpoint_ref=checkpoint_ref,
                 cancel_confirmed=True,
+                llm_called=True,
+                llm_failed=True,
             )
         return RoleExecutionResult(
             status=RoleExecutionStatus.CANCEL_PENDING,
@@ -403,6 +415,8 @@ class RoleExecutor:
             usage=usage,
             checkpoint_ref=checkpoint_ref,
             cancel_confirmed=False,
+            llm_called=True,
+            llm_failed=False,
         )
 
     async def _should_yield_now(
@@ -424,6 +438,7 @@ class RoleExecutor:
         steps: int,
         tool_calls: int,
         checkpoint_ref: str,
+        llm_called: bool = True,
     ) -> RoleExecutionResult:
         return RoleExecutionResult(
             status=RoleExecutionStatus.PAUSED,
@@ -435,6 +450,8 @@ class RoleExecutor:
             usage=usage,
             checkpoint_ref=checkpoint_ref,
             cancel_confirmed=None,
+            llm_called=llm_called,
+            llm_failed=False,
         )
 
     async def execute(
@@ -522,6 +539,7 @@ class RoleExecutor:
                 steps=steps,
                 tool_calls=tool_calls,
                 checkpoint_ref=checkpoint_ref,
+                llm_called=False,
             )
 
         chosen = backend or self._backends.get(role)
@@ -543,8 +561,9 @@ class RoleExecutor:
                     steps=result.steps,
                     tool_calls=result.tool_calls,
                     checkpoint_ref=result.checkpoint_ref or checkpoint_ref,
+                    llm_called=False,
                 )
-            return result
+            return replace(result, llm_called=False, llm_failed=False)
 
         if self.gateway is None or self.model is None:
             return self._failed(
@@ -555,6 +574,8 @@ class RoleExecutor:
                 steps=steps,
                 tool_calls=tool_calls,
                 checkpoint_ref=checkpoint_ref,
+                llm_called=False,
+                llm_failed=True,
             )
 
         assembled = context if context is not None else request.context
@@ -573,6 +594,7 @@ class RoleExecutor:
                     steps=steps,
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
+                    llm_called=steps > 0,
                 )
             # Yield only at step boundaries: never before the first step, so a
             # freshly claimed job cannot spin without making any LLM call.
@@ -594,6 +616,7 @@ class RoleExecutor:
                     steps=steps,
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
+                    llm_called=True,
                 )
 
             steps += 1
@@ -645,6 +668,7 @@ class RoleExecutor:
                     steps=steps,
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
+                    llm_called=True,
                 )
             except LLMProviderError:
                 return self._failed(
@@ -655,6 +679,8 @@ class RoleExecutor:
                     steps=steps,
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
+                    llm_called=True,
+                    llm_failed=True,
                 )
 
             usage = next_usage(
@@ -691,6 +717,7 @@ class RoleExecutor:
                         steps=steps,
                         tool_calls=tool_calls,
                         checkpoint_ref=checkpoint_ref,
+                        llm_called=True,
                     )
                 messages.append(LLMMessage("assistant", raw, tool_calls=tuple(calls)))
                 for call in calls:
@@ -712,6 +739,7 @@ class RoleExecutor:
                             steps=steps,
                             tool_calls=tool_calls,
                             checkpoint_ref=checkpoint_ref,
+                            llm_called=True,
                         )
                     if tools is None:
                         return self._failed(
@@ -722,6 +750,7 @@ class RoleExecutor:
                             steps=steps,
                             tool_calls=tool_calls,
                             checkpoint_ref=checkpoint_ref,
+                            llm_called=True,
                         )
                     content = await tools.execute(
                         call,
@@ -740,6 +769,7 @@ class RoleExecutor:
                             steps=steps,
                             tool_calls=tool_calls,
                             checkpoint_ref=checkpoint_ref,
+                            llm_called=True,
                         )
                     messages.append(LLMMessage("tool", content, tool_call_id=call.id))
                     if budget_exhausted(request.budget, usage):
@@ -783,6 +813,8 @@ class RoleExecutor:
                         usage=usage,
                         checkpoint_ref=checkpoint_ref,
                         cancel_confirmed=None,
+                        llm_called=True,
+                        llm_failed=False,
                     )
                 return self._failed(
                     role,
@@ -792,6 +824,8 @@ class RoleExecutor:
                     steps=steps,
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
+                    llm_called=True,
+                    llm_failed=True,
                 )
 
             sanitized = dict(output.model_dump(mode="json"))
@@ -806,6 +840,8 @@ class RoleExecutor:
                 usage=usage,
                 checkpoint_ref=checkpoint_ref,
                 cancel_confirmed=None,
+                llm_called=True,
+                llm_failed=False,
             )
 
 
