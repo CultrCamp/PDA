@@ -84,6 +84,26 @@ export type CaptureSteps = {
   steps: CaptureStep[];
 };
 
+export type CaptureConfig = {
+  enabled: boolean;
+  retention_days: number;
+  default_retention_days: number;
+  min_retention_days: number;
+  max_retention_days: number;
+  version: number;
+  updated_at: string | null;
+};
+
+export type CaptureStorageSummary = {
+  capture_count: number;
+  total_bytes: number;
+  oldest_captured_at: string | null;
+};
+
+export type CaptureDeleteResult = {
+  deleted_count: number;
+};
+
 export type CaptureTurn = {
   readonly turnId: string;
   readonly steps: CaptureStep[];
@@ -132,6 +152,48 @@ export function componentBodyText(body: unknown): string {
   if (typeof body === "string") return body;
   if (body === null || body === undefined) return "";
   return JSON.stringify(body, null, 2);
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const value = Math.trunc(bytes);
+  if (value < 1024) return `${value} B`;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size.toFixed(1).replace(/\.0$/, "")} ${units[unit]}`;
+}
+
+export async function readCaptureConfig(signal?: AbortSignal): Promise<CaptureConfig> {
+  return chatRequest<CaptureConfig>("/diagnostics/context/settings", { signal });
+}
+
+export async function updateCaptureConfig(input: {
+  enabled: boolean;
+  retention_days: number;
+  expected_version?: number | null;
+}): Promise<CaptureConfig> {
+  return chatRequest<CaptureConfig>("/diagnostics/context/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function readCaptureSummary(
+  signal?: AbortSignal,
+): Promise<CaptureStorageSummary> {
+  return chatRequest<CaptureStorageSummary>("/diagnostics/context/summary", { signal });
+}
+
+export async function deleteAllCaptures(): Promise<CaptureDeleteResult> {
+  return chatRequest<CaptureDeleteResult>("/diagnostics/context/captures", {
+    method: "DELETE",
+  });
 }
 
 export async function readCaptureStreams(
