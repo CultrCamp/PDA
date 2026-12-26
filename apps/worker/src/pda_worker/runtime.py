@@ -738,8 +738,18 @@ class DynamicAgentWorker:
                     break
                 processed = True
 
-        if await chat_worker.tick() or (
-            specialist_worker is not None and await specialist_worker.tick()
-        ):
-            processed = True
+        if await chat_worker.tick():
+            return True
+
+        if specialist_worker is not None:
+            pending_priority = await run_sync(specialist_worker.next_priority)
+            if pending_priority is None or pending_priority.rank > Priority.P1.rank:
+                # A pending chat turn that the chat worker could not claim
+                # (lock contention or blocked slot) must not let P2+ specialist
+                # jobs claim and immediately yield in a spin loop.
+                counts = await self._chat_store.job_counts(owner_id)
+                if counts.get("queued", 0) > 0:
+                    return processed
+            if await specialist_worker.tick():
+                processed = True
         return processed

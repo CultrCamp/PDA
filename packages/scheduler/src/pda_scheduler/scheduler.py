@@ -460,6 +460,7 @@ class PriorityJobScheduler:
             updated = replace(
                 job,
                 state=JobState.QUEUED,
+                attempts=max(0, job.attempts - 1),
                 usage=usage if usage is not None else job.usage,
                 checkpoint_ref=(
                     checkpoint_ref if checkpoint_ref is not None else job.checkpoint_ref

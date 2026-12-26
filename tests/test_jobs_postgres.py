@@ -617,6 +617,75 @@ async def _retry_exercise(dsn: str) -> None:
         await _cleanup(repo, db_engine)
 
 
+def test_yield_preserves_attempts_without_attempt_conflict(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_yield_attempts_exercise(postgres_dsn))
+
+
+async def _yield_attempts_exercise(dsn: str) -> None:
+    owner_id, repo, sessions, db_engine = await _prepare(dsn)
+    del owner_id
+    try:
+        clock = FakeClock()
+        scheduler = PriorityJobScheduler(
+            repo, policy=_policy(max_attempts=3), clock=clock, rng=lambda: 0.0
+        )
+        enqueued = scheduler.enqueue(
+            NewJob(
+                kind="research", idempotency_key="yield-budget", priority=Priority.P2
+            )
+        )
+        for expected_epoch in (1, 2):
+            claimed = scheduler.claim(f"worker-{expected_epoch}", now=T0)
+            assert claimed is not None
+            running, lease = claimed
+            assert running.attempts == 1
+            assert lease.epoch == expected_epoch
+            yielded = scheduler.yield_job(
+                lease,
+                checkpoint_ref=f"cp-{expected_epoch}",
+                now=T0 + timedelta(seconds=expected_epoch),
+            )
+            assert yielded.state is JobState.QUEUED
+            assert yielded.attempts == 0
+
+        third_claim = scheduler.claim("worker-3", now=T0 + timedelta(seconds=3))
+        assert third_claim is not None
+        third, third_lease = third_claim
+        assert third.id == enqueued.job.id
+        assert third.attempts == 1
+        assert third.lease_epoch == 3
+        retried = scheduler.fail(
+            third_lease,
+            error_code="E_TEMP",
+            retryable=True,
+            now=T0 + timedelta(seconds=4),
+        )
+        assert retried.state is JobState.RETRY_WAIT
+        assert retried.attempts == 1
+
+        async with sessions() as session:
+            attempts = (
+                (
+                    await session.execute(
+                        select(job_attempt).order_by(job_attempt.c.attempt_no)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        assert [row["attempt_no"] for row in attempts] == [1, 2, 3]
+        assert [row["status"] for row in attempts] == [
+            "paused",
+            "paused",
+            "failed",
+        ]
+        assert all(row["ended_at"] is not None for row in attempts)
+    finally:
+        await _cleanup(repo, db_engine)
+
+
 def test_pause_budget_and_resume_requires_new_budget(postgres_dsn: str) -> None:
     asyncio.run(_pause_exercise(postgres_dsn))
 

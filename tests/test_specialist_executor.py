@@ -784,6 +784,30 @@ def test_manifest_timeout_seconds_is_enforced() -> None:
     asyncio.run(exercise())
 
 
+def test_should_yield_is_not_checked_before_first_step() -> None:
+    async def exercise() -> None:
+        gateway = _FakeGateway([{"deltas": (json.dumps(SECRETARY_OUTPUT),)}])
+        executor = RoleExecutor(gateway, MODEL, registry=_registry())
+        intake = _intake(AgentRole.SECRETARY)
+
+        async def should_yield() -> bool:
+            return True
+
+        result = await executor.execute(
+            SpecialistRequest(
+                intake=intake,
+                payload={"request": "read", "timezone": "UTC", "resources": []},
+            ),
+            should_yield=should_yield,
+        )
+
+        assert result.status is RoleExecutionStatus.YIELDED
+        assert len(gateway.requests) == 1
+        assert result.steps == 1
+
+    asyncio.run(exercise())
+
+
 def test_should_yield_between_steps_returns_yielded_with_checkpoint() -> None:
     async def exercise() -> None:
         alias = role_tool_alias("cal.read")

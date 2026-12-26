@@ -574,7 +574,9 @@ class RoleExecutor:
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
                 )
-            if await self._should_yield_now(should_yield):
+            # Yield only at step boundaries: never before the first step, so a
+            # freshly claimed job cannot spin without making any LLM call.
+            if steps > 0 and await self._should_yield_now(should_yield):
                 return self._yielded(
                     role,
                     usage=next_usage(usage),

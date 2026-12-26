@@ -557,6 +557,11 @@ class _ChatStore:
         self.finished.append((event_type, reply, code))
 
 
+class _PendingChatStore(_ChatStore):
+    async def claim(self, _owner_id: UUID, _worker_id: UUID) -> Claim | None:
+        return None
+
+
 def _chat_claim() -> Claim:
     return Claim(
         Turn(
@@ -649,6 +654,49 @@ def test_dynamic_agent_worker_p2_specialist_does_not_block_chat() -> None:
         assert await worker.tick_owner(uuid4()) is True
         assert router.tags == ["chat", "specialist"]
         assert scheduler.get(p2_id).state is JobState.SUCCEEDED
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_does_not_claim_p2_while_chat_pending() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        p2_id = _research_job(
+            scheduler,
+            "p2-blocked",
+            priority=Priority.P2,
+            budget=JobBudget(max_tokens=100000),
+        )
+        chat_store = _PendingChatStore([_chat_claim()])
+        router = _FakeRouter()
+        worker = _dynamic_worker(scheduler, chat_store, router)
+        owner_id = uuid4()
+        outbox_before = len(scheduler.outbox())
+
+        for _ in range(3):
+            assert await worker.tick_owner(owner_id) is False
+
+        blocked = scheduler.get(p2_id)
+        assert blocked.state is JobState.QUEUED
+        assert blocked.attempts == 0
+        assert blocked.lease_epoch == 0
+        assert len(scheduler.outbox()) == outbox_before
+        assert router.tags == []
+
+        # P1 specialists keep their existing policy while chat is pending.
+        p1_id = _research_job(
+            scheduler,
+            "p1-unblocked",
+            priority=Priority.P1,
+            budget=JobBudget(max_tokens=100000),
+        )
+        assert await worker.tick_owner(owner_id) is True
+        assert scheduler.get(p1_id).state is JobState.SUCCEEDED
+        assert scheduler.get(p2_id).state is JobState.QUEUED
+        assert scheduler.get(p2_id).attempts == 0
+        assert router.tags == ["specialist"]
+        await worker.aclose()
 
     asyncio.run(exercise())
 
@@ -1173,7 +1221,7 @@ def test_dynamic_agent_worker_yields_p2_specialist_for_p0_and_resumes() -> None:
         first = scheduler.get(p2_id)
         assert first.state is JobState.QUEUED
         assert first.checkpoint_ref is not None
-        assert first.attempts == 1
+        assert first.attempts == 0
         assert len(p0_ids) == 1
         assert scheduler.get(p0_ids[0]).state is JobState.QUEUED
         yielded_checkpoint = first.checkpoint_ref

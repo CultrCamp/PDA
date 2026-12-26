@@ -812,15 +812,54 @@ def test_yield_job_requeues_with_checkpoint_usage_and_outbox() -> None:
     assert yielded.lease_expires_at is None
     assert yielded.checkpoint_ref == "cp-yield"
     assert yielded.usage == JobUsage(tokens=4, calls=1)
-    assert yielded.attempts == 1
+    assert yielded.attempts == 0
     assert yielded.lease_epoch == 1
     assert scheduler.outbox()[-1].topic == "job.yielded"
 
     reclaimed, new_lease = claim_one(scheduler, "worker-2")
     assert reclaimed.id == job.id
     assert reclaimed.checkpoint_ref == "cp-yield"
-    assert reclaimed.attempts == 2
+    assert reclaimed.attempts == 1
     assert new_lease.epoch == 2
+
+
+def test_yield_job_preserves_retry_budget_across_repeated_yields() -> None:
+    scheduler, _ = make_scheduler(
+        retry=RetryPolicy(
+            max_attempts=3,
+            base_delay_ms=1000,
+            max_delay_ms=10_000,
+            jitter_ratio=0.0,
+        )
+    )
+    job = scheduler.enqueue(
+        NewJob(kind="research", idempotency_key="yield-budget", priority=Priority.P2)
+    ).job
+
+    for expected_epoch in (1, 2):
+        claimed, lease = claim_one(scheduler, f"worker-{expected_epoch}")
+        assert claimed.id == job.id
+        assert claimed.attempts == 1
+        yielded = scheduler.yield_job(
+            lease,
+            checkpoint_ref=f"cp-{expected_epoch}",
+            now=T0 + timedelta(seconds=expected_epoch),
+        )
+        assert yielded.state is JobState.QUEUED
+        assert yielded.attempts == 0
+
+    reclaimed, lease = claim_one(scheduler, "worker-3")
+    assert reclaimed.id == job.id
+    assert reclaimed.attempts == 1
+    assert lease.epoch == 3
+    retried = scheduler.fail(
+        lease,
+        error_code="E_TEMP",
+        retryable=True,
+        now=T0 + timedelta(seconds=3),
+    )
+    assert retried.state is JobState.RETRY_WAIT
+    assert retried.attempts == 1
 
 
 def test_yield_job_rejects_stale_lease() -> None:
