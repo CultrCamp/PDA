@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -19,7 +20,7 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
 from pda_api.frames import (
@@ -29,6 +30,7 @@ from pda_api.frames import (
 )
 from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.realtime import owner_events_from, parse_last_event_id, sse_event_id
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
 from pda_attachments import (
     ATTACHMENT_ERROR_MESSAGES,
@@ -66,6 +68,7 @@ from pda_persistence.chat import (
 from pda_persistence.emotion import EmotionUnavailable
 from pda_persistence.ephemeral import EphemeralStatus
 from pda_persistence.providers import ProviderUnavailable
+from pda_persistence.realtime import OwnerEvent, merge_realtime_events
 from pda_persistence.retention import (
     BACKUP_DELAY_NOTE,
     CONTROLLABLE_DELETION_SCOPE,
@@ -158,11 +161,6 @@ class TurnInput(BaseModel):
     mode: Literal["normal", "sfw"] = "normal"
     attachment_ids: list[UUID] = Field(default_factory=list)
 
-    @field_validator("mode", mode="before")
-    @classmethod
-    def _normalize_mode(cls, value: object) -> str:
-        return value if isinstance(value, str) and value in {"normal", "sfw"} else "normal"
-
 
 class SpeechOutputInput(BaseModel):
     enabled: bool = True
@@ -179,8 +177,9 @@ class MessagePage(BaseModel):
 
 
 class EventPage(BaseModel):
-    items: list[ChatEvent]
+    items: list[ChatEvent | OwnerEvent]
     next_cursor: int | None
+    next_owner_cursor: int | None = None
 
 
 class EphemeralStartInput(BaseModel):
@@ -290,6 +289,24 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
             ]
         )
     return "\n".join(lines) + "\n"
+
+
+def _accepts_keyword(function: Any, name: str) -> bool:
+    try:
+        parameters = inspect.signature(function).parameters
+    except TypeError, ValueError:
+        return False
+    return name in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+
+
+def _conversation_event_seq(payload: dict[str, Any]) -> int:
+    try:
+        return int(payload.get("event_seq", 0))
+    except TypeError, ValueError:
+        return 0
 
 
 def _log_readiness_transition(
@@ -799,7 +816,14 @@ def create_app(
         store = ephemeral_store(request)
         if store is None:
             raise HTTPException(503)
-        return await store.ephemeral_start(
+        start = store.ephemeral_start
+        if _accepts_keyword(start, "trace_id"):
+            return await start(
+                owner_id,
+                recall_existing_memories=body.recall_existing_memories,
+                trace_id=request.state.trace_id,
+            )
+        return await start(
             owner_id, recall_existing_memories=body.recall_existing_memories
         )
 
@@ -817,7 +841,10 @@ def create_app(
         store = ephemeral_store(request)
         if store is None:
             return EphemeralStatus(active=False)
-        return await store.ephemeral_stop(owner_id)
+        stop = store.ephemeral_stop
+        if _accepts_keyword(stop, "trace_id"):
+            return await stop(owner_id, trace_id=request.state.trace_id)
+        return await stop(owner_id)
 
     @app.put("/api/v1/settings/expression")
     async def set_expression_setting(
@@ -1003,10 +1030,11 @@ def create_app(
             request.state.trace_id,
             attachment_ids=tuple(body.attachment_ids),
         )
+        speech_enabled = body.speech and body.mode == "normal"
         speech_output.start_turn(
             owner_id,
             turn.id,
-            enabled=body.speech and body.mode == "normal",
+            enabled=speech_enabled,
             mode=body.mode,
         )
         wakeup = getattr(request.app.state, "wakeup", None)
@@ -1034,12 +1062,33 @@ def create_app(
         request: Request,
         owner_id: Owner,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
     ) -> EventPage:
-        items = await repository(request).events(owner_id, after, limit + 1)
+        store = repository(request)
+        chat_batch = await store.events(owner_id, after, limit + 1)
+        owner_batch = await owner_events_from(store, owner_id, owner_after, limit + 1)
+        merged = merge_realtime_events(chat_batch, owner_batch)
+        page = merged[:limit]
+        remaining = merged[limit:]
+        included_chat = [e for e in page if not isinstance(e, OwnerEvent)]
+        included_owner = [e for e in page if isinstance(e, OwnerEvent)]
+        has_more_chat = any(not isinstance(e, OwnerEvent) for e in remaining)
+        has_more_owner = any(isinstance(e, OwnerEvent) for e in remaining)
+        next_cursor = (
+            (included_chat[-1].seq if included_chat else after)
+            if has_more_chat
+            else None
+        )
+        next_owner_cursor = (
+            (included_owner[-1].seq if included_owner else owner_after)
+            if has_more_owner
+            else None
+        )
         return EventPage(
-            items=items[:limit],
-            next_cursor=items[limit - 1].seq if len(items) > limit else None,
+            items=page,
+            next_cursor=next_cursor,
+            next_owner_cursor=next_owner_cursor,
         )
 
     @app.get(
@@ -1053,20 +1102,26 @@ def create_app(
         request: Request,
         owner_id: Owner,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
-        last_event_id: Annotated[int | None, Header(ge=0, le=2**63 - 1)] = None,
+        owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
     ) -> StreamingResponse:
+        try:
+            parsed_chat, parsed_owner = parse_last_event_id(last_event_id)
+        except ValueError:
+            raise HTTPException(422) from None
+        chat_cursor = max(after, parsed_chat or 0)
+        owner_cursor = max(owner_after, parsed_owner or 0)
         store = repository(request)
-        cursor = max(after, last_event_id or 0)
-        initial = await store.events(owner_id, cursor, 100)
+        initial_chat = await store.events(owner_id, chat_cursor, 100)
+        initial_owner = await owner_events_from(store, owner_id, owner_cursor, 100)
+        initial = merge_realtime_events(initial_chat, initial_owner)
 
         async def frames() -> AsyncIterator[str]:
-            nonlocal cursor
+            nonlocal chat_cursor, owner_cursor
             subscription = speech_output.hub.subscribe(owner_id)
-            notification_hub = getattr(app.state, "notification_hub", None)
-            notification_subscription = (
-                notification_hub.subscribe(owner_id)
-                if notification_hub is not None
-                else None
+            transient_hub = getattr(store, "transient_events", None)
+            transient_subscription = (
+                transient_hub.subscribe(owner_id) if transient_hub is not None else None
             )
             try:
                 batch = initial
@@ -1083,17 +1138,29 @@ def create_app(
                         return
                     had_events = bool(batch)
                     for event in batch:
-                        cursor = event.seq
-                        yield f"id: {cursor}\ndata: {event.model_dump_json()}\n\n"
+                        if isinstance(event, OwnerEvent):
+                            owner_cursor = event.seq
+                            if event.type == "conversation.changed":
+                                chat_cursor = _conversation_event_seq(event.payload)
+                        else:
+                            chat_cursor = event.seq
+                        yield (
+                            f"id: {sse_event_id(chat_cursor, owner_cursor)}"
+                            f"\ndata: {event.model_dump_json()}\n\n"
+                        )
                     for item in subscription.drain():
                         had_events = True
                         yield (
                             f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
                             "\n\n"
                         )
-                    if notification_subscription is not None:
-                        for item in notification_subscription.drain():
+                    if transient_subscription is not None:
+                        for item in transient_subscription.drain():
                             had_events = True
+                            if item.get("type") == "conversation.changed":
+                                payload = item.get("payload")
+                                if isinstance(payload, dict):
+                                    chat_cursor = _conversation_event_seq(payload)
                             yield (
                                 f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
                                 "\n\n"
@@ -1103,16 +1170,17 @@ def create_app(
                     if len(batch) < 100:
                         await subscription.wait(0.25)
                     try:
-                        batch = await store.events(owner_id, cursor, 100)
+                        chat_batch = await store.events(owner_id, chat_cursor, 100)
+                        owner_batch = await owner_events_from(
+                            store, owner_id, owner_cursor, 100
+                        )
+                        batch = merge_realtime_events(chat_batch, owner_batch)
                     except ChatUnavailable:
                         return
             finally:
                 speech_output.hub.unsubscribe(owner_id, subscription)
-                if (
-                    notification_hub is not None
-                    and notification_subscription is not None
-                ):
-                    notification_hub.unsubscribe(owner_id, notification_subscription)
+                if transient_hub is not None and transient_subscription is not None:
+                    transient_hub.unsubscribe(owner_id, transient_subscription)
 
         return StreamingResponse(
             frames(),
@@ -1124,6 +1192,7 @@ def create_app(
     async def websocket_events(
         socket: WebSocket,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
     ) -> None:
         auth = getattr(app.state, "auth", None)
         if auth is None:
@@ -1131,15 +1200,22 @@ def create_app(
             return
         owner_id: UUID | None = None
         subscription: SpeechSubscription | None = None
-        notification_hub = getattr(app.state, "notification_hub", None)
-        notification_subscription = None
+        transient_hub: Any = None
+        transient_subscription: Any = None
         try:
             owner_id = await auth.authorize(socket)
             await socket.accept()
-            cursor = after
+            chat_cursor = after
+            owner_cursor = owner_after
             subscription = speech_output.hub.subscribe(owner_id)
-            if notification_hub is not None:
-                notification_subscription = notification_hub.subscribe(owner_id)
+            initial_store = getattr(app.state, "chat", None)
+            transient_hub = (
+                getattr(initial_store, "transient_events", None)
+                if initial_store is not None
+                else None
+            )
+            if transient_hub is not None:
+                transient_subscription = transient_hub.subscribe(owner_id)
             while True:
                 if await auth.authorize(socket, revalidate=True) != owner_id:
                     await socket.close(code=1008)
@@ -1147,16 +1223,29 @@ def create_app(
                 store = getattr(app.state, "chat", None)
                 if store is None:
                     raise ChatUnavailable
-                batch = await store.events(owner_id, cursor, 100)
+                chat_batch = await store.events(owner_id, chat_cursor, 100)
+                owner_batch = await owner_events_from(
+                    store, owner_id, owner_cursor, 100
+                )
+                batch = merge_realtime_events(chat_batch, owner_batch)
                 for event in batch:
-                    cursor = event.seq
+                    if isinstance(event, OwnerEvent):
+                        owner_cursor = event.seq
+                        if event.type == "conversation.changed":
+                            chat_cursor = _conversation_event_seq(event.payload)
+                    else:
+                        chat_cursor = event.seq
                     await socket.send_json(event.model_dump(mode="json"))
                 ephemeral = subscription.drain()
                 for item in ephemeral:
                     await socket.send_json(item)
-                if notification_subscription is not None:
-                    for item in notification_subscription.drain():
+                if transient_subscription is not None:
+                    for item in transient_subscription.drain():
                         ephemeral.append(item)
+                        if item.get("type") == "conversation.changed":
+                            payload = item.get("payload")
+                            if isinstance(payload, dict):
+                                chat_cursor = _conversation_event_seq(payload)
                         await socket.send_json(item)
                 if not batch and not ephemeral:
                     await socket.send_json({"type": "keepalive"})
@@ -1172,10 +1261,10 @@ def create_app(
                 speech_output.hub.unsubscribe(owner_id, subscription)
             if (
                 owner_id is not None
-                and notification_hub is not None
-                and notification_subscription is not None
+                and transient_hub is not None
+                and transient_subscription is not None
             ):
-                notification_hub.unsubscribe(owner_id, notification_subscription)
+                transient_hub.unsubscribe(owner_id, transient_subscription)
 
     from pda_api.voice import install_voice
 

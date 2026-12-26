@@ -118,11 +118,7 @@ class _FixedReplyProvider:
 
 
 def start_turn(
-    client,
-    text: str,
-    *,
-    speech: bool | None = None,
-    mode: str | None = None,
+    client, text: str, *, speech: bool | None = None, mode: str | None = None
 ):
     body: dict[str, object] = {"text": text}
     if speech is not None:
@@ -874,11 +870,11 @@ def test_text_turn_omits_emotion_voice_style_when_intensity_is_zero(tmp_path):
     assert tts.styles == [None, None]
 
 
-def test_text_turn_sfw_mode_skips_server_tts_and_keeps_text(tmp_path):
+def test_text_turn_sfw_mode_skips_server_tts_even_when_speech_true(tmp_path):
     tts = RecordingTTS()
     app, _auth, _chat = fixture(tmp_path, tts=tts)
     with TestClient(app, base_url=ORIGIN) as client:
-        response = start_turn(client, "SFW 모드 요청", speech=True, mode="sfw")
+        response = start_turn(client, "SFW 응답 요청", speech=True, mode="sfw")
         assert response.status_code == 202
         for _ in range(30):
             messages = client.get("/api/v1/messages").json()["items"]
@@ -893,15 +889,25 @@ def test_text_turn_sfw_mode_skips_server_tts_and_keeps_text(tmp_path):
     assert tts.requests == []
 
 
-def test_text_turn_unknown_mode_normalizes_to_normal_and_streams_speech(tmp_path):
+def test_text_turn_normal_mode_with_speech_enabled_still_speaks(tmp_path):
     tts = RecordingTTS()
     app, _auth, _chat = fixture(tmp_path, tts=tts)
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
     ):
-        response = start_turn(client, "알 수 없는 모드", speech=True, mode="unsupported")
+        response = start_turn(client, "일반 모드 확인", speech=True, mode="normal")
         assert response.status_code == 202
         events = receive_until(socket, "speech.completed")
     assert any(event["type"] == "speech.chunk" for event in events)
     assert len(tts.requests) == 2
+
+
+
+def test_text_turn_rejects_unknown_mode_without_starting_tts(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = start_turn(client, "잘못된 모드", speech=True, mode="unsafe")
+        assert response.status_code == 422
+    assert tts.requests == []

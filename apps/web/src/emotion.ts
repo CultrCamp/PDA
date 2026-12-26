@@ -105,6 +105,95 @@ export function idleMotionFromPlan(plan: ExpressionPlan): AvatarMotionState {
   return "idle";
 }
 
+type NumericRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): NumericRecord | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as NumericRecord)
+    : null;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function mergeNumericFields<T extends object>(base: T, incoming: unknown): T {
+  const record = asRecord(incoming);
+  if (!record) return { ...base };
+  const result: NumericRecord = { ...(base as NumericRecord) };
+  for (const key of Object.keys(base)) {
+    const value = finiteNumber(record[key]);
+    if (value !== undefined) result[key] = value;
+  }
+  return result as unknown as T;
+}
+
+function mergeExpressionPlan(base: ExpressionPlan, incoming: unknown): ExpressionPlan {
+  const record = asRecord(incoming);
+  if (!record) {
+    return { ...base, gaze: { ...base.gaze } };
+  }
+  const gazeRecord = asRecord(record.gaze);
+  const gaze = {
+    x: finiteNumber(gazeRecord?.x) ?? base.gaze.x,
+    y: finiteNumber(gazeRecord?.y) ?? base.gaze.y,
+  };
+  return {
+    expression: typeof record.expression === "string" ? record.expression : base.expression,
+    intensity: parseExpressionIntensity(record.intensity, base.intensity),
+    motion:
+      typeof record.motion === "string"
+        ? (record.motion as ExpressionPlan["motion"])
+        : base.motion,
+    gaze,
+    idle:
+      typeof record.idle === "string"
+        ? (record.idle as ExpressionPlan["idle"])
+        : base.idle,
+    voice_style:
+      typeof record.voice_style === "string" ? record.voice_style : base.voice_style,
+  };
+}
+
+export function mergeEmotionSnapshot(
+  previous: EmotionSnapshot | null,
+  payload:
+    | Partial<EmotionSnapshot>
+    | { snapshot?: Partial<EmotionSnapshot> }
+    | null
+    | undefined,
+  intensity?: number,
+): EmotionSnapshot | null {
+  const record = asRecord(payload);
+  if (!record) return previous;
+  const wrapped = asRecord(record.snapshot);
+  const incoming = wrapped ?? record;
+
+  const incomingVersion = finiteNumber(incoming.version);
+  if (previous && incomingVersion !== undefined && incomingVersion < previous.version) {
+    return previous;
+  }
+
+  const base = previous ?? DEFAULT_EMOTION_SNAPSHOT;
+  const baseIntensity = parseExpressionIntensity(base.expression_intensity);
+  const resolvedIntensity =
+    intensity !== undefined
+      ? parseExpressionIntensity(intensity, baseIntensity)
+      : parseExpressionIntensity(incoming.expression_intensity, baseIntensity);
+
+  return {
+    persona_id:
+      typeof incoming.persona_id === "string" ? incoming.persona_id : base.persona_id,
+    emotion: mergeNumericFields(base.emotion, incoming.emotion),
+    relationship: mergeNumericFields(base.relationship, incoming.relationship),
+    expression: mergeExpressionPlan(base.expression, incoming.expression),
+    expression_intensity: resolvedIntensity,
+    version: incomingVersion !== undefined ? incomingVersion : base.version,
+    updated_at:
+      typeof incoming.updated_at === "string" ? incoming.updated_at : base.updated_at,
+  };
+}
+
 let memoryExpressionIntensity: number | null = null;
 
 function safeReadStorage(key: string): string | null {

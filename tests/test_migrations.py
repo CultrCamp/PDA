@@ -7,6 +7,7 @@ import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from pda_persistence.alembic_runner import (
@@ -52,6 +53,7 @@ EXPECTED_ORDER = [
     "0027_chat_attachments.sql",
     "0028_tool_policy_legacy_checks.sql",
     "0029_jobs_and_agent_runs.sql",
+    "0030_realtime_event_stream.sql",
 ]
 
 
@@ -241,6 +243,139 @@ def test_schema_metadata_covers_owner_table() -> None:
     owner_table = metadata.tables["owner"]
     assert {column.name for column in owner_table.columns} >= {"id", "created_at"}
     assert select(owner_table).limit(1) is not None
+
+
+def test_owner_event_sequence_defaults_zero_and_rejects_negative(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                default_sequence = (
+                    await connection.execute(
+                        text("SELECT event_sequence FROM owner WHERE id = :id"),
+                        {"id": owner_id},
+                    )
+                ).scalar_one()
+                assert default_sequence == 0
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(
+                            text("UPDATE owner SET event_sequence = -1 WHERE id = :id"),
+                            {"id": owner_id},
+                        )
+                finally:
+                    await savepoint.rollback()
+                updated = (
+                    await connection.execute(
+                        text(
+                            "UPDATE owner SET event_sequence = event_sequence + 1 "
+                            "WHERE id = :id RETURNING event_sequence"
+                        ),
+                        {"id": owner_id},
+                    )
+                ).scalar_one()
+                assert updated == 1
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_realtime_event_schema_enforces_stream_invariants(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+
+                async def insert_event(**overrides: object) -> None:
+                    values: dict[str, object] = {
+                        "seq": 1,
+                        "schema_version": 1,
+                        "type": "notification.created",
+                        "payload": "{}",
+                        "dedup_key": None,
+                    }
+                    values.update(overrides)
+                    await connection.execute(
+                        text(
+                            "INSERT INTO realtime_event "
+                            "(event_id, owner_id, seq, schema_version, type, "
+                            "stream_id, trace_id, payload, dedup_key) VALUES "
+                            "(gen_random_uuid(), :owner_id, :seq, :schema_version, "
+                            ":type, gen_random_uuid(), gen_random_uuid(), "
+                            "CAST(:payload AS jsonb), :dedup_key)"
+                        ),
+                        {"owner_id": owner_id, **values},
+                    )
+
+                async def reject_insert(**overrides: object) -> None:
+                    savepoint = await connection.begin_nested()
+                    try:
+                        with pytest.raises(IntegrityError):
+                            await insert_event(**overrides)
+                    finally:
+                        await savepoint.rollback()
+
+                await connection.execute(
+                    text(
+                        "INSERT INTO realtime_event "
+                        "(event_id, owner_id, seq, type, stream_id, trace_id) "
+                        "VALUES (gen_random_uuid(), :owner_id, 1, "
+                        "'notification.created', gen_random_uuid(), "
+                        "gen_random_uuid())"
+                    ),
+                    {"owner_id": owner_id},
+                )
+                defaults = (
+                    await connection.execute(
+                        text(
+                            "SELECT schema_version, payload FROM realtime_event "
+                            "WHERE owner_id = :owner_id AND seq = 1"
+                        ),
+                        {"owner_id": owner_id},
+                    )
+                ).one()
+                assert defaults.schema_version == 1
+                assert defaults.payload == {}
+
+                await insert_event(seq=2, dedup_key="dedup-1")
+                await reject_insert(seq=3, type="unknown.event")
+                await reject_insert(seq=0)
+                await reject_insert(seq=5, payload="[]")
+                await reject_insert(seq=6, dedup_key="")
+                await reject_insert(seq=7, schema_version=2)
+                await reject_insert(seq=2, type="emotion.updated")
+                await reject_insert(seq=8, dedup_key="dedup-1")
+
+                await insert_event(seq=9, dedup_key=None)
+                await insert_event(seq=10, dedup_key=None)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
 
 
 def test_alembic_schema_matches_legacy_sql_baseline(postgres_dsn: str) -> None:

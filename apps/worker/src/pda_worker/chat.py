@@ -644,6 +644,7 @@ class ChatWorker:
                 source="emotion_role",
                 context_ref=claim.turn.id,
                 temporary=claim.temporary,
+                trace_id=claim.turn.trace_id,
             )
         except Exception:  # noqa: BLE001 - emotion failure must not break chat completion.
             logging.getLogger(__name__).warning(

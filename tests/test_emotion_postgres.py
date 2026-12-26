@@ -1,7 +1,8 @@
 import asyncio
+import json
 import math
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import insert
@@ -10,12 +11,127 @@ from pda_emotion import EmotionDelta, EmotionEngine, EmotionProposal
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.emotion import PostgresEmotionStore
+from pda_persistence.realtime import read_owner_events
 from pda_persistence.schema import conversation, owner, persona
 
 
 def test_postgres_emotion_ownership_idempotency_and_restart(postgres_dsn: str) -> None:
     dsn = postgres_dsn
     asyncio.run(exercise(dsn))
+
+
+def test_postgres_emotion_apply_publishes_safe_owner_event_once_with_trace(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(exercise_owner_event(postgres_dsn))
+
+
+async def exercise_owner_event(dsn: str) -> None:
+    url = dsn
+    assert await apply_migrations(url) != []
+    owner_id, persona_id = uuid4(), uuid4()
+    now = datetime(2026, 12, 26, 10, 0, tzinfo=UTC)
+    clock = [now]
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(), owner_id=owner_id, persona_id=persona_id
+                )
+            )
+        store = PostgresEmotionStore(sessions, clock=lambda: clock[0])
+        first = EmotionEngine(store, instance_id=uuid4(), clock=lambda: clock[0])
+        second = EmotionEngine(store, instance_id=uuid4(), clock=lambda: clock[0])
+        proposal = EmotionProposal(
+            delta=EmotionDelta(valence=0.25, affection=0.03),
+            reason="synthetic-private-reason",
+        )
+
+        async def events():
+            async with sessions() as session:
+                return await read_owner_events(session, owner_id, 0, 10)
+
+        # Temporary mode never emits a durable owner event.
+        temporary = await first.apply(
+            persona_id, uuid4(), proposal, temporary=True, now=now
+        )
+        assert temporary.applied is False
+        assert temporary.reason == "temporary"
+        assert await events() == []
+
+        trace_id = uuid4()
+        event_id = uuid4()
+        applied = await first.apply(
+            persona_id, event_id, proposal, trace_id=trace_id, now=now
+        )
+        assert applied.applied is True
+        published = await events()
+        assert len(published) == 1
+        event = published[0]
+        assert event.type == "emotion.updated"
+        assert event.stream_id == owner_id
+        assert event.trace_id == trace_id
+        assert event.occurred_at == now
+        assert event.seq == 1
+        assert set(event.payload) == {
+            "persona_id",
+            "version",
+            "updated_at",
+            "emotion",
+            "relationship",
+            "expression",
+        }
+        assert event.payload["persona_id"] == str(persona_id)
+        assert event.payload["version"] == applied.snapshot.version
+        assert event.payload["updated_at"] == now.isoformat()
+        assert event.payload["emotion"] == applied.snapshot.emotion.model_dump(
+            mode="json"
+        )
+        assert event.payload["relationship"] == (
+            applied.snapshot.relationship.model_dump(mode="json")
+        )
+        assert event.payload["expression"] == (
+            applied.snapshot.expression.model_dump(mode="json")
+        )
+        serialized = json.dumps(event.payload)
+        assert "synthetic-private-reason" not in serialized
+        assert "expression_intensity" not in serialized
+
+        # Duplicate and fenced (not_owner) attempts never emit.
+        clock[0] = now + timedelta(seconds=1)
+        duplicate = await first.apply(
+            persona_id, event_id, proposal, trace_id=uuid4(), now=clock[0]
+        )
+        assert duplicate.applied is False
+        assert duplicate.reason == "duplicate"
+        blocked = await second.apply(
+            persona_id, uuid4(), proposal, trace_id=uuid4(), now=clock[0]
+        )
+        assert blocked.applied is False
+        assert blocked.reason == "not_owner"
+        assert len(await events()) == 1
+
+        # Lease expiry allows takeover; omitted trace_id generates a fresh one.
+        clock[0] = now + timedelta(seconds=30)
+        taken = await second.apply(persona_id, uuid4(), proposal, now=clock[0])
+        assert taken.applied is True
+        published = await events()
+        assert len(published) == 2
+        assert published[1].seq == 2
+        assert isinstance(published[1].trace_id, UUID)
+        assert published[1].trace_id != UUID(int=0)
+        assert published[1].trace_id != trace_id
+        assert published[1].occurred_at == clock[0]
+    finally:
+        await engine.dispose()
 
 
 async def exercise(dsn: str) -> None:

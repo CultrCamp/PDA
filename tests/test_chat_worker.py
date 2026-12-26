@@ -978,6 +978,7 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
         memory_applied: list[bool] = []
         personality_contexts: list[Any] = []
         emotion_temporary: list[bool] = []
+        emotion_trace_ids: list[UUID | None] = []
 
         class FakeMemory:
             async def search(
@@ -1023,8 +1024,11 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
                 source: str,
                 context_ref: UUID | None,
                 temporary: bool = False,
+                trace_id: UUID | None = None,
             ):
+                del persona_id, event_id, proposal, source, context_ref
                 emotion_temporary.append(temporary)
+                emotion_trace_ids.append(trace_id)
                 return SimpleNamespace(applied=False, reason="temporary")
 
         claim = replace(
@@ -1061,6 +1065,7 @@ def test_worker_temporary_claim_skips_learning_and_recalls_only_when_enabled(
         assert memory_applied == [True]
         assert personality_contexts[0].temporary is True
         assert emotion_temporary == [True]
+        assert emotion_trace_ids == [claim.turn.trace_id]
         assert provider.request is not None
         assert any(
             message.role == "system" and "User prefers synthetic tea." in message.text

@@ -66,6 +66,12 @@ from pda_persistence.parts import (
     WidgetPart,
     WidgetRecord,
 )
+from pda_persistence.realtime import (
+    OwnerEvent,
+    OwnerEventType,
+    read_owner_events,
+)
+from pda_persistence.realtime import append_owner_event as append_realtime_event
 from pda_persistence.retention import DEFAULT_RETENTION_DAYS
 from pda_persistence.schema import (
     chat_attempt,
@@ -79,6 +85,7 @@ from pda_persistence.schema import (
     persona,
     persona_traits,
     personality_state,
+    realtime_event,
     retention_policy,
     widget_instance,
     worker_heartbeat,
@@ -722,6 +729,35 @@ class PostgresChat:
                 )
                 for row in rows
             ]
+
+    async def owner_events(
+        self, owner_id: UUID, after: int, limit: int
+    ) -> list[OwnerEvent]:
+        async with self._connection() as session:
+            return await read_owner_events(session, owner_id, after, limit)
+
+    async def append_owner_event(
+        self,
+        owner_id: UUID,
+        event_type: OwnerEventType,
+        *,
+        stream_id: UUID,
+        payload: dict[str, Any],
+        trace_id: UUID | None = None,
+        occurred_at: datetime | None = None,
+        dedup_key: str | None = None,
+    ) -> OwnerEvent:
+        async with self._connection() as session, session.begin():
+            return await append_realtime_event(
+                session,
+                owner_id,
+                event_type,
+                stream_id=stream_id,
+                payload=payload,
+                trace_id=trace_id,
+                occurred_at=occurred_at,
+                dedup_key=dedup_key,
+            )
 
     def _event_payload(self, row) -> dict[str, Any]:
         if row["content_cipher"] is None:
@@ -1450,14 +1486,40 @@ class PostgresChat:
         owner_id: UUID,
         persona_id: UUID,
         character_id: UUID | None,
-    ) -> None:
+    ) -> UUID:
+        conversation_id = uuid4()
         await session.execute(
             conversation.insert().values(
-                id=uuid4(),
+                id=conversation_id,
                 owner_id=owner_id,
                 persona_id=persona_id,
                 character_id=character_id,
             )
+        )
+        return conversation_id
+
+    async def _append_conversation_changed(
+        self,
+        session: AsyncSession,
+        owner_id: UUID,
+        conversation_id: UUID,
+        *,
+        now: datetime,
+        trace_id: UUID | None = None,
+    ) -> None:
+        await append_realtime_event(
+            session,
+            owner_id,
+            "conversation.changed",
+            stream_id=owner_id,
+            payload={
+                "conversation_id": str(conversation_id),
+                "active": True,
+                "ephemeral": False,
+                "event_seq": 0,
+            },
+            trace_id=trace_id if trace_id is not None else uuid4(),
+            occurred_at=now,
         )
 
     async def _conversation_by_id(
@@ -1493,7 +1555,12 @@ class PostgresChat:
         )
 
     async def archive_conversation(
-        self, owner_id: UUID, conversation_id: UUID, now: datetime
+        self,
+        owner_id: UUID,
+        conversation_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
     ) -> Conversation:
         """Archive a conversation. Archiving the active one starts a fresh active one."""
         async with self._connection() as session, session.begin():
@@ -1526,8 +1593,11 @@ class PostgresChat:
                         version=conversation.c.version + 1,
                     )
                 )
-                await self._insert_active(
+                new_id = await self._insert_active(
                     session, owner_id, row["persona_id"], row["character_id"]
+                )
+                await self._append_conversation_changed(
+                    session, owner_id, new_id, now=now, trace_id=trace_id
                 )
             elif row["status"] != "archived":
                 await session.execute(
@@ -1648,8 +1718,11 @@ class PostgresChat:
                 )
             )
             if row["active"]:
-                await self._insert_active(
+                new_id = await self._insert_active(
                     session, owner_id, row["persona_id"], row["character_id"]
+                )
+                await self._append_conversation_changed(
+                    session, owner_id, new_id, now=now, trace_id=trace_id
                 )
 
     async def recalculate_expiry(
@@ -1757,6 +1830,12 @@ class PostgresChat:
                 .execution_options(synchronize_session=False)
             )
             pruned_count = affected_rows(pruned)
+            await session.execute(
+                delete(realtime_event).where(
+                    realtime_event.c.owner_id == owner_id,
+                    realtime_event.c.occurred_at <= cutoff,
+                )
+            )
             archived_count = 0
             if archive_days is not None:
                 cutoff_archive = now - timedelta(days=int(archive_days))
@@ -1836,11 +1915,14 @@ class PostgresChat:
                             version=conversation.c.version + 1,
                         )
                     )
-                    await self._insert_active(
+                    new_id = await self._insert_active(
                         session,
                         owner_id,
                         stale_active["persona_id"],
                         stale_active["character_id"],
+                    )
+                    await self._append_conversation_changed(
+                        session, owner_id, new_id, now=now
                     )
                     archived_count += 1
         return CleanupResult(
