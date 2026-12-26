@@ -15,14 +15,8 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 
-from pda_api.speech_output import (
-    SAMPLE_RATE,
-    SynthesisResult,
-    error_code,
-    resolve_emotion_voice_style,
-    split_sentences,
-    synthesize_sentence,
-)
+from pda_api.speech_output import SAMPLE_RATE, error_code
+from pda_api.speech_pipeline import SpeechUtteranceRunner, TerminalGuard
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -32,12 +26,25 @@ from pda_persistence.chat import (
 )
 from pda_persistence.providers import ProviderUnavailable
 from pda_providers.speech import AudioSource, SpeechProviderError
-from pda_providers.speech_text import SpeechTextFilter
 
 logger = logging.getLogger(__name__)
 
 MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 60
 MAX_CHUNK_BYTES = 32768
+
+
+async def _settle_cancelled(task: asyncio.Task[Any]) -> None:
+    """Cancel and await a child task without losing host cancellation messages.
+
+    ``asyncio.gather(..., return_exceptions=True)`` re-raises a child's native
+    cancellation with empty args when the awaiting task is cancelled at the
+    same time, which breaks anyio cancel-scope detection in the ASGI host.
+    """
+    if not task.done():
+        task.cancel()
+    await asyncio.wait({task})
+    if not task.cancelled():
+        task.exception()
 
 
 class VoiceFrame(BaseModel):
@@ -67,15 +74,14 @@ class VoiceSession:
         self.output_seq = 0
         self.audio = bytearray()
         self.stage = "idle"
-        self.voice: str | None = None
+        self.mode = "normal"
         self.language: str | None = None
-        self.style: str | None = None
-        self.emotion_style: str | None = None
         self.speech_enabled = True
         self.turn_id: UUID | None = None
         self.task: asyncio.Task[None] | None = None
+        self.runner: SpeechUtteranceRunner | None = None
+        self.guard: TerminalGuard | None = None
         self.send_lock = asyncio.Lock()
-        self._turn_audio_emitted = False
 
     async def authorize(self) -> None:
         if (
@@ -108,9 +114,10 @@ class VoiceSession:
         self.audio.clear()
         self.stage = "idle"
         if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
-            self.task = None
+            task, self.task = self.task, None
+            await _settle_cancelled(task)
+        self.runner = None
+        self.guard = None
         if self.turn_id is not None:
             turn_id, self.turn_id = self.turn_id, None
             await self.app.state.chat.cancel(self.owner_id, turn_id)
@@ -138,11 +145,17 @@ class VoiceSession:
                 raise ValueError("invalid_generation")
             if data.get("sample_rate", SAMPLE_RATE) != SAMPLE_RATE:
                 raise ValueError("unsupported_format")
-            if set(data) - {"sample_rate", "speech"}:
+            if set(data) - {"sample_rate", "speech", "mode"}:
                 raise ValueError("invalid_options")
             speech = data.get("speech", True)
             if not isinstance(speech, bool):
                 raise ValueError("invalid_options")
+            raw_mode = data.get("mode", "normal")
+            mode = (
+                raw_mode
+                if isinstance(raw_mode, str) and raw_mode in {"normal", "sfw"}
+                else "normal"
+            )
             await self.stop()
             from pda_api.voice_providers import speech_preferences
 
@@ -150,11 +163,9 @@ class VoiceSession:
             self.generation = generation
             self.used.add(generation)
             self.input_seq = self.output_seq = 0
-            self.voice = options["voice"]
+            self.mode = mode
             self.language = options["language"]
-            self.style = options["style"]
-            self.emotion_style = None
-            self.speech_enabled = speech
+            self.speech_enabled = speech and mode == "normal"
             self.stage = "recording"
             await self.emit(
                 generation, "voice.ready", sample_rate=SAMPLE_RATE, format="pcm_s16le"
@@ -169,11 +180,17 @@ class VoiceSession:
         if frame.type == "voice.output":
             if set(data) != {"speech"} or not isinstance(data["speech"], bool):
                 raise ValueError("invalid_options")
-            self.speech_enabled = data["speech"]
+            self.speech_enabled = data["speech"] and self.mode == "normal"
             if not self.speech_enabled and self.stage == "responding":
-                await self.emit(generation, "speech.stopped")
+                if self.guard is not None:
+                    await self.guard.emit_speech_stopped()
+                else:
+                    await self.emit(generation, "speech.stopped")
         elif frame.type == "voice.cancel":
-            await self.emit(generation, "speech.stopped")
+            if self.guard is not None:
+                await self.guard.terminate_stopped()
+            else:
+                await self.emit(generation, "speech.stopped")
             await self.stop()
         elif frame.type == "voice.audio":
             if self.stage != "recording":
@@ -246,7 +263,6 @@ class VoiceSession:
             await self.app.state.chat.cancel(self.owner_id, turn.id)
             return
         self.turn_id = turn.id
-        self.emotion_style = await resolve_emotion_voice_style(self.app, self.owner_id)
         await self.emit(generation, "voice.transcript", text=text)
         await self.emit(generation, "voice.turn", turn_id=str(turn.id))
         wakeup = getattr(self.app.state, "wakeup", None)
@@ -255,146 +271,45 @@ class VoiceSession:
         await self.follow_turn(generation, turn.id)
 
     async def follow_turn(self, generation: UUID, turn_id: UUID) -> None:
-        cursor, pending, tts_failed = 0, "", False
-        speech_filter = SpeechTextFilter()
-        sentence_index = 0
-        failure_seen = False
-        self._turn_audio_emitted = False
-        try:
-            while self.generation == generation:
-                await self.authorize()
-                batch = await self.app.state.chat.events(self.owner_id, cursor, 100)
-                for event in batch:
-                    cursor = event.seq
-                    if event.stream_id != turn_id:
-                        continue
-                    if event.type == "chat.voice" and not tts_failed:
-                        filtered = speech_filter.feed(event.payload.text)
-                        if not self.speech_enabled:
-                            pending = ""
-                            continue
-                        pending += filtered
-                        sentences, pending = split_sentences(pending)
-                        for sentence in sentences:
-                            result = await self.speak(
-                                generation,
-                                sentence,
-                                turn_id=turn_id,
-                                sentence_index=sentence_index,
-                            )
-                            sentence_index += 1
-                            if result == "cancelled":
-                                pending = ""
-                                break
-                            if result in {"failed", "limited"}:
-                                failure_seen = True
-                            if result == "failed":
-                                tts_failed = True
-                                pending = ""
-                                break
-                        if tts_failed or not self.speech_enabled:
-                            pending = ""
-                    elif event.type in {"chat.failed", "chat.cancelled"}:
-                        await self.emit(generation, "speech.stopped")
-                        self.turn_id = None
-                        return
-                    elif event.type == "chat.completed":
-                        tail = speech_filter.finish()
-                        if speech_filter.suppressed_bytes:
-                            logger.debug(
-                                "speech_text_filtered turn_id=%s suppressed_bytes=%d",
-                                turn_id,
-                                speech_filter.suppressed_bytes,
-                            )
-                        skipped = not self.speech_enabled
-                        if not tts_failed and not skipped:
-                            pending += tail
-                        if pending and not tts_failed and not skipped:
-                            result = await self.speak(
-                                generation,
-                                pending,
-                                turn_id=turn_id,
-                                sentence_index=sentence_index,
-                            )
-                            if result == "failed":
-                                tts_failed = True
-                                failure_seen = True
-                            elif result == "limited":
-                                failure_seen = True
-                            elif result == "cancelled":
-                                skipped = True
-                        self.turn_id = None
-                        if skipped:
-                            await self.emit(
-                                generation,
-                                "speech.completed",
-                                text_fallback=False,
-                                skipped=True,
-                            )
-                        else:
-                            await self.emit(
-                                generation,
-                                "speech.completed",
-                                text_fallback=(
-                                    failure_seen and not self._turn_audio_emitted
-                                ),
-                            )
-                        self.stage = "completed"
-                        return
-                await asyncio.sleep(0.05)
-        except ChatUnavailable, ChatMissing:
-            await self.emit(
-                generation, "voice.failed", stage="chat", code="chat_unavailable"
-            )
+        async def emit(kind: str, payload: dict[str, Any]) -> None:
+            await self.emit(generation, kind, **payload)
 
-    async def speak(
-        self,
-        generation: UUID,
-        sentence: str,
-        *,
-        turn_id: UUID | None = None,
-        sentence_index: int = 0,
-    ) -> SynthesisResult:
-        async def provider_getter():
-            return await self.provider("tts")
+        def on_completed() -> None:
+            if self.turn_id == turn_id:
+                self.turn_id = None
+                self.stage = "completed"
 
-        async def emit_chunk(audio: str, sample_rate: int) -> None:
-            if not self.speech_enabled:
-                return
-            await self.emit(
-                generation,
-                "speech.chunk",
-                audio=audio,
-                sample_rate=sample_rate,
-                format="pcm_s16le",
-            )
-            self._turn_audio_emitted = True
+        def on_chat_ended() -> None:
+            if self.turn_id == turn_id:
+                self.turn_id = None
 
-        async def emit_failure(code: str) -> None:
-            await self.emit(generation, "voice.failed", stage="tts", code=code)
-
-        return await synthesize_sentence(
-            sentence,
-            provider_getter=provider_getter,
-            voice=self.voice,
-            language=self.language,
-            style=self.style,
-            emotion_style=self.emotion_style,
-            emit_chunk=emit_chunk,
-            emit_failure=emit_failure,
+        runner = SpeechUtteranceRunner(
+            self.app,
+            self.owner_id,
+            turn_id,
+            generation_id=generation,
+            emit=emit,
             authorize=self.authorize,
-            cancelled=(
-                lambda: self.generation != generation or not self.speech_enabled
-            ),
-            turn_id=turn_id,
-            sentence_index=sentence_index,
+            cancelled=lambda: self.generation != generation,
+            speech_enabled=lambda: self.speech_enabled,
+            on_completed=on_completed,
+            on_chat_ended=on_chat_ended,
         )
+        self.runner = runner
+        self.guard = runner.guard
+        try:
+            await runner.run()
+        finally:
+            if self.runner is runner:
+                self.runner = None
+                self.guard = None
 
 
 def install_voice(app: FastAPI) -> None:
     @app.websocket("/api/v1/voice/ws")
     async def voice_socket(socket: WebSocket) -> None:
         session = None
+        receive: asyncio.Task[str] | None = None
         try:
             auth = getattr(app.state, "auth", None)
             if auth is None:
@@ -407,11 +322,15 @@ def install_voice(app: FastAPI) -> None:
             while True:
                 await session.authorize()
                 if session.task and session.task.done():
-                    session.task.result()
-                try:
-                    raw = await asyncio.wait_for(socket.receive_text(), timeout=0.25)
-                except TimeoutError:
+                    with suppress(asyncio.CancelledError):
+                        session.task.result()
+                if receive is None:
+                    receive = asyncio.create_task(socket.receive_text())
+                done, _ = await asyncio.wait({receive}, timeout=0.25)
+                if not done:
                     continue
+                raw = receive.result()
+                receive = None
                 await session.handle(raw)
         except ValueError, ValidationError, binascii.Error, KeyError:
             if session and session.generation:
@@ -436,8 +355,14 @@ def install_voice(app: FastAPI) -> None:
         except WebSocketDisconnect:
             pass
         finally:
+            if receive is not None:
+                with suppress(WebSocketDisconnect, RuntimeError):
+                    await _settle_cancelled(receive)
             if session:
                 with suppress(
-                    ChatUnavailable, ChatMissing, WebSocketDisconnect, RuntimeError
+                    ChatUnavailable,
+                    ChatMissing,
+                    WebSocketDisconnect,
+                    RuntimeError,
                 ):
                     await session.stop()
