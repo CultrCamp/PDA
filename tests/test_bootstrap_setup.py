@@ -13,8 +13,10 @@ from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.server import ROOT, create_server_app
 from pda_persistence.install_config import load_install_config
 from test_auth import Authenticator
+from test_auth import post as post_webauthn
 from test_auth import setup as register_owner
 from test_server_boot import _headers, _read_setup_token, _SyntheticProvider
+from timezone_cases import INVALID_TIMEZONE_ERROR, INVALID_TIMEZONES
 
 ORIGIN = "https://testserver"
 SECRET = "sk-bootstrap-provider-secret-never-exposed"
@@ -113,6 +115,10 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
             "redis.port",
             "redis.database",
         }
+        timezone_errors = [
+            item for item in invalid.json()["errors"] if item["field"] == "timezone"
+        ]
+        assert timezone_errors[0]["code"] == "invalid_timezone"
         assert "secret" not in invalid.text
 
         dsn_rejected = client.post(
@@ -150,6 +156,66 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
         assert not config_path.exists()
         assert postgres_dsn not in caplog.text
         assert fake_redis_url not in caplog.text
+
+
+@pytest.mark.parametrize("bad_timezone", INVALID_TIMEZONES)
+def test_bootstrap_rejects_invalid_timezone_with_invalid_timezone_field(
+    bad_timezone: str,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    body["timezone"] = bad_timezone
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        validated = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert validated.status_code == 200
+        assert validated.json()["valid"] is False
+        assert validated.json()["errors"] == [INVALID_TIMEZONE_ERROR]
+
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert completed.status_code == 422
+        assert completed.json()["code"] == "invalid_server_config"
+        assert completed.json()["fields"] == [INVALID_TIMEZONE_ERROR]
+        assert not config_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("submitted", "saved"),
+    [
+        ("  America/New_York  ", "America/New_York"),
+        ("Asia/Calcutta", "Asia/Calcutta"),
+    ],
+)
+def test_bootstrap_complete_trims_timezone_and_preserves_alias(
+    submitted: str,
+    saved: str,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    body["timezone"] = submitted
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert completed.status_code == 200
+    assert load_install_config(config_path).server.timezone == saved
 
 
 def test_bootstrap_complete_writes_install_yaml_without_secrets(
@@ -344,3 +410,87 @@ def test_bootstrap_flow_boots_full_server_and_completes_without_resending_server
             assert "postgres_dsn" not in raw["server"]
             assert "redis_url" not in raw["server"]
             assert raw["server"]["postgres_host"] == "127.0.0.1"
+
+
+def test_bootstrap_timezone_is_shown_in_setup_and_persists_after_restart(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    body["timezone"] = "America/New_York"
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert completed.status_code == 200
+
+    monkeypatch.chdir(tmp_path)
+    install = load_install_config(config_path)
+    assert install.server.timezone == "America/New_York"
+    with _SyntheticProvider(SECRET) as provider:
+        server_app = create_server_app(
+            install.server,
+            migrations_dir=ROOT / "migrations",
+            config_path=config_path,
+            boot_providers=install.providers,
+        )
+        with TestClient(server_app, base_url=ORIGIN) as client:
+            setup_token = _read_setup_token(capsys)
+            device = Authenticator()
+            assert register_owner(client, setup_token, device).status_code == 200
+
+            status = client.get("/api/v1/setup/status")
+            assert status.status_code == 200
+            assert status.json()["completed"] is False
+            assert status.json()["server"]["timezone"] == "America/New_York"
+
+            endpoint = f"http://127.0.0.1:{provider.port}/v1"
+            created = client.post(
+                "/api/v1/providers",
+                headers=_headers(client),
+                json={
+                    "provider_key": "synthetic",
+                    "endpoint": endpoint,
+                    "capabilities": ["llm"],
+                    "capability_models": {"llm": "synthetic-chat"},
+                    "api_key": SECRET,
+                },
+            )
+            assert created.status_code == 201
+            provider_id = created.json()["id"]
+            tested = client.post(
+                f"/api/v1/providers/{provider_id}/test",
+                headers=_headers(client),
+            )
+            assert tested.json()["status"] == "ok"
+
+            done = client.post("/api/v1/setup/complete", headers=_headers(client))
+            assert done.status_code == 200
+            assert done.json() == {"completed": True, "schema_version": 1}
+
+    final = load_install_config(config_path)
+    assert final.server.timezone == "America/New_York"
+    restarted_app = create_server_app(
+        final.server,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+        boot_providers=final.providers,
+    )
+    with TestClient(restarted_app, base_url=ORIGIN) as client:
+        options = post_webauthn(client, "login-options")
+        assert options.status_code == 200
+        logged_in = post_webauthn(
+            client,
+            "complete",
+            {"credential": device.respond(options.json(), register=False)},
+        )
+        assert logged_in.status_code == 200
+        status = client.get("/api/v1/setup/status")
+        assert status.status_code == 200
+        assert status.json()["server"]["timezone"] == "America/New_York"

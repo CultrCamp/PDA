@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from pda_persistence.env_config import ServerEnvConfig
+from pda_persistence.env_config import ServerEnvConfig, validate_timezone
 from pda_persistence.install_config import (
     InstallConfig,
     InstallConfigError,
@@ -48,6 +48,40 @@ def _config() -> InstallConfig:
             ),
         ),
     )
+
+
+def test_validate_timezone_accepts_iana_names_and_trims_whitespace() -> None:
+    assert validate_timezone("Asia/Seoul") == "Asia/Seoul"
+    assert validate_timezone("  Europe/Berlin  ") == "Europe/Berlin"
+    assert validate_timezone("Asia/Seoul\n") == "Asia/Seoul"
+    assert validate_timezone("UTC") == "UTC"
+    assert validate_timezone("Etc/GMT+9") == "Etc/GMT+9"
+    assert validate_timezone("Asia/Calcutta") == "Asia/Calcutta"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "   ",
+        "+09:00",
+        "-05:00",
+        "KST",
+        "Mars/Phobos",
+        "../Asia/Seoul",
+        "Asia/Seoul/..",
+        "/Asia/Seoul",
+        "Asia/Seoul/",
+        "Asia\\Seoul",
+        "Asia Seoul",
+        "Asia/Seoul\x00",
+        "Asia/Seoul\nUTC",
+        "A" * 65,
+    ],
+)
+def test_validate_timezone_rejects_invalid_identifiers(value: str) -> None:
+    with pytest.raises(ValueError, match="timezone must be a valid IANA timezone"):
+        validate_timezone(value)
 
 
 def test_install_config_round_trips_and_excludes_unrelated_data(tmp_path: Path) -> None:

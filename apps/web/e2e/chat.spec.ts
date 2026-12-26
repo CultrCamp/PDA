@@ -24,8 +24,9 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
     }
 
     await send(mobile, "/fail");
-    await expect(page.getByText("응답을 작성하지 못했습니다. 다시 메시지를 보내 주세요.")).toBeVisible();
-    await expect(mobile.getByText("응답을 작성하지 못했습니다. 다시 메시지를 보내 주세요.")).toBeVisible();
+    const rateLimited = "요청이 많아 응답을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.";
+    await expect(page.getByText(rateLimited)).toBeVisible();
+    await expect(mobile.getByText(rateLimited)).toBeVisible();
 
     await send(page, "/slow");
     await expect(mobile.getByText("응답 작성 중")).toBeVisible();
@@ -38,6 +39,25 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
   } finally {
     await phone.close();
   }
+});
+
+test("keeps the previous reply visible while a new reply is pending", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("status")).toHaveText("정상 · WS");
+  await send(page, "첫 번째 메시지");
+  await expect(
+    page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
+  ).toBeVisible();
+
+  await send(page, "/delayed");
+  await expect(page.getByText("응답 작성 중")).toBeVisible();
+  await expect(
+    page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("지연 응답입니다.", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
+  ).toHaveCount(0);
 });
 
 test("assistant reply renders LaTeX math while preserving surrounding plain text", async ({

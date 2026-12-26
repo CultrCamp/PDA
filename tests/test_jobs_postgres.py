@@ -1,4 +1,4 @@
-"""PostgreSQL job repository and migration 0028 tests (issue #30)."""
+"""PostgreSQL job repository and migration 0029 tests (issue #30)."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ async def _cleanup(repo: PostgresJobRepository, db_engine) -> None:
     await db_engine.dispose()
 
 
-def test_migration_0028_backfills_outbox_trace_id_and_downgrades(
+def test_migration_0029_backfills_outbox_trace_id_and_downgrades(
     postgres_dsn: str,
 ) -> None:
     asyncio.run(_migration_exercise(postgres_dsn))
@@ -122,7 +122,7 @@ async def _migration_exercise(dsn: str) -> None:
             def upgrade(sync_connection) -> None:
                 cfg = migration_config()
                 cfg.attributes["connection"] = sync_connection
-                command.upgrade(cfg, "c3f8a1d6e4b7")
+                command.upgrade(cfg, "b7d2e9f4a1c3")
 
             await connection.run_sync(upgrade)
             await connection.commit()
@@ -160,7 +160,7 @@ async def _migration_exercise(dsn: str) -> None:
             def downgrade(sync_connection) -> None:
                 cfg = migration_config()
                 cfg.attributes["connection"] = sync_connection
-                command.downgrade(cfg, "c3f8a1d6e4b7")
+                command.downgrade(cfg, "b7d2e9f4a1c3")
 
             await connection.run_sync(downgrade)
             await connection.commit()

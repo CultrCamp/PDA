@@ -3,6 +3,7 @@ import {
   useServerConnectionForm,
 } from "./ServerConnectionSection";
 import type { SetupStatus } from "./setupApi";
+import { Button } from "./ui/primitives";
 
 type Props = {
   status: SetupStatus | null | undefined;
@@ -19,9 +20,9 @@ export function ServerSettings({ status, onRefresh }: Props) {
         <p className="notice" role="alert">
           서버 설정 상태를 확인할 수 없습니다.
         </p>
-        <button type="button" onClick={() => void onRefresh()}>
+        <Button type="button" size="sm" hug onClick={() => void onRefresh()}>
           다시 확인
-        </button>
+        </Button>
       </div>
     );
   }

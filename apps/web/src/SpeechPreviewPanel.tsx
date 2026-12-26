@@ -31,6 +31,7 @@ import type {
   SpeechPreviewResponse,
 } from "./characterSpeech";
 import { VoicePlayer } from "./voicePlayer";
+import { Button } from "./ui/primitives";
 
 function formatNumber(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(3);
@@ -300,22 +301,23 @@ export function SpeechPreviewPanel({
           />
           업무 맥락
         </label>
-        <button type="submit" disabled={disabled || loading || !text.trim()}>
+        <Button type="submit" variant="primary" size="sm" hug disabled={disabled || loading || !text.trim()}>
           {loading ? "미리 듣는 중…" : "미리 듣기"}
-        </button>
+        </Button>
       </form>
       {error && <p role="alert">{error}</p>}
       {result && (
         <div className="speech-preview-result">
           <div className="speech-preview-controls">
             {result.audio && (
-              <button
+              <Button
                 type="button"
+                size="sm"
                 disabled={disabled || loading}
                 onClick={playing ? stopPlayback : play}
               >
                 {playing ? "중지" : "재생"}
-              </button>
+              </Button>
             )}
             {playbackStatus && (
               <span className="provider-meta" role="status">

@@ -530,6 +530,8 @@ ai-companion/
 
 ## 5. 테스트 및 실행
 실제 개발 명령은 첫 bootstrap에서 기록한다. 임의 스크립트가 존재한다고 가정하지 않는다. 구성 후 다음 목표를 충족:
+- 테스트 환경: 유닛테스트용 PostgreSQL은 `pglite`, Redis는 `fakeredis`를 사용하며, 테스트 실행마다 각각 랜덤한 포트를 배정한다.
+- 테스트중 API 서버를 실행할때는 랜덤한 포트를 배정한다.
 - Python unit/async integration, types/lint, schema migrations; TS lint/typecheck/build/unit; Playwright E2E.
 - mock provider contract: streaming, timeout, rate-limit, cancellation, unsupported model, costs, quota, fallback.
 - 권한: 서버 write/메일 read-state 변화/SSRF/prompt injection/중복 실행/인수 변조.

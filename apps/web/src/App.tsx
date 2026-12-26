@@ -29,7 +29,7 @@ import type {
 import { canAttachMore, validateAttachmentFile } from "./attachments.ts";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
-import { turnOutcome } from "./chatTurn.ts";
+import { previousAssistantReply, turnOutcome } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
 import {
   describeDegradedDiagnostics,
@@ -749,16 +749,22 @@ export function App() {
   const partial = latestTurn && inProgress ? partials[latestTurn.turn_id] : undefined;
   const partialWidgetList =
     latestTurn && inProgress ? partialWidgets[latestTurn.turn_id] : undefined;
+  // Keep the previous reply visible until the new turn's partial or final reply arrives.
+  const displayedReply =
+    reply ??
+    (inProgress && !partial
+      ? previousAssistantReply(messages, latestTurn?.turn_id)
+      : undefined);
 
   // Sticky widget rail: keep the last rendered widget set until a new payload arrives.
   useEffect(() => {
-    const source = partialWidgetList ?? reply?.parts;
+    const source = partialWidgetList ?? displayedReply?.parts;
     if (!source) return;
     const widgets = source.filter(
       (part): part is WidgetPart => part.type === "widget" && part.placement === "screen",
     );
     if (widgets.length > 0) setWidgetRailParts(widgets);
-  }, [reply, partialWidgetList]);
+  }, [displayedReply, partialWidgetList]);
 
   const baseAvatarMotion: AvatarMotionState =
     Object.keys(partials).length > 0 || turns.some((turn) => turn.state === "running")
@@ -785,7 +791,7 @@ export function App() {
         ? "cancelled"
         : latestTurn?.state === "failed"
           ? "failed"
-          : reply
+          : displayedReply
             ? "final"
             : "idle";
 
@@ -811,7 +817,7 @@ export function App() {
   const chatTitle =
     titleSource.length > 30 ? `${titleSource.slice(0, 29)}…` : titleSource || "대화";
   const micCaption = voiceStatus.includes("녹음") ? "마이크 활성" : "마이크 꺼짐";
-  const evidenceCount = (reply?.parts ?? []).filter((part) => part.type === "widget").length;
+  const evidenceCount = (displayedReply?.parts ?? []).filter((part) => part.type === "widget").length;
   const speechEnabledEffective = chatMode === "normal" && speechOutput;
   const composerBusy = sending || awaitingTurnId !== null;
 
@@ -973,7 +979,7 @@ export function App() {
                   >
                     <ChatMessages
                       latestTurn={latestTurn}
-                      reply={reply}
+                      reply={displayedReply}
                       partial={partial}
                       partialWidgetList={partialWidgetList}
                       inProgress={inProgress}

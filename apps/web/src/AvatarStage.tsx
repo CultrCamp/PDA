@@ -13,6 +13,7 @@ import { subscribeLipSync } from "./lipSync.ts";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import type { CharacterBundle } from "./characters";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
+import { resolveAvatarViewport } from "./avatarView";
 
 const ERROR_COPY: Record<AvatarErrorCode, string> = {
   WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
@@ -85,6 +86,8 @@ export function AvatarStage({
     const controller = createLive2DAvatarController(canvas, {
       reducedMotion: initialReducedRef.current,
       autoPlay: true,
+      resolveViewport: (target) =>
+        target ? resolveAvatarViewport(target.width, target.height) : undefined,
     });
     controllerRef.current = controller;
     const unsubscribe = controller.subscribe((next) => setAvatarState(next));

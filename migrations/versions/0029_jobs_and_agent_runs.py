@@ -1,7 +1,7 @@
-"""0028_jobs_and_agent_runs.sql
+"""0029_jobs_and_agent_runs.sql
 
 Revision ID: d4a9b2e7f1c8
-Revises: c3f8a1d6e4b7
+Revises: b7d2e9f4a1c3
 Create Date: 2026-12-26
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "d4a9b2e7f1c8"
-down_revision = "c3f8a1d6e4b7"
+down_revision = "b7d2e9f4a1c3"
 branch_labels = None
 depends_on = None
 

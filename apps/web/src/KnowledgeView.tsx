@@ -11,6 +11,7 @@ import type {
   DocumentSummary, EmbeddingSpace, IndexStatus, KnowledgeArea, KnowledgeDocument, KnowledgeScope,
   ScopeMode, SearchHit, SearchResult, Target, TargetInput,
 } from "./knowledge";
+import { Button } from "./ui/primitives";
 
 const areaOptions = Object.entries(areaLabels) as [KnowledgeArea, string][];
 const scopeOptions = Object.entries(scopeLabels) as [KnowledgeScope, string][];
@@ -122,7 +123,7 @@ function SearchCard({ hit, targets, onOpen, disabled }: {
           ])}
         </div>
       )}
-      <button type="button" disabled={disabled} onClick={onOpen}>문서 열기</button>
+      <Button type="button" size="sm" hug disabled={disabled} onClick={onOpen}>문서 열기</Button>
     </article>
   );
 }
@@ -342,7 +343,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
         {loadError && (
           <>
             <FailureMessage problem={loadError} />
-            <button type="button" onClick={() => setRevision((value) => value + 1)}>다시 불러오기</button>
+            <Button type="button" size="sm" hug onClick={() => setRevision((value) => value + 1)}>다시 불러오기</Button>
           </>
         )}
         <div aria-live="polite" data-async-state={reindexState === "building" ? "reindexing" : status ? "success" : loadError?.state ?? "loading"}>
@@ -363,7 +364,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
           <label>임베딩 차원 <input type="number" min={1} max={16000} required
             value={dimensions ?? activeSpace?.dimensions ?? ""} disabled={reindexState === "building"}
             onChange={(event) => setDimensions(event.target.value)} /></label>
-          <button disabled={!status || reindexState === "building"}>재색인</button>
+          <Button type="submit" variant="primary" size="sm" disabled={!status || reindexState === "building"}>재색인</Button>
         </form>
       </section>
 
@@ -386,7 +387,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
               <option value="character_only" disabled={!activeCharacterId}>캐릭터만</option>
             </select>
           </label>
-          <button disabled={searching || !query.trim() || !areas.length}>검색</button>
+          <Button type="submit" variant="primary" size="sm" disabled={searching || !query.trim() || !areas.length}>검색</Button>
         </form>
         <fieldset className="knowledge-controls">
           <legend>검색 영역</legend>
@@ -423,7 +424,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
             </select>
           </label>
         )}
-        <form ref={documentForm} className="memory-search knowledge-editor" onSubmit={save}>
+        <form ref={documentForm} className="knowledge-editor" onSubmit={save}>
           <label>제목 <input required value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
           <label>문서 영역
             <select value={draft.area} disabled={Boolean(editing)} onChange={(event) => setDraft({
@@ -451,8 +452,10 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
           <label className="knowledge-wide">인용
             <input value={draft.citation} onChange={(event) => setDraft({ ...draft, citation: event.target.value })} />
           </label>
-          <button disabled={!normalized || Boolean(operation)}>{editing ? "변경 저장" : "문서 등록"}</button>
-          {editing && <button type="button" disabled={Boolean(operation)} onClick={() => void remove()}>문서 삭제</button>}
+          <div className="knowledge-editor-actions">
+            <Button type="submit" variant="primary" size="sm" disabled={!normalized || Boolean(operation)}>{editing ? "변경 저장" : "문서 등록"}</Button>
+            {editing && <Button type="button" variant="ghost" size="sm" disabled={Boolean(operation)} onClick={() => void remove()}>문서 삭제</Button>}
+          </div>
         </form>
         <form className="knowledge-controls" aria-label="인프라 대상 등록" onSubmit={registerTarget}>
           <label>대상 이름 <input required value={targetName} onChange={(event) => setTargetName(event.target.value)} /></label>
@@ -461,7 +464,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
               {Object.entries(targetKinds).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
             </select>
           </label>
-          <button disabled={Boolean(operation)}>대상 등록</button>
+          <Button type="submit" variant="primary" size="sm" disabled={Boolean(operation)}>대상 등록</Button>
         </form>
         {operation && <p data-async-state="loading" role="status">문서 관리 요청을 처리 중입니다.</p>}
         {notice && <p role="status">{notice}</p>}

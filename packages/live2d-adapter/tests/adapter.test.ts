@@ -435,3 +435,25 @@ test("S1: user-provided model rigs (hanaka-haru, iruka, and baek-sundeok) load a
     controller.dispose();
   }
 });
+
+test("S1: forwards host-supplied viewport framing to renderer frames", async () => {
+  const renderer = new StubRenderer();
+  let resolvedCanvas: HTMLCanvasElement | null | undefined;
+  const controller = createLive2DAvatarController(null, {
+    rendererFactory: () => renderer,
+    fetch: makeFixtureFetch(),
+    autoPlay: false,
+    resolveViewport: (canvas) => {
+      resolvedCanvas = canvas;
+      return { zoom: 1.4, panY: 0.04 };
+    },
+  });
+  await controller.load(SYNTHETIC_SOURCE);
+  assert.equal(controller.step(1 / 60, 0.5).rendered, true);
+  assert.equal(resolvedCanvas, null);
+  assert.deepEqual(renderer.renderedFrames.at(-1)?.options.viewport, {
+    zoom: 1.4,
+    panY: 0.04,
+  });
+  controller.dispose();
+});

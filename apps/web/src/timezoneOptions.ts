@@ -46,6 +46,42 @@ const FALLBACK_TIMEZONES = [
 
 let cached: string[] | null = null;
 
+export function detectBrowserTimezone(): string | null {
+  if (typeof Intl === "undefined" || typeof Intl.DateTimeFormat !== "function") {
+    return null;
+  }
+  try {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof timeZone === "string" ? timeZone : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeTimezoneCandidate(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("+") || trimmed.startsWith("-")) {
+    return null;
+  }
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: trimmed });
+  } catch {
+    return null;
+  }
+  return trimmed;
+}
+
+export function resolveInitialTimezone(
+  serverDefault: string | null | undefined,
+  browserTimezone: string | null = detectBrowserTimezone(),
+): string {
+  const browser = normalizeTimezoneCandidate(browserTimezone);
+  if (browser) return browser;
+  const server = typeof serverDefault === "string" ? serverDefault.trim() : "";
+  return server || "UTC";
+}
+
 export function listTimezones(): string[] {
   if (cached) return cached;
   const intl = Intl as typeof Intl & {

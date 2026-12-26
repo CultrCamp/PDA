@@ -318,6 +318,28 @@ def test_http_error_classification_and_secret_redaction(
     asyncio.run(run())
 
 
+def test_rate_limit_preserves_retry_after_header() -> None:
+    async def handler(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            429,
+            json={"error": {"message": "rate limit"}},
+            headers={"Retry-After": "3"},
+        )
+
+    async def run() -> None:
+        provider = OpenAICompatibleLLMProvider(
+            OpenAICompatibleConfig(base_url="https://llm.example.test/v1"),
+            api_key_supplier=lambda: "sk-synthetic-test",
+            transport=httpx2.MockTransport(handler),
+        )
+        with pytest.raises(LLMRateLimited) as exc_info:
+            async for _ in provider.stream(make_request()):
+                pass
+        assert exc_info.value.retry_after == 3.0
+
+    asyncio.run(run())
+
+
 def test_transport_timeout_maps_to_llm_timeout() -> None:
     async def handler(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ReadTimeout("timed out", request=request)

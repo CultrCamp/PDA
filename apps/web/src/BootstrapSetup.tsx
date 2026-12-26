@@ -13,6 +13,8 @@ import {
   validateBootstrapConnection,
 } from "./setupApi";
 import type { BootstrapStatus, SetupFieldError } from "./setupApi";
+import { resolveInitialTimezone } from "./timezoneOptions";
+import { Button } from "./ui/primitives";
 
 type Props = {
   status: BootstrapStatus;
@@ -22,7 +24,10 @@ type Props = {
 export function BootstrapSetup({ status, onRestart }: Props) {
   const [token, setToken] = useState("");
   const [draft, setDraft] = useState<ServerConnectionDraft>(() =>
-    emptyConnectionDraft(status.defaults.origin, status.defaults.timezone),
+    emptyConnectionDraft(
+      status.defaults.origin,
+      resolveInitialTimezone(status.defaults.timezone),
+    ),
   );
   const [fieldErrors, setFieldErrors] = useState<Record<string, SetupFieldError>>({});
   const [serverValid, setServerValid] = useState(false);
@@ -130,9 +135,9 @@ export function BootstrapSetup({ status, onRestart }: Props) {
             {error}
           </p>
         )}
-        <button type="button" disabled={busy} onClick={() => void onRestart()}>
+        <Button type="button" size="sm" hug disabled={busy} onClick={() => void onRestart()}>
           다시 확인
-        </button>
+        </Button>
       </div>
     );
   }
@@ -168,9 +173,9 @@ export function BootstrapSetup({ status, onRestart }: Props) {
           errors={fieldErrors}
           onChange={handleDraftChange}
         />
-        <button type="submit" disabled={busy}>
+        <Button type="submit" variant="primary" size="sm" hug disabled={busy}>
           서버 연결 확인
-        </button>
+        </Button>
         {message && <p role="status">{message}</p>}
         {error && (
           <p className="notice" role="alert">
@@ -184,13 +189,16 @@ export function BootstrapSetup({ status, onRestart }: Props) {
           서버 연결 정보를 확인한 뒤 저장하면 서버가 다시 시작되고 소유자 등록 단계로
           이어집니다.
         </p>
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
+          hug
           disabled={busy || !serverValid}
           onClick={() => void handleComplete()}
         >
           설정 저장 및 계속
-        </button>
+        </Button>
       </section>
     </div>
   );
