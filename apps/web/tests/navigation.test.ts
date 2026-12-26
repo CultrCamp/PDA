@@ -42,6 +42,24 @@ test("parseAppRoute resolves infra and incident routes", () => {
   assert.deepEqual(parseAppRoute("/app/infra/incidents/inc-1/logs"), { kind: "infra" });
 });
 
+test("parseAppRoute resolves infra target routes and guards malformed ids", () => {
+  assert.deepEqual(parseAppRoute("/app/infra/targets/t-1"), {
+    kind: "infra-target",
+    targetId: "t-1",
+  });
+  assert.deepEqual(parseAppRoute("/app/infra/targets/t%202"), {
+    kind: "infra-target",
+    targetId: "t 2",
+  });
+  assert.deepEqual(parseAppRoute("/app/infra/targets/%E0%A4%A"), {
+    kind: "infra-target",
+    targetId: "%E0%A4%A",
+  });
+  assert.deepEqual(parseAppRoute("/app/infra/targets/"), { kind: "infra" });
+  assert.deepEqual(parseAppRoute("/app/infra/targets/a/b"), { kind: "infra" });
+  assert.deepEqual(parseAppRoute("/app/infra/targets"), { kind: "infra" });
+});
+
 test("navForRoute selects main and mobile navigation for new routes", () => {
   assert.deepEqual(navForRoute({ kind: "agentic-tasks" }, "/app/agentic-tasks"), {
     main: "agentic",
@@ -56,6 +74,10 @@ test("navForRoute selects main and mobile navigation for new routes", () => {
     mobile: "server",
   });
   assert.deepEqual(navForRoute({ kind: "incident", incidentId: "inc-1" }, "/app/infra/incidents/inc-1"), {
+    main: "server",
+    mobile: "server",
+  });
+  assert.deepEqual(navForRoute({ kind: "infra-target", targetId: "t-1" }, "/app/infra/targets/t-1"), {
     main: "server",
     mobile: "server",
   });

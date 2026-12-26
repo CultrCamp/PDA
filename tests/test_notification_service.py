@@ -283,6 +283,7 @@ def test_notification_deep_link_allowlist_rejects_external_and_javascript() -> N
         "/app/inbox/notifications/abc",
         "/app/agentic-tasks/1",
         "/app/infra/incidents/1",
+        "/app/infra/targets/1",
         "/app/inbox?filter=unread",
         "/app/inbox?tab=all#top",
     ],

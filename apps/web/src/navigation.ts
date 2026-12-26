@@ -57,6 +57,7 @@ export type AppRoute =
   | { kind: "agentic-task"; taskId: string }
   | { kind: "infra" }
   | { kind: "incident"; incidentId: string }
+  | { kind: "infra-target"; targetId: string }
   | { kind: "ready"; title: string };
 
 function safeDecode(value: string): string {
@@ -107,6 +108,10 @@ export function parseAppRoute(pathname: string): AppRoute {
     const incidentMatch = /^\/app\/infra\/incidents\/([^/]+)$/.exec(pathname);
     if (incidentMatch) {
       return { kind: "incident", incidentId: safeDecode(incidentMatch[1]) };
+    }
+    const targetMatch = /^\/app\/infra\/targets\/([^/]+)$/.exec(pathname);
+    if (targetMatch) {
+      return { kind: "infra-target", targetId: safeDecode(targetMatch[1]) };
     }
     return { kind: "infra" };
   }
@@ -200,6 +205,7 @@ export function navForRoute(route: AppRoute, pathname: string): RouteNav {
       break;
     case "infra":
     case "incident":
+    case "infra-target":
       main = "server";
       mobile ??= "server";
       break;

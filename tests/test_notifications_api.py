@@ -368,6 +368,16 @@ def test_deep_link_allowlist_and_unsupported_endpoint_rejection() -> None:
         routing = ok.json()["routing"]
         assert routing["channels"] == ["inbox"]
         assert routing["push_silent"] is True
+        target = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={
+                "severity": "SILENT",
+                "summary": "x",
+                "deep_link": "/app/infra/targets/target-1",
+            },
+        )
+        assert target.status_code == 201, target.text
 
 
 class _RecordingStore(InMemoryNotificationStore):
