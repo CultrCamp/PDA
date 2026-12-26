@@ -1,1 +1,1 @@
-"""AI Companion API."""
+"""PDA API."""

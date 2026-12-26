@@ -13,7 +13,7 @@ A single-user personal AI companion: a Live2D avatar with a persistent personali
 
 ## Overview
 
-AI Companion is a monorepo for a personal assistant that keeps one active character across every device. A character is a fixed bundle of a Live2D model, a personality profile, and a speech configuration, bound 1:1:1 and versioned together. The server is the only component that talks to LLM, STT, and TTS providers; the browser is the interface.
+PDA is a monorepo for a personal assistant that keeps one active character across every device. A character is a fixed bundle of a Live2D model, a personality profile, and a speech configuration, bound 1:1:1 and versioned together. The server is the only component that talks to LLM, STT, and TTS providers; the browser is the interface.
 
 The project serves one owner with one active character server-wide. It targets a homelab deployment (DietPi ARM64, Ubuntu AMD64, Docker Compose) and a Windows 11 Pro client with a PWA. Requirements and decisions live in the [SRS](docs/SRS.md) and the [ADR index](docs/ADR.md).
 

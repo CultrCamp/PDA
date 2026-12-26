@@ -1,4 +1,4 @@
-# AI Companion — 대화 이력 화면 UI/UX 디자인 스펙 (v1.0)
+# PDA — 대화 이력 화면 UI/UX 디자인 스펙 (v1.0)
 
 본 문서는 기존 프론트엔드 구현을 참조하지 않고 [IA.md](../../IA.md), [SRS.md](../../SRS.md), [FR-06](../../srs/FR-06.md), [FR-10](../../srs/FR-10.md), [FR-13](../../srs/FR-13.md), [FR-17](../../srs/FR-17.md), [ADR-015](../../adrs/ADR-015.md), [ADR-019](../../adrs/ADR-019.md), [ADR-027](../../adrs/ADR-027.md), [COLOR_SCHEME.md](../../COLOR_SCHEME.md), [chat.md](chat.md), [setting.md](setting.md) 및 Penpot `PDA` 파일의 기존 디자인 언어를 기반으로 `/app/history` 화면을 Desktop · Fold · Mobile PWA 3종 폼팩터로 구체화한 디자인 스펙이다.
 

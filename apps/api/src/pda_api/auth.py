@@ -87,7 +87,7 @@ class AuthService:
         self.store = store
         self.server = Fido2Server(
             PublicKeyCredentialRpEntity(
-                id=urlsplit(settings.origin).hostname, name="AI Companion"
+                id=urlsplit(settings.origin).hostname, name="PDA"
             ),
             verify_origin=lambda origin: origin == settings.origin,
             verify_top_origin=reject_cross_origin,

@@ -1,4 +1,4 @@
-# AI Companion — 멀티 디바이스 채팅 화면 UI/UX 디자인 스펙 (v2.1)
+# PDA — 멀티 디바이스 채팅 화면 UI/UX 디자인 스펙 (v2.1)
 
 본 문서는 기존 프론트엔드 구현 코드에 의존하지 않고 [SRS](../../SRS.md), [IA](../../IA.md), [ADR-019](../../adrs/ADR-019.md), [ADR-015](../../adrs/ADR-015.md), [ADR-017](../../adrs/ADR-017.md), [ADR-018](../../adrs/ADR-018.md), [ADR-027](../../adrs/ADR-027.md), [COLOR_SCHEME](../../COLOR_SCHEME.md), [AGENT_SPEC](../../AGENT_SPEC.md), [SECURITY](../../SECURITY.md), [DATA_MODEL](../../DATA_MODEL.md), [DEPLOYMENT](../../DEPLOYMENT.md)의 요구사항과 사용자 확정 결정을 데스크톱(16:9), 폴더블(4:3), 모바일 PWA(9:16) 채팅 화면(`/app/chat/:conversationId`)에 구체화한 디자인 명세다.
 
@@ -6,11 +6,11 @@
 
 ## 1. 확정 멀티 디바이스 채팅 화면 시안과 공통 스코프
 
-![AI Companion — 확정 데스크톱 16:9 v2.0 (접이식 사이드바 · 스크롤형 LLM 위젯 · 순수 캐릭터 스테이지 · 화면 공유 입력창)](../imgs/chats/ai_companion_desktop_chat_refined_v2_1797992891246.jpg)
+![PDA — 확정 데스크톱 16:9 v2.0 (접이식 사이드바 · 스크롤형 LLM 위젯 · 순수 캐릭터 스테이지 · 화면 공유 입력창)](../imgs/chats/ai_companion_desktop_chat_refined_v2_1797992891246.jpg)
 <!-- slide -->
-![AI Companion — 확정 4:3 폴더블 v2.0 (갤럭시 폴드8 / 아이폰듀오 · 힌지 회피 2분할 · 순수 캐릭터 · 화면 공유)](../imgs/chats/ai_companion_foldable_v2_spec_final_1797993099381.jpg)
+![PDA — 확정 4:3 폴더블 v2.0 (갤럭시 폴드8 / 아이폰듀오 · 힌지 회피 2분할 · 순수 캐릭터 · 화면 공유)](../imgs/chats/ai_companion_foldable_v2_spec_final_1797993099381.jpg)
 <!-- slide -->
-![AI Companion — 확정 9:16 모바일 PWA v2.0 (미니멀 상단바 · 순수 캐릭터 히어로 · 스크롤형 위젯 시트 · 화면 공유)](../imgs/chats/ai_companion_mobile_pwa_v2_screen_1797993033980.jpg)
+![PDA — 확정 9:16 모바일 PWA v2.0 (미니멀 상단바 · 순수 캐릭터 히어로 · 스크롤형 위젯 시트 · 화면 공유)](../imgs/chats/ai_companion_mobile_pwa_v2_screen_1797993033980.jpg)
 
 > [!IMPORTANT]
 > **현 버전 멀티 디바이스 공통 스코프 확정 사항 (사용자 직접 승인 우선, [AGENTS.md §1](../../../AGENTS.md))**:

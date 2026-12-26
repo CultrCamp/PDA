@@ -373,7 +373,7 @@ def create_app(
                 frames.close()
 
     app = FastAPI(
-        title="AI Companion API",
+        title="PDA API",
         version="1.0.0",
         openapi_url="/api/v1/openapi.json",
         docs_url=None,
