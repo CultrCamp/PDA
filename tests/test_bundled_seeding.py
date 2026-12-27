@@ -56,6 +56,8 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
             str(schedule_dir.resolve()),
             "--resources",
             "default",
+            "--timezone",
+            "Asia/Seoul",
         )
         assert [
             tool.name for tool in await manager.list_tools(owner, by_label["시계"].id)
@@ -84,6 +86,11 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
             by_label["시계"].id,
             IntegrationUpdate(enabled=False, widget_enabled=True),
         )
+        await manager.update(
+            owner,
+            by_label["일정"].id,
+            IntegrationUpdate(enabled=False, widget_enabled=True),
+        )
         again = await ensure_bundled_integrations(
             manager,
             owner,
@@ -96,6 +103,20 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         assert current.enabled is False
         assert current.widget_enabled is True
         assert current.args == ("clock", "--timezone", "UTC")
+        calendar = await manager.get(owner, by_label["달력"].id)
+        assert calendar.args == ("calendar", "--timezone", "UTC")
+        schedule = await manager.get(owner, by_label["일정"].id)
+        assert schedule.enabled is False
+        assert schedule.widget_enabled is True
+        assert schedule.args == (
+            "schedule",
+            "--data-dir",
+            str(schedule_dir.resolve()),
+            "--resources",
+            "default",
+            "--timezone",
+            "UTC",
+        )
         assert len(await manager.list_integrations(owner)) == 3
 
     asyncio.run(exercise())

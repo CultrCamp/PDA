@@ -39,6 +39,7 @@ def build_server(kind: str, args: argparse.Namespace) -> BundledServer:
         return ScheduleServer(
             store=JsonScheduleStore(Path(args.data_dir)),
             resources=resources,
+            timezone=args.timezone,
         )
     raise ValueError("unknown_bundled_server")
 
