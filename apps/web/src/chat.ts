@@ -360,10 +360,11 @@ export async function readAttachmentLimits(signal?: AbortSignal): Promise<Attach
   return chatRequest<AttachmentLimits>("/attachments/limits", { signal });
 }
 
-export async function uploadAttachment(file: File, consent: boolean): Promise<Attachment> {
+export async function uploadAttachment(file: File): Promise<Attachment> {
   const form = new FormData();
   form.set("file", file);
-  form.set("consent", consent ? "true" : "false");
+  // 파일 선택 자체가 첨부·분석·전송 동의다. 서버의 동의 기록 계약은 유지한다.
+  form.set("consent", "true");
   return chatRequest<Attachment>("/attachments", { method: "POST", body: form }, 60000);
 }
 
