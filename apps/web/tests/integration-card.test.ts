@@ -4,17 +4,7 @@ import test, { after } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-
-type WidgetSpecItem = {
-  widget_id: string;
-  mode: "template" | "guideline";
-  template: string | null;
-  guideline: string | null;
-  params_schema: Record<string, unknown>;
-  version: number;
-  template_hash: string;
-  enabled: boolean;
-};
+import type { WidgetSpecItem } from "../src/integrations.ts";
 
 const vite = await createServer({
   configFile: false,
@@ -61,7 +51,7 @@ test("IntegrationWidgetList keeps mode, version and disabled badges without plac
   const legacyPayloads = widgets.map((widget, index) => ({
     ...widget,
     ...(index === 0 ? { placement: "screen" } : { placement: "inline" }),
-  })) as WidgetSpecItem[];
+  }));
 
   const html = renderToStaticMarkup(
     React.createElement(IntegrationWidgetList, { widgets: legacyPayloads }),

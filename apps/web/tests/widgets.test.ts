@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatEvent, Message, MessagePart, WidgetPart } from "../src/chat.ts";
 import { RealtimeEventTracker, mergeMessages } from "../src/realtime.ts";
-import { widgetParts, wrapWidgetDocument } from "../src/widgets.ts";
+import { resolveWidgetRailParts, widgetParts, wrapWidgetDocument } from "../src/widgets.ts";
 
 function widget(overrides: Partial<WidgetPart> = {}): WidgetPart {
   return {
@@ -70,6 +70,89 @@ test("widgetParts returns every widget part in order and ignores legacy placemen
     widgets.map((part) => part.mode),
     ["template", "guideline", "generated"],
   );
+});
+
+function railMessage(
+  overrides: Partial<Pick<Message, "role" | "state" | "parts">> = {},
+): Pick<Message, "role" | "state" | "parts"> {
+  return { role: "assistant", state: "succeeded", parts: [], ...overrides };
+}
+
+test("resolveWidgetRailParts shows streaming partial widgets while in progress", () => {
+  const previous = widget({ widget_id: "previous" });
+  const streaming = widget({ widget_id: "streaming" });
+  const messages = [
+    railMessage({ parts: [previous] }),
+    railMessage({ state: "running" }),
+  ];
+  assert.deepEqual(
+    resolveWidgetRailParts(messages, [streaming]).map((part) => part.widget_id),
+    ["streaming"],
+  );
+});
+
+test("resolveWidgetRailParts shows widgets from the latest succeeded assistant reply", () => {
+  const messages = [
+    railMessage({ parts: [widget({ widget_id: "first" })] }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [widget({ widget_id: "second" })] }),
+  ];
+  assert.deepEqual(
+    resolveWidgetRailParts(messages).map((part) => part.widget_id),
+    ["second"],
+  );
+});
+
+test("resolveWidgetRailParts keeps previous succeeded widgets across a text-only follow-up", () => {
+  const previous = [widget({ widget_id: "sticky" })];
+  const messages = [
+    railMessage({ parts: previous }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [{ type: "text", text: "후속 답변" }] }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(messages), previous);
+});
+
+test("resolveWidgetRailParts replaces widgets when a newer succeeded reply has widgets", () => {
+  const first = widget({ widget_id: "first" });
+  const second = widget({ widget_id: "second" });
+  const messages = [
+    railMessage({ parts: [first] }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [{ type: "text", text: "중간 답변" }] }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [second] }),
+  ];
+  const resolved = resolveWidgetRailParts(messages);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0], second);
+});
+
+test("resolveWidgetRailParts drops cancelled turn partial widgets when the stream clears", () => {
+  const previous = [widget({ widget_id: "previous" })];
+  const cancelledPartial = [widget({ widget_id: "cancelled-partial" })];
+  const withPrevious = [
+    railMessage({ parts: previous }),
+    railMessage({ role: "user", state: "cancelled" }),
+    railMessage({ state: "cancelled" }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(withPrevious, cancelledPartial), cancelledPartial);
+  assert.deepEqual(resolveWidgetRailParts(withPrevious, undefined), previous);
+  const withoutPrevious = [
+    railMessage({ role: "user", state: "failed" }),
+    railMessage({ state: "failed" }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(withoutPrevious, undefined), []);
+});
+
+test("resolveWidgetRailParts ignores cancelled/failed widgets and returns [] for empty history", () => {
+  const messages = [
+    railMessage({ role: "user" }),
+    railMessage({ state: "cancelled", parts: [widget({ widget_id: "cancelled" })] }),
+    railMessage({ state: "failed", parts: [widget({ widget_id: "failed" })] }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(messages), []);
+  assert.deepEqual(resolveWidgetRailParts([]), []);
 });
 
 test("RealtimeEventTracker collects chat.part without placement and clears it on terminal", () => {
