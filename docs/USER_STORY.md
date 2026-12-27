@@ -17,6 +17,7 @@
 | [US-11](user_story/US-11.md) | ADR-015 개정: 현재 구현 기준 대화 응답·위젯 계약 | [대화 응답 포맷 스펙](reply-format-spec.md) | [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [ADR-015](adrs/ADR-015.md) |
 | [US-12](user_story/US-12.md) | 채팅 화면 디자인 스펙 정합화 | [채팅 화면 디자인 스펙 정합화 스펙](chat-design-spec-sync.md) | [FR-06](srs/FR-06.md), [FR-13](srs/FR-13.md), [ADR-015](adrs/ADR-015.md), [ADR-019](adrs/ADR-019.md), [ADR-027](adrs/ADR-027.md) |
 | [US-13](user_story/US-13.md) | 로깅·감사 보완 | [로깅·감사 작업지시서](logging-audit-work-order.md) | [FR-23](srs/FR-23.md), [ADR-003](adrs/ADR-003.md), NFR-10 |
+| [US-14](user_story/US-14.md) | 대화 위젯의 WidgetRail 전용 표시와 placement 제거 | [WidgetRail 전용 위젯 표시 스펙](widget-rail-spec.md) · 2026-12-27 사용자 지시 | [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [FR-13](srs/FR-13.md), [ADR-015](adrs/ADR-015.md), [ADR-019](adrs/ADR-019.md), [ADR-038](adrs/ADR-038.md) |
 
 ## 번호와 추적
 
