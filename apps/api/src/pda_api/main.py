@@ -435,9 +435,22 @@ def create_app(
         )
         return response
 
-    def error(request: Request, status: int, code: str, message: str) -> Response:
-        body = Error(code=code, message=message, trace_id=request.state.trace_id)
-        return JSONResponse(body.model_dump(mode="json"), status_code=status)
+    def error(
+        request: Request,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        reason: str | None = None,
+    ) -> Response:
+        payload = Error(
+            code=code,
+            message=message,
+            trace_id=request.state.trace_id,
+        ).model_dump(mode="json")
+        if reason is not None:
+            payload["reason"] = reason
+        return JSONResponse(payload, status_code=status)
 
     app.state.error_response = error
 
@@ -577,12 +590,16 @@ def create_app(
         request: Request, exc: ContextCaptureUnavailable
     ) -> Response:
         logger.error(
-            "context_capture_storage_unavailable trace_id=%s",
+            "context_capture_storage_unavailable trace_id=%s reason=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exc.reason,
         )
         return error(
-            request, 503, "storage_unavailable", "진단 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            "진단 저장소를 사용할 수 없습니다.",
+            reason=exc.reason,
         )
 
     async def owner(request: Request) -> UUID:
@@ -1197,7 +1214,10 @@ def create_app(
                     for event in batch:
                         if isinstance(event, OwnerEvent):
                             owner_cursor = event.seq
-                            if event.type in {"conversation.changed", "character.changed"}:
+                            if event.type in {
+                                "conversation.changed",
+                                "character.changed",
+                            }:
                                 chat_cursor = _conversation_event_seq(event.payload)
                         else:
                             chat_cursor = event.seq

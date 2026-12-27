@@ -8,6 +8,8 @@ service; it never configures the product into a test mode.
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import contextlib
 import json
 import os
@@ -21,10 +23,12 @@ import tempfile
 import threading
 import time
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import asyncpg
 import fakeredis
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -189,6 +193,116 @@ def _start_synthetic_provider() -> tuple[_LoopbackServer, int]:
     return server, port
 
 
+class _ControlServer(_LoopbackServer):
+    postgres_port: int = 0
+
+
+async def _execute_sql(port: int, sql: str, *args: str) -> None:
+    connection = await asyncpg.connect(
+        host=HOST,
+        port=port,
+        user="postgres",
+        database="postgres",
+        ssl=False,
+    )
+    try:
+        await connection.execute(sql, *args)
+    finally:
+        await connection.close()
+
+
+def _run_sql(port: int, sql: str, *args: str) -> None:
+    asyncio.run(_execute_sql(port, sql, *args))
+
+
+class _ControlHandler(BaseHTTPRequestHandler):
+    """Test-only loopback control plane that injects faults directly into PGlite."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: object) -> None:
+        del format, args
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            payload = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            raise ValueError("invalid json") from None
+        if not isinstance(payload, dict):
+            raise TypeError("invalid json")
+        return payload
+
+    def _handle_post(self) -> None:
+        server = cast(_ControlServer, self.server)
+        port = server.postgres_port
+        if self.path == "/rename_capture_table":
+            _run_sql(
+                port,
+                "ALTER TABLE context_capture RENAME TO context_capture_offline",
+            )
+        elif self.path == "/restore_capture_table":
+            _run_sql(
+                port,
+                "ALTER TABLE context_capture_offline RENAME TO context_capture",
+            )
+        elif self.path == "/block_captured_inserts":
+            _run_sql(
+                port,
+                "ALTER TABLE context_capture ADD CONSTRAINT e2e_block_captured "
+                "CHECK (capture_status = 'missing') NOT VALID",
+            )
+        elif self.path == "/unblock_captured_inserts":
+            _run_sql(
+                port,
+                "ALTER TABLE context_capture "
+                "DROP CONSTRAINT IF EXISTS e2e_block_captured",
+            )
+        elif self.path == "/delete_stream_rows":
+            payload = self._read_json()
+            raw_stream_id = payload.get("stream_id")
+            if not isinstance(raw_stream_id, str):
+                raise ValueError("stream_id is required")
+            stream_id = uuid.UUID(raw_stream_id)
+            _run_sql(
+                port,
+                "DELETE FROM context_capture WHERE stream_id = $1::uuid",
+                str(stream_id),
+            )
+        else:
+            self._send_json(404, {"error": "not found"})
+            return
+        self._send_json(200, {"ok": True})
+
+    def do_POST(self) -> None:
+        try:
+            self._handle_post()
+        except (TypeError, ValueError) as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - control server reports failures
+            self._send_json(500, {"error": str(exc)})
+
+
+def _start_control_server(postgres_port: int) -> tuple[_ControlServer, int]:
+    server = _ControlServer((HOST, 0), _ControlHandler)
+    server.postgres_port = postgres_port
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, port
+
+
 def _start_pglite() -> tuple[subprocess.Popen[str], int]:
     node = shutil.which("node")
     script = ROOT / "tests" / "pglite-server.mjs"
@@ -234,33 +348,54 @@ def _write_config(
     origin: str,
     postgres_port: int,
     redis_port: int,
+    step_max_bytes: int | None = None,
+    total_max_bytes: int | None = None,
 ) -> Path:
     from pda_persistence.env_config import ServerEnvConfig
     from pda_persistence.install_config import InstallConfig, write_install_config
 
-    config = ServerEnvConfig.model_validate(
-        {
-            "postgres_host": HOST,
-            "postgres_port": postgres_port,
-            "postgres_database": "postgres",
-            "postgres_username": "postgres",
-            "postgres_sslmode": "disable",
-            "redis_host": HOST,
-            "redis_port": redis_port,
-            "origin": origin,
-            "timezone": "Asia/Seoul",
-            "auth_mode": "enforce",
-            "chat_keys_ref": str(directory / "chat-keys.json"),
-            "provider_keys_ref": str(directory / "provider-keys.json"),
-            "provider_slot_root": str(directory / "provider-slots"),
-            "mcp_schedule_data_dir": str(directory / "schedule"),
-            "vapid_keys_ref": str(directory / "vapid-keys.json"),
-            "llm_connect_timeout_seconds": 5.0,
-        }
-    )
+    values: dict[str, object] = {
+        "postgres_host": HOST,
+        "postgres_port": postgres_port,
+        "postgres_database": "postgres",
+        "postgres_username": "postgres",
+        "postgres_sslmode": "disable",
+        "redis_host": HOST,
+        "redis_port": redis_port,
+        "origin": origin,
+        "timezone": "Asia/Seoul",
+        "auth_mode": "enforce",
+        "chat_keys_ref": str(directory / "chat-keys.json"),
+        "provider_keys_ref": str(directory / "provider-keys.json"),
+        "provider_slot_root": str(directory / "provider-slots"),
+        "mcp_schedule_data_dir": str(directory / "schedule"),
+        "vapid_keys_ref": str(directory / "vapid-keys.json"),
+        "llm_connect_timeout_seconds": 5.0,
+    }
+    if step_max_bytes is not None:
+        values["context_capture_step_max_bytes"] = step_max_bytes
+    if total_max_bytes is not None:
+        values["context_capture_total_max_bytes"] = total_max_bytes
+    config = ServerEnvConfig.model_validate(values)
     path = directory / "config.yaml"
     write_install_config(path, InstallConfig(server=config))
     return path
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run the real PDA server loopback harness for browser E2E."
+    )
+    parser.add_argument("--step-max-bytes", type=int, default=None)
+    parser.add_argument("--total-max-bytes", type=int, default=None)
+    return parser.parse_args(argv)
+
+
+def _env_int(name: str) -> int | None:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return None
+    return int(raw)
 
 
 def _wait_ready(
@@ -291,11 +426,23 @@ def _print(line: str) -> None:
 
 
 def main() -> int:
+    args = _parse_args(sys.argv[1:])
+    step_max_bytes = (
+        args.step_max_bytes
+        if args.step_max_bytes is not None
+        else _env_int("PDA_CAPTURE_STEP_MAX_BYTES")
+    )
+    total_max_bytes = (
+        args.total_max_bytes
+        if args.total_max_bytes is not None
+        else _env_int("PDA_CAPTURE_TOTAL_MAX_BYTES")
+    )
     workdir = Path(tempfile.mkdtemp(prefix="pda-capture-e2e-"))
     pglite: subprocess.Popen[str] | None = None
     server: subprocess.Popen[str] | None = None
     redis_server: fakeredis.TcpFakeServer | None = None
     provider_server: _LoopbackServer | None = None
+    control_server: _ControlServer | None = None
     stop = threading.Event()
 
     def on_signal(_signum: int, _frame: object) -> None:
@@ -309,6 +456,7 @@ def main() -> int:
         provider_server, provider_port = _start_synthetic_provider()
         pglite, postgres_port = _start_pglite()
         redis_server, redis_port = _start_fakeredis()
+        control_server, control_port = _start_control_server(postgres_port)
         port = _free_port()
         origin = f"https://localhost:{port}"
         config_path = _write_config(
@@ -316,9 +464,12 @@ def main() -> int:
             origin=origin,
             postgres_port=postgres_port,
             redis_port=redis_port,
+            step_max_bytes=step_max_bytes,
+            total_max_bytes=total_max_bytes,
         )
         _print(f"capture_e2e_origin={origin}")
         _print(f"capture_e2e_provider=http://{HOST}:{provider_port}/v1")
+        _print(f"capture_e2e_control=http://{HOST}:{control_port}")
         _print(f"capture_e2e_workdir={workdir}")
 
         env = os.environ.copy()
@@ -378,6 +529,10 @@ def main() -> int:
             with contextlib.suppress(Exception):
                 provider_server.shutdown()
                 provider_server.server_close()
+        if control_server is not None:
+            with contextlib.suppress(Exception):
+                control_server.shutdown()
+                control_server.server_close()
         with contextlib.suppress(Exception):
             shutil.rmtree(workdir, ignore_errors=True)
 

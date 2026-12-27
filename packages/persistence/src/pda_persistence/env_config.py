@@ -24,6 +24,12 @@ from pydantic import (
 from redis.asyncio import Redis
 
 from pda_notifications.channels.config import NotificationsConfig
+from pda_persistence.capture_limits import (
+    DEFAULT_CAPTURE_STEP_MAX_BYTES,
+    DEFAULT_CAPTURE_TOTAL_MAX_BYTES,
+    MAX_CAPTURE_MAX_BYTES,
+    MIN_CAPTURE_MAX_BYTES,
+)
 from pda_persistence.settings import ChatCipher
 
 DEFAULT_ORIGIN = "https://localhost:9444"
@@ -164,6 +170,13 @@ class ServerEnvConfig(BaseModel):
     chat_logging: bool = False
     debug: bool = False
 
+    context_capture_step_max_bytes: Annotated[
+        int, Field(ge=MIN_CAPTURE_MAX_BYTES, le=MAX_CAPTURE_MAX_BYTES)
+    ] = DEFAULT_CAPTURE_STEP_MAX_BYTES
+    context_capture_total_max_bytes: Annotated[
+        int, Field(ge=MIN_CAPTURE_MAX_BYTES, le=MAX_CAPTURE_MAX_BYTES)
+    ] = DEFAULT_CAPTURE_TOTAL_MAX_BYTES
+
     @property
     def postgres_dsn(self) -> str:
         """Build the internal PostgreSQL URL from the individual connection fields."""
@@ -212,6 +225,11 @@ class ServerEnvConfig(BaseModel):
         ):
             raise ValueError(
                 "redis_username, redis_password and redis_tls require redis_host"
+            )
+        if self.context_capture_step_max_bytes > self.context_capture_total_max_bytes:
+            raise ValueError(
+                "context_capture_step_max_bytes must not exceed "
+                "context_capture_total_max_bytes"
             )
         if not (
             self.capture_retention_min_days

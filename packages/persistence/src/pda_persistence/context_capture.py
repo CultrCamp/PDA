@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from pydantic import BaseModel, ConfigDict, JsonValue
 from sqlalchemy import (
     and_,
+    delete,
     false,
     func,
     literal,
@@ -25,11 +26,18 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import distinct_on, insert
+from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from pda_persistence.capture_limits import (
+    DEFAULT_CAPTURE_STEP_MAX_BYTES,
+    DEFAULT_CAPTURE_TOTAL_MAX_BYTES,
+    MIN_CAPTURE_MAX_BYTES,
+    prepare_capture_payload,
+)
 from pda_persistence.db import affected_rows, session_scope
 from pda_persistence.schema import (
     auth_audit,
@@ -41,9 +49,13 @@ from pda_persistence.settings import ChatCipher
 from pda_providers.capture import (
     CaptureKind,
     CaptureLocation,
+    CaptureMissingReason,
     CaptureOutcome,
+    CaptureStatus,
     CaptureStepRecord,
     CaptureStreamKind,
+    CaptureTruncationReason,
+    ContextCaptureUnavailable,
 )
 
 _BINDING_PREFIX = b"context-capture:"
@@ -70,10 +82,6 @@ def _export_target_id(
 ) -> str:
     mode = "redacted" if redacted else "raw"
     return f"context_capture:{kind}:{stream_id}:{mode}"
-
-
-class ContextCaptureUnavailable(Exception):
-    """The capture store or its encryption keys are unavailable."""
 
 
 class ContextCaptureMissing(Exception):
@@ -158,6 +166,7 @@ class CaptureComponentView(BaseModel):
     token_offset: int
     ref: dict[str, JsonValue] | None = None
     body: JsonValue | None = None
+    truncated: bool = False
 
 
 class CaptureUsageView(BaseModel):
@@ -196,6 +205,11 @@ class CaptureStepView(BaseModel):
     ended_at: datetime
     outcome: CaptureOutcome
     error_code: str | None = None
+    capture_status: CaptureStatus = "captured"
+    missing_reason: CaptureMissingReason | None = None
+    truncated: bool = False
+    truncation_reason: CaptureTruncationReason | None = None
+    stored_bytes: int = 0
     model: str
     provider_id: UUID | None = None
     provider_key: str | None = None
@@ -272,7 +286,7 @@ async def _soft_delete_captures(
     )
     if not deleted:
         return 0
-    statement = insert(deletion_tombstone).values(
+    statement = pg_insert(deletion_tombstone).values(
         [
             {
                 "entity_type": "context_capture",
@@ -389,28 +403,36 @@ class PostgresContextCapture:
         session_factory,
         cipher: ChatCipher,
         config: CaptureRetentionConfig | None = None,
+        *,
+        step_max_bytes: int = DEFAULT_CAPTURE_STEP_MAX_BYTES,
+        total_max_bytes: int = DEFAULT_CAPTURE_TOTAL_MAX_BYTES,
     ) -> None:
+        if not (MIN_CAPTURE_MAX_BYTES <= step_max_bytes <= total_max_bytes):
+            raise ValueError(
+                "step_max_bytes must be at least "
+                f"{MIN_CAPTURE_MAX_BYTES} and not exceed total_max_bytes"
+            )
         self._sessions = session_factory
         self._cipher = cipher
         self._config = config or CaptureRetentionConfig()
+        self._step_max_bytes = step_max_bytes
+        self._total_max_bytes = total_max_bytes
 
     @asynccontextmanager
     async def _connection(self) -> AsyncGenerator[AsyncSession]:
         try:
             async with session_scope(self._sessions) as session:
                 yield session
+        except ContextCaptureUnavailable:
+            raise
         except ContextCaptureInvalid:
             raise
-        except (
-            SQLAlchemyError,
-            OSError,
-            TimeoutError,
-            InvalidTag,
-            InvalidUnwrap,
-            KeyError,
-            ValueError,
-        ):
-            raise ContextCaptureUnavailable from None
+        except KeyError, InvalidUnwrap:
+            raise ContextCaptureUnavailable("encryption_unavailable") from None
+        except InvalidTag, ValueError:
+            raise ContextCaptureUnavailable("corrupt_payload") from None
+        except SQLAlchemyError, OSError, TimeoutError:
+            raise ContextCaptureUnavailable("database_unavailable") from None
 
     @staticmethod
     def _binding(step_id: UUID) -> bytes:
@@ -525,7 +547,7 @@ class PostgresContextCapture:
             if row is None:
                 try:
                     await session.execute(
-                        insert(settings).values(
+                        pg_insert(settings).values(
                             scope=self.SETTINGS_SCOPE,
                             key=self.SETTINGS_KEY,
                             **values,
@@ -651,56 +673,123 @@ class PostgresContextCapture:
             )
             return affected_rows(result)
 
-    async def record(self, step: CaptureStepRecord) -> None:
-        payload = {
-            "schema_version": 1,
-            "components": [
-                {
-                    "location": component.location,
-                    "kind": component.kind,
-                    "chars": component.chars,
-                    "tokens": component.tokens,
-                    "token_measured": component.token_measured,
-                    "token_offset": component.token_offset,
-                    "ref": component.ref,
-                    "body": component.body,
-                }
-                for component in step.components
-            ],
+    @staticmethod
+    def _base_step_values(step: CaptureStepRecord) -> dict[str, object]:
+        return {
+            "id": step.id,
+            "owner_id": step.owner_id,
+            "stream_kind": step.stream_kind,
+            "stream_id": step.stream_id,
+            "turn_id": step.turn_id,
+            "trace_id": step.trace_id,
+            "request_id": step.request_id,
+            "model": step.model,
+            "provider_id": step.provider_id,
+            "provider_key": step.provider_key,
+            "core_prompt_version": step.core_prompt_version,
+            "prompt_hash": step.prompt_hash,
+            "character_id": step.character_id,
+            "character_name": step.character_name,
+            "bundle_version": step.bundle_version,
+            "outcome": step.outcome,
+            "error_code": step.error_code,
+            "started_at": step.started_at,
+            "ended_at": step.ended_at,
+            "input_tokens": step.usage.input_tokens,
+            "output_tokens": step.usage.output_tokens,
+            "total_tokens": step.usage.total_tokens,
+            "usage_measured": step.usage.measured,
+            "pricing_version": step.usage.pricing_version,
+            "recalled_memory_ids": list(step.recalled_memory_ids),
         }
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        cipher, key_version = self._cipher.encrypt(encoded, self._binding(step.id))
+
+    async def record(self, step: CaptureStepRecord) -> None:
+        prepared = prepare_capture_payload(
+            step.components, step_max_bytes=self._step_max_bytes
+        )
+        try:
+            cipher, key_version = self._cipher.encrypt(
+                prepared.encoded_json, self._binding(step.id)
+            )
+        except KeyError, ValueError, OSError:
+            raise ContextCaptureUnavailable("encryption_unavailable") from None
+        values = self._base_step_values(step)
+        values.update(
+            components_cipher=cipher,
+            key_version=key_version,
+            capture_status="captured",
+            missing_reason=None,
+            truncated=prepared.truncated,
+            truncation_reason=prepared.truncation_reason,
+            stored_bytes=prepared.stored_bytes,
+        )
+        async with self._connection() as session, session.begin():
+            await session.execute(select(func.pg_advisory_xact_lock(8162294)))
+            await session.execute(
+                pg_insert(context_capture)
+                .values(**values)
+                .on_conflict_do_nothing(index_elements=["id"])
+            )
+            total = await session.scalar(
+                select(
+                    func.coalesce(func.sum(context_capture.c.stored_bytes), 0)
+                ).where(context_capture.c.deleted_at.is_(None))
+            )
+            excess = int(total or 0) - self._total_max_bytes
+            if excess > 0:
+                candidates = (
+                    await session.execute(
+                        select(
+                            context_capture.c.id,
+                            context_capture.c.stored_bytes,
+                        )
+                        .where(
+                            context_capture.c.deleted_at.is_(None),
+                            context_capture.c.id != step.id,
+                            context_capture.c.capture_status == "captured",
+                            context_capture.c.stored_bytes > 0,
+                        )
+                        .order_by(
+                            context_capture.c.started_at.asc(),
+                            context_capture.c.id.asc(),
+                        )
+                    )
+                ).all()
+                evict_ids: list[UUID] = []
+                freed = 0
+                for candidate_id, stored_bytes in candidates:
+                    evict_ids.append(candidate_id)
+                    freed += int(stored_bytes)
+                    if freed >= excess:
+                        break
+                if evict_ids:
+                    await session.execute(
+                        delete(context_capture).where(
+                            context_capture.c.id.in_(evict_ids)
+                        )
+                    )
+
+    async def record_missing(
+        self,
+        step: CaptureStepRecord,
+        *,
+        reason: CaptureMissingReason,
+    ) -> None:
+        values = self._base_step_values(step)
+        values.update(
+            components_cipher=None,
+            key_version=None,
+            capture_status="missing",
+            missing_reason=reason,
+            truncated=False,
+            truncation_reason=None,
+            stored_bytes=0,
+        )
         async with self._connection() as session, session.begin():
             await session.execute(
-                context_capture.insert().values(
-                    id=step.id,
-                    owner_id=step.owner_id,
-                    stream_kind=step.stream_kind,
-                    stream_id=step.stream_id,
-                    turn_id=step.turn_id,
-                    trace_id=step.trace_id,
-                    request_id=step.request_id,
-                    model=step.model,
-                    provider_id=step.provider_id,
-                    provider_key=step.provider_key,
-                    core_prompt_version=step.core_prompt_version,
-                    prompt_hash=step.prompt_hash,
-                    character_id=step.character_id,
-                    character_name=step.character_name,
-                    bundle_version=step.bundle_version,
-                    outcome=step.outcome,
-                    error_code=step.error_code,
-                    started_at=step.started_at,
-                    ended_at=step.ended_at,
-                    input_tokens=step.usage.input_tokens,
-                    output_tokens=step.usage.output_tokens,
-                    total_tokens=step.usage.total_tokens,
-                    usage_measured=step.usage.measured,
-                    pricing_version=step.usage.pricing_version,
-                    components_cipher=cipher,
-                    key_version=key_version,
-                    recalled_memory_ids=list(step.recalled_memory_ids),
-                )
+                pg_insert(context_capture)
+                .values(**values)
+                .on_conflict_do_nothing(index_elements=["id"])
             )
 
     def _decrypt_components(self, row) -> list[CaptureComponentView]:
@@ -709,17 +798,23 @@ class PostgresContextCapture:
             row["key_version"],
             self._binding(row["id"]),
         )
-        payload = json.loads(raw)
+        try:
+            payload = json.loads(raw)
+        except TypeError, ValueError:
+            raise ContextCaptureUnavailable("corrupt_payload") from None
         if not isinstance(payload, dict) or payload.get("schema_version") != 1:
-            raise ContextCaptureUnavailable
+            raise ContextCaptureUnavailable("corrupt_payload")
         items = payload.get("components")
         if not isinstance(items, list):
-            raise ContextCaptureUnavailable
+            raise ContextCaptureUnavailable("corrupt_payload")
         components: list[CaptureComponentView] = []
         for item in items:
             if not isinstance(item, dict):
-                raise ContextCaptureUnavailable
-            components.append(CaptureComponentView.model_validate(item))
+                raise ContextCaptureUnavailable("corrupt_payload")
+            try:
+                components.append(CaptureComponentView.model_validate(item))
+            except ValueError:
+                raise ContextCaptureUnavailable("corrupt_payload") from None
         return components
 
     def _step_view(
@@ -729,16 +824,32 @@ class PostgresContextCapture:
         include_bodies: bool,
         redact_bodies: bool = False,
     ) -> CaptureStepView:
-        components = self._decrypt_components(row)
-        if redact_bodies:
-            components = [
-                component.model_copy(update={"body": _redacted_body(component.body)})
-                for component in components
-            ]
-        elif not include_bodies:
-            components = [
-                component.model_copy(update={"body": None}) for component in components
-            ]
+        if row["capture_status"] == "missing":
+            components: list[CaptureComponentView] = []
+            capture_status: CaptureStatus = "missing"
+            missing_reason = row["missing_reason"]
+            truncated = False
+            truncation_reason = None
+            stored_bytes = 0
+        else:
+            components = self._decrypt_components(row)
+            if redact_bodies:
+                components = [
+                    component.model_copy(
+                        update={"body": _redacted_body(component.body)}
+                    )
+                    for component in components
+                ]
+            elif not include_bodies:
+                components = [
+                    component.model_copy(update={"body": None})
+                    for component in components
+                ]
+            capture_status = "captured"
+            missing_reason = None
+            truncated = row["truncated"]
+            truncation_reason = row["truncation_reason"]
+            stored_bytes = row["stored_bytes"]
         character_name = None if redact_bodies else row["character_name"]
         return CaptureStepView(
             id=row["id"],
@@ -751,6 +862,11 @@ class PostgresContextCapture:
             ended_at=row["ended_at"],
             outcome=row["outcome"],
             error_code=row["error_code"],
+            capture_status=capture_status,
+            missing_reason=missing_reason,
+            truncated=truncated,
+            truncation_reason=truncation_reason,
+            stored_bytes=stored_bytes,
             model=row["model"],
             provider_id=row["provider_id"],
             provider_key=row["provider_key"],
@@ -999,7 +1115,7 @@ class PostgresContextCapture:
         trace_id: UUID,
     ) -> None:
         await session.execute(
-            insert(auth_audit).values(
+            pg_insert(auth_audit).values(
                 event="diagnostics.context_exported",
                 outcome="ok",
                 trace_id=trace_id,

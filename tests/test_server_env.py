@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from pda_persistence.env_config import (
     ServerEnvConfig,
     build_redis_client,
@@ -134,3 +136,41 @@ def test_mcp_cwd_allowlist_is_part_of_server_config() -> None:
         }
     )
     assert default.mcp_cwd_allowlist == ()
+    assert default.context_capture_step_max_bytes == 262_144
+    assert default.context_capture_total_max_bytes == 52_428_800
+
+
+def test_context_capture_limit_config_validation() -> None:
+    base = {
+        "postgres_host": "db.example.test",
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+    }
+    configured = ServerEnvConfig.model_validate(
+        {
+            **base,
+            "context_capture_step_max_bytes": 1024,
+            "context_capture_total_max_bytes": 4096,
+        }
+    )
+    assert configured.context_capture_step_max_bytes == 1024
+    assert configured.context_capture_total_max_bytes == 4096
+    boundary = ServerEnvConfig.model_validate(
+        {
+            **base,
+            "context_capture_step_max_bytes": 64,
+            "context_capture_total_max_bytes": 64,
+        }
+    )
+    assert boundary.context_capture_step_max_bytes == 64
+    assert boundary.context_capture_total_max_bytes == 64
+    for overrides in (
+        {"context_capture_step_max_bytes": 63},
+        {"context_capture_total_max_bytes": 2_147_483_648},
+        {
+            "context_capture_step_max_bytes": 1024,
+            "context_capture_total_max_bytes": 512,
+        },
+    ):
+        with pytest.raises(ValueError):
+            ServerEnvConfig.model_validate({**base, **overrides})

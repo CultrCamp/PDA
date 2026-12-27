@@ -15,6 +15,7 @@ export type Harness = {
   providerId: string;
   workdir: string;
   context: BrowserContext;
+  controlUrl?: string;
 };
 
 export type HarnessMeta = {
@@ -22,6 +23,7 @@ export type HarnessMeta = {
   providerEndpoint: string;
   workdir: string;
   setupToken: string;
+  controlUrl: string;
 };
 
 export type ProviderSetup = {
@@ -39,11 +41,12 @@ function redactLogs(lines: string[]): string {
 export async function startHarnessServer(
   script = "tests/capture_e2e_server.py",
   markerPrefix = "capture_e2e",
+  args: string[] = [],
 ): Promise<{
   child: ChildProcess;
   meta: HarnessMeta;
 }> {
-  const child = spawn("uv", ["run", "--locked", "python", script], {
+  const child = spawn("uv", ["run", "--locked", "python", script, ...args], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -57,6 +60,7 @@ export async function startHarnessServer(
   let providerEndpoint = "";
   let workdir = "";
   let setupToken = "";
+  let controlUrl = "";
   let ready = false;
   let buffer = "";
   let settled = false;
@@ -81,7 +85,7 @@ export async function startHarnessServer(
       }
       settled = true;
       clearTimeout(timeout);
-      resolve({ origin, providerEndpoint, workdir, setupToken });
+      resolve({ origin, providerEndpoint, workdir, setupToken, controlUrl });
     };
 
     const handleLine = (raw: string) => {
@@ -92,6 +96,8 @@ export async function startHarnessServer(
         origin = line.slice(`${markerPrefix}_origin=`.length);
       } else if (line.startsWith(`${markerPrefix}_provider=`)) {
         providerEndpoint = line.slice(`${markerPrefix}_provider=`.length);
+      } else if (line.startsWith(`${markerPrefix}_control=`)) {
+        controlUrl = line.slice(`${markerPrefix}_control=`.length);
       } else if (line.startsWith(`${markerPrefix}_workdir=`)) {
         workdir = line.slice(`${markerPrefix}_workdir=`.length);
       } else if (line.startsWith("setup_token=")) {

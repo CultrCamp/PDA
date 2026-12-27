@@ -8,6 +8,8 @@ export default defineConfig({
     "voice.spec.ts",
     "capture.spec.ts",
     "diagnostics.spec.ts",
+    "diagnostics-settings.spec.ts",
+    "diagnostics-limits.spec.ts",
     "issue32-*.spec.ts",
   ],
   use: {

@@ -390,6 +390,8 @@ def create_server_app(
                     min_days=config.capture_retention_min_days,
                     max_days=config.capture_retention_max_days,
                 ),
+                step_max_bytes=config.context_capture_step_max_bytes,
+                total_max_bytes=config.context_capture_total_max_bytes,
             )
             provider_store = PostgresProviderStore(sessions, provider_cipher)
             repaired = await provider_store.migrate_capability_settings()

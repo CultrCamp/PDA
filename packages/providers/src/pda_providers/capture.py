@@ -29,6 +29,27 @@ type CaptureKind = Literal[
 ]
 type CaptureOutcome = Literal["succeeded", "failed", "cancelled"]
 type CaptureStreamKind = Literal["conversation", "agentic_task_run"]
+type CaptureStatus = Literal["captured", "missing"]
+type CaptureMissingReason = Literal["write_failed", "store_unavailable"]
+type CaptureTruncationReason = Literal["step_size_limit"]
+type CaptureUnavailableReason = Literal[
+    "store_not_configured",
+    "database_unavailable",
+    "encryption_unavailable",
+    "corrupt_payload",
+]
+
+
+class ContextCaptureUnavailable(Exception):
+    """The capture store or its encryption keys are unavailable."""
+
+    def __init__(
+        self, reason: CaptureUnavailableReason = "database_unavailable"
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.code = reason
+
 
 # MainAgent system-message prefixes. Capture classification relies on the same
 # constants so the recorded kinds stay aligned with what the model received.
@@ -95,6 +116,14 @@ class ContextCaptureWriter(Protocol):
     async def enabled(self, owner_id: UUID) -> bool: ...
 
     async def record(self, step: CaptureStepRecord) -> None: ...
+
+
+class ContextCaptureMissingWriter(Protocol):
+    """Optional gateway-facing sink for recording a step that was not captured."""
+
+    async def record_missing(
+        self, step: CaptureStepRecord, *, reason: CaptureMissingReason
+    ) -> None: ...
 
 
 def estimate_tokens(text: str) -> int:
