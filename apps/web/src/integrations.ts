@@ -113,7 +113,6 @@ export type WidgetSpecItem = {
   template: string | null;
   guideline: string | null;
   params_schema: Record<string, unknown>;
-  placement: "inline" | "screen";
   version: number;
   template_hash: string;
   enabled: boolean;

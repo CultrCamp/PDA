@@ -68,6 +68,51 @@ def test_template_validation_rejects_oversized_payloads() -> None:
         validate_guideline("x" * 16385)
 
 
+def test_widget_placement_is_removed_and_legacy_key_is_ignored() -> None:
+    import pda_mcp
+    from pda_mcp import model as mcp_model
+    from pda_mcp.model import WidgetSpec
+
+    assert not hasattr(mcp_model, "WidgetPlacement")
+    assert "WidgetPlacement" not in mcp_model.__all__
+    assert not hasattr(pda_mcp, "WidgetPlacement")
+    assert "WidgetPlacement" not in pda_mcp.__all__
+    assert "placement" not in WidgetSpec.model_fields
+
+    model_spec = WidgetSpec.model_validate(
+        {
+            "widget_id": "card",
+            "mode": "template",
+            "template": "<p>{{ state }}</p>",
+            "placement": "screen",
+        }
+    )
+    assert not hasattr(model_spec, "placement")
+    assert "placement" not in model_spec.model_dump(mode="json")
+
+    for legacy in ("inline", "screen", "arbitrary"):
+        spec = validate_widget_spec(
+            {
+                "widget_id": "card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+                "placement": legacy,
+            }
+        )
+        assert not hasattr(spec, "placement")
+        assert "placement" not in spec.model_dump(mode="json")
+
+    with pytest.raises(ValueError):
+        WidgetSpec.model_validate(
+            {
+                "widget_id": "card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+                "unknown": True,
+            }
+        )
+
+
 def test_widget_spec_requires_exactly_one_payload_for_its_mode() -> None:
     with pytest.raises(ValueError):
         validate_widget_spec(

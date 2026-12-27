@@ -51,6 +51,32 @@ function ResourcePanel({ label, title, statusText, loading, error, children }: R
   );
 }
 
+export function IntegrationWidgetList({
+  widgets,
+}: {
+  widgets: readonly WidgetSpecItem[];
+}) {
+  return (
+    <ul className="integration-list">
+      {widgets.map((widget) => (
+        <li key={widget.widget_id}>
+          <strong>{widget.widget_id}</strong>
+          <span className="badge">{widget.mode === "template" ? "템플릿" : "가이드라인"}</span>
+          <span className="badge">v{widget.version}</span>
+          {!widget.enabled && <span className="badge">비활성</span>}
+          {widget.template && <pre className="integration-code">{widget.template}</pre>}
+          {widget.guideline && <pre className="integration-code">{widget.guideline}</pre>}
+          {Object.keys(widget.params_schema).length > 0 && (
+            <pre className="integration-code">
+              {JSON.stringify(widget.params_schema, null, 2)}
+            </pre>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationCardProps) {
   const bundled = item.source === "bundled";
   const [editing, setEditing] = useState(false);
@@ -264,30 +290,7 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
           ) : !widgets || widgets.length === 0 ? (
             <p className="provider-meta">발견된 위젯이 없습니다.</p>
           ) : (
-            <ul className="integration-list">
-              {widgets.map((widget) => (
-                <li key={widget.widget_id}>
-                  <strong>{widget.widget_id}</strong>
-                  <span className="badge">
-                    {widget.mode === "template" ? "템플릿" : "가이드라인"}
-                  </span>
-                  <span className="badge">
-                    {widget.placement === "screen" ? "화면" : "인라인"}
-                  </span>
-                  <span className="badge">v{widget.version}</span>
-                  {!widget.enabled && <span className="badge">비활성</span>}
-                  {widget.template && <pre className="integration-code">{widget.template}</pre>}
-                  {widget.guideline && (
-                    <pre className="integration-code">{widget.guideline}</pre>
-                  )}
-                  {Object.keys(widget.params_schema).length > 0 && (
-                    <pre className="integration-code">
-                      {JSON.stringify(widget.params_schema, null, 2)}
-                    </pre>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <IntegrationWidgetList widgets={widgets} />
           )}
         </ResourcePanel>
       )}

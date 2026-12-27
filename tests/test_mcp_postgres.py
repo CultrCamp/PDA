@@ -64,6 +64,7 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                         "widget_id": "card",
                         "mode": "template",
                         "template": "<p>{{ state }}</p>",
+                        "placement": "screen",
                     }
                 ]
 
@@ -128,6 +129,8 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             cached = await manager.list_widgets(owner_a, created.id)
             assert [w.widget_id for w in cached] == ["card"]
             assert cached[0].template_hash == template_hash("<p>{{ state }}</p>")
+            assert not hasattr(cached[0], "placement")
+            assert "placement" not in cached[0].model_dump(mode="json")
             # Another owner cannot see it.
             assert await manager.list_integrations(owner_b) == []
             # Widget capability off clears widgets but keeps tools.

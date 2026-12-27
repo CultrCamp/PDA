@@ -24,6 +24,7 @@ from pda_mcp.model import (
 from pda_mcp.oauth import pkce_challenge
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
+from pda_mcp.widgets import WidgetEngine, WidgetRequest
 
 HTTP_HOST = "mcp.example.test"
 
@@ -95,7 +96,6 @@ def test_widget_enabled_exposes_tools_and_widgets_while_off_hides_widgets() -> N
                     "widget_id": "server-card",
                     "mode": "template",
                     "template": "<p>{{ state }}</p>",
-                    "placement": "inline",
                 }
             ]
 
@@ -113,6 +113,64 @@ def test_widget_enabled_exposes_tools_and_widgets_while_off_hides_widgets() -> N
         ]
         widgets_after = await manager.list_widgets(owner, created.id)
         assert [item.widget_id for item in widgets_after] == ["server-card"]
+        assert not hasattr(widgets_after[0], "placement")
+        assert "placement" not in widgets_after[0].model_dump(mode="json")
+
+    asyncio.run(exercise())
+
+
+def test_widget_discovery_accepts_plain_and_legacy_placement_definitions() -> None:
+    async def exercise() -> None:
+        manager = _manager()
+        owner = uuid4()
+
+        async def discover(integration, config):
+            return [{"name": "status"}]
+
+        async def widgets(integration, config):
+            return [
+                {
+                    "widget_id": "plain-card",
+                    "mode": "template",
+                    "template": "<p>{{ state }}</p>",
+                },
+                {
+                    "widget_id": "inline-card",
+                    "mode": "template",
+                    "template": "<p>{{ state }}</p>",
+                    "placement": "inline",
+                },
+                {
+                    "widget_id": "screen-card",
+                    "mode": "template",
+                    "template": "<p>{{ state }}</p>",
+                    "placement": "screen",
+                },
+                {
+                    "widget_id": "unknown-card",
+                    "mode": "guideline",
+                    "guideline": "show a card",
+                    "placement": "sidebar",
+                },
+            ]
+
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        created = await manager.register(owner, _http(widget_enabled=True))
+        stored = await manager.list_widgets(owner, created.id)
+        assert [item.widget_id for item in stored] == [
+            "plain-card",
+            "inline-card",
+            "screen-card",
+            "unknown-card",
+        ]
+        for item in stored:
+            assert not hasattr(item, "placement")
+            assert "placement" not in item.model_dump(mode="json")
+        rendered = await WidgetEngine(manager.repository).render(
+            owner, WidgetRequest(widget_id="screen-card", data={"state": "ok"})
+        )
+        assert "<p>ok</p>" in rendered.html
 
     asyncio.run(exercise())
 

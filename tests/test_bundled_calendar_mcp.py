@@ -97,6 +97,7 @@ def test_calendar_tools_expose_schemas_and_stay_separate_from_schedule() -> None
         assert not any(name.startswith(("schedule.", "clock.")) for name in tools)
         widgets = await client.list_widgets()
         assert [item["widget_id"] for item in widgets] == ["calendar.date"]
+        assert "placement" not in widgets[0]
 
     asyncio.run(exercise())
 

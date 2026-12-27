@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID, uuid4
 
 from fastapi import Request
@@ -12,12 +13,15 @@ from pda_api.integrations import install_integrations
 from pda_api.main import create_app
 from pda_mcp.manager import MCPManager
 from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.widgets import WidgetEngine, WidgetRequest
 
 ORIGIN = "http://testserver"
 HTTP_HOST = "mcp.example.test"
 
 
-def _app() -> tuple[TestClient, UUID]:
+def _app_with_store(
+    widget_definitions: list[dict[str, object]] | None = None,
+) -> tuple[TestClient, UUID, InMemoryIntegrationStore]:
     owner_id = uuid4()
 
     async def authorize(request: Request):
@@ -26,8 +30,9 @@ def _app() -> tuple[TestClient, UUID]:
         return owner_id
 
     app = create_app(authorize=authorize, origin=ORIGIN)
+    store = InMemoryIntegrationStore()
     manager = MCPManager(
-        InMemoryIntegrationStore(),
+        store,
         http_allowlist=frozenset({HTTP_HOST, "auth.example.test"}),
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
@@ -36,20 +41,30 @@ def _app() -> tuple[TestClient, UUID]:
     async def discover(integration, config):
         return [{"name": "status", "description": "read"}]
 
-    async def widgets(integration, config):
-        return [
+    definitions = (
+        widget_definitions
+        if widget_definitions is not None
+        else [
             {
                 "widget_id": "server-card",
                 "mode": "template",
                 "template": "<p>{{ state }}</p>",
-                "placement": "inline",
             }
         ]
+    )
+
+    async def widgets(integration, config):
+        return definitions
 
     manager.discover = discover
     manager.discover_widgets = widgets
     install_integrations(app, authorize, manager=manager)
-    return TestClient(app, base_url=ORIGIN), owner_id
+    return TestClient(app, base_url=ORIGIN), owner_id, store
+
+
+def _app() -> tuple[TestClient, UUID]:
+    client, owner_id, _store = _app_with_store()
+    return client, owner_id
 
 
 def _http_body(**overrides: object) -> dict[str, object]:
@@ -113,6 +128,65 @@ def test_integration_crud_and_widget_toggle() -> None:
         )
         assert removed.status_code == 200
         assert client.get("/api/v1/integrations").json()["items"] == []
+
+
+def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() -> None:
+    client, owner_id, store = _app_with_store(
+        [
+            {
+                "widget_id": "plain-card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+            },
+            {
+                "widget_id": "legacy-card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+                "placement": "screen",
+            },
+            {
+                "widget_id": "guideline-card",
+                "mode": "guideline",
+                "guideline": "show a table",
+                "placement": "inline",
+            },
+        ]
+    )
+    with client:
+        created = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert created.status_code == 201
+        integration_id = created.json()["id"]
+        patched = client.patch(
+            f"/api/v1/integrations/{integration_id}",
+            json={"widget_enabled": True},
+            headers=_headers(client),
+        )
+        assert patched.status_code == 200
+        items = client.get(
+            f"/api/v1/integrations/{integration_id}/widgets"
+        ).json()["items"]
+        assert [item["widget_id"] for item in items] == [
+            "plain-card",
+            "legacy-card",
+            "guideline-card",
+        ]
+        for item in items:
+            assert "placement" not in item
+            assert item["mode"] in {"template", "guideline"}
+            assert item["version"] == 1
+            assert item["enabled"] is True
+
+    async def render_plain_and_legacy() -> None:
+        engine = WidgetEngine(store)
+        for widget_id in ("plain-card", "legacy-card"):
+            rendered = await engine.render(
+                owner_id, WidgetRequest(widget_id=widget_id, data={"state": "ok"})
+            )
+            assert "<p>ok</p>" in rendered.html
+
+    asyncio.run(render_plain_and_legacy())
 
 
 def test_integration_rejects_disallowed_transport_and_duplicate_label() -> None:
