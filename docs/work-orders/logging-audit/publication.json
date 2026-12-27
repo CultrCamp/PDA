@@ -1,0 +1,81 @@
+[
+  {
+    "local_number": "01",
+    "number": 269,
+    "url": "https://github.com/CultrCamp/PDA/issues/269",
+    "title": "사용자 선택 LLM 원문 로그를 유지하고 일반 운영 로그를 보호한다",
+    "blocked_by": []
+  },
+  {
+    "local_number": "02",
+    "number": 270,
+    "url": "https://github.com/CultrCamp/PDA/issues/270",
+    "title": "API·워커 요청을 안전한 구조화 로그와 실행 ID로 연결한다",
+    "blocked_by": [
+      269
+    ]
+  },
+  {
+    "local_number": "03",
+    "number": 271,
+    "url": "https://github.com/CultrCamp/PDA/issues/271",
+    "title": "LLM 슬롯의 점유·취소·종료 불명·해제 이력을 추적한다",
+    "blocked_by": [
+      270
+    ]
+  },
+  {
+    "local_number": "04",
+    "number": 272,
+    "url": "https://github.com/CultrCamp/PDA/issues/272",
+    "title": "도구 실행의 거부·timeout·취소·결과 불명을 구분한다",
+    "blocked_by": [
+      270
+    ]
+  },
+  {
+    "local_number": "05",
+    "number": 273,
+    "url": "https://github.com/CultrCamp/PDA/issues/273",
+    "title": "인증·Provider·캐릭터·설정 변경의 감사 정합성을 보완한다",
+    "blocked_by": [
+      270
+    ]
+  },
+  {
+    "local_number": "06",
+    "number": 274,
+    "url": "https://github.com/CultrCamp/PDA/issues/274",
+    "title": "임시 모드와 TTL·삭제 전파의 처리 결과를 관측한다",
+    "blocked_by": [
+      270
+    ]
+  },
+  {
+    "local_number": "07",
+    "number": 275,
+    "url": "https://github.com/CultrCamp/PDA/issues/275",
+    "title": "음성 합성·첫 재생·중단·폴백을 발화 단위로 계측한다",
+    "blocked_by": [
+      270
+    ]
+  },
+  {
+    "local_number": "08",
+    "number": 276,
+    "url": "https://github.com/CultrCamp/PDA/issues/276",
+    "title": "검색·색인과 기억·감정·성격 갱신의 결과를 추적한다",
+    "blocked_by": [
+      270
+    ]
+  },
+  {
+    "local_number": "09",
+    "number": 277,
+    "url": "https://github.com/CultrCamp/PDA/issues/277",
+    "title": "알림의 억제·중복·전달·확인을 실행 이력으로 연결한다",
+    "blocked_by": [
+      270
+    ]
+  }
+]
