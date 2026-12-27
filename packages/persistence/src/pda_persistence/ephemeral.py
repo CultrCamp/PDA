@@ -481,6 +481,7 @@ class EphemeralConversationStore:
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]:
         async with self._lock:
             session = self._require(owner_id)
@@ -498,6 +499,8 @@ class EphemeralConversationStore:
                 items = [item for item in items if item.created_at >= from_at]
             if to_at is not None:
                 items = [item for item in items if item.created_at <= to_at]
+            if to_before is not None:
+                items = [item for item in items if item.created_at < to_before]
             return items[:limit]
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:

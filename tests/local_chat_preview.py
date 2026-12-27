@@ -195,6 +195,7 @@ class PreviewChat:
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]:
         await self.active(owner_id)
         active_items = [
@@ -227,6 +228,8 @@ class PreviewChat:
             items = [m for m in items if m.created_at >= from_at]
         if to_at is not None:
             items = [m for m in items if m.created_at <= to_at]
+        if to_before is not None:
+            items = [m for m in items if m.created_at < to_before]
         if all_conversations:
             return items[after : after + limit]
         return items[:limit]

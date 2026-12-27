@@ -13,7 +13,6 @@ import {
 } from "./chat";
 import type { Conversation, Message, TurnState } from "./chat";
 import type { CharacterBundle } from "./characters";
-import { localDateToUtcBoundary } from "./dateRange";
 import { MessageContent, WidgetScreen } from "./MessageContent";
 import { navigateTo, notifyAuthDenied } from "./navigation";
 import { MobileTopBar } from "./ui/shell";
@@ -21,12 +20,14 @@ import { AttachmentChip } from "./ui/AttachmentChip";
 import { Badge, Button, CompanionAvatar } from "./ui/primitives";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
 import { useDisplayTimezone } from "./ServerTimezoneContext";
-import { formatDateTimeInZone } from "./serverTimezoneFormat";
+import { formatDateTimeInZone, SERVER_TIME_PLACEHOLDER } from "./serverTimezoneFormat";
 import {
+  conversationTtl,
   groupByDate,
-  isoLocalDate,
-  localTimezoneLabel,
+  presetDateRange,
+  serverTimezoneLabel,
 } from "./dateGroups";
+import type { HistoryDatePreset } from "./dateGroups";
 
 export type AsyncUiState = "loading" | "ready" | "empty" | "error" | "denied" | "stale" | "degraded";
 
@@ -38,33 +39,12 @@ const STATE_LABELS: Record<TurnState, string> = {
   cancelled: "취소됨",
 };
 
-type DatePreset = "all" | "7d" | "30d" | "custom";
-
-const DATE_PRESETS: ReadonlyArray<{ id: DatePreset; label: string }> = [
+const DATE_PRESETS: ReadonlyArray<{ id: HistoryDatePreset; label: string }> = [
   { id: "all", label: "전체" },
   { id: "7d", label: "7일" },
   { id: "30d", label: "30일" },
   { id: "custom", label: "직접" },
 ];
-
-function conversationTtl(conv: Conversation, retentionDays: number) {
-  const baseIso = conv.last_activity ?? conv.created_at;
-  if (!baseIso) return null;
-  const base = new Date(baseIso);
-  if (Number.isNaN(base.getTime())) return null;
-  const expiry = new Date(base.getTime() + retentionDays * 86400000);
-  const remainingDays = Math.ceil((expiry.getTime() - Date.now()) / 86400000);
-  const progress = Math.max(0, Math.min(1, remainingDays / Math.max(1, retentionDays)));
-  return { expiry: isoLocalDate(expiry), remainingDays, progress };
-}
-
-function presetRange(preset: DatePreset): { from: string; to: string } {
-  if (preset === "all" || preset === "custom") return { from: "", to: "" };
-  const days = preset === "7d" ? 7 : 30;
-  const today = new Date();
-  const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1));
-  return { from: isoLocalDate(from), to: isoLocalDate(today) };
-}
 
 export interface HistoryViewProps {
   readonly conversationId?: string;
@@ -83,7 +63,7 @@ export function HistoryView({
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [characters, setCharacters] = useState<CharacterBundle[]>([]);
   const [characterFilter, setCharacterFilter] = useState("");
-  const [preset, setPreset] = useState<DatePreset>("all");
+  const [preset, setPreset] = useState<HistoryDatePreset>("all");
   const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
@@ -91,10 +71,14 @@ export function HistoryView({
   const [query, setQuery] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const [appliedFilters, setAppliedFilters] = useState<{ q: string; from: string; to: string }>({
+  const [appliedFilters, setAppliedFilters] = useState<{
+    q: string;
+    from_date: string;
+    to_date: string;
+  }>({
     q: "",
-    from: "",
-    to: "",
+    from_date: "",
+    to_date: "",
   });
   const [status, setStatus] = useState<AsyncUiState>("loading");
   const [errorMessage, setErrorMessage] = useState("");
@@ -183,16 +167,13 @@ export function HistoryView({
       setErrorMessage("");
       setStatus((prev) => (messages.length > 0 && !online ? "stale" : prev === "ready" ? "loading" : "loading"));
       try {
-        const fromIso = localDateToUtcBoundary(appliedFilters.from, "start");
-        const toIso = localDateToUtcBoundary(appliedFilters.to, "end");
-
         if (conversationId) {
           const [conv, convMessages] = await Promise.all([
             readConversation(conversationId, signal),
             readConversationMessages(conversationId, signal, {
               q: appliedFilters.q || undefined,
-              from: fromIso,
-              to: toIso,
+              from_date: appliedFilters.from_date || undefined,
+              to_date: appliedFilters.to_date || undefined,
             }),
           ]);
           if (signal.aborted) return;
@@ -214,8 +195,8 @@ export function HistoryView({
             searchHistoryMessages(
               {
                 q: appliedFilters.q || undefined,
-                from: fromIso,
-                to: toIso,
+                from_date: appliedFilters.from_date || undefined,
+                to_date: appliedFilters.to_date || undefined,
               },
               signal,
             ),
@@ -260,7 +241,7 @@ export function HistoryView({
         );
       }
     },
-    [appliedFilters.from, appliedFilters.q, appliedFilters.to, backendMode, conversationId, messages.length, online],
+    [appliedFilters.from_date, appliedFilters.q, appliedFilters.to_date, backendMode, conversationId, messages.length, online],
   );
 
   useEffect(() => {
@@ -276,7 +257,7 @@ export function HistoryView({
       setErrorMessage("시작 날짜는 종료 날짜보다 늦을 수 없습니다.");
       return;
     }
-    setAppliedFilters({ q: query.trim(), from: fromDate, to: toDate });
+    setAppliedFilters({ q: query.trim(), from_date: fromDate, to_date: toDate });
   }
 
   function handleResetFilters() {
@@ -285,16 +266,16 @@ export function HistoryView({
     setToDate("");
     setPreset("all");
     setCharacterFilter("");
-    setAppliedFilters({ q: "", from: "", to: "" });
+    setAppliedFilters({ q: "", from_date: "", to_date: "" });
   }
 
-  function applyPreset(next: DatePreset) {
+  function applyPreset(next: HistoryDatePreset) {
     setPreset(next);
     if (next === "custom") return;
-    const range = presetRange(next);
+    const range = presetDateRange(next, timeZone);
     setFromDate(range.from);
     setToDate(range.to);
-    setAppliedFilters({ q: query.trim(), from: range.from, to: range.to });
+    setAppliedFilters({ q: query.trim(), from_date: range.from, to_date: range.to });
   }
 
   const effectiveState: AsyncUiState = !online && (status === "ready" || status === "degraded")
@@ -323,12 +304,13 @@ export function HistoryView({
     [characterFilter, conversationId, messages, visibleConversationIds],
   );
   const conversationGroups = useMemo(
-    () => groupByDate(visibleConversations, (conv) => conv.last_activity ?? conv.created_at),
-    [visibleConversations],
+    () =>
+      groupByDate(visibleConversations, (conv) => conv.last_activity ?? conv.created_at, timeZone),
+    [visibleConversations, timeZone],
   );
   const messageGroups = useMemo(
-    () => groupByDate(visibleMessages, (message) => message.created_at),
-    [visibleMessages],
+    () => groupByDate(visibleMessages, (message) => message.created_at, timeZone),
+    [visibleMessages, timeZone],
   );
   const sourcesByConversation = useMemo(() => {
     const map = new Map<string, { widgets: number; attachments: number }>();
@@ -364,10 +346,10 @@ export function HistoryView({
     0,
   );
 
-  const ttl = highlighted ? conversationTtl(highlighted, retentionDays) : null;
+  const ttl = highlighted ? conversationTtl(highlighted, retentionDays, timeZone) : null;
   const activeFilterCount =
     (appliedFilters.q ? 1 : 0) +
-    (appliedFilters.from || appliedFilters.to ? 1 : 0) +
+    (appliedFilters.from_date || appliedFilters.to_date ? 1 : 0) +
     (characterFilter ? 1 : 0);
 
   return (
@@ -500,6 +482,9 @@ export function HistoryView({
                     type="button"
                     className="chip chip-sm"
                     aria-pressed={preset === item.id}
+                    disabled={
+                      timeZone === null && (item.id === "7d" || item.id === "30d")
+                    }
                     onClick={() => applyPreset(item.id)}
                   >
                     {item.label}
@@ -530,7 +515,7 @@ export function HistoryView({
                   }}
                 />
               </div>
-              <p className="provider-meta">{localTimezoneLabel()}</p>
+              <p className="provider-meta">{serverTimezoneLabel(timeZone)}</p>
             </div>
           </form>
           <div className="ui-card history-info-card">
@@ -558,7 +543,7 @@ export function HistoryView({
                   <h3 className="history-date-heading">{label}</h3>
                   <ul className="conversation-list">
                     {group.map((conv) => {
-                      const cardTtl = conversationTtl(conv, retentionDays);
+                      const cardTtl = conversationTtl(conv, retentionDays, timeZone);
                       const menuOpen = menuFor === conv.id;
                       const sources = sourcesByConversation.get(conv.id);
                       return (
@@ -688,7 +673,7 @@ export function HistoryView({
             {effectiveState === "empty" && (
               <div className="history-empty ui-card">
                 <p>조건에 맞는 대화 이력이 없습니다.</p>
-                {(appliedFilters.q || appliedFilters.from || appliedFilters.to || characterFilter) && (
+                {(appliedFilters.q || appliedFilters.from_date || appliedFilters.to_date || characterFilter) && (
                   <Button size="sm" variant="ghost" onClick={handleResetFilters}>
                     필터 초기화
                   </Button>
@@ -813,7 +798,7 @@ export function HistoryView({
               {ttl && (
                 <div className="history-ttl">
                   <p className="history-detail-meta">
-                    원문 만료 {ttl.expiry} (D-{Math.max(0, ttl.remainingDays)})
+                    원문 만료 {ttl.expiry ?? SERVER_TIME_PLACEHOLDER} (D-{Math.max(0, ttl.remainingDays)})
                   </p>
                   <div
                     className="history-ttl-bar"

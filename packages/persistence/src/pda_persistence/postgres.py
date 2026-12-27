@@ -631,6 +631,7 @@ class PostgresChat:
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]:
         async with self._connection() as session:
             clauses = []
@@ -656,6 +657,8 @@ class PostgresChat:
                 clauses.append(message.c.created_at >= from_at)
             if to_at is not None:
                 clauses.append(message.c.created_at <= to_at)
+            if to_before is not None:
+                clauses.append(message.c.created_at < to_before)
 
             order = (
                 (message.c.created_at.desc(), message.c.sequence.desc())

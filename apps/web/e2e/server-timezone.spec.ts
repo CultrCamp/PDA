@@ -27,6 +27,16 @@ function isoDateInZone(iso: string, timeZone: string): string {
   return `${year}-${month}-${day}`;
 }
 
+function addIsoDays(isoDate: string, days: number): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() + days);
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 type FormatKind = "time" | "datetime" | "date";
 
 async function formatInPage(
@@ -711,6 +721,416 @@ test("web screens render server timezone timestamps on a browser with a differen
     await expect(fallbackMeta).toHaveText("-");
     await expect(fallbackMeta).not.toHaveText(inboxListTime.browser);
     await pageB.unroute(timezoneMatcher);
+  } finally {
+    await contextB?.close();
+    await contextA?.close();
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
+test("history date groups, period presets, date/keyword/character filters, and TTL use the server timezone", async ({
+  browser,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  let contextA: BrowserContext | undefined;
+  let contextB: BrowserContext | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+
+    contextA = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 900 },
+    });
+    const pageA = await contextA.newPage();
+    await prepareOwnerAndProvider(pageA, meta);
+
+    const timezone = await apiRequest<{ timezone: string; version: number }>(
+      pageA,
+      "/api/v1/settings/timezone",
+    );
+    expect(timezone.status).toBe(200);
+    expect(timezone.body.timezone).toBe(SERVER_ZONE);
+
+    const activeConversation = await apiRequest<{
+      id: string;
+      persona_id: string;
+      character_id?: string | null;
+    }>(pageA, "/api/v1/conversations/active");
+    expect(activeConversation.status).toBe(200);
+    const legacyPersonaId = activeConversation.body.persona_id;
+
+    const characterName = `시간대 캐릭터 ${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+    const characterCreated = await apiRequest<{
+      id: string;
+      name: string;
+      persona_id: string;
+    }>(pageA, "/api/v1/characters", {
+      method: "POST",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: {
+        name: characterName,
+        model_id: "synthetic-chat",
+        tone: "concise and kind",
+        system_prompt: "",
+        legacy_persona_id: legacyPersonaId,
+      },
+    });
+    expect(
+      characterCreated.status,
+      JSON.stringify(characterCreated.body),
+    ).toBe(201);
+    const characterId = characterCreated.body.id;
+
+    const mappedConversation = await apiRequest<{
+      id: string;
+      character_id?: string | null;
+    }>(pageA, "/api/v1/conversations/active");
+    expect(mappedConversation.status).toBe(200);
+    expect(mappedConversation.body.character_id).toBe(characterId);
+
+    const uniqueKeyword = `시간대검증-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+    const userText = `${uniqueKeyword} 대화 이력 필터`;
+    const turn = await apiRequest<{ id: string }>(pageA, "/api/v1/turns", {
+      method: "POST",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: {
+        text: userText,
+        speech: false,
+        mode: "normal",
+      },
+    });
+    expect(turn.status, JSON.stringify(turn.body)).toBe(202);
+
+    type HistoryMessage = {
+      id: string;
+      conversation_id?: string | null;
+      turn_id: string;
+      role: string;
+      text: string;
+      state: string;
+      created_at: string;
+    };
+    let userMessage: HistoryMessage | undefined;
+    await expect
+      .poll(
+        async () => {
+          const page = await apiRequest<{ items: HistoryMessage[] }>(
+            pageA,
+            "/api/v1/messages?scope=all&after=0&limit=100",
+          );
+          if (page.status !== 200) return false;
+          const user = page.body.items.find(
+            (item) => item.role === "user" && item.text === userText,
+          );
+          const assistant = page.body.items.find(
+            (item) =>
+              item.role === "assistant" &&
+              item.turn_id === turn.body.id &&
+              item.state === "succeeded",
+          );
+          if (!user || !assistant) return false;
+          userMessage = user;
+          return true;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    if (!userMessage?.conversation_id) {
+      throw new Error("persisted conversation is missing for the created turn");
+    }
+    const conversationId = userMessage.conversation_id;
+
+    type HistoryConversation = {
+      id: string;
+      created_at: string;
+      last_activity?: string | null;
+      character_id?: string | null;
+    };
+    const conversationList = await apiRequest<{
+      items: HistoryConversation[];
+    }>(pageA, "/api/v1/conversations?limit=50");
+    expect(conversationList.status).toBe(200);
+    const conversation = conversationList.body.items.find(
+      (item) => item.id === conversationId,
+    );
+    if (!conversation) {
+      throw new Error("created conversation is missing from the history list");
+    }
+    expect(conversation.character_id).toBe(characterId);
+
+    const retention = await apiRequest<{ retention_days: number }>(
+      pageA,
+      "/api/v1/settings/retention",
+    );
+    expect(retention.status).toBe(200);
+    const retentionDays = retention.body.retention_days;
+    expect(Number.isFinite(retentionDays)).toBe(true);
+
+    const nowIso = new Date().toISOString();
+    const seoulToday = isoDateInZone(nowIso, SERVER_ZONE);
+    const browserZone =
+      ["America/New_York", "Pacific/Honolulu", "Pacific/Kiritimati"].find(
+        (zone) => isoDateInZone(nowIso, zone) !== seoulToday,
+      ) ?? "America/New_York";
+    expect(isoDateInZone(nowIso, browserZone)).not.toBe(seoulToday);
+
+    contextB = await freshContextFromSession(browser, contextA, {
+      ignoreHTTPSErrors: true,
+      timezoneId: browserZone,
+      viewport: { width: 1280, height: 800 },
+    });
+    const pageB = await contextB.newPage();
+    expect(
+      await pageB.evaluate(
+        () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ),
+    ).toBe(browserZone);
+
+    const consoleErrors: string[] = [];
+    const failedApiRequests: string[] = [];
+    const messageApiRequests: URL[] = [];
+    pageB.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    pageB.on("pageerror", (error) => {
+      consoleErrors.push(error.message);
+    });
+    pageB.on("request", (request) => {
+      if (request.method() !== "GET") return;
+      const url = new URL(request.url());
+      if (url.pathname === "/api/v1/messages") messageApiRequests.push(url);
+    });
+    pageB.on("response", (response) => {
+      const url = new URL(response.url());
+      if (url.pathname.startsWith("/api/") && response.status() >= 400) {
+        failedApiRequests.push(
+          `${response.status()} ${response.request().method()} ${url.pathname}${url.search}`,
+        );
+      }
+    });
+    pageB.on("requestfailed", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/api/")) {
+        failedApiRequests.push(
+          `failed ${request.method()} ${url.pathname}${url.search} ${request.failure()?.errorText ?? ""}`,
+        );
+      }
+    });
+
+    await pageB.goto(`${meta.origin}/app/history`);
+    await expect(
+      pageB.getByRole("heading", { name: "대화 이력", exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(pageB.locator(".history-page")).toHaveAttribute(
+      "data-async-state",
+      "ready",
+      { timeout: 30_000 },
+    );
+
+    const conversationSection = pageB.locator(
+      'section.history-section[aria-label="영속 대화 목록"]',
+    );
+    const messageSection = pageB.locator(
+      'section.history-section[aria-label="메시지 기록"]',
+    );
+    const messageCard = conversationSection
+      .locator(".conversation-card")
+      .filter({ hasText: uniqueKeyword });
+    await expect(messageCard).toBeVisible();
+    await expect(
+      conversationSection
+        .locator(".history-date-group")
+        .filter({ hasText: uniqueKeyword })
+        .locator(".history-date-heading"),
+    ).toHaveText("오늘");
+    const messageGroup = messageSection
+      .locator(".history-date-group")
+      .filter({ hasText: uniqueKeyword });
+    await expect(messageGroup).toBeVisible();
+    await expect(messageGroup.locator(".history-date-heading")).toHaveText(
+      "오늘",
+    );
+
+    const timezoneLabel = pageB.locator(".history-filters p.provider-meta");
+    await expect(timezoneLabel).toHaveText("Asia/Seoul (UTC+9) 기준");
+    await expect(timezoneLabel).not.toContainText("사용자 현지 날짜");
+    await expect(pageB.locator(".history-page")).not.toContainText(
+      "사용자 현지 날짜",
+    );
+
+    const convBase = conversation.last_activity ?? conversation.created_at;
+    const expiryInstantMs =
+      Date.parse(convBase) + retentionDays * 86_400_000;
+    const expectedExpiry = isoDateInZone(
+      new Date(expiryInstantMs).toISOString(),
+      SERVER_ZONE,
+    );
+    const expectedRemaining = Math.max(
+      0,
+      Math.ceil((expiryInstantMs - Date.now()) / 86_400_000),
+    );
+    const ttlPanel = pageB.locator(".history-ttl");
+    await expect(ttlPanel).toContainText(`원문 만료 ${expectedExpiry}`);
+    await expect(ttlPanel).toContainText(`(D-${expectedRemaining})`);
+
+    const fromInput = pageB.locator("#history-from");
+    const toInput = pageB.locator("#history-to");
+    const presetGroup = pageB.getByRole("group", { name: "기간 프리셋" });
+    const searchButton = pageB
+      .locator(".history-filters")
+      .getByRole("button", { name: "검색", exact: true });
+    const waitForMessageResponse = (predicate: (url: URL) => boolean) =>
+      pageB.waitForResponse((response) => {
+        if (response.request().method() !== "GET") return false;
+        const url = new URL(response.url());
+        return url.pathname === "/api/v1/messages" && predicate(url);
+      });
+
+    const todayFor7d = isoDateInZone(new Date().toISOString(), SERVER_ZONE);
+    const expected7dFrom = addIsoDays(todayFor7d, -6);
+    const response7dPromise = waitForMessageResponse(
+      (url) =>
+        url.searchParams.get("from_date") === expected7dFrom &&
+        url.searchParams.get("to_date") === todayFor7d,
+    );
+    await presetGroup.getByRole("button", { name: "7일", exact: true }).click();
+    const response7d = await response7dPromise;
+    expect(response7d.status()).toBe(200);
+    const request7dUrl = new URL(response7d.url());
+    expect(request7dUrl.searchParams.get("from_date")).toBe(expected7dFrom);
+    expect(request7dUrl.searchParams.get("to_date")).toBe(todayFor7d);
+    expect(request7dUrl.searchParams.has("from")).toBe(false);
+    expect(request7dUrl.searchParams.has("to")).toBe(false);
+    await expect(fromInput).toHaveValue(expected7dFrom);
+    await expect(toInput).toHaveValue(todayFor7d);
+    await expect(
+      presetGroup.getByRole("button", { name: "7일", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(pageB.locator(".history-page")).toHaveAttribute(
+      "data-async-state",
+      "ready",
+    );
+    await expect(messageSection).toContainText(uniqueKeyword);
+
+    const todayFor30d = isoDateInZone(new Date().toISOString(), SERVER_ZONE);
+    const expected30dFrom = addIsoDays(todayFor30d, -29);
+    const response30dPromise = waitForMessageResponse(
+      (url) =>
+        url.searchParams.get("from_date") === expected30dFrom &&
+        url.searchParams.get("to_date") === todayFor30d,
+    );
+    await presetGroup
+      .getByRole("button", { name: "30일", exact: true })
+      .click();
+    const response30d = await response30dPromise;
+    expect(response30d.status()).toBe(200);
+    const request30dUrl = new URL(response30d.url());
+    expect(request30dUrl.searchParams.get("from_date")).toBe(expected30dFrom);
+    expect(request30dUrl.searchParams.get("to_date")).toBe(todayFor30d);
+    expect(request30dUrl.searchParams.has("from")).toBe(false);
+    expect(request30dUrl.searchParams.has("to")).toBe(false);
+    await expect(fromInput).toHaveValue(expected30dFrom);
+    await expect(toInput).toHaveValue(todayFor30d);
+    await expect(
+      presetGroup.getByRole("button", { name: "30일", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(pageB.locator(".history-page")).toHaveAttribute(
+      "data-async-state",
+      "ready",
+    );
+    await expect(messageSection).toContainText(uniqueKeyword);
+
+    const todayForFilter = isoDateInZone(new Date().toISOString(), SERVER_ZONE);
+    const yesterdaySeoul = addIsoDays(todayForFilter, -1);
+    await fromInput.fill(yesterdaySeoul);
+    await toInput.fill(yesterdaySeoul);
+    const yesterdayResponsePromise = waitForMessageResponse(
+      (url) =>
+        url.searchParams.get("from_date") === yesterdaySeoul &&
+        url.searchParams.get("to_date") === yesterdaySeoul,
+    );
+    await searchButton.click();
+    const yesterdayResponse = await yesterdayResponsePromise;
+    expect(yesterdayResponse.status()).toBe(200);
+    await expect(pageB.locator(".history-page")).toHaveAttribute(
+      "data-async-state",
+      "empty",
+    );
+    await expect(messageSection).not.toContainText(uniqueKeyword);
+
+    await fromInput.fill(todayForFilter);
+    await toInput.fill(todayForFilter);
+    const todayResponsePromise = waitForMessageResponse(
+      (url) =>
+        url.searchParams.get("from_date") === todayForFilter &&
+        url.searchParams.get("to_date") === todayForFilter,
+    );
+    await searchButton.click();
+    const todayResponse = await todayResponsePromise;
+    expect(todayResponse.status()).toBe(200);
+    await expect(pageB.locator(".history-page")).toHaveAttribute(
+      "data-async-state",
+      "ready",
+    );
+    await expect(messageSection).toContainText(uniqueKeyword);
+
+    const characterSelect = pageB.locator("#history-character");
+    await expect(
+      characterSelect.locator(`option[value="${characterId}"]`),
+    ).toHaveCount(1);
+    await characterSelect.selectOption(characterId);
+    await expect(characterSelect).toHaveValue(characterId);
+
+    const queryInput = pageB.locator("#history-query");
+    await queryInput.fill(uniqueKeyword);
+    const matchingResponsePromise = waitForMessageResponse(
+      (url) =>
+        url.searchParams.get("q") === uniqueKeyword &&
+        url.searchParams.get("from_date") === todayForFilter &&
+        url.searchParams.get("to_date") === todayForFilter,
+    );
+    await searchButton.click();
+    const matchingResponse = await matchingResponsePromise;
+    expect(matchingResponse.status()).toBe(200);
+    const matchingUrl = new URL(matchingResponse.url());
+    expect(matchingUrl.searchParams.get("q")).toBe(uniqueKeyword);
+    expect(matchingUrl.searchParams.get("from_date")).toBe(todayForFilter);
+    expect(matchingUrl.searchParams.get("to_date")).toBe(todayForFilter);
+    expect(matchingUrl.searchParams.has("from")).toBe(false);
+    expect(matchingUrl.searchParams.has("to")).toBe(false);
+    await expect(pageB.locator(".history-page")).toHaveAttribute(
+      "data-async-state",
+      "ready",
+    );
+    await expect(messageSection).toContainText(uniqueKeyword);
+    await expect(messageCard).toBeVisible();
+
+    const nonMatchingKeyword = `없는키워드-${crypto.randomUUID().slice(0, 8)}`;
+    await queryInput.fill(nonMatchingKeyword);
+    const nonMatchingResponsePromise = waitForMessageResponse(
+      (url) => url.searchParams.get("q") === nonMatchingKeyword,
+    );
+    await searchButton.click();
+    const nonMatchingResponse = await nonMatchingResponsePromise;
+    expect(nonMatchingResponse.status()).toBe(200);
+    await expect(pageB.locator(".history-page")).toHaveAttribute(
+      "data-async-state",
+      "empty",
+    );
+    await expect(pageB.locator(".history-empty")).toBeVisible();
+    await expect(messageSection).not.toContainText(uniqueKeyword);
+
+    for (const url of messageApiRequests) {
+      expect(url.searchParams.has("from")).toBe(false);
+      expect(url.searchParams.has("to")).toBe(false);
+    }
+    expect(failedApiRequests).toEqual([]);
+    expect(consoleErrors).toEqual([]);
   } finally {
     await contextB?.close();
     await contextA?.close();

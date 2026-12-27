@@ -330,7 +330,10 @@ export function InboxView({
       }),
     [ackFilter, items, readFilter, severityFilter],
   );
-  const groups = useMemo(() => groupByDate(filtered, (item) => item.created_at), [filtered]);
+  const groups = useMemo(
+    () => groupByDate(filtered, (item) => item.created_at, timeZone),
+    [filtered, timeZone],
+  );
   const unackedCritical = useMemo(
     () => items.filter((item) => item.severity === "CRITICAL" && item.status !== "acked").length,
     [items],

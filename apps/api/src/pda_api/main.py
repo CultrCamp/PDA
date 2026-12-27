@@ -4,10 +4,11 @@ import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import (
     Depends,
@@ -75,6 +76,7 @@ from pda_persistence.context_capture import (
     ContextCaptureUnavailable,
 )
 from pda_persistence.emotion import EmotionUnavailable
+from pda_persistence.env_config import DEFAULT_TIMEZONE
 from pda_persistence.ephemeral import EphemeralStatus
 from pda_persistence.providers import ProviderUnavailable
 from pda_persistence.realtime import OwnerEvent, merge_realtime_events
@@ -88,6 +90,7 @@ from pda_persistence.retention import (
     RetentionStore,
     RetentionUnavailable,
 )
+from pda_persistence.server_timezone import ServerTimezoneResolver
 from pda_providers.request_queues import render_request_queue_metrics
 from pda_scheduler import JobState
 
@@ -959,6 +962,20 @@ def create_app(
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
+    def day_utc_bounds(
+        request: Request, day: date
+    ) -> tuple[datetime, datetime]:
+        resolver = getattr(request.app.state, "server_timezone_resolver", None)
+        if isinstance(resolver, ServerTimezoneResolver) and resolver.initialized:
+            return resolver.day_utc_bounds(day)
+        zone = ZoneInfo(DEFAULT_TIMEZONE)
+        start = datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(UTC)
+        next_day = day + timedelta(days=1)
+        end = datetime(
+            next_day.year, next_day.month, next_day.day, tzinfo=zone
+        ).astimezone(UTC)
+        return start, end
+
     async def query_message_page(
         request: Request,
         owner_id: UUID,
@@ -970,9 +987,39 @@ def create_app(
         q: str | None,
         from_at: datetime | None,
         to_at: datetime | None,
+        from_date: str | None = None,
+        to_date: str | None = None,
     ) -> MessagePage:
+        if (from_at is not None or to_at is not None) and (
+            from_date is not None or to_date is not None
+        ):
+            raise HTTPException(422)
         if from_at is not None and to_at is not None and from_at > to_at:
             raise HTTPException(422)
+        parsed_from: date | None = None
+        parsed_to: date | None = None
+        try:
+            if from_date is not None:
+                parsed_from = date.fromisoformat(from_date)
+            if to_date is not None:
+                parsed_to = date.fromisoformat(to_date)
+        except ValueError:
+            raise HTTPException(422) from None
+        if parsed_from is not None and parsed_to is not None and parsed_from > parsed_to:
+            raise HTTPException(422)
+        try:
+            from_bound = (
+                day_utc_bounds(request, parsed_from)[0]
+                if parsed_from is not None
+                else from_at
+            )
+            to_before = (
+                day_utc_bounds(request, parsed_to)[1]
+                if parsed_to is not None
+                else None
+            )
+        except OverflowError:
+            raise HTTPException(422) from None
         query_text = q.strip() if q and q.strip() else None
         items = await repository(request).messages(
             owner_id,
@@ -981,8 +1028,9 @@ def create_app(
             conversation_id=conversation_id,
             all_conversations=all_conversations,
             query=query_text,
-            from_at=from_at,
+            from_at=from_bound,
             to_at=to_at,
+            to_before=to_before,
         )
         has_more = len(items) > limit
         page_items = items[:limit]
@@ -1051,6 +1099,12 @@ def create_app(
         q: Annotated[str | None, Query(max_length=200)] = None,
         from_at: Annotated[datetime | None, Query(alias="from")] = None,
         to_at: Annotated[datetime | None, Query(alias="to")] = None,
+        from_date: Annotated[
+            str | None, Query(alias="from_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
+        to_date: Annotated[
+            str | None, Query(alias="to_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
     ) -> MessagePage:
         return await query_message_page(
             request,
@@ -1062,6 +1116,8 @@ def create_app(
             q=q,
             from_at=from_at,
             to_at=to_at,
+            from_date=from_date,
+            to_date=to_date,
         )
 
     @app.get("/api/v1/messages")
@@ -1075,6 +1131,12 @@ def create_app(
         q: Annotated[str | None, Query(max_length=200)] = None,
         from_at: Annotated[datetime | None, Query(alias="from")] = None,
         to_at: Annotated[datetime | None, Query(alias="to")] = None,
+        from_date: Annotated[
+            str | None, Query(alias="from_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
+        to_date: Annotated[
+            str | None, Query(alias="to_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
     ) -> MessagePage:
         return await query_message_page(
             request,
@@ -1086,6 +1148,8 @@ def create_app(
             q=q,
             from_at=from_at,
             to_at=to_at,
+            from_date=from_date,
+            to_date=to_date,
         )
 
     @app.post("/api/v1/turns", status_code=202)
