@@ -40,6 +40,7 @@ from pda_notifications.channels.config import (
 from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_notifications.channels.testing import MockNotificationProvider
 from pda_notifications.delivery import NotificationDeliveryOrchestrator
+from pda_notifications.policy import RoutingDecision
 from pda_notifications.push import PushDispatcher, PushOutcome
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore
@@ -981,9 +982,17 @@ class _FakePushDispatcher(PushDispatcher):
     def __init__(self, outcome: PushOutcome) -> None:
         self.outcome = outcome
         self.calls: list[tuple[UUID, UUID]] = []
+        self.routings: list[RoutingDecision | None] = []
 
-    async def deliver(self, owner_id: UUID, notification_id: UUID) -> PushOutcome:
+    async def deliver(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        *,
+        routing: RoutingDecision | None = None,
+    ) -> PushOutcome:
         self.calls.append((owner_id, notification_id))
+        self.routings.append(routing)
         return self.outcome
 
 
@@ -1019,6 +1028,9 @@ def test_notifications_test_schedules_direct_only_on_push_success_and_fallback_o
         assert succeeded.status_code == 201, succeeded.text
         assert succeeded.json()["push"]["sent"] == 1
         assert succeeded.json()["scheduled_channels"] == ["webhook"]
+        assert len(success_push.routings) == 1
+        assert success_push.routings[0] is not None
+        assert success_push.routings[0].severity == "HIGH"
 
         async def tasks_for(notification_id: UUID):
             return await harness.store.list_tasks(

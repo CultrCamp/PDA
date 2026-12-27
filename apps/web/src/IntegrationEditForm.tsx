@@ -74,7 +74,7 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
       {item.kind === "mcp_http" && (
         <>
           <div className="provider-form-row">
-            <label htmlFor={`integration-edit-endpoint-${item.id}`}>Endpoint URL</label>
+            <label htmlFor={`integration-edit-endpoint-${item.id}`}>서버 주소</label>
             <input
               id={`integration-edit-endpoint-${item.id}`}
               type="url"
@@ -149,7 +149,7 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
             checked={widgetEnabled}
             onChange={(event) => setWidgetEnabled(event.target.checked)}
           />
-          위젯 capability
+          위젯 사용
         </label>
       </div>
       <div className="provider-actions">

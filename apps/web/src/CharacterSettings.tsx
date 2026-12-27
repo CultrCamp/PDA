@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { AvatarAdapterError, preloadAvatarModel } from "@pda/live2d-adapter";
+import { preloadAvatarModel } from "@pda/live2d-adapter";
 import { USER_AVATAR_MODELS } from "./avatarModels";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
 import {
@@ -90,7 +90,16 @@ function thumbnailUrl(character: CharacterBundle): string | undefined {
 }
 
 function failureMessage(reason: unknown): string {
-  return reason instanceof ChatRequestError ? `${reason.code}: ${reason.message}` : "설정을 불러오지 못했습니다.";
+  return reason instanceof ChatRequestError && reason.message
+    ? reason.message
+    : "설정을 불러오지 못했습니다.";
+}
+
+function calibrationStatusLabel(status: string): string {
+  if (status === "applied") return "적용됨";
+  if (status === "failed" || status === "error") return "실패";
+  if (status === "pending" || status === "running") return "진행 중";
+  return "처리됨";
 }
 
 function CharacterThumbnail({ character }: { character: CharacterBundle }) {
@@ -204,13 +213,13 @@ export function CharacterSettings() {
     rigPathMode: "optional" | "required",
   ): string {
     if (!MODEL_ID_PATTERN.test(modelIdValue)) {
-      return "모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]{0,63}$, 최대 64자)으로 입력해 주세요.";
+      return "모델 ID는 소문자, 숫자, 하이픈만 사용할 수 있으며 최대 64자입니다.";
     }
     const rigPathInvalid = rigPathMode === "required"
       ? !RIG_PATH_PATTERN.test(rigPathValue)
       : Boolean(rigPathValue) && !RIG_PATH_PATTERN.test(rigPathValue);
     if (rigPathInvalid) {
-      return "리깅 경로는 /models/<모델>/<파일>.json 형식이어야 합니다.";
+      return "모델 경로는 /models/<모델>/<파일>.json 형식이어야 합니다.";
     }
     return "";
   }
@@ -319,7 +328,7 @@ export function CharacterSettings() {
     event.preventDefault(); if (!detail) return;
     const nextModel = resolvedUpdateModel();
     if (!MODEL_ID_PATTERN.test(nextModel)) {
-      setModalError("모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]{0,63}$, 최대 64자)으로 입력해 주세요.");
+      setModalError("모델 ID는 소문자, 숫자, 하이픈만 사용할 수 있으며 최대 64자입니다.");
       return;
     }
     const nextPath = updatePath.trim() || defaultRigPath(nextModel);
@@ -340,12 +349,8 @@ export function CharacterSettings() {
     setBusy(true); setModalError(""); setFeedback("");
     try {
       await preloadAvatarModel(resolveCharacterAvatarModel(target));
-    } catch (reason) {
-      setModalError(
-        reason instanceof AvatarAdapterError
-          ? `아바타를 미리 불러오지 못했습니다. (${reason.code})`
-          : "아바타를 미리 불러오지 못했습니다.",
-      );
+    } catch {
+      setModalError("아바타를 미리 불러오지 못했습니다.");
       setBusy(false);
       return;
     }
@@ -502,7 +507,7 @@ export function CharacterSettings() {
         body: JSON.stringify({ expected_version: detail.version, tone: editTone, system_prompt: editSystemPrompt }),
       });
       await refresh();
-      setTraitsFeedback(record.proposed_tone ? `중립 보정을 적용했습니다: ${record.proposed_tone}` : "중립 보정을 적용했습니다.");
+      setTraitsFeedback(record.proposed_tone ? `성격 말투 보정을 적용했습니다: ${record.proposed_tone}` : "성격 말투 보정을 적용했습니다.");
     } catch (reason) { setModalError(failureMessage(reason)); } finally { setBusy(false); setCalibrating(false); }
   }
   function changeEditProvider(next: string) {
@@ -552,7 +557,7 @@ export function CharacterSettings() {
             <span className="provider-meta">v{activeCharacter.version}</span>
           </p>
           <p className="provider-meta">성격 말투: {activeCharacter.personality.tone}</p>
-          <p className="provider-meta">Live2D: {modelCredit(activeCharacter.live2d.model_id)}</p>
+          <p className="provider-meta">아바타: {modelCredit(activeCharacter.live2d.model_id)}</p>
           <p className="provider-meta">
             캐릭터 카드:{" "}
             {activeCharacter.personality.system_prompt
@@ -602,20 +607,20 @@ export function CharacterSettings() {
         {modalError && <p role="alert">{modalError}</p>}
         <form className="character-create-form" onSubmit={(event) => void create(event)}>
           <label>이름<input required disabled={locked} maxLength={128} value={name} onChange={(e) => setName(e.target.value)} /></label>
-          <label>Live2D 모델<select aria-label="Live2D 모델" disabled={locked} value={modelId} onChange={(e) => setModelId(e.target.value)}>
+          <label>아바타 모델<select aria-label="아바타 모델" disabled={locked} value={modelId} onChange={(e) => setModelId(e.target.value)}>
             {USER_AVATAR_MODELS.map((m) => <option key={m.id} value={m.id}>{modelCredit(m.id)}</option>)}
             <option value={CUSTOM_MODEL}>-- 직접 입력 (신규 캐릭터팩) --</option>
           </select></label>
           {createUsesCustom && <label>캐릭터팩 모델 ID<input aria-label="캐릭터팩 모델 ID" disabled={locked} value={customModelId} onChange={(e) => setCustomModelId(e.target.value)} placeholder="예: custom-pack-01" maxLength={64} /></label>}
-          {createUsesCustom && <label>리깅 경로 (선택)<input aria-label="리깅 경로" disabled={locked} value={createRigPath} onChange={(e) => setCreateRigPath(e.target.value)} placeholder={defaultRigPath(resolvedCreateModel() || "model-id")} /></label>}
-          <p className="provider-meta">모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]&#123;0,63&#125;$, 최대 64자)입니다. 리깅 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 /models/&lt;모델 ID&gt;/rig.json을 사용합니다. 번들 외 캐릭터팩도 등록·설정 후 즉시 사용할 수 있습니다.</p>
+          {createUsesCustom && <label>모델 경로 (선택)<input aria-label="모델 경로" disabled={locked} value={createRigPath} onChange={(e) => setCreateRigPath(e.target.value)} placeholder={defaultRigPath(resolvedCreateModel() || "model-id")} /></label>}
+          <p className="provider-meta">모델 ID는 소문자, 숫자, 하이픈만 사용할 수 있으며 최대 64자입니다. 모델 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 기본 경로를 사용합니다. 번들 외 캐릭터팩도 등록 후 바로 사용할 수 있습니다.</p>
           <label>성격 말투<input required disabled={locked} maxLength={500} value={tone} onChange={(e) => setTone(e.target.value)} /></label>
           <label>캐릭터 카드<textarea disabled={locked} rows={8} maxLength={16000} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} placeholder="캐릭터의 배경스토리, 초기 설정과 기본 성격을 입력하세요." /></label>
           <Button type="button" size="sm" hug disabled={locked || !systemPrompt.trim()} onClick={() => void fillFromCard("create")}>{filling === "create" ? "채우는 중…" : "캐릭터 카드로 성격 말투 채우기"}</Button>
-          <p className="provider-meta">캐릭터 카드는 이 캐릭터 Personality의 베이스로 저장됩니다. 캐릭터 카드 내용을 바탕으로 성격 말투를 채울 수 있으며, 채운 값은 저장 전에 확인·수정할 수 있습니다. 말하기 스타일은 provider별 적용 방법 연구가 완료될 때까지 자동 채움에서 제외되므로 직접 입력해 주세요.</p>
+          <p className="provider-meta">캐릭터 카드는 성격 말투의 기본 바탕으로 저장됩니다. 캐릭터 카드 내용을 바탕으로 성격 말투를 채울 수 있으며, 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
           {createFeedback && <p role="status">{createFeedback}</p>}
-          <label>음성 Provider<select disabled={locked} value={providerId} onChange={(e) => changeCreateProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
-          <label>음성 ID<input disabled={locked || !providerId} list="character-create-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
+          <label>음성 소스<select disabled={locked} value={providerId} onChange={(e) => changeCreateProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+          <label>음성 ID<input disabled={locked || !providerId} list="character-create-voices" maxLength={200} placeholder="비워두면 기본 보이스" value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
           <datalist id="character-create-voices">{createSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
           <label>말하기 스타일<input disabled={locked || !providerId} maxLength={200} placeholder="비워두면 스타일 미지정" value={voiceStyle} onChange={(e) => setVoiceStyle(e.target.value)} /></label>
           <p className="provider-meta">음성과 말하기 스타일은 캐릭터에 저장됩니다.{createSource ? ` 캐시된 보이스 ${createSource.voices.length}개.` : ""}</p>
@@ -638,7 +643,7 @@ export function CharacterSettings() {
           </Button>
           <p className="provider-meta">활성 캐릭터는 하나이며, 대화 화면에 표시되는 캐릭터가 이 캐릭터로 바뀝니다. 대기·실행 중인 대화가 있으면 전환할 수 없습니다.</p>
         </div>
-        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>Live2D</dt><dd>{modelCredit(detail.live2d.model_id)}<br />{detail.live2d.rig_path}</dd><dt>성격</dt><dd>{detail.personality.tone} · core v{detail.personality.core_version}</dd><dt>캐릭터 카드</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성</dt><dd>{sources.find((source) => source.id === detail.voice.provider_id)?.provider_key ?? detail.voice.provider_id ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"} · 말하기 스타일 {detail.voice.style ?? "미설정"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
+        <dl className="character-meta"><dt>고정 ID</dt><dd>{detail.id}</dd><dt>아바타</dt><dd>{modelCredit(detail.live2d.model_id)}</dd><dt>성격 말투</dt><dd>{detail.personality.tone}</dd><dt>캐릭터 카드</dt><dd className="personality-base-text">{detail.personality.system_prompt || "설정하지 않음"}</dd><dt>음성</dt><dd>{sources.find((source) => source.id === detail.voice.provider_id)?.provider_key ?? "음성 미설정"} · {detail.voice.voice ?? "소스 기본 음성"} · 말하기 스타일 {detail.voice.style ?? "미설정"}</dd><dt>인격 ID</dt><dd>{detail.persona_id}</dd></dl>
         <form className="character-create-form" aria-label="성격 설정 수정" onSubmit={(event) => void updatePersonality(event)}>
           <h3>성격 설정 수정</h3>
           <label>성격 말투 수정<input required disabled={locked} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
@@ -646,8 +651,8 @@ export function CharacterSettings() {
           <Button type="button" size="sm" hug disabled={locked || !editSystemPrompt.trim()} onClick={() => void fillFromCard("edit")}>{filling === "edit" ? "채우는 중…" : "캐릭터 카드로 성격 말투 채우기"}</Button>
           <Button type="submit" variant="primary" size="sm" hug disabled={locked}>{busy ? "저장 중…" : "성격 설정 저장"}</Button>
           <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요. 캐릭터 카드로 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
-          <Button type="button" size="sm" hug disabled={locked || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? "중립 보정 중…" : "중립 컨텍스트로 보정 실행"}</Button>
-          <p className="provider-meta">보정은 기존 등록 LLM을 분리된 중립 컨텍스트로 호출하며 캐릭터 프롬프트·대화 이력·감정/성격 엔진·도구를 사용하지 않습니다. 실패·버전 경합 시 기존 설정을 유지합니다.</p>
+          <Button type="button" size="sm" hug disabled={locked || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? "보정 중…" : "성격 말투 보정 실행"}</Button>
+          <p className="provider-meta">현재 설정을 바탕으로 성격 말투를 제안합니다. 저장 전에 확인할 수 있으며, 실패하면 기존 설정을 유지합니다.</p>
           {feedback && <p role="status">{feedback}</p>}
         </form>
         <section className="character-create-form" aria-label="성격 변화 이력">
@@ -668,17 +673,17 @@ export function CharacterSettings() {
           <h4>변화 이력</h4>
           <ul>{traitsHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · 태그 {item.traits.tone_tags.join(", ") || "없음"} · 취향 {item.traits.tastes.join(", ") || "없음"} · 습관 {item.traits.habits.join(", ") || "없음"} <Button type="button" variant="ghost" size="sm" disabled={busy || !traitsState || item.version === traitsState.version} onClick={() => void restoreTraits(item.version)}>이 버전 복원</Button></li>)}</ul>
           <h4>베이스 이력</h4>
-          <ul>{baseHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · {item.tone} · {item.system_prompt ? `${item.system_prompt.slice(0, 80)}${item.system_prompt.length > 80 ? "…" : ""}` : "System prompt 없음"} <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void restoreBase(item.version)}>이 버전 복원</Button></li>)}</ul>
+          <ul>{baseHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · {item.tone} · {item.system_prompt ? `${item.system_prompt.slice(0, 80)}${item.system_prompt.length > 80 ? "…" : ""}` : "캐릭터 카드 없음"} <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void restoreBase(item.version)}>이 버전 복원</Button></li>)}</ul>
           <h4>보정 이력</h4>
-          <ul>{calibrations.map((item) => <li key={item.id}>{item.status} · v{item.expected_version} · 입력 {item.input_tone} → {item.proposed_tone ?? "없음"} · {item.error_code ?? `적용 v${item.applied_character_version ?? "-"}`}</li>)}</ul>
+          <ul>{calibrations.map((item) => <li key={item.id}>{calibrationStatusLabel(item.status)} · v{item.expected_version} · 입력 {item.input_tone} → {item.proposed_tone ?? "없음"} · {item.error_code ? "반영되지 않음" : `적용 v${item.applied_character_version ?? "-"}`}</li>)}</ul>
         </section>
         <form className="character-create-form" aria-label="음성 설정 수정" onSubmit={(event) => void updateVoice(event)}>
           <h3>음성 설정 수정</h3>
-          <label>음성 Provider<select disabled={locked} value={editProviderId} onChange={(e) => changeEditProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
-          <label>음성 ID<input disabled={locked || !editProviderId} list="character-edit-voices" maxLength={200} placeholder="비워두면 백엔드 기본 보이스" value={editVoice} onChange={(e) => setEditVoice(e.target.value)} /></label>
+          <label>음성 소스<select disabled={locked} value={editProviderId} onChange={(e) => changeEditProvider(e.target.value)}><option value="">음성 미설정</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
+          <label>음성 ID<input disabled={locked || !editProviderId} list="character-edit-voices" maxLength={200} placeholder="비워두면 기본 보이스" value={editVoice} onChange={(e) => setEditVoice(e.target.value)} /></label>
           <datalist id="character-edit-voices">{editSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
           <label>말하기 스타일<input disabled={locked || !editProviderId} maxLength={200} placeholder="비워두면 스타일 미지정" value={editVoiceStyle} onChange={(e) => setEditVoiceStyle(e.target.value)} /></label>
-          <p className="provider-meta">음성과 말하기 스타일은 이 캐릭터에 저장됩니다. 말하기 스타일은 선택한 TTS 모델이 지원하는 경우에만 적용됩니다. 단어 타이밍은 현재 지원하지 않습니다.{editSource ? ` 캐시된 보이스 ${editSource.voices.length}개.` : ""}</p>
+          <p className="provider-meta">음성과 말하기 스타일은 이 캐릭터에 저장됩니다. 말하기 스타일은 선택한 음성 모델이 지원하는 경우에만 적용됩니다.{editSource ? ` 캐시된 보이스 ${editSource.voices.length}개.` : ""}</p>
           <Button type="submit" variant="primary" size="sm" hug disabled={locked}>{busy ? "저장 중…" : "음성 설정 저장"}</Button>
         </form>
         <CharacterSpeechPanel key={`speech-${detail.id}`} characterId={detail.id} disabled={locked} sources={sources} />
@@ -690,10 +695,10 @@ export function CharacterSettings() {
             <option value={CUSTOM_MODEL}>-- 직접 입력 (신규 캐릭터팩) --</option>
           </select></label>
           {updateUsesCustom && <label>캐릭터팩 모델 ID<input aria-label="업데이트 캐릭터팩 모델 ID" disabled={locked} value={customUpdateModel} onChange={(e) => setCustomUpdateModel(e.target.value)} placeholder="예: custom-pack-01" maxLength={64} /></label>}
-          {updateUsesCustom && <p className="provider-meta">모델 ID는 소문자·숫자·하이픈 형식(^[a-z0-9][a-z0-9-]&#123;0,63&#125;$, 최대 64자)입니다.</p>}
+          {updateUsesCustom && <p className="provider-meta">모델 ID는 소문자, 숫자, 하이픈만 사용할 수 있으며 최대 64자입니다.</p>}
           <label>모델 경로<input aria-label="모델 경로" disabled={locked} value={updatePath} onChange={(e) => changeUpdatePath(e.target.value)} placeholder={defaultRigPath(resolvedUpdateModel() || "model-id")} /></label>
           <Button type="submit" variant="primary" size="sm" hug disabled={locked}>{busy ? "저장 중…" : "모델 업데이트"}</Button>
-          <p className="provider-meta">리깅 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 /models/&lt;모델 ID&gt;/rig.json을 사용합니다.</p>
+          <p className="provider-meta">모델 경로는 /models/&lt;모델&gt;/&lt;파일&gt;.json 형식이며 비워두면 기본 경로를 사용합니다.</p>
           <p>같은 캐릭터의 모델 업데이트는 ID와 대화를 보존합니다. 번들 외 캐릭터팩도 등록·설정 후 즉시 사용할 수 있습니다. 대기·실행 중 대화가 있으면 업데이트할 수 없습니다.</p>
         </form>
         <section className="character-memory-section" aria-label="캐릭터 기억">

@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 async function waitConnected(page: Page) {
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 15000 });
+  ).toHaveText(/정상/, { timeout: 15000 });
 }
 
 async function send(page: Page, text: string) {

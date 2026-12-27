@@ -51,7 +51,6 @@ export interface AppSidebarProps {
   readonly onToggleCollapse: () => void;
   readonly onNavigate: (href: string) => void;
   readonly connection: ConnectionInfo;
-  readonly gatewayLabel?: string | null;
   readonly pwaOpen?: boolean;
   readonly onOpenPwa?: () => void;
 }
@@ -62,7 +61,6 @@ export function AppSidebar({
   onToggleCollapse,
   onNavigate,
   connection,
-  gatewayLabel,
   pwaOpen = false,
   onOpenPwa,
 }: AppSidebarProps) {
@@ -112,7 +110,6 @@ export function AppSidebar({
         </a>
         <div className="sidebar-divider" aria-hidden="true" />
         <div className="sidebar-telemetry">
-          {gatewayLabel && <StatusChip state="normal">{gatewayLabel}</StatusChip>}
           <StatusChip state={connection.connected ? "normal" : "warning"}>
             <span className="connection" data-connected={connection.connected} role="status">
               {connection.label}
@@ -302,8 +299,8 @@ export function ChatTopBar({
             mode === "sfw"
               ? "SFW 모드에서는 보이스를 사용할 수 없습니다"
               : speechEnabled
-                ? "보이스 재생 켜짐 · 클릭하면 보이스 생성을 중지합니다"
-                : "보이스 생성하지 않음 · 클릭하면 보이스를 다시 재생합니다"
+                ? "보이스 끄기"
+                : "보이스 켜기"
           }
           onClick={onToggleSpeech}
         >
@@ -366,7 +363,6 @@ export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavP
         onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href, onNavigate)}
       >
         <span className="settings-subnav-label">{SETTINGS_LICENSE_ITEM.label}</span>
-        <span className="settings-subnav-meta">{SETTINGS_LICENSE_ITEM.meta}</span>
       </a>
     </nav>
   );

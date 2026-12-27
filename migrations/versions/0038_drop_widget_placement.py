@@ -1,7 +1,7 @@
-"""0036_drop_widget_placement.sql
+"""0038_drop_widget_placement.sql
 
 Revision ID: f1b6d3e9c4a2
-Revises: d4a1e7c9b2f3
+Revises: b8e4f1a6c2d9
 Create Date: 2026-12-27
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "f1b6d3e9c4a2"
-down_revision = "d4a1e7c9b2f3"
+down_revision = "b8e4f1a6c2d9"
 branch_labels = None
 depends_on = None
 

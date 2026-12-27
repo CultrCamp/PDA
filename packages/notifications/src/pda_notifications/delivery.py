@@ -38,6 +38,7 @@ from pda_notifications.policy import (
     Severity,
     TimezoneSource,
     decide_routing,
+    quiet_hours_end,
 )
 from pda_notifications.service import NotificationService
 
@@ -53,6 +54,7 @@ class DeliveryPlan(BaseModel):
     fallback: tuple[ChannelKind, ...] = ()
     push_allowed: bool = False
     suppressed_by_quiet_hours: bool = False
+    deferred_until: datetime | None = None
 
 
 class ChannelTestResult(BaseModel):
@@ -96,8 +98,6 @@ def plan_delivery(
 ) -> DeliveryPlan:
     """Plan direct/fallback channel kinds for a notification severity."""
     decision = decide_routing(severity, policy, now=now, timezone=timezone)
-    if decision.deferred_by_quiet_hours:
-        return DeliveryPlan(suppressed_by_quiet_hours=True)
     usable = _usable_channels(channels)
     direct = tuple(kind for kind in routing.direct.get(severity, ()) if kind in usable)
     fallback = tuple(
@@ -105,10 +105,17 @@ def plan_delivery(
         for kind in routing.fallback.get(severity, ())
         if kind in usable and kind not in direct
     )
+    deferred_until = (
+        quiet_hours_end(now, policy.quiet_hours, timezone=timezone)
+        if decision.deferred_by_quiet_hours
+        else None
+    )
     return DeliveryPlan(
         direct=direct,
         fallback=fallback,
         push_allowed=decision.push_allowed,
+        suppressed_by_quiet_hours=decision.deferred_by_quiet_hours,
+        deferred_until=deferred_until,
     )
 
 
@@ -219,8 +226,11 @@ class NotificationDeliveryOrchestrator:
         channels: Mapping[ChannelKind, NotificationChannelRecord],
         kinds: Iterable[ChannelKind],
         now: datetime,
+        *,
+        next_attempt_at: datetime | None = None,
     ) -> list[DeliveryTaskSpec]:
-        expires_at = now + timedelta(seconds=routing.expires_after_seconds)
+        start_at = next_attempt_at or now
+        expires_at = start_at + timedelta(seconds=routing.expires_after_seconds)
         specs: list[DeliveryTaskSpec] = []
         for kind in kinds:
             record = channels.get(kind)
@@ -241,7 +251,7 @@ class NotificationDeliveryOrchestrator:
                             channel="smtp",
                             destination_ref=ref,
                             max_attempts=routing.max_attempts,
-                            next_attempt_at=now,
+                            next_attempt_at=start_at,
                             expires_at=expires_at,
                         )
                     )
@@ -253,7 +263,7 @@ class NotificationDeliveryOrchestrator:
                         channel=kind,
                         destination_ref=f"{kind}:{record.id}",
                         max_attempts=routing.max_attempts,
-                        next_attempt_at=now,
+                        next_attempt_at=start_at,
                         expires_at=expires_at,
                     )
                 )
@@ -296,8 +306,6 @@ class NotificationDeliveryOrchestrator:
             now,
             timezone=self._plan_timezone(),
         )
-        if plan.suppressed_by_quiet_hours:
-            return []
         specs: list[DeliveryTaskSpec] = []
         if plan.push_allowed:
             specs.append(
@@ -320,6 +328,7 @@ class NotificationDeliveryOrchestrator:
                     channels,
                     (*plan.direct, *plan.fallback),
                     now,
+                    next_attempt_at=plan.deferred_until,
                 )
             )
         tasks: list[DeliveryTask] = []
@@ -349,11 +358,15 @@ class NotificationDeliveryOrchestrator:
             now,
             timezone=self._plan_timezone(),
         )
-        if plan.suppressed_by_quiet_hours:
-            return []
         kinds = self._kinds_after_push(plan, push_sent)
         specs = await self._external_specs_async(
-            owner_id, notification, routing, channels, kinds, now
+            owner_id,
+            notification,
+            routing,
+            channels,
+            kinds,
+            now,
+            next_attempt_at=plan.deferred_until,
         )
         for spec in specs:
             await self._store.enqueue_task(spec, now)
@@ -379,11 +392,15 @@ class NotificationDeliveryOrchestrator:
             moment,
             timezone=self._plan_timezone(),
         )
-        if plan.suppressed_by_quiet_hours:
-            return [], ()
         kinds = self._kinds_after_push(plan, push_sent)
         specs = await self._external_specs_async(
-            owner_id, notification, routing_value, channels, kinds, moment
+            owner_id,
+            notification,
+            routing_value,
+            channels,
+            kinds,
+            moment,
+            next_attempt_at=plan.deferred_until,
         )
         return specs, kinds
 

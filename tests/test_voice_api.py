@@ -1173,9 +1173,7 @@ def test_voice_registry_stop_owner_stops_active_session_and_drops_late_frames() 
                 )
             )
         )
-        await session.handle(
-            json.dumps(frame("voice.commit", str(old_generation), 2))
-        )
+        await session.handle(json.dumps(frame("voice.commit", str(old_generation), 2)))
         assert session.turn_id is None
         # Late output frames from the previous generation are dropped.
         await session.emit(old_generation, "speech.chunk", audio="late")
@@ -1236,7 +1234,13 @@ def test_voice_events_include_active_character_generation_and_epoch(tmp_path) ->
         event
         for event in events
         if event["type"]
-        in {"voice.plan", "speech.chunk", "speech.completed", "speech.stopped", "voice.failed"}
+        in {
+            "voice.plan",
+            "speech.chunk",
+            "speech.completed",
+            "speech.stopped",
+            "voice.failed",
+        }
     ]
     assert relevant
     assert all(

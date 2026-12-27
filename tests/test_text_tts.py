@@ -903,7 +903,6 @@ def test_text_turn_normal_mode_with_speech_enabled_still_speaks(tmp_path):
     assert len(tts.requests) == 2
 
 
-
 def test_text_turn_rejects_unknown_mode_without_starting_tts(tmp_path):
     tts = RecordingTTS()
     app, _auth, _chat = fixture(tmp_path, tts=tts)

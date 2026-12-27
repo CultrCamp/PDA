@@ -62,6 +62,12 @@ def _finite(value: float) -> float:
     return value if math.isfinite(value) else 0.0
 
 
+def clamp_expression_intensity(value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError("expression intensity must be finite")
+    return float(max(0.0, min(1.0, value)))
+
+
 def decay_emotion(
     emotion: EmotionState,
     limits: EmotionLimits,
@@ -377,7 +383,9 @@ class EmotionEngine:
         return await self.store.get_expression_intensity(owner_id)
 
     async def set_expression_intensity(self, owner_id: UUID, value: float) -> float:
-        return await self.store.set_expression_intensity(owner_id, value)
+        return await self.store.set_expression_intensity(
+            owner_id, clamp_expression_intensity(value)
+        )
 
 
 def default_stored(now: datetime) -> StoredEmotion:

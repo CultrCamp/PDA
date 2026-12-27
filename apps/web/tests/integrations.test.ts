@@ -81,7 +81,7 @@ test("formatArgsInput round-trips through parseArgsInput", () => {
 
 test("transportSummary distinguishes HTTP, STDIO and native adapters", () => {
   assert.equal(transportSummary(integration()), "https://mcp.example.test/mcp");
-  assert.equal(transportSummary(integration({ kind: "mcp_http", endpoint: null })), "(endpoint 미설정)");
+  assert.equal(transportSummary(integration({ kind: "mcp_http", endpoint: null })), "(서버 주소 미설정)");
   assert.equal(
     transportSummary(
       integration({ kind: "mcp_stdio", endpoint: null, command: "python", args: ["-m", "server"] }),
@@ -90,7 +90,7 @@ test("transportSummary distinguishes HTTP, STDIO and native adapters", () => {
   );
   assert.equal(
     transportSummary(integration({ kind: "mcp_stdio", command: null, args: [] })),
-    "(command 미설정)",
+    "(실행 명령 미설정)",
   );
   assert.equal(transportSummary(integration({ kind: "native", endpoint: null })), "서버 내장 어댑터");
 });
@@ -102,7 +102,7 @@ test("effectLabel maps known effects and preserves unknown values", () => {
 });
 
 test("summarizeToolEffects lists unique permission labels", () => {
-  assert.equal(summarizeToolEffects([]), "발견된 도구 없음");
+  assert.equal(summarizeToolEffects([]), "도구 없음");
   assert.equal(
     summarizeToolEffects([tool("status", "server_read"), tool("metrics", "server_read")]),
     "2개 도구 · 서버 읽기",

@@ -172,23 +172,23 @@ export const EFFECT_LABELS: Record<string, string> = {
 export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   integration_missing: "요청한 MCP 통합을 찾을 수 없습니다.",
   integration_label_conflict: "같은 이름의 MCP 통합이 이미 있습니다.",
-  command_not_allowed: "허용되지 않은 STDIO 실행 명령입니다. 서버 command allowlist를 확인해 주세요.",
-  cwd_not_allowed: "허용되지 않은 STDIO 작업 디렉터리입니다. 서버 작업 디렉터리 allowlist를 확인해 주세요.",
-  endpoint_not_allowed: "허용되지 않은 MCP endpoint입니다. HTTPS와 서버 endpoint allowlist를 확인해 주세요.",
+  command_not_allowed: "STDIO 실행 명령을 사용할 수 없습니다. 서버 설정을 확인해 주세요.",
+  cwd_not_allowed: "STDIO 작업 디렉터리를 사용할 수 없습니다. 서버 설정을 확인해 주세요.",
+  endpoint_not_allowed: "MCP 서버 주소를 사용할 수 없습니다. HTTPS 주소인지 서버 설정을 확인해 주세요.",
   auth_not_allowed: "MCP HTTP 통합에만 인증을 설정할 수 있습니다.",
   secret_required: "인증 방식에 필요한 비밀값을 입력해 주세요.",
   auth_header_required: "인증 헤더 이름을 확인해 주세요.",
   auth_query_param_required: "인증 쿼리 파라미터 이름을 확인해 주세요.",
-  oauth2_token_url_required: "OAuth2 토큰 URL을 입력해 주세요.",
-  oauth2_token_url_invalid: "OAuth2 토큰 URL은 HTTPS여야 합니다.",
-  oauth2_authorization_url_required: "OAuth2 인증 URL을 입력해 주세요.",
-  oauth2_authorization_url_invalid: "OAuth2 인증 URL은 HTTPS여야 합니다.",
-  oauth2_client_id_required: "OAuth2 Client ID를 입력해 주세요.",
-  oauth_not_configured: "OAuth2 Authorization Code 설정이 완료되지 않았습니다.",
-  oauth_state_invalid: "OAuth2 인증 상태가 유효하지 않거나 만료되었습니다.",
-  oauth_exchange_failed: "OAuth2 토큰 교환에 실패했습니다.",
-  oauth_not_authorized: "OAuth2 인증이 필요합니다. 연동 화면에서 인증을 시작해 주세요.",
-  oauth_token_refresh_failed: "OAuth2 토큰을 갱신하지 못했습니다. 다시 인증해 주세요.",
+  oauth2_token_url_required: "토큰 URL을 입력해 주세요.",
+  oauth2_token_url_invalid: "토큰 URL은 HTTPS여야 합니다.",
+  oauth2_authorization_url_required: "인증 URL을 입력해 주세요.",
+  oauth2_authorization_url_invalid: "인증 URL은 HTTPS여야 합니다.",
+  oauth2_client_id_required: "클라이언트 ID를 입력해 주세요.",
+  oauth_not_configured: "인증 설정이 완료되지 않았습니다.",
+  oauth_state_invalid: "인증 상태가 유효하지 않거나 만료되었습니다.",
+  oauth_exchange_failed: "토큰 교환에 실패했습니다.",
+  oauth_not_authorized: "인증이 필요합니다. 연동 화면에서 인증을 시작해 주세요.",
+  oauth_token_refresh_failed: "토큰을 갱신하지 못했습니다. 다시 인증해 주세요.",
   integration_disabled: "비활성화된 MCP 통합입니다.",
   secret_missing: "MCP 인증 비밀이 저장되지 않았습니다. 비밀값을 다시 입력해 주세요.",
   discovery_failed: "MCP 서버에서 도구 목록을 가져오지 못했습니다.",
@@ -204,7 +204,7 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   invalid_request: "입력값을 확인해 주세요.",
 };
 
-/** 등록은 저장됐지만 발견·검증 단계에서 실패할 수 있는 오류 코드. */
+/** 등록은 저장됐지만 설정 확인 단계에서 실패할 수 있는 오류 코드. */
 export const POST_CREATE_FAILURE_CODES: ReadonlySet<string> = new Set([
   "discovery_failed",
   "widget_discovery_failed",
@@ -262,7 +262,7 @@ export function effectLabel(effect: string): string {
 }
 
 export function summarizeToolEffects(tools: readonly IntegrationToolItem[]): string {
-  if (tools.length === 0) return "발견된 도구 없음";
+  if (tools.length === 0) return "도구 없음";
   const effects = [...new Set(tools.map((tool) => effectLabel(tool.effect)))];
   return `${tools.length}개 도구 · ${effects.join(", ")}`;
 }
@@ -339,9 +339,9 @@ export function formatArgsInput(args: readonly string[]): string {
 }
 
 export function transportSummary(item: IntegrationItem): string {
-  if (item.kind === "mcp_http") return item.endpoint ?? "(endpoint 미설정)";
+  if (item.kind === "mcp_http") return item.endpoint ?? "(서버 주소 미설정)";
   if (item.kind === "mcp_stdio") {
-    return [item.command ?? "", ...item.args].filter(Boolean).join(" ") || "(command 미설정)";
+    return [item.command ?? "", ...item.args].filter(Boolean).join(" ") || "(실행 명령 미설정)";
   }
   return "서버 내장 어댑터";
 }

@@ -67,7 +67,9 @@ EXPECTED_ORDER = [
     "0033_notification_channels.sql",
     "0034_context_capture_tombstone.sql",
     "0035_context_capture_limits.sql",
-    "0036_drop_widget_placement.sql",
+    "0036_chat_submission_receipt.sql",
+    "0037_chat_submission_tombstone.sql",
+    "0038_drop_widget_placement.sql",
 ]
 
 
@@ -1267,7 +1269,7 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
         try:
             async with engine.connect() as connection:
                 await connection.run_sync(
-                    lambda sync: _upgrade_to(sync, "d4a1e7c9b2f3")
+                    lambda sync: _upgrade_to(sync, "b8e4f1a6c2d9")
                 )
                 await connection.commit()
 
@@ -1650,7 +1652,7 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
 
             async with engine.connect() as connection:
                 await connection.run_sync(
-                    lambda sync: _downgrade_to(sync, "d4a1e7c9b2f3")
+                    lambda sync: _downgrade_to(sync, "b8e4f1a6c2d9")
                 )
                 await connection.commit()
 

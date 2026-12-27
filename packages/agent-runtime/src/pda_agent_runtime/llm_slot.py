@@ -10,6 +10,7 @@ import asyncio
 import errno
 import logging
 import os
+import shutil
 import threading
 from collections.abc import Coroutine, Generator
 from contextlib import contextmanager
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Column,
@@ -384,18 +385,30 @@ class LLMSlotStore:
     @classmethod
     def initialize(cls, directory: Path, *, subscription_id: UUID) -> LLMSlotStore:
         """Provision a new directory once, before this subscription starts work."""
-        store = cls(directory, subscription_id=subscription_id)
-        store._directory.mkdir(mode=0o700)
-        store._lock_path.touch(mode=0o600, exist_ok=False)
-        now = _utc_now()
-        # A fresh file is created through a temporary engine that allows creation.
-        create_url = f"sqlite+aiosqlite:///{store._db_path.as_posix()}"
-        engine = create_async_engine(create_url, poolclass=NullPool)
+        target = directory.resolve()
+        if target.exists():
+            raise FileExistsError(f"LLM slot directory already exists: {target}")
+        staging = target.parent / f".{target.name}.init-{uuid4().hex}"
         try:
-            store._engine.run(_initialize_schema(engine, subscription_id, now))
-        finally:
-            store._engine.run(engine.dispose())
-        return store
+            staging.mkdir(mode=0o700)
+            staging_store = cls(staging, subscription_id=subscription_id)
+            staging_store._lock_path.touch(mode=0o600, exist_ok=False)
+            now = _utc_now()
+            # A fresh file is created through a temporary engine that allows creation.
+            create_url = f"sqlite+aiosqlite:///{staging_store._db_path.as_posix()}"
+            engine = create_async_engine(create_url, poolclass=NullPool)
+            try:
+                staging_store._engine.run(
+                    _initialize_schema(engine, subscription_id, now)
+                )
+            finally:
+                staging_store._engine.run(engine.dispose())
+            staging_store._engine.close()
+            staging.rename(target)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        return cls(target, subscription_id=subscription_id)
 
     @contextmanager
     def _open(self) -> Generator[_LockedSlot]:

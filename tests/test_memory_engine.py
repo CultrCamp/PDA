@@ -853,3 +853,112 @@ def test_memory_delete_propagates_to_revisions_links_tombstone_and_outbox() -> N
     import asyncio
 
     asyncio.run(run())
+
+
+def test_automatic_create_skips_tombstoned_memory_and_user_can_recreate() -> None:
+    import asyncio
+
+    async def run() -> None:
+        owner_id = uuid4()
+        now = datetime(2026, 12, 22, tzinfo=UTC)
+        store = InMemoryMemoryStore()
+        engine = MemoryEngine(store, clock=lambda: now)
+        created = await engine.apply(owner_id, _proposal(), actor="user")
+        assert created.applied is True
+        assert created.memory is not None
+        memory = created.memory
+        deleted = await engine.apply(
+            owner_id,
+            _proposal(
+                op="delete",
+                existing_id=memory.id,
+                expected_version=memory.version,
+            ),
+            actor="user",
+        )
+        assert deleted.applied is True
+
+        recreated = await engine.apply(
+            owner_id,
+            _proposal(content="  USER   prefers synthetic tea. "),
+            actor="memory_role",
+            origin_character_id=_CHARACTER_ID,
+            origin_conversation_id=_CONVERSATION_ID,
+            origin_turn_id=_TURN_ID,
+        )
+        assert recreated.applied is False
+        assert recreated.kind == "skipped"
+        assert recreated.reason == "tombstoned"
+        assert recreated.memory is not None
+        assert recreated.memory.id == memory.id
+        assert (
+            await engine.search(
+                owner_id, MemoryQuery(), allowed_character_id=_CHARACTER_ID
+            )
+            == []
+        )
+
+        # Explicit user creation is still allowed after deletion.
+        user_created = await engine.apply(owner_id, _proposal(), actor="user")
+        assert user_created.applied is True
+        assert user_created.memory is not None
+        assert user_created.memory.id != memory.id
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("op", ["delete", "pin"])
+def test_non_user_cannot_delete_or_pin_core_memory(op: str) -> None:
+    import asyncio
+
+    async def run() -> None:
+        owner_id = uuid4()
+        now = datetime(2026, 12, 22, tzinfo=UTC)
+        store = InMemoryMemoryStore()
+        engine = MemoryEngine(store, clock=lambda: now)
+        created = await engine.apply(
+            owner_id,
+            _proposal(
+                scope_kind="character",
+                character_id=_CHARACTER_ID,
+                type="relational",
+                area="self",
+                layer="core",
+                pinned=False,
+            ),
+            actor="user",
+        )
+        assert created.applied is True
+        assert created.memory is not None
+        memory = created.memory
+        assert memory.layer == "core"
+
+        outcome = await engine.apply(
+            owner_id,
+            _proposal(
+                op=op,
+                scope_kind="character",
+                character_id=_CHARACTER_ID,
+                type="relational",
+                area="self",
+                layer="long_term",
+                pinned=True,
+                existing_id=memory.id,
+                expected_version=memory.version,
+            ),
+            actor="memory_role",
+            origin_character_id=_CHARACTER_ID,
+            origin_conversation_id=_CONVERSATION_ID,
+            origin_turn_id=_TURN_ID,
+        )
+        assert outcome.applied is False
+        assert outcome.kind == "skipped"
+        assert outcome.reason == "core_memory_requires_user"
+        assert outcome.memory is not None
+        assert outcome.memory.id == memory.id
+        current = await engine.get(owner_id, memory.id)
+        assert current.status == "active"
+        assert current.pinned is False
+        assert current.version == memory.version
+
+    asyncio.run(run())

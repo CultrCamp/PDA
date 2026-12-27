@@ -1,0 +1,10 @@
+{
+  "role": "neutral_calibration",
+  "prompt_version": 1,
+  "prompt_file": "prompt.md",
+  "prompt_sha256": "474b114916c977ca9021f87a60f4f3f700c15174be146640a4fe85efec388833",
+  "input_schema": "NeutralCalibrationRequest",
+  "output_schema": "NeutralCalibrationProposal",
+  "allowed_tool_classes": [],
+  "execution_mode": "llm"
+}

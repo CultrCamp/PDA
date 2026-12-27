@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   RealtimeEventTracker,
+  applyTurnLifecycle,
   buildRealtimeUrl,
   mergeMessages,
+  messageCatchUpCursor,
+  shouldScheduleReconnectAfterLoadFailure,
+  turnStateForLifecycleEvent,
 } from "../src/realtime.ts";
 import {
   detectInstallSupport,
@@ -127,6 +131,146 @@ test("mergeMessages prevents duplicate messages and updates state on REST catch-
   assert.equal(merged.length, 2);
   assert.equal(merged[0].state, "succeeded");
   assert.equal(merged[1].text, "최종 답변");
+});
+
+test("message catch-up uses the tail cursor for pending states instead of full history refetch", () => {
+  const pending: Message[] = [
+    {
+      id: "m1",
+      conversation_id: "c1",
+      turn_id: "t1",
+      sequence: 4,
+      role: "user",
+      text: "질문",
+      state: "queued",
+      error_code: null,
+      created_at: "2026-12-20T12:00:00Z",
+      version: 1,
+    },
+    {
+      id: "m2",
+      conversation_id: "c1",
+      turn_id: "t1",
+      sequence: 5,
+      role: "assistant",
+      text: "",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:01Z",
+      version: 1,
+    },
+  ];
+  assert.equal(messageCatchUpCursor(pending, false), 5);
+  assert.equal(messageCatchUpCursor(pending, true), 0);
+  assert.equal(messageCatchUpCursor([], false), 0);
+});
+
+test("turn lifecycle events update local message state and preserve fresher state during merge", () => {
+  assert.equal(turnStateForLifecycleEvent("chat.queued"), "queued");
+  assert.equal(turnStateForLifecycleEvent("chat.started"), "running");
+  assert.equal(turnStateForLifecycleEvent("chat.completed"), "succeeded");
+  assert.equal(turnStateForLifecycleEvent("chat.cancelled"), "cancelled");
+  assert.equal(turnStateForLifecycleEvent("chat.failed"), "failed");
+  assert.equal(turnStateForLifecycleEvent("chat.delta"), null);
+
+  const messages: Message[] = [
+    {
+      id: "m1",
+      conversation_id: "c1",
+      turn_id: "t1",
+      sequence: 1,
+      role: "user",
+      text: "질문",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:00Z",
+      version: 2,
+    },
+    {
+      id: "m2",
+      conversation_id: "c1",
+      turn_id: "t1",
+      sequence: 2,
+      role: "assistant",
+      text: "",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:01Z",
+      version: 2,
+    },
+    {
+      id: "m3",
+      conversation_id: "c1",
+      turn_id: "t2",
+      sequence: 3,
+      role: "user",
+      text: "다른 질문",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:02Z",
+      version: 1,
+    },
+  ];
+  const next = applyTurnLifecycle(messages, "t1", "succeeded");
+  assert.equal(next[0].state, "succeeded");
+  assert.equal(next[0].version, 2, "local lifecycle must not fake a version bump");
+  assert.equal(next[1].state, "succeeded");
+  assert.equal(next[1].version, 2);
+  assert.equal(next[2], messages[2], "unrelated turns stay untouched");
+  assert.equal(applyTurnLifecycle(next, "t1", "succeeded"), next, "no-op when already current");
+
+  // A stale non-terminal REST payload at the same version must not regress state.
+  const staleRest = [{ ...messages[0], state: "running", version: 2 }];
+  const merged = mergeMessages(next, staleRest);
+  assert.equal(merged.find(message => message.id === "m1")?.state, "succeeded");
+  const staleQueued = [{ ...messages[0], state: "queued", version: 2 }];
+  const mergedQueued = mergeMessages(next, staleQueued);
+  assert.equal(mergedQueued.find(message => message.id === "m1")?.state, "succeeded");
+});
+
+test("mergeMessages accepts same-version REST updates after local lifecycle", () => {
+  const messages: Message[] = [
+    {
+      id: "m1",
+      conversation_id: "c1",
+      turn_id: "t1",
+      sequence: 1,
+      role: "assistant",
+      text: "답변",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:00Z",
+      version: 4,
+    },
+  ];
+  const local = applyTurnLifecycle(messages, "t1", "succeeded");
+  assert.equal(local[0].state, "succeeded");
+  assert.equal(local[0].version, 4);
+
+  const expiredRest: Message[] = [
+    {
+      ...local[0],
+      expired: true,
+      expires_at: "2026-12-21T00:00:00Z",
+      error_code: "expired",
+    },
+  ];
+  const merged = mergeMessages(local, expiredRest);
+  assert.equal(merged[0].expired, true);
+  assert.equal(merged[0].expires_at, "2026-12-21T00:00:00Z");
+  assert.equal(merged[0].error_code, "expired");
+  assert.equal(merged[0].state, "succeeded");
+
+  // A stale queued REST payload at the same version cannot overwrite succeeded.
+  const staleQueued: Message[] = [{ ...local[0], state: "queued", version: 4 }];
+  const mergedQueued = mergeMessages(local, staleQueued);
+  assert.equal(mergedQueued[0].state, "succeeded");
+});
+
+test("initial load failure schedules reconnect when online even at attempt zero", () => {
+  assert.equal(shouldScheduleReconnectAfterLoadFailure(true, 0), true);
+  assert.equal(shouldScheduleReconnectAfterLoadFailure(false, 0), false);
+  assert.equal(shouldScheduleReconnectAfterLoadFailure(true, 3), true);
 });
 
 test("buildRealtimeUrl constructs WS and SSE URLs with cursor parameter", () => {

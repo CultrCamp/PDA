@@ -22,7 +22,7 @@ from pda_persistence.characters import (
     VoiceUpdate,
     activation_request_hash,
 )
-from pda_persistence.chat import ChatMissing
+from pda_persistence.chat import ChatConflict, ChatMissing
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.schema import (
@@ -476,13 +476,17 @@ async def _exercise_noop(dsn: str) -> None:
         assert row["cancel_requested"] is False
         async with sessions() as session:
             receipt = (
-                await session.execute(
-                    select(character_activation).where(
-                        character_activation.c.owner_id == owner_id,
-                        character_activation.c.idempotency_key == key,
+                (
+                    await session.execute(
+                        select(character_activation).where(
+                            character_activation.c.owner_id == owner_id,
+                            character_activation.c.idempotency_key == key,
+                        )
                     )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             assert receipt["generation_id"] == state.active.generation_id
             assert receipt["epoch"] == state.active.epoch
             assert receipt["active_version"] == state.active.version
@@ -532,9 +536,7 @@ async def _exercise_cancel_jobs(dsn: str) -> None:
             before_running = (
                 (
                     await session.execute(
-                        select(chat_job).where(
-                            chat_job.c.id == running_claim.turn.id
-                        )
+                        select(chat_job).where(chat_job.c.id == running_claim.turn.id)
                     )
                 )
                 .mappings()
@@ -554,20 +556,28 @@ async def _exercise_cancel_jobs(dsn: str) -> None:
 
         async with sessions() as session:
             queued_row = (
-                await session.execute(
-                    select(chat_job).where(chat_job.c.id == queued_turn.id)
+                (
+                    await session.execute(
+                        select(chat_job).where(chat_job.c.id == queued_turn.id)
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             assert queued_row["state"] == "cancelled"
             assert queued_row["checkpoint"] == "terminal"
             assert queued_row["error_code"] == "character_switched"
             assert queued_row["lease_owner"] is None
 
             running_row = (
-                await session.execute(
-                    select(chat_job).where(chat_job.c.id == running_claim.turn.id)
+                (
+                    await session.execute(
+                        select(chat_job).where(chat_job.c.id == running_claim.turn.id)
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             assert running_row["state"] == "running"
             assert running_row["cancel_requested"] is True
             assert running_row["version"] == before_running["version"] + 1
@@ -576,10 +586,14 @@ async def _exercise_cancel_jobs(dsn: str) -> None:
             assert running_row["lease_until"] == before_running["lease_until"]
 
             specialist = (
-                await session.execute(
-                    select(job).where(job.c.id == specialist_job_id)
+                (
+                    await session.execute(
+                        select(job).where(job.c.id == specialist_job_id)
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             assert specialist["state"] == "queued"
             assert specialist["origin_character_id"] == first.id
             assert specialist["bundle_version"] == 1
@@ -596,9 +610,7 @@ async def _exercise_cancel_jobs(dsn: str) -> None:
                 .mappings()
                 .all()
             )
-        assert any(
-            event["type"] == "character.changed" for event in chat_events
-        )
+        assert any(event["type"] == "character.changed" for event in chat_events)
 
         # Cancelling a turn in the now-inactive conversation still succeeds.
         cancelled = await chat.cancel(owner_id, queued_turn.id)
@@ -649,13 +661,9 @@ async def _exercise_submit_generation(dsn: str) -> None:
         # Without an active character row, turns still submit without a generation.
         async with sessions() as session, session.begin():
             await session.execute(
-                delete(active_character).where(
-                    active_character.c.owner_id == owner_id
-                )
+                delete(active_character).where(active_character.c.owner_id == owner_id)
             )
-        legacy_turn = await chat.submit(
-            owner_id, uuid4(), "Legacy turn", uuid4()
-        )
+        legacy_turn = await chat.submit(owner_id, uuid4(), "Legacy turn", uuid4())
         assert legacy_turn.character_generation_id is None
         assert first.id != second.id
     finally:
@@ -708,9 +716,7 @@ async def _exercise_legacy_unmapped_activation(dsn: str) -> None:
         owner_id, chat, store, legacy, character_id = await _seed_legacy_unmapped(
             sessions, cipher
         )
-        with pytest.raises(
-            CharacterConflict, match="character_mapping_required"
-        ):
+        with pytest.raises(CharacterConflict, match="character_mapping_required"):
             await store.active_state(owner_id)
         # A queued turn in the legacy unmapped conversation is cancelled on bind.
         legacy_turn = await chat.submit(owner_id, uuid4(), "Legacy turn", uuid4())
@@ -775,10 +781,14 @@ async def _exercise_legacy_unmapped_activation(dsn: str) -> None:
             ).all()
             assert len(active_rows) == 1
             turn_row = (
-                await session.execute(
-                    select(chat_job).where(chat_job.c.id == legacy_turn.id)
+                (
+                    await session.execute(
+                        select(chat_job).where(chat_job.c.id == legacy_turn.id)
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             assert turn_row["state"] == "cancelled"
             assert turn_row["checkpoint"] == "terminal"
             assert turn_row["error_code"] == "character_switched"
@@ -891,12 +901,58 @@ async def _exercise_submit_rechecks_active(dsn: str) -> None:
             ).all()
             old_jobs = (
                 await session.execute(
-                    select(chat_job.c.id).where(
-                        chat_job.c.conversation_id == legacy.id
-                    )
+                    select(chat_job.c.id).where(chat_job.c.conversation_id == legacy.id)
                 )
             ).all()
             assert len(new_jobs) == 1
             assert old_jobs == []
+    finally:
+        await engine.dispose()
+
+
+def test_submit_replay_after_character_switch_returns_original_turn(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_replay_after_switch(postgres_dsn))
+
+
+async def _exercise_replay_after_switch(dsn: str) -> None:
+    engine, sessions, cipher = await _database(dsn)
+    try:
+        owner_id, chat, store, legacy, _first, second = await _seed_characters(
+            sessions, cipher
+        )
+        key = uuid4()
+        original = await chat.submit(owner_id, key, "Original request", uuid4())
+        assert original.conversation_id == legacy.id
+        await store.activate(
+            owner_id,
+            second.id,
+            CharacterActivate(expected_version=1, expected_epoch=1),
+            idempotency_key=uuid4(),
+            trace_id=uuid4(),
+        )
+        new_active = await chat.active(owner_id)
+        assert new_active.id != legacy.id
+        replay = await chat.submit(owner_id, key, "Original request", uuid4())
+        assert replay.id == original.id
+        assert replay.conversation_id == legacy.id
+        with pytest.raises(ChatConflict):
+            await chat.submit(owner_id, key, "Changed request", uuid4())
+        async with sessions() as session:
+            new_jobs = (
+                await session.execute(
+                    select(chat_job.c.id).where(
+                        chat_job.c.conversation_id == new_active.id
+                    )
+                )
+            ).all()
+            old_jobs = (
+                await session.execute(
+                    select(chat_job.c.id).where(chat_job.c.conversation_id == legacy.id)
+                )
+            ).all()
+        assert new_jobs == []
+        assert len(old_jobs) == 1
     finally:
         await engine.dispose()

@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
@@ -218,3 +219,33 @@ def test_different_subscription_cannot_reuse_store(tmp_path: Path) -> None:
     with pytest.raises(LLMSlotUnavailable):
         asyncio.run(collect(gateway, make_request()))
     assert not (tmp_path / "submissions").exists()
+
+
+def test_slot_initialize_cleans_up_staging_on_mid_init_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pda_agent_runtime import llm_slot
+
+    directory = tmp_path / "gateway"
+    subscription_id = uuid4()
+    original = llm_slot._initialize_schema
+
+    async def failing_schema(engine, subscription_id: UUID, now: str) -> None:
+        del subscription_id, now
+        async with engine.connect() as connection:
+            await connection.execute(text("CREATE TABLE partial (id INTEGER)"))
+            await connection.commit()
+        raise RuntimeError("simulated mid-initialization failure")
+
+    monkeypatch.setattr(llm_slot, "_initialize_schema", failing_schema)
+    with pytest.raises(RuntimeError, match="simulated mid-initialization failure"):
+        LLMSlotStore.initialize(directory, subscription_id=subscription_id)
+    assert not directory.exists()
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.setattr(llm_slot, "_initialize_schema", original)
+    store = LLMSlotStore.initialize(directory, subscription_id=subscription_id)
+    try:
+        assert store.state().lifecycle_state == "idle"
+    finally:
+        store.close()

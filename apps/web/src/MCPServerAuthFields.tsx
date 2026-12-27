@@ -82,7 +82,7 @@ export function MCPServerAuthFields({
       {value.authType === "oauth2" && (
         <>
           <div className="provider-form-row">
-            <label htmlFor={`${idPrefix}-oauth2-flow`}>OAuth2 흐름</label>
+            <label htmlFor={`${idPrefix}-oauth2-flow`}>인증 흐름</label>
             <select
               id={`${idPrefix}-oauth2-flow`}
               value={value.oauth2Flow}
@@ -97,7 +97,7 @@ export function MCPServerAuthFields({
           </div>
           {value.oauth2Flow === "authorization_code" && (
             <div className="provider-form-row">
-              <label htmlFor={`${idPrefix}-oauth2-authorization-url`}>OAuth2 인증 URL</label>
+              <label htmlFor={`${idPrefix}-oauth2-authorization-url`}>인증 URL</label>
               <input
                 id={`${idPrefix}-oauth2-authorization-url`}
                 type="url"
@@ -110,7 +110,7 @@ export function MCPServerAuthFields({
             </div>
           )}
           <div className="provider-form-row">
-            <label htmlFor={`${idPrefix}-oauth2-token-url`}>OAuth2 토큰 URL</label>
+            <label htmlFor={`${idPrefix}-oauth2-token-url`}>토큰 URL</label>
             <input
               id={`${idPrefix}-oauth2-token-url`}
               type="url"
@@ -122,7 +122,7 @@ export function MCPServerAuthFields({
             />
           </div>
           <div className="provider-form-row">
-            <label htmlFor={`${idPrefix}-oauth2-client-id`}>OAuth2 Client ID</label>
+            <label htmlFor={`${idPrefix}-oauth2-client-id`}>클라이언트 ID</label>
             <input
               id={`${idPrefix}-oauth2-client-id`}
               value={value.oauth2ClientId}
@@ -132,7 +132,7 @@ export function MCPServerAuthFields({
             />
           </div>
           <div className="provider-form-row">
-            <label htmlFor={`${idPrefix}-oauth2-scope`}>OAuth2 Scope (선택)</label>
+            <label htmlFor={`${idPrefix}-oauth2-scope`}>권한 범위 (선택)</label>
             <input
               id={`${idPrefix}-oauth2-scope`}
               value={value.oauth2Scope}
@@ -169,9 +169,7 @@ export function MCPServerAuthFields({
         </label>
       )}
       <p className="provider-meta">
-        비밀값은 서버에 암호화 저장되며 저장 후 다시 표시하지 않습니다. OAuth2 Client
-        Credentials는 토큰을 즉시 발급받고, Authorization Code는 연동 화면에서 인증을 시작해
-        토큰을 저장합니다.
+        비밀값은 서버에 암호화 저장되며 저장 후 다시 표시하지 않습니다.
       </p>
     </fieldset>
   );

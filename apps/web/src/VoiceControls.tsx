@@ -68,7 +68,7 @@ export function VoiceControls({
       active.sink?.disconnect();
       if (active.node) active.node.port.onmessage = null;
       clearTimeout(active.timer);
-      active.performance.stop('stopped');
+      active.performance.abort('stopped');
       void active.context.close();
     }
     mute.current = false;
@@ -100,9 +100,10 @@ export function VoiceControls({
     if (!active) return;
     active.session.setSpeech(speechEnabled);
     if (!speechEnabled) {
-      const hadPlayback = active.performance.stop('speech_disabled');
+      const hadPlayback = active.performance.suppress('speech_disabled');
       if (hadPlayback) setStatus('음성 재생 중지됨');
     } else if (active.generationId) {
+      active.performance.resume();
       active.performance.beginGeneration(active.generationId);
     } else {
       active.performance.resume();
@@ -248,7 +249,7 @@ export function VoiceControls({
   }
 
   return <section className="voice-dock" aria-label="음성 대화">
-    {capabilities && !capabilities.tts.available && <span className="voice-feedback" role="alert">TTS가 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.</span>}
+    {capabilities && !capabilities.tts.available && <span className="voice-feedback" role="alert">음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.</span>}
     <span className={`voice-float${recording ? ' voice-float-active' : ''}`}>
       {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
       <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>
@@ -256,7 +257,7 @@ export function VoiceControls({
     </span>
     <button type="button" className={`ui-button ui-button-ghost ui-button-sm voice-start${recording ? ' voice-recording' : ''}`} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>
       <MicIcon />
-      <span className="voice-start-label">{recording ? '■' : '음성 · PTT'}</span>
+      <span className="voice-start-label">{recording ? '■' : '음성'}</span>
     </button>
   </section>;
 }

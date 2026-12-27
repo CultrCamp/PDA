@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   archiveConversation,
@@ -28,6 +28,7 @@ import {
   serverTimezoneLabel,
 } from "./dateGroups";
 import type { HistoryDatePreset } from "./dateGroups";
+import { historyLoadKey } from "./historyLoad";
 
 export type AsyncUiState = "loading" | "ready" | "empty" | "error" | "denied" | "stale" | "degraded";
 
@@ -68,6 +69,8 @@ export function HistoryView({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
   const [query, setQuery] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -162,10 +165,23 @@ export function HistoryView({
     }
   }
 
+  const loadKey = historyLoadKey({
+    appliedFilters,
+    backendMode,
+    conversationId,
+    online,
+  });
+
   const loadData = useCallback(
     async (signal: AbortSignal) => {
       setErrorMessage("");
-      setStatus((prev) => (messages.length > 0 && !online ? "stale" : prev === "ready" ? "loading" : "loading"));
+      setStatus((prev) =>
+        messagesRef.current.length > 0 && !online
+          ? "stale"
+          : prev === "ready"
+            ? "loading"
+            : "loading",
+      );
       try {
         if (conversationId) {
           const [conv, convMessages] = await Promise.all([
@@ -228,7 +244,7 @@ export function HistoryView({
           notifyAuthDenied();
           return;
         }
-        if (!online && messages.length > 0) {
+        if (!online && messagesRef.current.length > 0) {
           setStatus("stale");
           setErrorMessage("오프라인 상태입니다. 마지막으로 불러온 이력을 표시하고 있습니다.");
           return;
@@ -241,7 +257,7 @@ export function HistoryView({
         );
       }
     },
-    [appliedFilters.from_date, appliedFilters.q, appliedFilters.to_date, backendMode, conversationId, messages.length, online],
+    [loadKey],
   );
 
   useEffect(() => {
@@ -403,7 +419,7 @@ export function HistoryView({
       )}
       {backendMode === "degraded" && (
         <p className="state-banner state-banner-degraded" role="alert">
-          제한 모드(Degraded): 백엔드 워커가 준비되지 않아 이력 조회만 가능하거나 응답이 지연될 수 있습니다.
+          응답이 지연될 수 있습니다. 이력 조회는 계속 사용할 수 있으며, 문제가 지속되면 새로고침해 주세요.
         </p>
       )}
       {effectiveState === "stale" && (

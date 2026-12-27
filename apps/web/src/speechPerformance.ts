@@ -12,6 +12,7 @@ export interface SpeechPlayer {
   readonly currentTime: number;
   readonly scheduledEnd?: number;
   readonly isStopped?: boolean;
+  begin?(): void;
   play(audio: string, sampleRate?: number, meta?: VoiceChunkMeta): void;
   complete(): void;
   stop(status?: string): boolean | void;
@@ -101,9 +102,13 @@ export class SpeechPerformance {
     this.player.setOnSchedule?.((info) => this.handleScheduled(info));
   }
 
-  /** Starts a new generation and discards all pending plans, cues and timers. */
+  /**
+   * Starts a new generation and discards all pending plans, cues and timers.
+   * Persistent suppression (SFW or speech disabled) is only cleared by resume().
+   */
   beginGeneration(generationId: string): void {
-    if (this.activeGeneration === generationId && !this.activeEnded && !this.suppressed) {
+    if (this.suppressed) return;
+    if (this.activeGeneration === generationId && !this.activeEnded) {
       return;
     }
     this.markActiveEnded();
@@ -112,7 +117,7 @@ export class SpeechPerformance {
     this.endedGenerations.delete(generationId);
     this.activeGeneration = generationId;
     this.activeEnded = false;
-    this.suppressed = false;
+    this.player.begin?.();
   }
 
   /** Permanently discards a generation (e.g. a cancelled turn) and clears its state. */
@@ -139,14 +144,16 @@ export class SpeechPerformance {
     }
   }
 
-  /** Invalidates the previous generation; the next event adopts its own generation. */
+  /**
+   * Invalidates the previous generation; the next event adopts its own generation.
+   * Persistent suppression (SFW or speech disabled) is only cleared by resume().
+   */
   beginTurn(): void {
     this.markActiveEnded();
     this.clearState();
     this.emit(null);
     this.activeGeneration = null;
     this.activeEnded = false;
-    this.suppressed = false;
   }
 
   get characterGenerationId(): string | null {
@@ -200,22 +207,53 @@ export class SpeechPerformance {
     }
   }
 
-  /** Stops playback immediately and suppresses late events (e.g. SFW switch). */
-  stop(reason?: string, status?: string): boolean {
+  /**
+   * Stops the active generation immediately without suppressing future
+   * generations. Late events from the aborted generation stay discarded, and
+   * the next valid generation is admitted and re-enables the player.
+   */
+  abort(reason?: string, status?: string): boolean {
     void reason;
     this.markActiveEnded();
     this.clearState();
     this.emit(null);
-    this.suppressed = true;
     this.activeGeneration = null;
     this.activeEnded = false;
     const hadPlayback = this.player.stop(status);
     return hadPlayback === true;
   }
 
-  /** Re-enables event handling after SFW; discarded generations stay terminal. */
+  /** Permanently suppresses playback (e.g. SFW or speech disabled) until resume(). */
+  suppress(reason?: string, status?: string): boolean {
+    const hadPlayback = this.abort(reason, status);
+    this.suppressed = true;
+    return hadPlayback;
+  }
+
+  /** Backwards-compatible alias for persistent suppression. */
+  stop(reason?: string, status?: string): boolean {
+    return this.suppress(reason, status);
+  }
+
+  /** Re-enables event handling after suppression; discarded generations stay terminal. */
   resume(): void {
     this.suppressed = false;
+  }
+
+  /**
+   * Finalizes playback when a turn ends even if speech.completed was lost.
+   * Marks the active generation ended so late speech events are discarded.
+   */
+  completeGeneration(generationId?: string): void {
+    if (this.suppressed) return;
+    if (generationId !== undefined) {
+      if (this.endedGenerations.has(generationId)) return;
+      if (this.activeGeneration === null || generationId !== this.activeGeneration) return;
+    } else if (this.activeGeneration === null) {
+      return;
+    }
+    this.markActiveEnded();
+    if (!this.player.isStopped) this.player.complete();
   }
 
   private handlePlan(event: SpeechPerformanceEvent): void {
@@ -487,6 +525,7 @@ export class SpeechPerformance {
     if (this.activeGeneration === null) {
       this.activeGeneration = generationId;
       this.activeEnded = false;
+      this.player.begin?.();
       return true;
     }
     if (generationId !== this.activeGeneration) {
@@ -495,6 +534,7 @@ export class SpeechPerformance {
       this.emit(null);
       this.activeGeneration = generationId;
       this.activeEnded = false;
+      this.player.begin?.();
       return true;
     }
     return !this.activeEnded;

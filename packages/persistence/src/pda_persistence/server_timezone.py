@@ -89,6 +89,16 @@ def _require_aware(instant: datetime, name: str = "instant") -> None:
         raise ValueError(f"{name} must be timezone-aware")
 
 
+def day_utc_bounds_for_zone(day: date, zone: ZoneInfo) -> tuple[datetime, datetime]:
+    """Return the UTC half-open bounds covering one local calendar day."""
+    start = datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(UTC)
+    next_day = day + timedelta(days=1)
+    end = datetime(next_day.year, next_day.month, next_day.day, tzinfo=zone).astimezone(
+        UTC
+    )
+    return start, end
+
+
 def _with_server_timezone(config: InstallConfig, timezone: str) -> InstallConfig:
     return config.model_copy(
         update={"server": config.server.model_copy(update={"timezone": timezone})}
@@ -487,13 +497,18 @@ class ServerTimezoneResolver:
         return self.to_local(instant).date()
 
     def day_utc_bounds(self, day: date) -> tuple[datetime, datetime]:
-        zone = self.zoneinfo
-        start = datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(UTC)
-        next_day = day + timedelta(days=1)
-        end = datetime(
-            next_day.year, next_day.month, next_day.day, tzinfo=zone
-        ).astimezone(UTC)
-        return start, end
+        zone = (
+            self._snapshot.zone
+            if self._snapshot is not None
+            else ZoneInfo(self._fallback_timezone)
+        )
+        return day_utc_bounds_for_zone(day, zone)
+
+    @staticmethod
+    def day_utc_bounds_for_timezone(
+        day: date, timezone: str
+    ) -> tuple[datetime, datetime]:
+        return day_utc_bounds_for_zone(day, ZoneInfo(validate_timezone(timezone)))
 
     def utc_offset_label(self, instant: datetime | None = None) -> str:
         if instant is None:

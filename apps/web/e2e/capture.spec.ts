@@ -181,7 +181,7 @@ async function openApp(
     { timeout: 20_000 },
   );
   await page.goto(`${harness.origin}/app`);
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 20_000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 20_000 });
   await expect(page.getByRole("textbox", { name: "메시지" })).toBeEnabled({
     timeout: 20_000,
   });
@@ -658,7 +658,7 @@ test("unconfigured Vision shows fallback notice and sends text without frame POS
     await page.reload();
     const response = await capabilities;
     expect(await response.json()).toEqual({ available: false });
-    await expect(page.getByRole("status")).toHaveText("정상 · WS", {
+    await expect(page.getByRole("status")).toHaveText("정상", {
       timeout: 20_000,
     });
     await expect(page.getByRole("textbox", { name: "메시지" })).toBeEnabled({
@@ -699,7 +699,7 @@ test("enabling Vision after load takes effect without reload", async ({ harness 
     await page.reload();
     const disabledResponse = await disabledCapabilities;
     expect(await disabledResponse.json()).toEqual({ available: false });
-    await expect(page.getByRole("status")).toHaveText("정상 · WS", {
+    await expect(page.getByRole("status")).toHaveText("정상", {
       timeout: 20_000,
     });
     await expect(page.getByRole("textbox", { name: "메시지" })).toBeEnabled({

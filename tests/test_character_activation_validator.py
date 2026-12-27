@@ -165,7 +165,9 @@ def test_validator_rejects_missing_rig_and_parts(tmp_path: Path) -> None:
     root = _models(tmp_path)
     missing_part = _bundle(rig_path="/models/synthetic/missing.json")
     with pytest.raises(CharacterBundleInvalid) as exc:
-        asyncio.run(_validator(root, target=missing_part).validate(OWNER_ID, missing_part))
+        asyncio.run(
+            _validator(root, target=missing_part).validate(OWNER_ID, missing_part)
+        )
     assert exc.value.code == "live2d_asset_unavailable"
 
     (root / "synthetic" / "parts" / "body.png").unlink()
@@ -276,9 +278,7 @@ def test_validator_rejects_invalid_speech_profile_fallbacks(tmp_path: Path) -> N
     class WrongOwner:
         async def get(self, owner_id: UUID, character_id: UUID):
             del owner_id, character_id
-            return SimpleNamespace(
-                character_id=str(uuid4()), fallback_bindings=()
-            )
+            return SimpleNamespace(character_id=str(uuid4()), fallback_bindings=())
 
     wrong_owner = WrongOwner()
     validator = CharacterActivationValidator(
@@ -299,9 +299,7 @@ def test_validator_rejects_unsupported_personality_bounds(tmp_path: Path) -> Non
     target = _bundle()
     broken = target.model_copy(
         update={
-            "personality": target.personality.model_copy(
-                update={"core_version": 2}
-            )
+            "personality": target.personality.model_copy(update={"core_version": 2})
         }
     )
     with pytest.raises(CharacterBundleInvalid) as exc:

@@ -2,6 +2,7 @@ import asyncio
 import os
 import sys
 from base64 import b64encode
+from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_bytes
 from uuid import uuid4
@@ -9,7 +10,7 @@ from uuid import uuid4
 import httpx2
 import pytest
 from alembic import command
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, func, select, text, update
 
 from chat_fixture import fixture_app, seed, worker
 from pda_persistence.alembic_runner import (
@@ -17,10 +18,17 @@ from pda_persistence.alembic_runner import (
     head_revision,
     migration_config,
 )
+from pda_persistence.chat import ChatConflict
 from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.postgres import PostgresChat
 from pda_persistence.resources import open_chat
-from pda_persistence.schema import worker_heartbeat
-from pda_persistence.settings import ChatSettings
+from pda_persistence.schema import (
+    chat_job,
+    chat_submission,
+    owner,
+    worker_heartbeat,
+)
+from pda_persistence.settings import ChatCipher, ChatSettings
 
 ORIGIN = "http://testserver"
 PASSWORD = "synthetic-owner"
@@ -305,6 +313,88 @@ async def exercise_chat(tmp_path: Path, dsn: str, redis_url: str) -> None:
             message["text"] == "모의 응답입니다. 메시지를 받았어요."
             for message in items
         )
+
+
+def test_postgres_chat_submission_receipt_survives_conversation_delete(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_submission_receipt(postgres_dsn))
+
+
+async def _exercise_submission_receipt(dsn: str) -> None:
+    assert await apply_migrations(dsn, MIGRATIONS_DIR) == [head_revision()]
+    owner_id = uuid4()
+    cipher = ChatCipher({1: b"x" * 32}, 1)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(owner.insert().values(id=owner_id))
+        chat = PostgresChat(sessions, cipher)
+        conversation = await chat.ensure_owner_conversation(owner_id)
+
+        key = uuid4()
+        turn = await chat.submit(owner_id, key, "synthetic receipt", uuid4())
+        assert await chat.turn_start_cursor(owner_id, turn.id) == 1
+        assert await chat.turn_start_cursor(owner_id, uuid4()) == 0
+        replay = await chat.submit(owner_id, key, "synthetic receipt", uuid4())
+        assert replay.id == turn.id
+        with pytest.raises(ChatConflict):
+            await chat.submit(owner_id, key, "changed receipt", uuid4())
+
+        # Legacy jobs without a receipt still replay through the owner-scoped
+        # chat_job fallback.
+        legacy_key = uuid4()
+        legacy_turn = await chat.submit(
+            owner_id, legacy_key, "synthetic legacy", uuid4()
+        )
+        async with sessions() as session, session.begin():
+            await session.execute(
+                delete(chat_submission).where(
+                    chat_submission.c.owner_id == owner_id,
+                    chat_submission.c.idempotency_key == legacy_key,
+                )
+            )
+        legacy_replay = await chat.submit(
+            owner_id, legacy_key, "synthetic legacy", uuid4()
+        )
+        assert legacy_replay.id == legacy_turn.id
+        await chat.cancel(owner_id, legacy_turn.id)
+
+        cancelled = await chat.cancel(owner_id, turn.id)
+        assert cancelled.state == "cancelled"
+        await chat.delete_conversation(owner_id, conversation.id, datetime.now(UTC))
+        async with sessions() as session:
+            receipt = (
+                (
+                    await session.execute(
+                        select(chat_submission).where(
+                            chat_submission.c.owner_id == owner_id,
+                            chat_submission.c.idempotency_key == key,
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert bytes(receipt["request_hash"]) == b""
+        assert receipt["conversation_id"] is None
+        assert receipt["turn_id"] is None
+        with pytest.raises(ChatConflict):
+            await chat.submit(owner_id, key, "synthetic receipt", uuid4())
+        async with sessions() as session:
+            remaining = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(chat_job)
+                    .where(chat_job.c.idempotency_key == key)
+                )
+            ).scalar_one()
+        assert remaining == 0
+        replacement = await chat.active(owner_id)
+        assert replacement.id != conversation.id
+    finally:
+        await engine.dispose()
 
 
 async def wait_for_event(

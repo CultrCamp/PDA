@@ -19,6 +19,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     PrimaryKeyConstraint,
     Sequence,
@@ -763,6 +764,27 @@ chat_outbox = Table(
         "(type = 'chat.cancelled' AND error_code IS NOT NULL)",
         name="chat_outbox_error_check",
     ),
+)
+
+# ---------------------------------------------------------------------------
+# 0036_chat_submission_receipt
+# ---------------------------------------------------------------------------
+
+chat_submission = Table(
+    "chat_submission",
+    metadata,
+    Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
+    Column("idempotency_key", _uuid(), nullable=False),
+    Column("conversation_id", _uuid(), nullable=True),
+    Column("turn_id", _uuid(), nullable=True),
+    Column("request_hash", LargeBinary(32), nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    PrimaryKeyConstraint("owner_id", "idempotency_key"),
 )
 
 # ---------------------------------------------------------------------------

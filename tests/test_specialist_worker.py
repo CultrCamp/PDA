@@ -14,8 +14,15 @@ from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from pda_agent_runtime.llm_gateway import LLMGateway
-from pda_agent_runtime.llm_slot import LLMSlotStore
+import pytest
+
+from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
+from pda_agent_runtime.llm_slot import (
+    LLMSlotStore,
+    LLMSlotUnavailable,
+    SlotLifecycle,
+    SlotState,
+)
 from pda_agent_runtime.provider_router import PolicyLLMRouter
 from pda_agent_runtime.specialist.executor import (
     RoleExecutionResult,
@@ -61,7 +68,11 @@ from pda_scheduler import (
 )
 from pda_worker.proactive import ProactiveRuntime
 from pda_worker.reconciler import SlotReconciler
-from pda_worker.runtime import DynamicAgentWorker, LLMBundle
+from pda_worker.runtime import (
+    DynamicAgentWorker,
+    DynamicProviderChatWorker,
+    LLMBundle,
+)
 from pda_worker.specialist import SpecialistWorker
 
 T0 = datetime(2026, 12, 26, 0, 0, tzinfo=UTC)
@@ -1422,5 +1433,251 @@ def test_dynamic_agent_worker_without_llm_runs_proactive_fallback() -> None:
         assert created[0].type == "proactive"
         assert created[0].severity == "NORMAL"
         await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+class _MutableSlotStore:
+    def __init__(
+        self,
+        lifecycle_state: SlotLifecycle = "idle",
+        request_id: UUID | None = None,
+    ) -> None:
+        self._subscription_id = uuid4()
+        self.lifecycle_state = lifecycle_state
+        self.request_id = request_id
+
+    def inspect(self) -> SlotState:
+        return SlotState(
+            subscription_id=self._subscription_id,
+            request_id=self.request_id,
+            owner_epoch=0,
+            lifecycle_state=self.lifecycle_state,
+            unknown_reason=None,
+            started_at=None,
+            updated_at=None,
+        )
+
+    def close(self) -> None:
+        pass
+
+
+def test_specialist_worker_maps_gateway_busy_to_retryable_provider_busy() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock, max_attempts=2)
+        job_id = _research_job(scheduler, "gateway-busy")
+        runs = _Runs()
+
+        def outcome(request: SpecialistRequest) -> RoleExecutionResult:
+            del request
+            raise LLMGatewayBusy("slot busy")
+
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            _FakeExecutor(outcome),
+            worker_id="specialist-busy",
+            runs=runs,
+        )
+
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.RETRY_WAIT
+        assert job.last_error_code == "provider_busy"
+        assert job.attempts == 1
+        assert runs.finished == [
+            ("run-1", AgentRunStatus.FAILED, None, "provider_busy")
+        ]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("lifecycle", ["active", "unknown"])
+def test_specialist_worker_defers_llm_jobs_while_slot_blocked_then_recovers(
+    lifecycle: SlotLifecycle,
+) -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        research_id = _research_job(scheduler, f"slot-{lifecycle}")
+        memory_job = scheduler.enqueue(
+            NewJob(
+                kind="memory",
+                idempotency_key=f"memory-{lifecycle}",
+                priority=Priority.P2,
+            )
+        ).job
+        slot_store = _MutableSlotStore(lifecycle, request_id=uuid4())
+        executor = _FakeExecutor(
+            lambda request: _result(request, RoleExecutionStatus.SUCCEEDED)
+        )
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id=f"specialist-{lifecycle}",
+            runs=_Runs(),
+            slot_stores=(slot_store,),
+        )
+
+        assert await worker.tick() is True
+        assert scheduler.get(memory_job.id).state is JobState.SUCCEEDED
+        research = scheduler.get(research_id)
+        assert research.state is JobState.QUEUED
+        assert research.attempts == 0
+        assert [call.intake.role for call in executor.calls] == [AgentRole.MEMORY]
+        assert await worker.tick() is False
+        assert scheduler.get(research_id).state is JobState.QUEUED
+
+        slot_store.lifecycle_state = "idle"
+        slot_store.request_id = None
+        assert await worker.tick() is True
+        assert scheduler.get(research_id).state is JobState.SUCCEEDED
+        assert [call.intake.role for call in executor.calls] == [
+            AgentRole.MEMORY,
+            AgentRole.RESEARCH,
+        ]
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_defers_p0_specialist_while_slot_unknown_then_recovers() -> (
+    None
+):
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        p0_id = _research_job(
+            scheduler,
+            "slot-p0",
+            priority=Priority.P0,
+            budget=JobBudget(max_tokens=100000),
+        )
+        chat_store = _ChatStore([])
+        router = _FakeRouter()
+        slot_store = _MutableSlotStore("unknown", request_id=uuid4())
+
+        async def build_bundle(
+            _provider_store: ProviderRepository,
+            _owner_id: UUID,
+            **_kwargs: object,
+        ) -> LLMBundle:
+            return LLMBundle(
+                router=cast(PolicyLLMRouter, router),
+                slot_stores=(cast(LLMSlotStore, slot_store),),
+                model="mock-model",
+                signature="sig-slot",
+            )
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            scheduler=scheduler,
+            bundle_builder=build_bundle,
+        )
+        owner_id = uuid4()
+
+        assert await worker.tick_owner(owner_id) is False
+        job = scheduler.get(p0_id)
+        assert job.state is JobState.QUEUED
+        assert job.attempts == 0
+        assert router.tags == []
+
+        slot_store.lifecycle_state = "idle"
+        slot_store.request_id = None
+        assert await worker.tick_owner(owner_id) is True
+        assert scheduler.get(p0_id).state is JobState.SUCCEEDED
+        assert router.tags == ["specialist"]
+        await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_isolates_bundle_slot_failure_and_runs_proactive() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock(datetime(2026, 12, 26, 2, 0, tzinfo=UTC))
+        scheduler = _scheduler(clock)
+        owner = uuid4()
+        policies = InMemoryProactivePolicyStore()
+        policy = ProactivePolicy(
+            enabled=True,
+            briefings=BriefingPolicy(
+                morning_enabled=True,
+                evening_enabled=False,
+                consent=True,
+                channel="push",
+            ),
+        )
+        _current, version = await policies.get(owner)
+        await policies.set(owner, policy, expected_version=version, now=clock.now)
+        notifications = NotificationService(InMemoryNotificationStore(), now=clock)
+        runtime = ProactiveRuntime(
+            policies=policies,
+            notification_policies=InMemoryNotificationPolicyReader(),
+            recent_activity=InMemoryRecentActivityReader(),
+            deliveries=InMemoryProactiveDeliveryStore(),
+            notifications=notifications,
+            timezone="Asia/Seoul",
+            now=clock,
+        )
+        job = scheduler.enqueue(
+            NewJob(
+                kind="proactive",
+                idempotency_key="proactive-slot-unavailable",
+                priority=Priority.P3,
+                due_at=clock.now,
+                payload={
+                    "rule_id": "morning-briefing",
+                    "trigger": "morning_briefing",
+                    "category": "briefing",
+                    "due_at": clock.now.isoformat(),
+                    "timezone": None,
+                },
+            )
+        ).job
+        chat_store = _ChatStore([_chat_claim()])
+
+        async def failing_builder(*_args: object, **_kwargs: object) -> LLMBundle:
+            raise LLMSlotUnavailable("slot state unavailable")
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            scheduler=scheduler,
+            bundle_builder=failing_builder,
+            proactive_runtime=runtime,
+        )
+        assert await worker.tick_owner(owner) is True
+        assert scheduler.get(job.id).state is JobState.SUCCEEDED
+        assert chat_store.finished == []
+        created = await notifications.list_notifications(owner)
+        assert len(created) == 1
+        assert created[0].type == "proactive"
+        await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_provider_chat_worker_isolates_slot_failure_without_failing_chat() -> (
+    None
+):
+    async def exercise() -> None:
+        chat_store = _ChatStore([_chat_claim()])
+
+        class _FailingProviderStore:
+            async def list_providers(self, _owner_id: UUID) -> list[object]:
+                raise LLMSlotUnavailable("slot state unavailable")
+
+        worker = DynamicProviderChatWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, _FailingProviderStore()),
+            slot_root=Path("unused"),
+        )
+
+        assert await worker.tick_owner(uuid4()) is False
+        assert chat_store.finished == []
 
     asyncio.run(exercise())

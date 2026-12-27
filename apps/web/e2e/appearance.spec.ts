@@ -12,7 +12,7 @@ import type { RealServerMeta } from "./real-server";
 async function waitForConnection(page: Page) {
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 20_000 });
+  ).toHaveText(/정상/, { timeout: 20_000 });
 }
 
 async function openAppearanceSettings(page: Page, meta: RealServerMeta) {

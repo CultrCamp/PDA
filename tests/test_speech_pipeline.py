@@ -164,7 +164,9 @@ class _Characters:
         return self.character
 
 
-def _character(*, voice: str | None = None, style: str | None = None) -> CharacterBundle:
+def _character(
+    *, voice: str | None = None, style: str | None = None
+) -> CharacterBundle:
     return CharacterBundle(
         id=CHARACTER_ID,
         name="Synthetic",
@@ -431,7 +433,8 @@ def test_snapshot_utterance_fixes_character_profile_emotion_and_fallbacks() -> N
     ]
     assert snapshot.candidates[1].provider_id == FALLBACK_PROVIDER_ID
     assert all(
-        binding.provider_id != profiles.profiles[(OWNER_ID, other_character_id)]
+        binding.provider_id
+        != profiles.profiles[(OWNER_ID, other_character_id)]
         .fallback_bindings[0]
         .provider_id
         for binding in snapshot.candidates
@@ -497,7 +500,9 @@ def test_plan_phrase_preserves_raw_text_and_normalizes_plan_text() -> None:
 
 def test_plan_phrase_skips_empty_and_emoji_only_phrases() -> None:
     snapshot = asyncio.run(
-        snapshot_utterance(_app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID)
+        snapshot_utterance(
+            _app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID
+        )
     )
     for raw in ("", "   ", "🌙", "🌙✨"):
         phrase = plan_phrase(snapshot, raw)
@@ -509,7 +514,9 @@ def test_plan_phrase_skips_empty_and_emoji_only_phrases() -> None:
 
 def test_plan_phrase_validates_proposals_through_director() -> None:
     snapshot = asyncio.run(
-        snapshot_utterance(_app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID)
+        snapshot_utterance(
+            _app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID
+        )
     )
     invalid = plan_phrase(snapshot, "안녕하세요.", proposal={"emotion_label": "bogus"})
     assert invalid.plan is not None
@@ -522,7 +529,9 @@ def test_plan_phrase_validates_proposals_through_director() -> None:
 
 def test_plan_phrase_committed_phrase_ignores_late_proposals() -> None:
     snapshot = asyncio.run(
-        snapshot_utterance(_app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID)
+        snapshot_utterance(
+            _app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID
+        )
     )
     phrase = plan_phrase(snapshot, "안녕하세요.", proposal={"intent": "warn"})
     assert phrase.plan is not None
@@ -539,7 +548,9 @@ def test_plan_phrase_committed_phrase_ignores_late_proposals() -> None:
 
 def test_sanitize_loss_warnings_redacts_speech_text_and_unsafe_codes() -> None:
     snapshot = asyncio.run(
-        snapshot_utterance(_app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID)
+        snapshot_utterance(
+            _app_with_tts(RecordingTTS()), OWNER_ID, generation_id=GENERATION_ID
+        )
     )
     phrase = plan_phrase(snapshot, "안녕하세요. 비밀 문장입니다.")
     assert phrase.plan is not None
@@ -565,7 +576,9 @@ def test_sanitize_loss_warnings_redacts_speech_text_and_unsafe_codes() -> None:
 # Seam 2: TerminalGuard, PhraseSynthesizer, SpeechUtteranceRunner
 
 
-def test_terminal_guard_emits_terminal_once_and_keeps_tts_failure_non_terminal() -> None:
+def test_terminal_guard_emits_terminal_once_and_keeps_tts_failure_non_terminal() -> (
+    None
+):
     events: list[tuple[str, dict[str, Any]]] = []
 
     async def emit(kind: str, payload: dict[str, Any]) -> None:
@@ -736,7 +749,9 @@ def test_phrase_synthesizer_skips_empty_phrase_without_provider_or_failure() -> 
     assert failures == []
 
 
-def test_phrase_synthesizer_tries_same_character_fallback_before_text_fallback() -> None:
+def test_phrase_synthesizer_tries_same_character_fallback_before_text_fallback() -> (
+    None
+):
     primary = RecordingTTS(failure="timeout")
     fallback = RecordingTTS()
     binding = _fallback_binding()
@@ -830,6 +845,31 @@ def test_phrase_synthesizer_timeout_cancels_provider_stream(
     assert tts.closed is True
 
 
+def test_voice_plan_uses_snapshot_expression_for_non_neutral_emotion() -> None:
+    character = _character()
+    tts = RecordingTTS(supports_style=True)
+    app = _app_with_tts(tts)
+    app.state.characters = _Characters(character)
+    app.state.emotion = _make_emotion_engine(character.persona_id, OWNER_ID)
+    snapshot = asyncio.run(
+        snapshot_utterance(app, OWNER_ID, generation_id=GENERATION_ID)
+    )
+    assert snapshot.emotion.primary == "joy"
+    assert snapshot.expression == "happy"
+    phrase = plan_phrase(snapshot, "안녕하세요.")
+    result, plans, _chunks, failures = _run_synthesizer(snapshot, phrase)
+    assert result == "ok"
+    assert failures == []
+    assert plans[0]["plan"]["expression"] == "happy"
+
+    overridden = replace(snapshot, expression="surprised")
+    override_phrase = plan_phrase(overridden, "반갑습니다.")
+    result, plans, _chunks, failures = _run_synthesizer(overridden, override_phrase)
+    assert result == "ok"
+    assert failures == []
+    assert plans[0]["plan"]["expression"] == "surprised"
+
+
 def test_phrase_synthesizer_uses_emotion_style_priority_when_supported() -> None:
     tts = RecordingTTS(supports_style=True)
     snapshot = asyncio.run(
@@ -879,14 +919,28 @@ class FakeChat:
         events: list[_Event],
         *,
         page_size: int = 100,
+        turn_start: int = 0,
     ) -> None:
         self._events = events
         self._page_size = page_size
+        self._turn_start = turn_start
+
+    async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int:
+        del owner_id, turn_id
+        return self._turn_start
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[_Event]:
         del owner_id
         available = [event for event in self._events if event.seq > after]
         return available[: min(limit, self._page_size)]
+
+
+class _NoCursorChat:
+    def __init__(self, events: list[_Event]) -> None:
+        self._inner = FakeChat(events)
+
+    async def events(self, owner_id: UUID, after: int, limit: int) -> list[_Event]:
+        return await self._inner.events(owner_id, after, limit)
 
 
 def _chat_event(seq: int, kind: str, *, text: str | None = None) -> _Event:
@@ -942,23 +996,59 @@ def test_runner_streams_validated_phrases_and_emits_single_completion() -> None:
         "speech.completed",
     ]
     assert events[-1] == ("speech.completed", {"text_fallback": False})
-    assert [payload["sentence_index"] for kind, payload in events if kind == "voice.plan"] == [
+    assert [
+        payload["sentence_index"] for kind, payload in events if kind == "voice.plan"
+    ] == [
         0,
         1,
     ]
-    assert [payload["segment_id"] for kind, payload in events if kind == "voice.plan"] == [
+    assert [
+        payload["segment_id"] for kind, payload in events if kind == "voice.plan"
+    ] == [
         "0:seg_1",
         "1:seg_1",
     ]
     assert all(
-        payload["generation_id"] == str(GENERATION_ID)
-        and payload["utterance_id"]
+        payload["generation_id"] == str(GENERATION_ID) and payload["utterance_id"]
         for kind, payload in events
         if kind in {"voice.plan", "speech.chunk"}
     )
 
 
-def test_runner_falls_back_to_accumulated_delta_text_when_voice_stream_is_absent() -> None:
+def test_runner_starts_from_turn_start_cursor_and_skips_earlier_events() -> None:
+    tts = RecordingTTS()
+    app = _app_with_tts(tts)
+    app.state.chat = FakeChat(
+        [
+            _chat_event(1, "chat.voice", text="이전 문장. "),
+            _chat_event(2, "chat.voice", text="건너뛸 문장. "),
+            _chat_event(3, "chat.voice", text="새 문장. "),
+            _chat_event(4, "chat.completed"),
+        ],
+        turn_start=2,
+    )
+    events = _run_runner(app)
+    assert [request.text for request in tts.requests] == ["새 문장. "]
+    assert events[-1] == ("speech.completed", {"text_fallback": False})
+
+
+def test_runner_falls_back_to_zero_cursor_without_turn_start_cursor() -> None:
+    tts = RecordingTTS()
+    app = _app_with_tts(tts)
+    app.state.chat = _NoCursorChat(
+        [
+            _chat_event(1, "chat.voice", text="안녕하세요. "),
+            _chat_event(2, "chat.completed"),
+        ]
+    )
+    events = _run_runner(app)
+    assert [request.text for request in tts.requests] == ["안녕하세요. "]
+    assert events[-1] == ("speech.completed", {"text_fallback": False})
+
+
+def test_runner_falls_back_to_accumulated_delta_text_when_voice_stream_is_absent() -> (
+    None
+):
     tts = RecordingTTS()
     app = _app_with_tts(tts)
     app.state.chat = FakeChat(
@@ -969,7 +1059,10 @@ def test_runner_falls_back_to_accumulated_delta_text_when_voice_stream_is_absent
         ]
     )
     events = _run_runner(app)
-    assert [request.text for request in tts.requests] == ["안녕하세요. ", "반갑습니다. "]
+    assert [request.text for request in tts.requests] == [
+        "안녕하세요. ",
+        "반갑습니다. ",
+    ]
     assert events[-1] == ("speech.completed", {"text_fallback": False})
     assert sum(1 for kind, _ in events if kind == "speech.completed") == 1
 
@@ -1284,9 +1377,7 @@ def test_character_staleness_prefers_lightweight_active_generation_lookup() -> N
     async def run() -> None:
         app = _app_with_tts(RecordingTTS())
         app.state.characters = _ActiveStateCharacters(character, generation)
-        snapshot = await snapshot_utterance(
-            app, OWNER_ID, generation_id=GENERATION_ID
-        )
+        snapshot = await snapshot_utterance(app, OWNER_ID, generation_id=GENERATION_ID)
         watcher = _GenerationOnlyCharacters(generation)
         app.state.characters = watcher
 

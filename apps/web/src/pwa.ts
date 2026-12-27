@@ -103,7 +103,7 @@ export function detectInstallSupport(env: InstallEnvironment): InstallSupportInf
     label: "설치 미지원 안내",
     guidance: env.isSecureContext
       ? "현재 브라우저에서 직접 설치 프롬프트가 지원되지 않거나 이미 설치 조건을 충족하지 않습니다. 브라우저 메뉴의 '앱 설치' 또는 HTTPS 지원 Chromium/Safari를 이용해 주세요."
-      : "HTTPS 보안 연결이 아니어서 PWA 설치와 Service Worker가 지원되지 않습니다. HTTPS 환경에서 접속해 주세요.",
+      : "HTTPS 보안 연결이 아니어서 앱 설치와 오프라인 사용이 지원되지 않습니다. HTTPS 환경에서 접속해 주세요.",
   };
 }
 

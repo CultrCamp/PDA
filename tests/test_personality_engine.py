@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from importlib.resources import files
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ import pytest
 
 from pda_agent_runtime.neutral_calibration import NeutralCalibrationCaller
 from pda_memory import (
+    NEUTRAL_SYSTEM_PROMPT,
     CalibrationInvalid,
     CalibrationService,
     InMemoryPersonalityStore,
@@ -23,6 +26,7 @@ from pda_memory import (
     build_neutral_prompt,
     parse_calibration_output,
 )
+from pda_memory.calibration import load_neutral_system_prompt
 from pda_providers.llm import LLMCompleted, LLMRequest, LLMTextDelta
 
 
@@ -446,3 +450,51 @@ def test_neutral_prompt_parsing_and_caller_contract() -> None:
         assert "neutral personality-editor" in request.messages[0].text
 
     asyncio.run(run())
+
+
+def test_neutral_calibration_prompt_manifest_and_hash_are_verified(
+    tmp_path: Path,
+) -> None:
+    root = files("pda_memory").joinpath("prompts", "neutral_calibration")
+    manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+    prompt_bytes = root.joinpath("prompt.md").read_bytes()
+    prompt_text = prompt_bytes.decode("utf-8")
+
+    assert manifest["role"] == "neutral_calibration"
+    assert manifest["prompt_version"] == 1
+    assert manifest["prompt_file"] == "prompt.md"
+    assert manifest["prompt_sha256"] == hashlib.sha256(prompt_bytes).hexdigest()
+    assert manifest["input_schema"] == "NeutralCalibrationRequest"
+    assert manifest["output_schema"] == "NeutralCalibrationProposal"
+    assert manifest["allowed_tool_classes"] == []
+    assert manifest["execution_mode"] == "llm"
+    assert NEUTRAL_SYSTEM_PROMPT == prompt_text
+    assert load_neutral_system_prompt() == prompt_text
+
+    def write_case(
+        name: str, *, prompt: bytes = prompt_bytes, **changes: object
+    ) -> Path:
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "prompt.md").write_bytes(prompt)
+        data = dict(manifest)
+        data.update(changes)
+        (directory / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        return directory
+
+    with pytest.raises(ValueError):
+        load_neutral_system_prompt(write_case("bad-hash", prompt_sha256="0" * 64))
+    with pytest.raises(ValueError):
+        load_neutral_system_prompt(write_case("bad-role", role="main"))
+    with pytest.raises(ValueError):
+        load_neutral_system_prompt(
+            write_case("tools", allowed_tool_classes=["server_read"])
+        )
+    with pytest.raises(ValueError):
+        load_neutral_system_prompt(write_case("traversal", prompt_file="../prompt.md"))
+    missing = write_case("missing")
+    data = dict(manifest)
+    del data["prompt_version"]
+    (missing / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_neutral_system_prompt(missing)

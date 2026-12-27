@@ -61,47 +61,47 @@ test('muted session replaces frames with equal-length silence and restores audio
  voice.audio(audio);
  assert.equal(JSON.parse(frames.at(-1)!).payload.audio, audio);
 });
-test('voice failure messages distinguish empty transcripts and TTS failure codes', () => {
+test('voice failure messages distinguish empty transcripts and TTS failure codes without raw codes', () => {
  assert.equal(
   voiceFailedMessage({stage: 'stt', code: 'empty_transcript'}),
   '음성을 인식하지 못했습니다. 다시 말씀해 주세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'stt', code: 'timeout'}),
-  '음성 처리 실패 (stt). 텍스트 응답을 확인하세요.',
+  '음성 처리에 실패했습니다. 텍스트 응답을 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'not_configured'}),
-  '음성 합성에 실패했습니다. (사유: TTS Provider가 설정되지 않았습니다, 코드: not_configured) 텍스트로 확인하세요.',
+  '음성 합성에 실패했습니다. (음성 합성이 설정되지 않았습니다) 텍스트로 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'unsupported_model'}),
-  '음성 합성에 실패했습니다. (사유: 설정된 TTS 모델을 사용할 수 없습니다, 코드: unsupported_model) 텍스트로 확인하세요.',
+  '음성 합성에 실패했습니다. (설정된 음성 모델을 사용할 수 없습니다) 텍스트로 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'invalid_request'}),
-  '음성 합성에 실패했습니다. (사유: TTS 요청이 거부되었습니다, 코드: invalid_request) 텍스트로 확인하세요.',
+  '음성 합성에 실패했습니다. (음성 합성 요청이 거부되었습니다) 텍스트로 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'authentication'}),
-  '음성 합성에 실패했습니다. (사유: TTS 인증에 실패했습니다, 코드: authentication) 텍스트로 확인하세요.',
+  '음성 합성에 실패했습니다. (음성 인증에 실패했습니다) 텍스트로 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'quota_unavailable'}),
-  '음성 합성에 실패했습니다. (사유: 사용량 정책으로 TTS를 사용할 수 없습니다, 코드: quota_unavailable) 텍스트로 확인하세요.',
+  '음성 합성에 실패했습니다. (사용량 정책으로 음성 합성을 사용할 수 없습니다) 텍스트로 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'quota_exhausted'}),
-  '음성 합성에 실패했습니다. (사유: TTS Provider 크레딧이 소진되었습니다, 코드: quota_exhausted) 텍스트로 확인하세요.',
+  '음성 합성에 실패했습니다. (음성 합성 사용량을 모두 사용했습니다) 텍스트로 확인하세요.',
  );
  assert.equal(
   voiceFailedMessage({stage: 'tts', code: 'unsupported_format'}),
-  '음성 합성에 실패했습니다. (사유: TTS 응답 오디오 형식이 지원되지 않습니다, 코드: unsupported_format) 텍스트로 확인하세요.',
+  '음성 합성에 실패했습니다. (음성 응답 형식이 지원되지 않습니다) 텍스트로 확인하세요.',
  );
- assert.equal(
-  voiceFailedMessage({stage: 'tts', code: 'unexpected_code'}),
-  '음성 합성에 실패했습니다. (사유: 알 수 없는 오류, 코드: unexpected_code) 텍스트로 확인하세요.',
- );
+ const unknown = voiceFailedMessage({stage: 'tts', code: 'unexpected_code'});
+ assert.equal(unknown, '음성 합성에 실패했습니다. (알 수 없는 오류) 텍스트로 확인하세요.');
+ assert.ok(!unknown.includes('unexpected_code'));
+ assert.ok(!unknown.includes('코드:'));
 });
 test('event handler failures are reported to console without payload data', () => {
  const logged: unknown[][] = [];

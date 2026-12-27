@@ -415,7 +415,7 @@ export async function freshContextFromSession(
 export async function openCompanion(page: Page): Promise<void> {
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 20_000 });
+  ).toHaveText(/정상/, { timeout: 20_000 });
   await expect(
     page.locator('.avatar-pane[data-avatar-status="ready"]'),
   ).toBeVisible({ timeout: 20_000 });

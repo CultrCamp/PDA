@@ -121,7 +121,7 @@ export function IntegrationCreateDialog({
           {kind === "mcp_http" && (
             <>
               <div className="provider-form-row">
-                <label htmlFor="integration-endpoint">Endpoint URL</label>
+                <label htmlFor="integration-endpoint">서버 주소</label>
                 <input
                   id="integration-endpoint"
                   type="url"
@@ -173,7 +173,7 @@ export function IntegrationCreateDialog({
                   id="integration-cwd"
                   value={cwd}
                   onChange={(event) => setCwd(event.target.value)}
-                  placeholder="/srv/mcp (서버 allowlist 경로)"
+                  placeholder="/srv/mcp (허용된 경로)"
                   maxLength={1024}
                 />
               </div>
@@ -194,12 +194,11 @@ export function IntegrationCreateDialog({
                 checked={widgetEnabled}
                 onChange={(event) => setWidgetEnabled(event.target.checked)}
               />
-              위젯 capability
+              위젯 사용
             </label>
           </div>
           <p className="provider-meta">
-            등록하면 서버가 즉시 도구를 발견합니다. 위젯 capability를 켜면 위젯 템플릿·가이드라인을
-            검증 후 자동으로 반영합니다.
+            등록 후 바로 사용할 수 있습니다. 위젯 사용을 켜면 위젯도 함께 표시됩니다.
           </p>
           <Button type="submit" variant="primary" size="sm" hug disabled={busy}>
             {busy ? "저장 중" : "MCP 등록"}

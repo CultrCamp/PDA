@@ -389,7 +389,7 @@ def test_oversized_result_returns_compact_digest_metadata_only() -> None:
     asyncio.run(exercise())
 
 
-def test_idempotency_key_is_stable_per_job_step_and_call_id() -> None:
+def test_idempotency_key_is_stable_per_job_step_tool_and_canonical_args() -> None:
     async def exercise() -> None:
         events: list[str] = []
         registered, calls = _registered("cal.read", Effect.CALENDAR_READ)
@@ -403,20 +403,29 @@ def test_idempotency_key_is_stable_per_job_step_and_call_id() -> None:
             tool_classes={"cal.read": "secretary_read"},
         )
         alias = role_tool_alias("cal.read")
-        call = _call(alias)
+        call = _call(alias, call_id="call-1")
+        same_args_different_call_id = _call(
+            alias, call_id="call-2", arguments='{"value":"x"}'
+        )
+        different_args = _call(alias, call_id="call-1", arguments='{"value":"y"}')
 
         first = await bridge.execute(call, request_id=uuid4(), step_index=0)
-        second = await bridge.execute(call, request_id=uuid4(), step_index=0)
+        second = await bridge.execute(
+            same_args_different_call_id, request_id=uuid4(), step_index=0
+        )
         third = await bridge.execute(call, request_id=uuid4(), step_index=1)
+        fourth = await bridge.execute(different_args, request_id=uuid4(), step_index=0)
 
         assert '"status":"succeeded"' in first
         assert '"code":"tool_call_already_claimed"' in second
         assert '"status":"succeeded"' in third
-        assert len(service.keys) == 3
+        assert '"status":"succeeded"' in fourth
+        assert len(service.keys) == 4
         assert service.keys[0] == service.keys[1]
         assert service.keys[2] != service.keys[0]
-        assert len(calls) == 2
-        assert len(store.calls) == 2
+        assert service.keys[3] != service.keys[0]
+        assert len(calls) == 3
+        assert len(store.calls) == 3
 
     asyncio.run(exercise())
 

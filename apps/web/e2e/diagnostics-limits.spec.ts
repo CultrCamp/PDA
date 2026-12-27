@@ -139,7 +139,7 @@ async function control(
 
 async function gotoApp(page: Page, harness: DiagnosticsHarness): Promise<void> {
   await page.goto(`${harness.origin}/app`);
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 30_000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 30_000 });
   await expect(page.getByRole("textbox", { name: "메시지" })).toBeEnabled({
     timeout: 20_000,
   });
