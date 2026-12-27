@@ -6,8 +6,8 @@ import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Self
-from uuid import uuid4
+from typing import Any, Self, cast
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -947,6 +947,20 @@ def test_runtime_timezone_change_applies_immediately_and_survives_restart(
             "--timezone",
             "Asia/Seoul",
         )
+        assert tuple(before_bundled["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Asia/Seoul",
+        )
+        assert tuple(before_bundled["일정"]["args"]) == (
+            "schedule",
+            "--data-dir",
+            str(schedule_dir.resolve()),
+            "--resources",
+            "default",
+            "--timezone",
+            "Asia/Seoul",
+        )
         conversation_before = _db_row(
             postgres_dsn, "SELECT created_at FROM conversation LIMIT 1"
         )
@@ -979,6 +993,61 @@ def test_runtime_timezone_change_applies_immediately_and_survives_restart(
             "--timezone",
             "Europe/Berlin",
         )
+        assert tuple(after_bundled["일정"]["args"]) == (
+            "schedule",
+            "--data-dir",
+            str(schedule_dir.resolve()),
+            "--resources",
+            "default",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        # Changing the service timezone must not rewrite already stored items.
+        assert schedule_file.read_bytes() == schedule_before
+
+        schedule_integration = after_bundled["일정"]
+
+        async def call_schedule(
+            name: str, arguments: dict[str, object]
+        ) -> dict[str, object]:
+            return await restarted.state.mcp_manager.call_tool(
+                UUID(str(schedule_integration["owner_id"])),
+                UUID(str(schedule_integration["id"])),
+                name,
+                arguments,
+            )
+
+        portal = client.portal
+        assert portal is not None
+        created = portal.call(
+            call_schedule,
+            "schedule.create",
+            {
+                "resource": "default",
+                "kind": "event",
+                "title": "새 일정",
+                "at": "2026-01-02T09:00:00",
+            },
+        )
+        created_item = cast(dict[str, Any], created["item"])
+        assert created_item["timezone"] == "Europe/Berlin"
+        assert created_item["at"] == "2026-01-02T09:00:00+01:00"
+        assert created_item["at_utc"] == "2026-01-02T08:00:00Z"
+
+        updated_result = portal.call(
+            call_schedule,
+            "schedule.update",
+            {
+                "resource": "default",
+                "id": "item-1",
+                "title": "치과 재방문",
+            },
+        )
+        updated_item = cast(dict[str, Any], updated_result["item"])
+        assert updated_item["timezone"] == "Asia/Seoul"
+        assert updated_item["at"] == "2026-01-01T09:00:00+09:00"
+        assert updated_item["at_utc"] == "2026-01-01T00:00:00Z"
+
         conversation_after = _db_row(
             postgres_dsn, "SELECT created_at FROM conversation LIMIT 1"
         )
@@ -987,7 +1056,18 @@ def test_runtime_timezone_change_applies_immediately_and_survives_restart(
     assert restarted.state.server_timezone_service is None
     assert restarted.state.server_timezone_resolver is None
     assert restarted.state.server_timezone_store is None
-    assert schedule_file.read_bytes() == schedule_before
+    stored_payload = json.loads(schedule_file.read_text(encoding="utf-8"))
+    stored_items = {
+        cast(str, item["id"]): item
+        for item in cast(list[dict[str, Any]], stored_payload["items"])
+    }
+    assert stored_items["item-1"]["timezone"] == "Asia/Seoul"
+    assert stored_items["item-1"]["title"] == "치과 재방문"
+    assert stored_items["item-1"]["at_utc"] == "2026-01-01T00:00:00Z"
+    new_items = [item for key, item in stored_items.items() if key != "item-1"]
+    assert len(new_items) == 1
+    assert new_items[0]["timezone"] == "Europe/Berlin"
+    assert new_items[0]["at_utc"] == "2026-01-02T08:00:00Z"
     assert load_install_config(config_path).server.timezone == "Europe/Berlin"
     assert _db_timezone_record(postgres_dsn) == ServerTimezoneRecord("Europe/Berlin", 2)
 
@@ -1012,6 +1092,15 @@ def test_runtime_timezone_change_applies_immediately_and_survives_restart(
         )
         assert tuple(final_bundled["달력"]["args"]) == (
             "calendar",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        assert tuple(final_bundled["일정"]["args"]) == (
+            "schedule",
+            "--data-dir",
+            str(schedule_dir.resolve()),
+            "--resources",
+            "default",
             "--timezone",
             "Europe/Berlin",
         )

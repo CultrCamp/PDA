@@ -67,11 +67,13 @@ def _server(
     store: ScheduleStore | None = None,
     resources: tuple[str, ...] = ("personal", "work"),
     enabled: bool = True,
+    timezone: str = "UTC",
 ) -> ScheduleServer:
     return ScheduleServer(
         store=store or MemoryScheduleStore(),
         resources=resources,
         enabled=enabled,
+        timezone=timezone,
         now=_fixed_now,
     )
 
@@ -117,6 +119,11 @@ def test_schedule_tools_expose_crud_schemas_and_stay_separate_from_calendar() ->
             assert isinstance(item["inputSchema"], dict)
             assert isinstance(item["outputSchema"], dict)
             assert item["schema_hash"]
+        create_input = cast(dict[str, object], tools["schedule.create"]["inputSchema"])
+        assert "timezone" not in cast(list[str], create_input["required"])
+        assert "timezone" in cast(dict[str, object], create_input["properties"])
+        update_input = cast(dict[str, object], tools["schedule.update"]["inputSchema"])
+        assert "timezone" not in cast(list[str], update_input["required"])
         # Date arithmetic belongs to the calendar MCP, never the schedule MCP.
         assert not any(
             name.startswith(("calendar.", "date.", "clock.")) for name in tools
@@ -323,6 +330,113 @@ def test_schedule_validates_timezone_recurrence_resource_and_arguments() -> None
     asyncio.run(exercise())
 
 
+def test_schedule_server_rejects_invalid_default_timezone() -> None:
+    with pytest.raises(ValueError, match="invalid_timezone"):
+        ScheduleServer(store=MemoryScheduleStore(), timezone="Invalid/Zone")
+
+
+def test_schedule_create_omitting_timezone_uses_server_default() -> None:
+    async def exercise() -> None:
+        client = MemoryBundledClient(_server(timezone="Asia/Seoul"))
+        created = await client.call_tool(
+            "schedule.create",
+            {
+                "resource": "personal",
+                "kind": "event",
+                "title": "치과",
+                "at": "2026-12-27T09:00:00",
+            },
+        )
+        item = cast(dict[str, Any], created["item"])
+        assert item["timezone"] == "Asia/Seoul"
+        assert item["at"] == "2026-12-27T09:00:00+09:00"
+        assert item["at_utc"] == "2026-12-27T00:00:00Z"
+
+        overridden = await client.call_tool(
+            "schedule.create",
+            {
+                "resource": "personal",
+                "kind": "event",
+                "title": "회의",
+                "at": "2026-12-27T09:00:00",
+                "timezone": "America/New_York",
+            },
+        )
+        overridden_item = cast(dict[str, Any], overridden["item"])
+        assert overridden_item["timezone"] == "America/New_York"
+        assert overridden_item["at"] == "2026-12-27T09:00:00-05:00"
+        assert overridden_item["at_utc"] == "2026-12-27T14:00:00Z"
+
+        with pytest.raises(TransportUnavailable, match="invalid_timezone"):
+            await client.call_tool(
+                "schedule.create",
+                {
+                    "resource": "personal",
+                    "kind": "event",
+                    "title": "잘못된 시간대",
+                    "at": "2026-12-27T09:00:00",
+                    "timezone": "Invalid/Zone",
+                },
+            )
+
+    asyncio.run(exercise())
+
+
+def test_schedule_update_preserves_or_overrides_timezone() -> None:
+    async def exercise() -> None:
+        store = MemoryScheduleStore()
+        creator = MemoryBundledClient(_server(store=store, timezone="Asia/Seoul"))
+        created = await creator.call_tool(
+            "schedule.create",
+            {
+                "resource": "personal",
+                "kind": "event",
+                "title": "치과",
+                "at": "2026-12-27T09:00:00",
+            },
+        )
+        item_id = cast(str, cast(dict[str, Any], created["item"])["id"])
+
+        other = MemoryBundledClient(_server(store=store, timezone="Europe/Berlin"))
+        updated = await other.call_tool(
+            "schedule.update",
+            {
+                "resource": "personal",
+                "id": item_id,
+                "at": "2026-12-27T10:00:00",
+            },
+        )
+        item = cast(dict[str, Any], updated["item"])
+        assert item["timezone"] == "Asia/Seoul"
+        assert item["at"] == "2026-12-27T10:00:00+09:00"
+        assert item["at_utc"] == "2026-12-27T01:00:00Z"
+
+        changed = await other.call_tool(
+            "schedule.update",
+            {
+                "resource": "personal",
+                "id": item_id,
+                "timezone": "America/New_York",
+            },
+        )
+        changed_item = cast(dict[str, Any], changed["item"])
+        assert changed_item["timezone"] == "America/New_York"
+        assert changed_item["at"] == "2026-12-26T20:00:00-05:00"
+        assert changed_item["at_utc"] == "2026-12-27T01:00:00Z"
+
+        with pytest.raises(TransportUnavailable, match="invalid_timezone"):
+            await other.call_tool(
+                "schedule.update",
+                {
+                    "resource": "personal",
+                    "id": item_id,
+                    "timezone": "Invalid/Zone",
+                },
+            )
+
+    asyncio.run(exercise())
+
+
 def test_schedule_create_deduplicates_idempotency_keys() -> None:
     async def exercise() -> None:
         client = MemoryBundledClient(_server())
@@ -505,6 +619,55 @@ def test_schedule_stdio_transport_persists_and_blocks_disabled_tools(
                 owner, integration.id, "schedule.list", {"resource": "personal"}
             )
         assert exc.value.code == "integration_disabled"
+
+    asyncio.run(exercise())
+
+
+def test_schedule_stdio_uses_configured_default_timezone(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        command = shutil.which("pda-bundle-mcp")
+        assert command
+        allowed = frozenset({command})
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            command_allowlist=allowed,
+            transport_factory=lambda item, secret: build_transport(
+                item, command_allowlist=allowed, secret=secret, timeout=5.0
+            ),
+        )
+        owner = uuid4()
+        integration = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="schedule",
+                kind=IntegrationKind.MCP_STDIO,
+                command=command,
+                args=(
+                    "schedule",
+                    "--data-dir",
+                    str(tmp_path),
+                    "--resources",
+                    "default",
+                    "--timezone",
+                    "America/New_York",
+                ),
+            ),
+        )
+        created = await manager.call_tool(
+            owner,
+            integration.id,
+            "schedule.create",
+            {
+                "resource": "default",
+                "kind": "event",
+                "title": "치과",
+                "at": "2026-12-27T09:00:00",
+            },
+        )
+        item = cast(dict[str, Any], created["item"])
+        assert item["timezone"] == "America/New_York"
+        assert item["at"] == "2026-12-27T09:00:00-05:00"
+        assert item["at_utc"] == "2026-12-27T14:00:00Z"
 
     asyncio.run(exercise())
 
