@@ -1,44 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
 import { useActiveCharacter } from "./activeCharacter";
-import { readDiagnostics } from "./chat";
 import {
   linkClickHandler,
   navigateTo,
   SETTINGS_LICENSE_ITEM,
   SETTINGS_NAV_GROUPS,
 } from "./navigation";
-import { gatewayLabelFromSlots } from "./slotDiagnostics";
 import { useAppearance } from "./useAppearance";
 import { CompanionAvatar, StatusChip } from "./ui/primitives";
 
 export function SettingsHub({
   authMode,
+  authDisabled,
   online,
 }: {
   readonly authMode: string;
+  readonly authDisabled: boolean;
   readonly online: boolean;
 }) {
-  const { skinId } = useAppearance();
+  const { skin } = useAppearance();
   const { bundle: character } = useActiveCharacter(true);
-  const [gatewayLabel, setGatewayLabel] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches) {
       navigateTo("/settings/character", { replace: true });
     }
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void readDiagnostics(controller.signal).then(
-      (diagnostics) => {
-        if (controller.signal.aborted || !diagnostics) return;
-        setGatewayLabel(gatewayLabelFromSlots(diagnostics.slots));
-      },
-      () => {},
-    );
-    return () => controller.abort();
   }, []);
 
   const avatarUrl = character ? resolveCharacterAvatarModel(character).avatarUrl : undefined;
@@ -51,27 +38,26 @@ export function SettingsHub({
           <strong>{character?.name ?? "활성 캐릭터 없음"}</strong>
           {character && (
             <span className="settings-hub-meta">
-              {character.live2d.model_id} · v{character.version}
+              버전 {character.version}
             </span>
           )}
         </div>
       </section>
 
       <section className="ui-card settings-hub-card settings-hub-telemetry" aria-label="연결 상태">
-        {gatewayLabel && <StatusChip state="normal">{gatewayLabel}</StatusChip>}
         <StatusChip state={online ? "normal" : "warning"}>
           <span className="connection" data-connected={online} role="status">
             {online ? "온라인" : "오프라인"}
           </span>
         </StatusChip>
-        <StatusChip state={authMode === "Disabled" ? "warning" : "normal"}>
-          인증: {authMode}
+        <StatusChip state={authDisabled ? "warning" : "normal"}>
+          {authMode}
         </StatusChip>
       </section>
 
       <section className="ui-card settings-hub-card settings-hub-scheme" aria-label="활성 컬러 스킴">
         <span className="settings-hub-meta">컬러 스킴</span>
-        <strong>{skinId}</strong>
+        <strong>{skin.scheme} · {skin.palette}</strong>
       </section>
 
       {SETTINGS_NAV_GROUPS.map((group) => (
@@ -102,7 +88,6 @@ export function SettingsHub({
         onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href)}
       >
         <span>{SETTINGS_LICENSE_ITEM.label}</span>
-        <span className="settings-hub-meta">{SETTINGS_LICENSE_ITEM.meta}</span>
       </a>
     </div>
   );

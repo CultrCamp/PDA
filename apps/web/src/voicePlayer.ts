@@ -59,6 +59,7 @@ export class VoicePlayer {
   private played = false;
   private stopped = false;
   private completed = false;
+  private finished = false;
   private analyser: AnalyserNode | null = null;
   private lipSamples: Float32Array<ArrayBuffer> | null = null;
   private lipTimer: ReturnType<typeof setInterval> | null = null;
@@ -108,6 +109,7 @@ export class VoicePlayer {
     this.played = false;
     this.stopped = false;
     this.completed = false;
+    this.finished = false;
   }
 
   /** Resets the player for a new turn, clearing scheduled and held audio. */
@@ -208,6 +210,8 @@ export class VoicePlayer {
     const hadPlayback = this.played && !this.stopped;
     this.stopped = true;
     this.completed = false;
+    this.finished = false;
+    this.played = false;
     this.stopSources();
     this.clearHeld();
     this.stopLipSync();
@@ -250,11 +254,23 @@ export class VoicePlayer {
       // Ignore late callbacks from sources detached by stop/begin/reset.
       if (!this.sources.delete(source)) return;
       this.drain();
+      if (this.sources.size === 0 && this.held.length === 0) {
+        // Finish locally even when speech.completed never arrives (e.g. the
+        // stream disconnected) so lipsync and the playing status do not stick.
+        this.stopLipSync();
+        const hadAudio = this.played || this.finished;
+        this.played = false;
+        if (!this.finished) {
+          this.finished = true;
+          this.onStatus(hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+        }
+      }
     };
     const at = Math.max(context.currentTime, this.end);
     source.start(at);
     const endAt = at + chunk.duration;
     this.played = true;
+    this.finished = false;
     this.end = endAt;
     try {
       this.onSchedule?.({
@@ -273,11 +289,21 @@ export class VoicePlayer {
   private maybeFinish(): void {
     if (this.stopped || !this.completed) return;
     if (this.held.length > 0) return;
-    const context = this.context;
-    const exhausted = context === null || this.end <= context.currentTime;
-    if (!exhausted) return;
+    if (this.sources.size > 0) {
+      const context = this.context;
+      const exhausted = context === null || this.end <= context.currentTime;
+      if (!exhausted) return;
+    }
+    // With no scheduled or held sources there is nothing left to end, so always
+    // stop lipsync and clear playing state (even if played is false or end is
+    // stale/ahead of the playback clock).
     this.stopLipSync();
-    this.onStatus(this.played ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+    const hadAudio = this.played || this.finished;
+    this.played = false;
+    if (!this.finished) {
+      this.finished = true;
+      this.onStatus(hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+    }
   }
 
   private clearHeld(): void {

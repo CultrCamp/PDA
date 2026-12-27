@@ -12,7 +12,7 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
     await page.route("**/api/v1/events/stream", (route) => route.fulfill({ status: 503 }), { times: 1 });
     const mobile = await phone.newPage();
     await Promise.all([page.goto("/"), mobile.goto("/")]);
-    await expect(page.getByRole("status")).toHaveText("정상 · WS");
+    await expect(page.getByRole("status")).toHaveText("정상");
     await Promise.all([send(page, "PC 메시지"), send(mobile, "모바일 메시지")]);
 
     await expect(page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true })).toHaveCount(1);
@@ -43,7 +43,7 @@ test("desktop and mobile can share a conversation, observe failure and stop a re
 
 test("keeps the previous reply visible while a new reply is pending", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("status")).toHaveText("정상 · WS");
+  await expect(page.getByRole("status")).toHaveText("정상");
   const turnRequestPromise = page.waitForRequest(
     (request) =>
       request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/turns",
@@ -70,7 +70,7 @@ test("assistant reply renders LaTeX math while preserving surrounding plain text
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByRole("status")).toHaveText("정상 · WS");
+  await expect(page.getByRole("status")).toHaveText("정상");
   await send(page, "/math");
   await expect(page.locator("main")).toHaveAttribute("data-reply-state", "final");
   const caption = page.getByRole("region", { name: "에이전트 응답" });
@@ -90,7 +90,7 @@ test("widget parts render on both devices, in dedicated screen placement, and af
   try {
     const mobile = await phone.newPage();
     await Promise.all([page.goto("/"), mobile.goto("/")]);
-    await expect(page.getByRole("status")).toHaveText("정상 · WS");
+    await expect(page.getByRole("status")).toHaveText("정상");
     await send(page, "/widget");
 
     for (const client of [page, mobile]) {
@@ -113,7 +113,7 @@ test("widget parts render on both devices, in dedicated screen placement, and af
     // Reloading fetches stored parts for history replay on both devices without duplication.
     for (const client of [page, mobile]) {
       await client.reload();
-      await expect(client.getByRole("status")).toHaveText("정상 · WS");
+      await expect(client.getByRole("status")).toHaveText("정상");
       const caption = client.getByRole("region", { name: "에이전트 응답" });
       await expect(caption.locator(".widget-frame")).toHaveCount(1);
       await expect(

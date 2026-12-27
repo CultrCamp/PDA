@@ -6,7 +6,11 @@ import { parseSpeechPlan, speechChunkMeta } from "../src/speechPlan.ts";
 import { publishSpeechCue, subscribeSpeechCue } from "../src/speechSync.ts";
 import type { SpeechDirectionCue } from "../src/speechSync.ts";
 import { SpeechPerformance } from "../src/speechPerformance.ts";
-import { parseRealtimeEvent } from "../src/realtime.ts";
+import {
+  RealtimeEventTracker,
+  chatEventFinalizesSpeech,
+  parseRealtimeEvent,
+} from "../src/realtime.ts";
 import { VoiceSession } from "../src/voice.ts";
 
 class FakeBufferSource {
@@ -356,7 +360,13 @@ class FakePlayer {
   plays: { audio: string; sampleRate: number; meta: VoiceChunkMeta | undefined }[] = [];
   stops: (string | undefined)[] = [];
   completes = 0;
+  begins = 0;
   private scheduleListener: ((info: ScheduledChunk) => void) | null = null;
+  begin(): void {
+    this.begins += 1;
+    this.isStopped = false;
+    this.hasPlayed = false;
+  }
   setOnSchedule(listener?: ((info: ScheduledChunk) => void) | null): void {
     this.scheduleListener = listener ?? null;
   }
@@ -592,6 +602,195 @@ test("SpeechPerformance stop suppresses late events and resume accepts only a ne
   assert.equal(published.at(-1)?.cue?.generationId, "gen-new");
 });
 
+test("SpeechPerformance abort ends the old generation without suppressing the next one", () => {
+  const { player, frames, published, performance } = createPerformance();
+  performance.beginGeneration("gen-old");
+  performance.handleEvent({ type: "voice.plan", payload: planPayload({ generation_id: "gen-old" }) });
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload({ generation_id: "gen-old" }) });
+  assert.equal(player.plays.length, 1);
+  const oldMeta = player.plays[0]!.meta ?? null;
+  player.emitSchedule({ meta: oldMeta, startAt: 0, endAt: 5, sampleRate: 24000 });
+  assert.equal(published.at(-1)?.cue?.generationId, "gen-old");
+
+  const hadPlayback = performance.abort("cancelled");
+  assert.equal(hadPlayback, true);
+  assert.equal(player.isStopped, true);
+  assert.equal(published.at(-1)?.cue, null);
+  assert.equal(frames.pending, 0);
+
+  // Late chunks from the aborted generation stay discarded.
+  performance.handleEvent({ type: "voice.plan", payload: planPayload({ generation_id: "gen-old" }) });
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload({ generation_id: "gen-old" }) });
+  assert.equal(player.plays.length, 1);
+
+  // A new generation arriving without local beginTurn()/beginGeneration() plays normally.
+  performance.handleEvent({
+    type: "voice.plan",
+    payload: planPayload({ generation_id: "gen-new", segment_id: "seg-new" }),
+  });
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-new", segment_id: "seg-new" }),
+  });
+  assert.equal(player.plays.length, 2);
+  assert.equal(player.plays[1]?.meta?.generationId, "gen-new");
+  assert.equal(player.isStopped, false);
+  assert.ok(player.begins >= 1);
+  const newMeta = player.plays[1]!.meta ?? null;
+  player.currentTime = 0;
+  player.emitSchedule({ meta: newMeta, startAt: 0, endAt: 1, sampleRate: 24000 });
+  assert.equal(published.at(-1)?.cue?.generationId, "gen-new");
+});
+
+test("SpeechPerformance suppress keeps new generations blocked until resume", () => {
+  const { player, performance } = createPerformance();
+  performance.beginGeneration("gen-1");
+  performance.handleEvent({ type: "voice.plan", payload: planPayload() });
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  assert.equal(player.plays.length, 1);
+
+  performance.suppress("speech_disabled");
+  assert.equal(player.isStopped, true);
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  performance.handleEvent({
+    type: "voice.plan",
+    payload: planPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  assert.equal(player.plays.length, 1);
+
+  performance.resume();
+  performance.handleEvent({
+    type: "voice.plan",
+    payload: planPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  assert.equal(player.plays.length, 2);
+  assert.equal(player.plays[1]?.meta?.generationId, "gen-2");
+  assert.equal(player.isStopped, false);
+});
+
+test("SpeechPerformance keeps speech_disabled suppression across beginTurn and beginGeneration until resume", () => {
+  const { player, performance } = createPerformance();
+  performance.beginGeneration("gen-1");
+  performance.handleEvent({ type: "voice.plan", payload: planPayload() });
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  assert.equal(player.plays.length, 1);
+
+  performance.suppress("speech_disabled");
+  performance.beginTurn();
+  performance.beginGeneration("gen-2");
+  performance.handleEvent({
+    type: "voice.plan",
+    payload: planPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  assert.equal(player.plays.length, 1, "speech_disabled suppression must survive beginTurn/beginGeneration");
+  assert.equal(player.isStopped, true);
+
+  performance.resume();
+  performance.beginGeneration("gen-2");
+  performance.handleEvent({
+    type: "voice.plan",
+    payload: planPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  assert.equal(player.plays.length, 2);
+  assert.equal(player.plays[1]?.meta?.generationId, "gen-2");
+  assert.equal(player.isStopped, false);
+});
+
+test("SpeechPerformance completeGeneration finalizes when speech.completed is missed", () => {
+  const { player, performance } = createPerformance();
+  performance.beginGeneration("gen-1");
+  performance.handleEvent({ type: "voice.plan", payload: planPayload() });
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  assert.equal(player.plays.length, 1);
+
+  performance.completeGeneration("gen-1");
+  assert.equal(player.completes, 1);
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  assert.equal(player.plays.length, 1, "late chunks after turn end are discarded");
+
+  performance.beginGeneration("gen-2");
+  performance.handleEvent({
+    type: "voice.plan",
+    payload: planPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  performance.completeGeneration();
+  assert.equal(player.completes, 2);
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-2", segment_id: "seg-2" }),
+  });
+  assert.equal(player.plays.length, 2);
+});
+
+test("speech chunks arriving after chat.completed are not dropped before speech.completed", () => {
+  assert.equal(chatEventFinalizesSpeech("chat.completed"), false);
+  assert.equal(chatEventFinalizesSpeech("chat.cancelled"), true);
+  assert.equal(chatEventFinalizesSpeech("chat.failed"), true);
+  assert.equal(chatEventFinalizesSpeech("chat.delta"), false);
+
+  const tracker = new RealtimeEventTracker();
+  const { player, performance } = createPerformance();
+  performance.beginGeneration("gen-1");
+  const result = tracker.apply({
+    event_id: "44444444-4444-4444-8444-444444444444",
+    schema_version: 1,
+    occurred_at: "2026-12-26T00:00:00Z",
+    trace_id: "22222222-2222-4222-8222-222222222222",
+    stream_id: "33333333-3333-4333-8333-333333333333",
+    seq: 1,
+    type: "chat.completed",
+    payload: {},
+  });
+  assert.equal(result.terminal, true);
+  assert.equal(chatEventFinalizesSpeech("chat.completed"), false);
+
+  // Server emits speech.chunk/speech.completed after chat.completed; the
+  // speech generation must remain open until speech.completed arrives.
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  assert.equal(player.plays.length, 1);
+  assert.equal(player.completes, 0);
+  performance.handleEvent({
+    type: "speech.completed",
+    payload: { generation_id: "gen-1" },
+  });
+  assert.equal(player.completes, 1);
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  assert.equal(player.plays.length, 1);
+});
+
+test("SpeechPerformance completeGeneration finalizes with no scheduled audio", () => {
+  const { player, performance } = createPerformance();
+  performance.beginGeneration("gen-empty");
+  assert.equal(player.plays.length, 0);
+  performance.completeGeneration("gen-empty");
+  assert.equal(player.completes, 1);
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ generation_id: "gen-empty" }),
+  });
+  assert.equal(player.plays.length, 0, "late chunks stay discarded after completion");
+});
+
 test("SpeechPerformance bounds pending plans and discards the oldest unused plan", () => {
   const { player, published, performance } = createPerformance();
   performance.beginGeneration("gen-1");
@@ -761,9 +960,9 @@ test("SpeechPerformance discards a cancelled turn's late events and accepts the 
   player.emitSchedule({ meta: metaA, startAt: 0, endAt: 1, sampleRate: 24000 });
   assert.equal(published.at(-1)?.cue?.generationId, "gen-A");
 
-  // Cancel turn A (discard + stop) and start the next turn before its POST response.
+  // Cancel turn A (discard + one-shot abort) and start the next turn before its POST response.
   performance.discardGeneration("gen-A");
-  performance.stop("cancelled");
+  performance.abort("cancelled");
   assert.equal(published.at(-1)?.cue, null);
   performance.beginTurn();
   player.isStopped = false;

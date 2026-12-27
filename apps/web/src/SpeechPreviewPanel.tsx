@@ -192,7 +192,7 @@ export function SpeechPreviewPanel({
           // Keep the previous version; the next request reports conflicts again.
         }
       } else if (reason instanceof ChatRequestError) {
-        setError(`${reason.message} (${reason.code})`);
+        setError(reason.message || "미리 듣기를 요청하지 못했습니다.");
       } else {
         setError("미리 듣기를 요청하지 못했습니다.");
       }
@@ -239,7 +239,7 @@ export function SpeechPreviewPanel({
     <section aria-label="발화 미리 듣기" className="speech-preview-panel">
       <h3>발화 미리 듣기</h3>
       <p className="provider-meta">
-        저장된 표현 프로파일과 감정 엔진의 현재 상태로 같은 문장을 미리 듣습니다. 원문 문장은 추가·삭제·재작성되지 않으며 검증된 IR과 템플릿 결과만 표시합니다.
+        저장된 표현 설정으로 같은 문장을 미리 듣습니다.
       </p>
       <form
         className="speech-preview-form"
@@ -270,7 +270,7 @@ export function SpeechPreviewPanel({
               <option value="">자동</option>
               {INTENT_KEYS.map((key) => (
                 <option key={key} value={key}>
-                  {INTENT_LABELS[key]} ({key})
+                  {INTENT_LABELS[key]}
                 </option>
               ))}
             </select>
@@ -285,7 +285,7 @@ export function SpeechPreviewPanel({
             >
               {SITUATION_KEYS.map((key) => (
                 <option key={key} value={key}>
-                  {SITUATION_LABELS[key]} ({key})
+                  {SITUATION_LABELS[key]}
                 </option>
               ))}
             </select>
@@ -336,25 +336,20 @@ export function SpeechPreviewPanel({
             </div>
           )}
 
-          <h4>검증된 IR</h4>
+          <h4>발화 정보</h4>
           <dl className="character-meta">
             <dt>감정</dt>
             <dd>
-              {CANONICAL_EMOTION_LABELS[result.ir.emotion.primary]} (
-              {result.ir.emotion.primary})
+              {CANONICAL_EMOTION_LABELS[result.ir.emotion.primary]}
               {result.ir.emotion.secondary
-                ? ` / ${CANONICAL_EMOTION_LABELS[result.ir.emotion.secondary]} (${result.ir.emotion.secondary})`
+                ? ` / ${CANONICAL_EMOTION_LABELS[result.ir.emotion.secondary]}`
                 : ""}
               {" · "}강도 {formatNumber(result.ir.emotion.intensity)}
-              {" · "}V {formatNumber(result.ir.emotion.valence)} A{" "}
-              {formatNumber(result.ir.emotion.arousal)} D{" "}
-              {formatNumber(result.ir.emotion.dominance)}
             </dd>
             <dt>의도 / 상황</dt>
             <dd>
-              {INTENT_LABELS[result.ir.intent]} ({result.ir.intent}) /{" "}
-              {SITUATION_LABELS[result.ir.situation]} (
-              {result.ir.situation})
+              {INTENT_LABELS[result.ir.intent]} /{" "}
+              {SITUATION_LABELS[result.ir.situation]}
             </dd>
             <dt>업무 맥락</dt>
             <dd>{result.ir.work_context ? "예" : "아니오"}</dd>
@@ -386,7 +381,7 @@ export function SpeechPreviewPanel({
                 return (
                   <li key={segment.id}>
                     <span className="speech-segment-type">
-                      말하기 ({segment.id})
+                      말하기
                     </span>
                     {segment.text}
                     {segment.emotion && (
@@ -406,7 +401,7 @@ export function SpeechPreviewPanel({
                 return (
                   <li key={segment.id}>
                     <span className="speech-segment-type">
-                      멈춤 ({segment.id})
+                      멈춤
                     </span>
                     {segment.duration_ms}ms
                   </li>
@@ -415,27 +410,26 @@ export function SpeechPreviewPanel({
               return (
                 <li key={segment.id}>
                   <span className="speech-segment-type">
-                    비언어 ({segment.id})
+                    비언어
                   </span>
-                  {VOCALIZATION_LABELS[segment.event]} ({segment.event}) · 강도{" "}
+                  {VOCALIZATION_LABELS[segment.event]} · 강도{" "}
                   {formatNumber(segment.intensity)}
                 </li>
               );
             })}
           </ol>
 
-          <h4>Compiler 결과 및 표현 손실</h4>
+          <h4>표현 결과 및 손실</h4>
           <dl className="character-meta">
-            <dt>템플릿 모드</dt>
+            <dt>템플릿</dt>
             <dd>
-              {result.compiled.template_family} (
-              {result.compiled.template_id})
+              {result.compiled.template_family}
             </dd>
             <dt>매핑 버전</dt>
             <dd>v{result.mapping_version}</dd>
-            <dt>대상 Provider / 모델</dt>
+            <dt>음성 모델</dt>
             <dd>
-              {result.compiled.provider} / {result.compiled.model}
+              {result.compiled.provider} · {result.compiled.model}
             </dd>
             <dt>음성 / 언어</dt>
             <dd>
@@ -448,14 +442,6 @@ export function SpeechPreviewPanel({
               <>
                 <dt>프리셋 스타일</dt>
                 <dd>{result.compiled.preset_style}</dd>
-              </>
-            )}
-            {result.compiled.ir_digest && (
-              <>
-                <dt>IR 다이제스트</dt>
-                <dd>
-                  <code>{result.compiled.ir_digest}</code>
-                </dd>
               </>
             )}
           </dl>
@@ -494,13 +480,13 @@ export function SpeechPreviewPanel({
 
           {resolution && (
             <>
-              <h4>바인딩 해석</h4>
+              <h4>음성 선택</h4>
               <dl className="character-meta">
                 <dt>결과</dt>
                 <dd>{resolutionOutcomeLabel(resolution)}</dd>
                 {resolution.selected && selectedEvaluation && (
                   <>
-                    <dt>선택 바인딩</dt>
+                    <dt>선택한 음성</dt>
                     <dd>
                       {bindingRoleLabel(resolution.selected.role)} ·{" "}
                       {bindingProviderLabel(resolution.selected.provider_id)} /{" "}
@@ -517,7 +503,7 @@ export function SpeechPreviewPanel({
                             selectedEvaluation.combination.evidence,
                           )}
                         </dd>
-                        <dt>조합 컴포넌트</dt>
+                        <dt>표현 구성</dt>
                         <dd>
                           {selectedEvaluation.combination.components
                             .map(
@@ -551,14 +537,14 @@ export function SpeechPreviewPanel({
                     </>
                   )}
               </dl>
-              <h5>시도별 평가</h5>
+              <h5>시도 내역</h5>
               {resolution.bindings.length === 0 ? (
-                <p className="provider-meta">평가된 바인딩이 없습니다.</p>
+                <p className="provider-meta">평가된 음성이 없습니다.</p>
               ) : (
                 <ul className="speech-loss-list">
                   {resolution.bindings.map((evaluation) => (
                     <li key={evaluation.index}>
-                      #{evaluation.index} ·{" "}
+                      시도 {evaluation.index + 1} ·{" "}
                       {bindingRoleLabel(evaluation.binding.role)} ·{" "}
                       {bindingProviderLabel(evaluation.binding.provider_id)} /{" "}
                       {evaluation.binding.model_id || "없음"} · 음성{" "}
@@ -582,7 +568,7 @@ export function SpeechPreviewPanel({
 
               <h4>사용량</h4>
               <dl className="character-meta">
-                <dt>Provider / 모델</dt>
+                <dt>음성 소스 / 모델</dt>
                 <dd>
                   {result.usage.attempts === 0
                     ? "없음"
@@ -614,7 +600,7 @@ export function SpeechPreviewPanel({
                       <li
                         key={`${item.binding_index}-${item.stage}-${item.code}-${index}`}
                       >
-                        #{item.binding_index} · {bindingRoleLabel(item.role)} ·{" "}
+                        시도 {item.binding_index + 1} · {bindingRoleLabel(item.role)} ·{" "}
                         {providerSourceLabel(item.provider_id, item.provider_key)}{" "}
                         · {errorStageLabel(item.stage)} ·{" "}
                         {reasonCodeLabel(item.code)}

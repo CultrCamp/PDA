@@ -34,7 +34,6 @@ import { WidgetScreen } from "./MessageContent";
 import {
   describeDegradedDiagnostics,
   detectBlockedSlot,
-  gatewayLabelFromSlots,
 } from "./slotDiagnostics";
 import type { BlockedSlotNotice } from "./slotDiagnostics";
 import { HistoryView } from "./HistoryView";
@@ -76,9 +75,14 @@ import type { ChatMode } from "./devicePrefs";
 import { PwaStatusPanel } from "./PwaStatusPanel";
 import { usePwaPanel } from "./usePwaPanel";
 import {
+  applyTurnLifecycle,
+  chatEventFinalizesSpeech,
   connectRealtimeStream,
   mergeMessages,
+  messageCatchUpCursor,
   RealtimeEventTracker,
+  shouldScheduleReconnectAfterLoadFailure,
+  turnStateForLifecycleEvent,
 } from "./realtime";
 import type {
   RealtimeEvent,
@@ -179,7 +183,6 @@ export function App() {
   const [authDenied, setAuthDenied] = useState(false);
   const [backendMode, setBackendMode] = useState<"normal" | "degraded" | "unknown">("unknown");
   const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
-  const [gatewayLabel, setGatewayLabel] = useState<string | null>(null);
   const [emotion, setEmotion] = useState<EmotionSnapshot | null>(null);
   const [activeCharacterBundle, setActiveCharacterBundle] =
     useState<ActiveCharacterBundle | null>(null);
@@ -280,10 +283,10 @@ export function App() {
       setVoiceCancel((value) => value + 1);
       const performance = textPerformanceRef.current;
       const hadPlayback = performance
-        ? performance.stop("sfw")
+        ? performance.suppress("sfw")
         : (textPlayerRef.current?.stop() ?? false);
       if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
-    } else {
+    } else if (speechOutputRef.current) {
       textPerformanceRef.current?.resume();
     }
   }
@@ -514,13 +517,7 @@ export function App() {
       clearTimeout(refreshTimer);
       const current = ++generation;
       refreshTimer = setTimeout(() => {
-        const hasPendingState = messagesRef.current.some(
-          (item) => item.state === "queued" || item.state === "running",
-        );
-        const lastMessageSeq =
-          fullSync || hasPendingState || messagesRef.current.length === 0
-            ? 0
-            : messagesRef.current[messagesRef.current.length - 1].sequence;
+        const lastMessageSeq = messageCatchUpCursor(messagesRef.current, fullSync);
         void readMessages(controller.signal, lastMessageSeq).then(
           (incoming) => {
             if (controller.signal.aborted || current !== generation) return;
@@ -610,7 +607,7 @@ export function App() {
       }
       notifyCharacterChanged(payload);
 
-      const hadPlayback = textPerformanceRef.current?.stop("character_switched") ?? false;
+      const hadPlayback = textPerformanceRef.current?.abort("character_switched") ?? false;
       textPlayerRef.current?.stop();
       if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
       setVoiceCancel((value) => value + 1);
@@ -665,6 +662,15 @@ export function App() {
         setPartialWidgets(trackerRef.current.parts);
         if (result.terminal) {
           setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
+          if (chatEventFinalizesSpeech(chatEvent.type)) {
+            textPerformanceRef.current?.completeGeneration(result.streamId);
+          }
+        }
+        const lifecycleState = turnStateForLifecycleEvent(chatEvent.type);
+        if (lifecycleState) {
+          setMessages((previous) =>
+            applyTurnLifecycle(previous, result.streamId, lifecycleState),
+          );
         }
         if (chatEvent.type !== "chat.delta" && chatEvent.type !== "chat.voice") {
           catchUpMessages(false);
@@ -728,9 +734,18 @@ export function App() {
           if (staleStreamIdsRef.current.has(event.stream_id)) continue;
           const result = trackerRef.current.apply(event);
           if (!result.applied) continue;
+          const lifecycleState = turnStateForLifecycleEvent(event.type);
+          if (lifecycleState) {
+            setMessages((previous) =>
+              applyTurnLifecycle(previous, result.streamId, lifecycleState),
+            );
+          }
           if (result.terminal) {
             sawLifecycle = true;
             setCancelling((previous) => previous.filter((turn) => turn !== result.streamId));
+            if (chatEventFinalizesSpeech(event.type)) {
+              textPerformanceRef.current?.completeGeneration(result.streamId);
+            }
           } else if (event.type !== "chat.delta" && event.type !== "chat.voice") {
             sawLifecycle = true;
           }
@@ -782,7 +797,6 @@ export function App() {
         .then((diag) => {
           if (controller.signal.aborted || !diag) return;
           setBackendMode(diag.mode);
-          setGatewayLabel(gatewayLabelFromSlots(diag.slots));
           const blocked = detectBlockedSlot(diag);
           setSlotBlocked(blocked);
           const issue = describeDegradedDiagnostics(diag);
@@ -922,6 +936,9 @@ export function App() {
           },
           onError: ({ transport, policyClosed }) => {
             if (controller.signal.aborted) return;
+            // If the stream dropped, speech.completed may never arrive; let the
+            // player clean up once scheduled audio ends (or immediately if idle).
+            textPerformanceRef.current?.completeGeneration();
             setActiveTransport(null);
             if (!navigator.onLine) {
               setConnection("오프라인");
@@ -971,7 +988,7 @@ export function App() {
               ? error.message
               : "대화 서비스에 연결할 수 없습니다.",
         );
-        if (attempt > 0 && navigator.onLine) scheduleReconnect();
+        if (shouldScheduleReconnectAfterLoadFailure(navigator.onLine, attempt)) scheduleReconnect();
       });
 
     return () => {
@@ -1045,7 +1062,7 @@ export function App() {
     conversationEpochRef.current += 1;
     pending.current = null;
     cancelledTurnIdsRef.current.clear();
-    const hadPlayback = textPerformanceRef.current?.stop("conversation_reset") ?? false;
+    const hadPlayback = textPerformanceRef.current?.abort("conversation_reset") ?? false;
     if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     setLastEventSeq(0);
     setMessages([]);
@@ -1101,7 +1118,7 @@ export function App() {
     if (!enabled) {
       const performance = textPerformanceRef.current;
       const hadPlayback = performance
-        ? performance.stop("speech_disabled")
+        ? performance.suppress("speech_disabled")
         : (textPlayerRef.current?.stop() ?? false);
       if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
       void chatRequest("/speech/output", {
@@ -1109,7 +1126,7 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: false }),
       }).catch(() => {});
-    } else {
+    } else if (chatModeRef.current === "normal") {
       textPerformanceRef.current?.resume();
     }
   }
@@ -1169,7 +1186,7 @@ export function App() {
     const player = textPlayer();
     performance.beginTurn();
     player.begin();
-    if (chatModeRef.current === "sfw") performance.stop("sfw");
+    if (chatModeRef.current === "sfw") performance.suppress("sfw");
     const speechRequested = chatMode === "normal" && speechOutputRef.current;
     if (speechRequested) player.prepare();
     const attachmentIds = attachments.map((item) => item.id);
@@ -1273,7 +1290,7 @@ export function App() {
     const performance = textPerformance();
     if (awaitingTurnId) performance.discardGeneration(awaitingTurnId);
     if (turn !== awaitingTurnId) performance.discardGeneration(turn);
-    const hadPlayback = performance.stop("cancelled");
+    const hadPlayback = performance.abort("cancelled");
     if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     setCancelling((previous) => [...previous, turn]);
     try {
@@ -1330,8 +1347,7 @@ export function App() {
       : baseAvatarMotion;
 
   const connected = connection === "연결됨";
-  const transportLabel = activeTransport === "sse" ? "SSE" : activeTransport === "ws" ? "WS" : null;
-  const connectionLabel = connected && transportLabel ? `정상 · ${transportLabel}` : connection;
+  const connectionLabel = connected ? "정상" : connection;
   const connectionInfo = { label: connectionLabel, connected };
   const replyStateTag: ReplyStateTag = !connected && connection !== "연결 중"
     ? "disconnected"
@@ -1393,7 +1409,6 @@ export function App() {
           onToggleCollapse: toggleSidebar,
           onNavigate: navigateTo,
           connection: connectionInfo,
-          gatewayLabel,
           pwaOpen: pwaPanelOpen,
           onOpenPwa: () => setPwaPanelOpen(true),
         }}
@@ -1472,8 +1487,8 @@ export function App() {
             {ephemeral?.active && (
               <section className="ephemeral-bar" data-active="true" aria-label="임시 대화">
                 <Badge tone="info">
-                  임시 대화 · 저장·학습 안 함 · TTL{" "}
-                  {Math.max(1, Math.round(ephemeral.ttl_seconds / 60))}분
+                  임시 대화 · 저장·학습 안 함 ·{" "}
+                  {Math.max(1, Math.round(ephemeral.ttl_seconds / 60))}분 후 종료
                 </Badge>
                 <label className="ephemeral-recall">
                   <input
@@ -1490,12 +1505,12 @@ export function App() {
               <div className="state-banner state-banner-degraded" role="alert">
                 <span>
                   {slotBlocked
-                    ? "제한 모드(Degraded): LLM 응답 슬롯이 불명확한 상태로 보류 중입니다. Provider 설정에서 슬롯 상태를 확인하고 운영자 해제해 주세요."
-                    : "제한 모드(Degraded): 워커 상태가 지연 중입니다. 기존 이력 조회는 가능합니다."}
+                    ? "응답을 준비하지 못했습니다. AI 설정에서 연결 상태를 확인해 주세요."
+                    : "응답이 지연될 수 있습니다. 잠시 후 다시 시도해 주세요."}
                 </span>
                 {slotBlocked && (
                   <Button size="sm" onClick={() => navigateTo("/settings/providers")}>
-                    Provider 설정
+                    AI 설정
                   </Button>
                 )}
               </div>

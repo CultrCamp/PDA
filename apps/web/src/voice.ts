@@ -17,26 +17,26 @@ export function speechChunkAudio(
 }
 
 const TTS_FAILURE_REASONS: Record<string, string> = {
-  not_configured: 'TTS Provider가 설정되지 않았습니다',
-  quota_unavailable: '사용량 정책으로 TTS를 사용할 수 없습니다',
-  quota_exhausted: 'TTS Provider 크레딧이 소진되었습니다',
-  unsupported_model: '설정된 TTS 모델을 사용할 수 없습니다',
-  unsupported_option: '설정된 TTS 옵션(보이스/스타일)을 사용할 수 없습니다',
-  unsupported_format: 'TTS 응답 오디오 형식이 지원되지 않습니다',
-  invalid_request: 'TTS 요청이 거부되었습니다',
-  invalid_response: 'TTS 응답 형식이 올바르지 않습니다',
-  invalid_audio: 'TTS 응답 오디오가 올바르지 않습니다',
-  empty_audio: 'TTS 응답에 재생할 오디오가 없습니다',
-  authentication: 'TTS 인증에 실패했습니다',
-  endpoint_blocked: 'TTS 엔드포인트가 허용되지 않습니다',
-  rate_limit: 'TTS 요청 한도에 도달했습니다',
-  timeout: 'TTS 응답 시간이 초과되었습니다',
-  transport_error: 'TTS 엔드포인트에 연결할 수 없습니다',
-  provider_error: 'TTS Provider 오류가 발생했습니다',
-  REQUEST_QUEUE_FULL: 'TTS Provider 요청 대기열이 가득 찼습니다',
-  provider_unavailable: 'TTS Provider를 사용할 수 없습니다',
-  response_too_large: 'TTS 응답이 크기 한도를 초과했습니다',
-  audio_limit: 'TTS 응답이 길이 한도를 초과했습니다',
+  not_configured: '음성 합성이 설정되지 않았습니다',
+  quota_unavailable: '사용량 정책으로 음성 합성을 사용할 수 없습니다',
+  quota_exhausted: '음성 합성 사용량을 모두 사용했습니다',
+  unsupported_model: '설정된 음성 모델을 사용할 수 없습니다',
+  unsupported_option: '설정된 음성 옵션(보이스/스타일)을 사용할 수 없습니다',
+  unsupported_format: '음성 응답 형식이 지원되지 않습니다',
+  invalid_request: '음성 합성 요청이 거부되었습니다',
+  invalid_response: '음성 응답 형식이 올바르지 않습니다',
+  invalid_audio: '음성 응답 데이터가 올바르지 않습니다',
+  empty_audio: '음성 응답에 재생할 오디오가 없습니다',
+  authentication: '음성 인증에 실패했습니다',
+  endpoint_blocked: '음성 엔드포인트가 허용되지 않습니다',
+  rate_limit: '음성 요청 한도에 도달했습니다',
+  timeout: '음성 응답 시간이 초과되었습니다',
+  transport_error: '음성 엔드포인트에 연결할 수 없습니다',
+  provider_error: '음성 합성 중 오류가 발생했습니다',
+  REQUEST_QUEUE_FULL: '음성 요청이 많아 대기 중입니다. 잠시 후 다시 시도해 주세요',
+  provider_unavailable: '음성 합성을 사용할 수 없습니다',
+  response_too_large: '음성 응답이 크기 한도를 초과했습니다',
+  audio_limit: '음성 응답이 길이 한도를 초과했습니다',
 };
 
 export function voiceFailedMessage(payload: Payload) {
@@ -46,9 +46,9 @@ export function voiceFailedMessage(payload: Payload) {
   if (payload.stage === 'tts') {
     const code = typeof payload.code === 'string' ? payload.code : 'provider_error';
     const reason = TTS_FAILURE_REASONS[code] ?? '알 수 없는 오류';
-    return `음성 합성에 실패했습니다. (사유: ${reason}, 코드: ${code}) 텍스트로 확인하세요.`;
+    return `음성 합성에 실패했습니다. (${reason}) 텍스트로 확인하세요.`;
   }
-  return `음성 처리 실패 (${String(payload.stage)}). 텍스트 응답을 확인하세요.`;
+  return '음성 처리에 실패했습니다. 텍스트 응답을 확인하세요.';
 }
 
 // Preserve frame length and sequence while muted so the server stream stays continuous.

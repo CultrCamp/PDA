@@ -77,7 +77,7 @@ export function LoginCard({
       <div className="auth-title-row">
         <h1>로그인</h1>
         <Badge tone={mode === "disabled" ? "warning" : "success"}>
-          {mode === "disabled" ? "Disabled" : "Enforce"}
+          {mode === "disabled" ? "인증 사용 안 함" : "인증 사용 중"}
         </Badge>
       </div>
       {warning && <p className="auth-warning" role="alert">{warning}</p>}

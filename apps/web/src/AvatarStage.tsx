@@ -31,8 +31,8 @@ import type { StoredAvatarViewport } from "./avatarView";
 import { ResetViewIcon, ZoomInIcon, ZoomOutIcon } from "./ui/icons";
 
 const ERROR_COPY: Record<AvatarErrorCode, string> = {
-  WEBGL_UNAVAILABLE: "이 브라우저에서 WebGL2 아바타 렌더를 시작할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
-  MANIFEST_INVALID: "아바타 리깅 파일 형식을 확인할 수 없습니다.",
+  WEBGL_UNAVAILABLE: "이 브라우저에서는 아바타 화면을 표시할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
+  MANIFEST_INVALID: "아바타 모델 파일 형식을 확인할 수 없습니다.",
   ASSET_LOAD_FAILED: "아바타 모델 파일을 불러오지 못했습니다.",
   LICENSE_NOT_PERMITTED: "모델 경로 또는 라이선스·출처 정보가 올바르지 않아 아바타를 불러올 수 없습니다. 모델 경로와 라이선스·출처를 확인해 주세요.",
   RENDER_FAILED: "아바타 화면을 그리는 중 오류가 발생했습니다.",
@@ -550,7 +550,7 @@ export function AvatarStage({
   return (
     <section
       className="avatar-pane"
-      aria-label="Live2D 아바타"
+      aria-label="캐릭터 아바타"
       data-avatar-status={avatarState.status}
       data-avatar-model={activeModelId}
       data-avatar-pending-model={pendingModel}
@@ -599,7 +599,11 @@ export function AvatarStage({
           )}
 
           {avatarState.status === "error" && (
-            <div className="avatar-overlay avatar-error" role="alert">
+            <div
+              className="avatar-overlay avatar-error"
+              role="alert"
+              data-error-code={avatarState.errorCode ?? undefined}
+            >
               {selectedModel.avatarUrl && (
                 <img
                   className="avatar-fallback-portrait"
@@ -609,9 +613,6 @@ export function AvatarStage({
               )}
               <p className="avatar-error-title">아바타 초기화에 실패했습니다</p>
               <p className="avatar-error-detail">{errorText}</p>
-              {avatarState.errorCode && (
-                <code className="avatar-error-code">{avatarState.errorCode}</code>
-              )}
               <button type="button" onClick={() => setReloadNonce((n) => n + 1)}>
                 아바타 다시 불러오기
               </button>
@@ -641,11 +642,14 @@ export function AvatarStage({
           )}
 
           {avatarState.status === "ready" && swapState.status === "error" && (
-            <div className="avatar-swap-error" role="alert">
+            <div
+              className="avatar-swap-error"
+              role="alert"
+              data-error-code={swapState.code}
+            >
               <span>
                 {ERROR_COPY[swapState.code] ?? "아바타를 전환하지 못했습니다."}
               </span>
-              <code className="avatar-error-code">{swapState.code}</code>
               <button
                 type="button"
                 onClick={() => setSwapRetryNonce((n) => n + 1)}

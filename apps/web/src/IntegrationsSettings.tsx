@@ -59,11 +59,11 @@ export function IntegrationsSettings() {
     const oauth = params.get("oauth");
     if (!oauth) return;
     if (oauth === "success") {
-      setNotice("OAuth2 인증을 완료했습니다. 도구를 다시 발견합니다.");
+      setNotice("인증을 완료했습니다. 도구 목록을 새로 불러옵니다.");
     } else {
       const reason = params.get("reason") ?? "";
       setError(
-        INTEGRATION_ERROR_LABELS[reason] ?? "OAuth2 인증을 완료하지 못했습니다.",
+        INTEGRATION_ERROR_LABELS[reason] ?? "인증을 완료하지 못했습니다.",
       );
     }
     window.history.replaceState(null, "", window.location.pathname);
@@ -99,7 +99,7 @@ export function IntegrationsSettings() {
         body: JSON.stringify(payload),
       });
       setNotice(
-        `${created.label} MCP를 등록하고 도구를 발견했습니다. 활성화 상태이므로 즉시 사용할 수 있습니다.`,
+        `${created.label} MCP를 등록했습니다. 지금 바로 사용할 수 있습니다.`,
       );
       setCreateOpen(false);
       await refresh();
@@ -110,7 +110,7 @@ export function IntegrationsSettings() {
         POST_CREATE_FAILURE_CODES.has(failure.code)
       ) {
         setError(
-          `${message} 통합은 저장되었지만 발견·검증을 완료하지 못했습니다. 설정을 확인한 뒤 다시 활성화해 주세요.`,
+          `${message} 통합은 저장되었지만 설정을 확인하지 못했습니다. 설정을 확인한 뒤 다시 활성화해 주세요.`,
         );
         setCreateOpen(false);
         await refresh();
@@ -139,16 +139,16 @@ export function IntegrationsSettings() {
         if (updated.widget_enabled) {
           setNotice(
             updated.enabled
-              ? `${updated.label} 위젯 capability를 켰습니다. 템플릿·가이드라인을 자동으로 반영했습니다.`
-              : `${updated.label} 위젯 capability를 켰습니다. MCP를 활성화하면 템플릿·가이드라인을 자동으로 반영합니다.`,
+              ? `${updated.label} 위젯 사용을 켰습니다.`
+              : `${updated.label} 위젯 사용을 켰습니다. MCP를 활성화하면 위젯을 사용할 수 있습니다.`,
           );
         } else {
-          setNotice(`${updated.label} 위젯 capability를 껐습니다. 일반 도구는 계속 노출됩니다.`);
+          setNotice(`${updated.label} 위젯 사용을 껐습니다. 일반 도구는 계속 사용할 수 있습니다.`);
         }
       } else if (keys.length === 1 && keys[0] === "enabled") {
         setNotice(
           updated.enabled
-            ? `${updated.label} MCP를 활성화하고 도구를 다시 발견했습니다. 즉시 사용할 수 있습니다.`
+            ? `${updated.label} MCP를 활성화했습니다. 지금 바로 사용할 수 있습니다.`
             : `${updated.label} MCP를 비활성화했습니다. 도구와 위젯은 호출되지 않습니다.`,
         );
       } else {

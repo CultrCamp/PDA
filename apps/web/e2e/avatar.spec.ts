@@ -356,7 +356,7 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
   await page.reload();
   await expect(pane).toHaveAttribute("data-avatar-status", "error", { timeout: 15_000 });
   await expect(page.getByText("아바타 초기화에 실패했습니다")).toBeVisible();
-  await expect(page.locator(".avatar-error-code")).toHaveText("ASSET_LOAD_FAILED");
+  await expect(page.locator(".avatar-error")).toHaveAttribute("data-error-code", "ASSET_LOAD_FAILED");
   await expect(page.getByRole("textbox", { name: "메시지" })).toBeVisible();
 
   shouldFail = false;
@@ -413,9 +413,9 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await expect(createDialog).toBeVisible();
   await createDialog.getByLabel("이름", { exact: true }).fill("커스텀 캐릭터");
-  await createDialog.getByLabel("Live2D 모델", { exact: true }).selectOption("__custom__");
+  await createDialog.getByLabel("아바타 모델", { exact: true }).selectOption("__custom__");
   await createDialog.getByLabel("캐릭터팩 모델 ID", { exact: true }).fill("custom-pack-01");
-  await createDialog.getByLabel("리깅 경로").fill(rigPath);
+  await createDialog.getByLabel("모델 경로").fill(rigPath);
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
   // Saving does not close the create modal; the close button does.
   await expect(createDialog).toBeVisible();
@@ -447,10 +447,10 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const invalidDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await invalidDialog.getByLabel("이름", { exact: true }).fill("잘못된 캐릭터");
-  await invalidDialog.getByLabel("Live2D 모델", { exact: true }).selectOption("__custom__");
+  await invalidDialog.getByLabel("아바타 모델", { exact: true }).selectOption("__custom__");
   await invalidDialog.getByLabel("캐릭터팩 모델 ID", { exact: true }).fill("../escape");
   await invalidDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
-  await expect(invalidDialog.getByRole("alert")).toContainText("모델 ID는 소문자·숫자·하이픈 형식");
+  await expect(invalidDialog.getByRole("alert")).toContainText("모델 ID는 소문자, 숫자, 하이픈만 사용할 수 있으며");
 });
 
 test("S4: character registration preserves its bundle across reconnect and renders the server model", async ({
@@ -493,7 +493,7 @@ test("S4: character registration preserves its bundle across reconnect and rende
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await createDialog.getByLabel("이름", { exact: true }).fill("Synthetic iRUKA");
-  await createDialog.getByLabel("Live2D 모델", { exact: true }).selectOption("iruka");
+  await createDialog.getByLabel("아바타 모델", { exact: true }).selectOption("iruka");
   await createDialog.getByRole("checkbox").check();
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
   await expect(createDialog).toBeVisible();

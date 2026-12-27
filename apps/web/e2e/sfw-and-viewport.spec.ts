@@ -6,7 +6,7 @@ async function openCompanion(page: Page) {
   await page.goto("/app");
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 15000 });
+  ).toHaveText(/정상/, { timeout: 15000 });
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", {
     timeout: 20000,
   });
@@ -54,7 +54,7 @@ test("SFW mode hides the avatar and voice, submits sfw turns, persists on reload
   await page.reload();
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 15000 });
+  ).toHaveText(/정상/, { timeout: 15000 });
   await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "sfw");
   await expect(page.locator(".avatar-pane")).toHaveCount(0);
   await expect(page.locator(".companion-stage")).toHaveCount(0);
@@ -131,7 +131,7 @@ test("avatar viewport controls zoom, pan, persist per device, and reset", async 
   await page.reload();
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 15000 });
+  ).toHaveText(/정상/, { timeout: 15000 });
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20000 });
   await expect(pane).toHaveAttribute("data-avatar-viewport-source", "stored");
   expect(Number(await pane.getAttribute("data-avatar-zoom"))).toBeCloseTo(

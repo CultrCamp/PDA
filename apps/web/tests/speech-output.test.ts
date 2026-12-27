@@ -14,6 +14,7 @@ import {
 import type { SpeechEvent } from "../src/realtime.ts";
 import { VoiceSession, speechChunkAudio } from "../src/voice.ts";
 import { VoicePlayer } from "../src/voicePlayer.ts";
+import { subscribeLipSync } from "../src/lipSync.ts";
 
 function speechEnvelope(overrides: Record<string, unknown> = {}) {
   return {
@@ -482,6 +483,88 @@ test("VoicePlayer complete ignores elapsed scheduled time while held audio remai
     assert.notEqual(statuses.at(-1), "음성 재생 완료");
     advance(context, 40 + 2 * FULL_CHUNK_DURATION + 0.01);
     assert.equal(statuses.at(-1), "음성 재생 완료");
+  });
+});
+
+test("VoicePlayer clears lipsync and playing state when speech.completed never arrives", () => {
+  withPlayer(({ player, context, statuses }) => {
+    const internals = player as unknown as {
+      analyser: unknown;
+      lipSamples: unknown;
+      lipTimer: ReturnType<typeof setInterval> | null;
+    };
+    internals.analyser = {
+      fftSize: 512,
+      smoothingTimeConstant: 0.2,
+      connect: () => {},
+      getFloatTimeDomainData: () => {},
+    };
+    internals.lipSamples = new Float32Array(512);
+    const lipEvents: unknown[] = [];
+    const unsubscribe = subscribeLipSync(input => lipEvents.push(input));
+    try {
+      player.play(pcmChunk(240, 1));
+      assert.notEqual(internals.lipTimer, null);
+      assert.equal(statuses.at(-1), "AI 생성 음성 재생 중");
+
+      // No player.complete()/speech.completed: finishing the last source must clean up.
+      advance(context, 0.02);
+      assert.equal(internals.lipTimer, null);
+      assert.equal(lipEvents.at(-1), null);
+      assert.notEqual(statuses.at(-1), "AI 생성 음성 재생 중");
+
+      // A later chunk restarts lipsync and playing status cleanly.
+      player.play(pcmChunk(240, 1));
+      assert.notEqual(internals.lipTimer, null);
+      assert.equal(statuses.at(-1), "AI 생성 음성 재생 중");
+      advance(context, 0.03);
+      assert.equal(internals.lipTimer, null);
+    } finally {
+      unsubscribe();
+      player.stop();
+    }
+  });
+});
+
+test("VoicePlayer complete stops lipsync and clears playing state with no scheduled sources", () => {
+  withPlayer(({ player, statuses }) => {
+    const internals = player as unknown as {
+      analyser: unknown;
+      lipSamples: unknown;
+      lipTimer: ReturnType<typeof setInterval> | null;
+      played: boolean;
+      end: number;
+    };
+    internals.analyser = {
+      fftSize: 512,
+      smoothingTimeConstant: 0.2,
+      connect: () => {},
+      getFloatTimeDomainData: () => {},
+    };
+    internals.lipSamples = new Float32Array(512);
+    const lipEvents: unknown[] = [];
+    const unsubscribe = subscribeLipSync(input => lipEvents.push(input));
+    try {
+      // Stale future end and active lipsync timer with no scheduled sources.
+      internals.lipTimer = setInterval(() => {}, 1000);
+      internals.played = true;
+      internals.end = 10;
+      player.complete();
+      assert.equal(internals.lipTimer, null);
+      assert.equal(internals.played, false);
+      assert.equal(lipEvents.at(-1), null);
+      assert.equal(statuses.at(-1), "음성 재생 완료");
+
+      player.begin();
+      internals.lipTimer = setInterval(() => {}, 1000);
+      player.complete();
+      assert.equal(internals.lipTimer, null);
+      assert.equal(internals.played, false);
+      assert.equal(statuses.at(-1), "음성 합성 결과가 없습니다.");
+    } finally {
+      unsubscribe();
+      player.stop();
+    }
   });
 });
 

@@ -178,7 +178,7 @@ async function newDeviceContext(
 async function waitConnected(page: Page): Promise<void> {
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 30_000 });
+  ).toHaveText(/정상/, { timeout: 30_000 });
 }
 
 async function openCharacterSettings(page: Page, origin: string): Promise<void> {
@@ -450,7 +450,7 @@ test("receiver keeps the old rig ready on partial Live2D load failure and retrie
     await expect(paneB).toHaveAttribute("data-avatar-model", "hanaka-haru");
     const swapError = pageB.locator(".avatar-swap-error");
     await expect(swapError).toBeVisible();
-    await expect(swapError).toContainText("ASSET_LOAD_FAILED");
+    await expect(swapError).toHaveAttribute("data-error-code", "ASSET_LOAD_FAILED");
     const retry = swapError.getByRole("button", { name: "아바타 전환 다시 시도" });
     await expect(retry).toBeVisible();
 

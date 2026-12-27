@@ -143,7 +143,7 @@ export function PushSubscriptionsSection({
       }
       if (!registration) {
         setFeedback({
-          text: "Service Worker가 등록되지 않아 Web Push를 구독할 수 없습니다.",
+          text: "알림 구독을 준비할 수 없습니다. 앱을 다시 열거나 잠시 후 다시 시도해 주세요.",
           tone: "alert",
         });
         return;

@@ -180,7 +180,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
 
   const connection = { label: online ? "온라인" : "오프라인", connected: online };
-  const authMode = status?.mode === "disabled" ? "Disabled" : "Enforce";
+  const authMode = status?.mode === "disabled" ? "인증 사용 안 함" : "인증 사용 중";
 
   if (loggedIn && settingsPath) {
     const title = settingsPageTitle(page);
@@ -197,7 +197,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           onToggleSidebar={toggleSidebar}
           mobileTopBar={
             isHub ? (
-              <MobileTopBar title="설정" badge={`인증: ${authMode}`} />
+              <MobileTopBar title="설정" badge={authMode} />
             ) : (
               <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
             )
@@ -206,7 +206,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
           {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
           {error && <p role="alert">{error}</p>}
           {isHub ? (
-            <SettingsHub authMode={authMode} online={online} />
+            <SettingsHub
+              authMode={authMode}
+              authDisabled={status?.mode === "disabled"}
+              online={online}
+            />
           ) : character ? (
             <CharacterSettings />
           ) : appearance ? (
@@ -243,7 +247,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
             <span>돌아가기</span>
           </a>
           <h1>라이선스 · 출처 고지</h1>
-          <span className="licenses-meta">인증 불필요 · 정적 페이지</span>
+          <span className="licenses-meta">출처 및 라이선스</span>
         </header>
         <div className="licenses-body">
           <ReadySoonView title="라이선스 · 출처 고지" />

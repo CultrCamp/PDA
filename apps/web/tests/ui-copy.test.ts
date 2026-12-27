@@ -1,0 +1,339 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test, { after } from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import { INTEGRATION_ERROR_LABELS, transportSummary } from "../src/integrations.ts";
+import { SETTINGS_LICENSE_ITEM, SETTINGS_NAV_GROUPS } from "../src/navigation.ts";
+
+const vite = await createServer({
+  configFile: false,
+  root: path.resolve(import.meta.dirname, ".."),
+  logLevel: "error",
+  server: { middlewareMode: true, watch: null, ws: false, hmr: false },
+  optimizeDeps: { disabled: true, noDiscovery: true, include: [] },
+});
+
+after(async () => {
+  await vite.close();
+});
+
+async function load(modulePath: string) {
+  return vite.ssrLoadModule(modulePath);
+}
+
+function assertNoTerms(markup: string, terms: readonly string[], label: string) {
+  for (const term of terms) {
+    assert.ok(
+      !markup.includes(term),
+      `${label} must not render internal term "${term}": ${markup.slice(0, 400)}`,
+    );
+  }
+}
+
+test("PWA status panel renders user-facing connection and server state copy", async () => {
+  const { PwaStatusPanel } = await load("/src/PwaStatusPanel.tsx");
+  const markup = renderToStaticMarkup(
+    React.createElement(PwaStatusPanel, {
+      open: true,
+      onClose: () => {},
+      installInfo: {
+        status: "unsupported",
+        label: "설치 미지원 안내",
+        guidance: "HTTPS 보안 연결이 아니어서 앱 설치와 오프라인 사용이 지원되지 않습니다.",
+      },
+      onInstall: async () => {},
+      installing: false,
+      installFeedback: "",
+      swRegistered: false,
+      swUpdateAvailable: false,
+      onApplySwUpdate: () => {},
+      online: true,
+      connectionLabel: "정상",
+      activeTransport: "ws",
+      transportPreference: "auto",
+      onTransportChange: () => {},
+      lastEventSeq: 3,
+      backendMode: "degraded",
+      onResync: () => {},
+    }),
+  );
+  assertNoTerms(
+    markup,
+    [
+      "Gateway",
+      "Degraded",
+      "Service Worker",
+      "no-store",
+      "/api/v1/events/ws",
+      "seq #",
+      "WS",
+      "SSE",
+      "WebSocket",
+    ],
+    "PwaStatusPanel",
+  );
+  assert.match(markup, /일부 기능 제한/);
+  assert.match(markup, /실시간 연결/);
+  assert.match(markup, /오프라인 사용 준비 중/);
+});
+
+test("history, avatar, settings and auth UI avoid internal implementation terms", async () => {
+  const { ServerTimezoneProvider } = await load("/src/ServerTimezoneContext.tsx");
+  const { HistoryView } = await load("/src/HistoryView.tsx");
+  const { AvatarStage } = await load("/src/AvatarStage.tsx");
+  const { SettingsHub } = await load("/src/SettingsHub.tsx");
+  const { LoginCard } = await load("/src/AuthScreens.tsx");
+
+  const historyMarkup = renderToStaticMarkup(
+    React.createElement(
+      ServerTimezoneProvider,
+      {
+        mode: "authenticated",
+        initialState: { status: "ready", timezone: "UTC", version: 1, error: null },
+      },
+      React.createElement(HistoryView, {
+        online: true,
+        backendMode: "degraded",
+        onReturnToActive: () => {},
+      }),
+    ),
+  );
+  assertNoTerms(historyMarkup, ["Degraded", "백엔드", "워커"], "HistoryView");
+  assert.match(historyMarkup, /응답이 지연될 수 있습니다/);
+
+  const avatarMarkup = renderToStaticMarkup(
+    React.createElement(AvatarStage, {
+      character: null,
+      motionState: "idle",
+      personaName: "Main",
+    }),
+  );
+  assertNoTerms(avatarMarkup, ["Live2D", "WebGL2", "ASSET_LOAD_FAILED"], "AvatarStage");
+  assert.match(avatarMarkup, /캐릭터 아바타/);
+
+  const settingsMarkup = renderToStaticMarkup(
+    React.createElement(SettingsHub, {
+      authMode: "인증 사용 안 함",
+      authDisabled: true,
+      online: true,
+    }),
+  );
+  assertNoTerms(
+    settingsMarkup,
+    ["Gateway", "Disabled", "Enforce", "DENY", "L2"],
+    "SettingsHub",
+  );
+  assert.ok(!settingsMarkup.includes('settings-hub-meta">/licenses<'), "SettingsHub hides /licenses meta");
+
+  const loginMarkup = renderToStaticMarkup(
+    React.createElement(LoginCard, {
+      mode: "disabled",
+      error: "",
+      busy: false,
+      returnPath: "/app",
+      onLogin: () => {},
+      onRecover: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assertNoTerms(loginMarkup, ["Disabled", "Enforce"], "LoginCard");
+  assert.match(loginMarkup, /인증 사용 안 함/);
+});
+
+test("integration and speech settings render user-facing labels without internal jargon", async () => {
+  const { IntegrationCreateDialog } = await load("/src/IntegrationCreateDialog.tsx");
+  const { IntegrationCard } = await load("/src/IntegrationCard.tsx");
+  const { MCPServerAuthFields } = await load("/src/MCPServerAuthFields.tsx");
+  const { SpeechPreviewPanel } = await load("/src/SpeechPreviewPanel.tsx");
+  const { CharacterSpeechPanel } = await load("/src/CharacterSpeechPanel.tsx");
+  const { CharacterSettings } = await load("/src/CharacterSettings.tsx");
+  const { ServerTimezoneProvider } = await load("/src/ServerTimezoneContext.tsx");
+
+  const createMarkup = renderToStaticMarkup(
+    React.createElement(IntegrationCreateDialog, {
+      error: "",
+      busy: false,
+      onClose: () => {},
+      onCreate: async () => {},
+    }),
+  );
+  assertNoTerms(
+    createMarkup,
+    ["Endpoint URL", "allowlist", "위젯 capability", "검증 후 자동", "도구를 발견"],
+    "IntegrationCreateDialog",
+  );
+  assert.match(createMarkup, /서버 주소/);
+  assert.match(createMarkup, /위젯 사용/);
+
+  const authMarkup = renderToStaticMarkup(
+    React.createElement(MCPServerAuthFields, {
+      idPrefix: "test",
+      value: {
+        authType: "oauth2",
+        authHeader: "",
+        authQueryParam: "",
+        oauth2Flow: "authorization_code",
+        oauth2AuthorizationUrl: "",
+        oauth2TokenUrl: "",
+        oauth2ClientId: "",
+        oauth2Scope: "",
+      },
+      onChange: () => {},
+      secret: "",
+      onSecretChange: () => {},
+      secretLabel: "비밀값",
+      secretRequired: false,
+      secretPlaceholder: "",
+    }),
+  );
+  assertNoTerms(
+    authMarkup,
+    ["OAuth2 흐름", "OAuth2 인증 URL", "OAuth2 토큰 URL", "Client Credentials는"],
+    "MCPServerAuthFields",
+  );
+  assert.match(authMarkup, /인증 흐름/);
+  assert.match(authMarkup, /인증 URL/);
+  assert.match(authMarkup, /토큰 URL/);
+
+  const cardMarkup = renderToStaticMarkup(
+    React.createElement(IntegrationCard, {
+      item: {
+        id: "int-1",
+        owner_id: "owner",
+        label: "monitoring",
+        kind: "mcp_http",
+        source: "user",
+        endpoint: "https://mcp.example.test/mcp",
+        command: null,
+        args: [],
+        cwd: null,
+        secret_ref: "secret://test",
+        has_secret: true,
+        auth_type: "oauth2",
+        auth_header: null,
+        auth_query_param: null,
+        oauth2_flow: "authorization_code",
+        oauth2_authorization_url: "https://auth.example.test/authorize",
+        oauth2_token_url: "https://auth.example.test/token",
+        oauth2_client_id: "client",
+        oauth2_scope: null,
+        enabled: true,
+        widget_enabled: true,
+        config_schema: {},
+        server_fingerprint: null,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      },
+      busy: false,
+      onUpdate: async () => {
+        throw new Error("unused");
+      },
+      onDelete: async () => {},
+    }),
+  );
+  assertNoTerms(
+    cardMarkup,
+    ["write-only", "allowlist", "위젯 capability", "OAuth2 토큰 URL", "OAuth2 인증 URL"],
+    "IntegrationCard",
+  );
+  assert.match(cardMarkup, /비밀값: 저장됨/);
+  assert.match(cardMarkup, /위젯 사용/);
+
+  const integrationCardSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/IntegrationCard.tsx"),
+    "utf8",
+  );
+  assertNoTerms(
+    integrationCardSource,
+    ["integration-code", "<pre", "JSON.stringify(widget.params_schema", "위젯 capability", "write-only", "allowlist"],
+    "IntegrationCard source",
+  );
+
+  const previewMarkup = renderToStaticMarkup(
+    React.createElement(SpeechPreviewPanel, { characterId: "char-1" }),
+  );
+  assertNoTerms(
+    previewMarkup,
+    ["검증된 IR", "Compiler", "template_id", "ir_digest", "V A D"],
+    "SpeechPreviewPanel",
+  );
+
+  const speechMarkup = renderToStaticMarkup(
+    React.createElement(CharacterSpeechPanel, { characterId: "char-1" }),
+  );
+  assertNoTerms(
+    speechMarkup,
+    ["TTS Provider", "표현 프로파일입니다", "검증된 템플릿"],
+    "CharacterSpeechPanel",
+  );
+
+  const characterMarkup = renderToStaticMarkup(
+    React.createElement(
+      ServerTimezoneProvider,
+      {
+        mode: "authenticated",
+        initialState: { status: "ready", timezone: "UTC", version: 1, error: null },
+      },
+      React.createElement(CharacterSettings),
+    ),
+  );
+  assertNoTerms(
+    characterMarkup,
+    ["Live2D", "rig_path", "System prompt", "core v", "ADR-020", "중립 컨텍스트"],
+    "CharacterSettings",
+  );
+
+  const characterSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/CharacterSettings.tsx"),
+    "utf8",
+  );
+  assertNoTerms(
+    characterSource,
+    [
+      "ADR-020",
+      "연구가 완료",
+      "System prompt 없음",
+      "core v",
+      "${reason.code}",
+      "모델 ID는 소문자·숫자·하이픈 형식",
+      "리깅 경로",
+    ],
+    "CharacterSettings source",
+  );
+
+  const avatarSource = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/AvatarStage.tsx"),
+    "utf8",
+  );
+  assertNoTerms(avatarSource, ["avatar-error-code", "WebGL2"], "AvatarStage source");
+});
+
+test("integration error labels, transport fallbacks and settings navigation avoid internal terms", () => {
+  for (const [code, label] of Object.entries(INTEGRATION_ERROR_LABELS)) {
+    assert.ok(!label.includes("allowlist"), `${code} leaks allowlist: ${label}`);
+    assert.ok(!label.includes("OAuth2"), `${code} leaks OAuth2 jargon: ${label}`);
+    assert.ok(!label.includes("write-only"), `${code} leaks write-only: ${label}`);
+    assert.ok(!label.includes("Endpoint URL"), `${code} leaks Endpoint URL: ${label}`);
+    assert.ok(!label.includes("허용 목록"), `${code} leaks allowlist wording: ${label}`);
+    assert.ok(!label.includes("허용되지 않은"), `${code} leaks allowlist wording: ${label}`);
+    assert.ok(!label.includes("발견"), `${code} leaks discovery wording: ${label}`);
+  }
+  const emptyHttp = transportSummary({
+    kind: "mcp_http",
+    endpoint: null,
+    command: null,
+    args: [],
+  } as never);
+  assert.equal(emptyHttp, "(서버 주소 미설정)");
+
+  for (const group of SETTINGS_NAV_GROUPS) {
+    for (const item of group.items) {
+      assert.ok(!String(item.meta ?? "").includes("DENY"), `${item.href} leaks DENY`);
+      assert.ok(!String(item.meta ?? "").includes("L2"), `${item.href} leaks L2`);
+    }
+  }
+  assert.equal(SETTINGS_LICENSE_ITEM.meta, undefined);
+});
