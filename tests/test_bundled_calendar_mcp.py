@@ -135,6 +135,69 @@ def test_calendar_today_handles_midnight_month_and_year_boundaries() -> None:
     asyncio.run(exercise())
 
 
+def test_calendar_defaults_to_server_timezone_and_rejects_blank_overrides() -> None:
+    async def exercise() -> None:
+        client = MemoryBundledClient(_calendar(timezone="America/New_York"))
+        today = await client.call_tool("calendar.today", {})
+        assert today == {
+            "date": "2026-12-26",
+            "weekday": 6,
+            "weekday_name": "Saturday",
+            "timezone": "America/New_York",
+        }
+        explicit_none = await client.call_tool("calendar.today", {"timezone": None})
+        assert explicit_none == today
+        override = await client.call_tool("calendar.today", {"timezone": "Asia/Seoul"})
+        assert override["date"] == "2026-12-27"
+        assert override["timezone"] == "Asia/Seoul"
+        for bad, code in (("", "invalid_arguments"), ("   ", "invalid_timezone")):
+            with pytest.raises(TransportUnavailable, match=code):
+                await client.call_tool("calendar.today", {"timezone": bad})
+
+        d_day = await client.call_tool("calendar.d_day", {"target": "2026-12-31"})
+        assert d_day["base_date"] == "2026-12-26"
+        assert d_day["days"] == 5
+        assert d_day["label"] == "D-5"
+        d_day_none = await client.call_tool(
+            "calendar.d_day", {"target": "2026-12-31", "timezone": None}
+        )
+        assert d_day_none == d_day
+        d_day_override = await client.call_tool(
+            "calendar.d_day", {"target": "2026-12-31", "timezone": "Asia/Seoul"}
+        )
+        assert d_day_override["base_date"] == "2026-12-27"
+        assert d_day_override["days"] == 4
+        assert d_day_override["label"] == "D-4"
+        d_day_explicit_base = await client.call_tool(
+            "calendar.d_day",
+            {
+                "target": "2026-12-31",
+                "base": "2026-12-26",
+                "timezone": "Europe/Berlin",
+            },
+        )
+        assert d_day_explicit_base["base_date"] == "2026-12-26"
+        assert d_day_explicit_base["days"] == 5
+        assert d_day_explicit_base["label"] == "D-5"
+        for bad, code in (("", "invalid_arguments"), ("   ", "invalid_timezone")):
+            with pytest.raises(TransportUnavailable, match=code):
+                await client.call_tool(
+                    "calendar.d_day",
+                    {"target": "2026-12-31", "timezone": bad},
+                )
+        with pytest.raises(TransportUnavailable, match="invalid_timezone"):
+            await client.call_tool(
+                "calendar.d_day",
+                {
+                    "target": "2026-12-31",
+                    "base": "2026-12-26",
+                    "timezone": "Mars/Olympus",
+                },
+            )
+
+    asyncio.run(exercise())
+
+
 def test_calendar_add_days_handles_month_year_and_leap_boundaries() -> None:
     async def exercise() -> None:
         client = MemoryBundledClient(_calendar())

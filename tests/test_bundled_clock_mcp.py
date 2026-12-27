@@ -136,6 +136,29 @@ def test_clock_tools_expose_read_only_schemas_and_return_utc_and_local_time() ->
     asyncio.run(exercise())
 
 
+def test_clock_now_defaults_to_server_timezone_and_rejects_blank_overrides() -> None:
+    async def exercise() -> None:
+        client = MemoryBundledClient(_clock(timezone="Europe/Berlin"))
+        default = await client.call_tool("clock.now", {})
+        assert default["timezone"] == "Europe/Berlin"
+        assert default["local"] == "2026-12-26T02:30:00+01:00"
+
+        explicit_none = await client.call_tool("clock.now", {"timezone": None})
+        assert explicit_none == default
+
+        override = await client.call_tool("clock.now", {"timezone": "UTC"})
+        assert override["timezone"] == "UTC"
+        assert override["local"] == "2026-12-26T01:30:00+00:00"
+
+        for bad, code in (("", "invalid_arguments"), ("   ", "invalid_timezone")):
+            with pytest.raises(TransportUnavailable, match=code):
+                await client.call_tool("clock.now", {"timezone": bad})
+        with pytest.raises(TransportUnavailable, match="invalid_timezone"):
+            await client.call_tool("clock.now", {"timezone": "Mars/Olympus"})
+
+    asyncio.run(exercise())
+
+
 def test_clock_widget_capability_renders_registered_template() -> None:
     async def exercise() -> None:
         store = InMemoryIntegrationStore()
