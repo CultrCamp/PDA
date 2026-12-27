@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, time, timedelta
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -228,6 +229,51 @@ def test_spec_timezone_override() -> None:
         time_of_day=time(8, 0),
     )
     assert rules.next_due(service_tz_spec) == datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+
+
+def test_rule_scheduler_uses_live_timezone_provider() -> None:
+    clock = FakeClock(datetime(2026, 12, 25, 22, 0, tzinfo=UTC))
+    scheduler = make_scheduler(clock)
+    zone = ["Asia/Seoul"]
+
+    def provider() -> ZoneInfo:
+        return ZoneInfo(zone[0])
+
+    rules = ProactiveRuleScheduler(scheduler, timezone=provider, clock=clock)
+    spec = ProactiveScheduleSpec(
+        rule_id="morning-briefing",
+        trigger=RuleTrigger.MORNING_BRIEFING,
+        category="briefing",
+        time_of_day=time(8, 0),
+    )
+
+    # 07:00 KST Dec 26 -> next 08:00 KST is 23:00 UTC Dec 25.
+    assert rules.next_due(spec) == datetime(2026, 12, 25, 23, 0, tzinfo=UTC)
+
+    zone[0] = "America/New_York"
+    # 17:00 EST Dec 25 -> next 08:00 EST is 13:00 UTC Dec 26.
+    assert rules.next_due(spec) == datetime(2026, 12, 26, 13, 0, tzinfo=UTC)
+
+    result = rules.ensure(spec)
+    assert result is not None
+    assert result.created is True
+    assert result.job.due_at == datetime(2026, 12, 26, 13, 0, tzinfo=UTC)
+
+    override = ProactiveScheduleSpec(
+        rule_id="seoul-override",
+        trigger=RuleTrigger.MORNING_BRIEFING,
+        category="briefing",
+        time_of_day=time(8, 0),
+        timezone="Asia/Seoul",
+    )
+    assert rules.next_due(override) == datetime(2026, 12, 25, 23, 0, tzinfo=UTC)
+
+    with pytest.raises(TypeError):
+        ProactiveRuleScheduler(
+            scheduler,
+            timezone=cast(Any, "Asia/Seoul"),
+            clock=clock,
+        )
 
 
 def test_interval_schedule_uses_anchor_and_grace() -> None:

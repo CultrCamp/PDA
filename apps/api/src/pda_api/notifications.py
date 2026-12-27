@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, time
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -33,6 +34,7 @@ from pda_notifications.policy import (
     QuietHours,
     RoutingDecision,
     Severity,
+    TimezoneSource,
 )
 from pda_notifications.push import PushDispatcher, build_subscription_keys
 from pda_notifications.service import NotificationService
@@ -43,6 +45,7 @@ from pda_notifications.store import (
 )
 from pda_notifications.webpush import VapidKeys
 from pda_persistence.notifications import NotificationUnavailable
+from pda_persistence.server_timezone import ServerTimezoneResolver
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +214,15 @@ def install_notifications(
         if store is None:
             store = InMemoryNotificationStore()
             request.app.state.notification_store = store
-        value = NotificationService(store)
+        resolver = getattr(request.app.state, "server_timezone_resolver", None)
+        timezone: TimezoneSource = None
+        if isinstance(resolver, ServerTimezoneResolver):
+
+            def live_timezone() -> ZoneInfo | None:
+                return resolver.zoneinfo if resolver.initialized else None
+
+            timezone = live_timezone
+        value = NotificationService(store, timezone=timezone)
         request.app.state.notifications = value
         return value
 

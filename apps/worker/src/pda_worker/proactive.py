@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import cast
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 
@@ -31,6 +30,8 @@ from pda_agents import (
 )
 from pda_notifications.policy import (
     NotificationPolicy,
+    TimezoneSource,
+    _resolve_tz,
     decide_routing,
     quiet_hours_end,
 )
@@ -259,14 +260,6 @@ class DeterministicFallbackComposer:
         return ProactiveOutput(decision="skip", reason_code="no_content")
 
 
-def _resolve_tz(value: tzinfo | str | None) -> tzinfo | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return ZoneInfo(value)
-    return value
-
-
 def _category_settings(
     policy: ProactivePolicy, category: ProactiveCategory
 ) -> BriefingPolicy | ProactiveCategoryPolicy:
@@ -313,7 +306,7 @@ class ProactiveRuntime:
         notifications: NotificationService,
         *,
         dispatcher: PushDispatcher | None = None,
-        timezone: tzinfo | str | None = None,
+        timezone: TimezoneSource = None,
         worker_id: str = "proactive-worker",
         now: Callable[[], datetime] | None = None,
         collector: BriefingSourceCollector | None = None,
@@ -327,7 +320,6 @@ class ProactiveRuntime:
         self._notifications = notifications
         self._dispatcher = dispatcher
         self._timezone = timezone
-        self._tz = _resolve_tz(timezone) or UTC
         self._clock = now or (lambda: datetime.now(UTC))
         self._collector = collector or BriefingSourceCollector()
         self._composer = composer or DeterministicFallbackComposer()
@@ -360,20 +352,24 @@ class ProactiveRuntime:
     def now(self) -> datetime:
         return self._resolve_now(None)
 
+    def _current_tz(self) -> tzinfo:
+        return _resolve_tz(self._timezone) or UTC
+
     def set_scheduler(self, scheduler: PriorityJobScheduler | None) -> None:
         self._scheduler = scheduler
         if scheduler is None:
             self._rule_scheduler = None
             return
         self._rule_scheduler = ProactiveRuleScheduler(
-            scheduler, timezone=self._tz, clock=scheduler.clock
+            scheduler, timezone=self._current_tz, clock=scheduler.clock
         )
 
     def _day_bounds(self, now: datetime) -> tuple[datetime, datetime]:
-        local_now = now.astimezone(self._tz)
-        start_local = datetime.combine(local_now.date(), time(0, 0), tzinfo=self._tz)
+        tz = self._current_tz()
+        local_now = now.astimezone(tz)
+        start_local = datetime.combine(local_now.date(), time(0, 0), tzinfo=tz)
         end_local = datetime.combine(
-            local_now.date() + timedelta(days=1), time(0, 0), tzinfo=self._tz
+            local_now.date() + timedelta(days=1), time(0, 0), tzinfo=tz
         )
         return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
@@ -506,7 +502,7 @@ class ProactiveRuntime:
         settings = _category_settings(context.policy, payload.category)
         if settings.channel != "push":
             return None
-        tz = payload.timezone or self._timezone
+        tz = _resolve_tz(payload.timezone or self._timezone)
         severity: ProactiveSeverity = "NORMAL"
         routing = decide_routing(
             severity,

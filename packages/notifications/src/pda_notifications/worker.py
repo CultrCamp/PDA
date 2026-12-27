@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime, time, timedelta, tzinfo
+from datetime import UTC, datetime, time, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -37,7 +37,7 @@ from pda_notifications.model import (
     Notification,
     NotificationCreate,
 )
-from pda_notifications.policy import _resolve_tz
+from pda_notifications.policy import TimezoneSource, _resolve_tz
 from pda_notifications.proactive import (
     ProactiveResolution,
     ProactiveResolutionCode,
@@ -431,7 +431,7 @@ class ProactiveNotificationWorker:
         notifications: NotificationService,
         *,
         dispatcher: PushDispatcher | None = None,
-        timezone: tzinfo | str | None = None,
+        timezone: TimezoneSource = None,
         worker_id: str = "proactive-worker",
         now: Callable[[], datetime] | None = None,
     ) -> None:

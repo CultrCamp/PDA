@@ -8,7 +8,7 @@ state and quiet hours immediately before delivery.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, time, timedelta, tzinfo
+from datetime import datetime, time, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -25,6 +25,8 @@ from pda_notifications.policy import (
     NotificationPolicy,
     RoutingDecision,
     Severity,
+    TimezoneSource,
+    _resolve_tz,
     decide_routing,
     quiet_hours_end,
 )
@@ -343,7 +345,7 @@ def precheck_proactive_trigger(
     policy: ProactivePolicy,
     notification_policy: NotificationPolicy,
     now: datetime,
-    timezone: tzinfo | str | None,
+    timezone: TimezoneSource,
     category: ProactiveCategory | str,
     trigger: ProactiveTrigger,
     severity: ProactiveSeverity,
@@ -426,7 +428,7 @@ def evaluate_proactive_trigger(
     policy: ProactivePolicy,
     notification_policy: NotificationPolicy,
     now: datetime,
-    timezone: tzinfo | str | None,
+    timezone: TimezoneSource,
     recent_activity: RecentActivity,
     daily_count: int,
     category_count: int,
@@ -513,10 +515,13 @@ def evaluate_proactive_trigger(
         "push" if settings.channel == "push" and proposal.channel == "push" else "inbox"
     )
     severity: Severity = proposal.severity
-    routing = decide_routing(severity, notification_policy, now=now, timezone=timezone)
+    resolved_timezone = _resolve_tz(timezone)
+    routing = decide_routing(
+        severity, notification_policy, now=now, timezone=resolved_timezone
+    )
     if effective_channel == "push" and routing.deferred_by_quiet_hours:
         next_review = quiet_hours_end(
-            now, notification_policy.quiet_hours, timezone=timezone
+            now, notification_policy.quiet_hours, timezone=resolved_timezone
         )
         return ProactiveResolution(
             decision="defer",
@@ -550,7 +555,7 @@ def revalidate_proactive_delivery(
     policy: ProactivePolicy,
     notification_policy: NotificationPolicy,
     now: datetime,
-    timezone: tzinfo | str | None,
+    timezone: TimezoneSource,
     recent_activity: RecentActivity,
     daily_count: int,
     category_count: int,

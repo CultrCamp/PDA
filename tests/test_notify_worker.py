@@ -165,6 +165,28 @@ def test_plan_delivery_respects_quiet_hours_and_low_severity() -> None:
     asyncio.run(run())
 
 
+def test_plan_delivery_uses_service_timezone() -> None:
+    policy = NotificationPolicy(
+        quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    )
+    routing = NotificationRouting()
+    zone = ["Asia/Seoul"]
+
+    def provider() -> str:
+        return zone[0]
+
+    moment = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+    suppressed = plan_delivery("NORMAL", policy, routing, [], moment, timezone=provider)
+    assert suppressed.suppressed_by_quiet_hours is True
+    assert suppressed.push_allowed is False
+
+    zone[0] = "America/New_York"
+
+    allowed = plan_delivery("NORMAL", policy, routing, [], moment, timezone=provider)
+    assert allowed.suppressed_by_quiet_hours is False
+    assert allowed.push_allowed is True
+
+
 def test_compute_backoff_is_exponential_jittered_and_clamped() -> None:
     assert (
         compute_backoff(
@@ -408,6 +430,84 @@ def test_orchestrator_suppresses_quiet_hours_and_handles_low_severity() -> None:
         assert [(t.channel, t.destination_ref) for t in tasks] == [
             ("webhook", f"webhook:{webhook.id}")
         ]
+
+    asyncio.run(run())
+
+
+def test_orchestrator_uses_live_service_timezone_for_quiet_hours() -> None:
+    owner = uuid4()
+    store = InMemoryNotificationStore()
+    moment = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+    clock = _Clock(moment)
+    policy = NotificationPolicy(
+        quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    )
+    zone = ["Asia/Seoul"]
+
+    def provider() -> str:
+        return zone[0]
+
+    service = NotificationService(store, now=clock, policy=policy, timezone=provider)
+    orchestrator = NotificationDeliveryOrchestrator(store, service=service, now=clock)
+
+    async def run() -> None:
+        await store.save_channel(owner, "webhook", _webhook_config(), moment)
+        await store.set_routing(
+            owner,
+            NotificationRouting(
+                direct={"NORMAL": ("webhook",), "LOW": ("webhook",)},
+                fallback={},
+            ),
+            moment,
+        )
+
+        suppressed = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:seoul-quiet")
+        )
+        assert await store.list_tasks(owner, notification_id=suppressed.id) == []
+        assert (
+            await orchestrator.schedule_after_push(owner, suppressed.id, push_sent=0)
+            == []
+        )
+        specs, kinds = await orchestrator.prepare_after_push_specs(
+            owner, suppressed, push_sent=0, now=moment
+        )
+        assert specs == []
+        assert kinds == ()
+
+        zone[0] = "America/New_York"
+        allowed = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:ny-allowed")
+        )
+        tasks = await store.list_tasks(owner, notification_id=allowed.id)
+        assert [(t.channel, t.destination_ref) for t in tasks] == [("push", "push")]
+        assert await orchestrator.schedule_after_push(
+            owner, allowed.id, push_sent=0
+        ) == ["webhook"]
+        specs, kinds = await orchestrator.prepare_after_push_specs(
+            owner, allowed, push_sent=0, now=moment
+        )
+        assert [spec.channel for spec in specs] == ["webhook"]
+        assert kinds == ("webhook",)
+
+        explicit = NotificationDeliveryOrchestrator(
+            store, now=clock, policy=policy, timezone=provider
+        )
+        zone[0] = "Asia/Seoul"
+        explicit_suppressed = await explicit.create_and_schedule(
+            owner, _notification("NORMAL", "incident:explicit-quiet")
+        )
+        assert (
+            await store.list_tasks(owner, notification_id=explicit_suppressed.id) == []
+        )
+        zone[0] = "America/New_York"
+        explicit_allowed = await explicit.create_and_schedule(
+            owner, _notification("NORMAL", "incident:explicit-allowed")
+        )
+        explicit_tasks = await store.list_tasks(
+            owner, notification_id=explicit_allowed.id
+        )
+        assert [t.channel for t in explicit_tasks] == ["push"]
 
     asyncio.run(run())
 

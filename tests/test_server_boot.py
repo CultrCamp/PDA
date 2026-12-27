@@ -3,6 +3,7 @@ import json
 import logging
 import threading
 import time
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Self
@@ -1017,3 +1018,60 @@ def test_runtime_timezone_change_applies_immediately_and_survives_restart(
     assert final_app.state.server_timezone_service is None
     assert final_app.state.server_timezone_resolver is None
     assert final_app.state.server_timezone_store is None
+
+
+def test_runtime_timezone_change_applies_to_notifications_without_restart(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    fixed = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
+    app = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        _register_owner(client, _read_setup_token(capsys))
+        saved = client.put(
+            "/api/v1/settings/notifications",
+            headers=_headers(client),
+            json={
+                "expected_version": 0,
+                "quiet_hours": {"enabled": True, "start": "22:00", "end": "07:00"},
+                "quiet_exempt": ["CRITICAL", "HIGH"],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        policy_before = saved.json()
+
+        notifications = app.state.notifications
+        assert notifications.timezone == ZoneInfo("Asia/Seoul")
+        assert (
+            notifications.routing("NORMAL", now=fixed).deferred_by_quiet_hours is True
+        )
+        orchestrator = app.state.notification_orchestrator
+        assert orchestrator is not None
+        assert orchestrator.service.timezone == ZoneInfo("Asia/Seoul")
+
+        changed = client.put(
+            "/api/v1/settings/timezone",
+            headers=_headers(client),
+            json={"timezone": "America/New_York", "expected_version": 1},
+        )
+        assert changed.status_code == 200, changed.text
+
+        assert notifications.timezone == ZoneInfo("America/New_York")
+        assert (
+            notifications.routing("NORMAL", now=fixed).deferred_by_quiet_hours is False
+        )
+        assert orchestrator.service.timezone == ZoneInfo("America/New_York")
+
+        policy_after = client.get("/api/v1/settings/notifications")
+        assert policy_after.status_code == 200
+        assert policy_after.json()["quiet_hours"] == policy_before["quiet_hours"]
+        assert policy_after.json()["version"] == policy_before["version"]

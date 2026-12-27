@@ -36,6 +36,7 @@ from pda_notifications.model import (
 from pda_notifications.policy import (
     NotificationPolicy,
     Severity,
+    TimezoneSource,
     decide_routing,
 )
 from pda_notifications.service import NotificationService
@@ -90,9 +91,11 @@ def plan_delivery(
     channels: Mapping[ChannelKind, NotificationChannelRecord]
     | Iterable[NotificationChannelRecord],
     now: datetime,
+    *,
+    timezone: TimezoneSource = None,
 ) -> DeliveryPlan:
     """Plan direct/fallback channel kinds for a notification severity."""
-    decision = decide_routing(severity, policy, now=now)
+    decision = decide_routing(severity, policy, now=now, timezone=timezone)
     if decision.deferred_by_quiet_hours:
         return DeliveryPlan(suppressed_by_quiet_hours=True)
     usable = _usable_channels(channels)
@@ -162,10 +165,14 @@ class NotificationDeliveryOrchestrator:
         validator: SafeDestinationValidator | None = None,
         provider_factory: ProviderFactory | None = None,
         providers: Mapping[ChannelKind, NotificationProvider] | None = None,
+        timezone: TimezoneSource = None,
     ) -> None:
         self._store = store
         self._now = now or (lambda: datetime.now(UTC))
-        self._service = service or NotificationService(store, now=self._now)
+        self._timezone = timezone
+        self._service = service or NotificationService(
+            store, now=self._now, timezone=timezone
+        )
         self._policy = policy
         self._validator = validator or SafeDestinationValidator()
         self._provider_factory = provider_factory
@@ -187,6 +194,11 @@ class NotificationDeliveryOrchestrator:
         if self._policy is not None:
             return self._policy
         return self._service.policy
+
+    def _plan_timezone(self) -> TimezoneSource:
+        if self._timezone is not None:
+            return self._timezone
+        return self._service.timezone
 
     def _kinds_after_push(
         self, plan: DeliveryPlan, push_sent: int
@@ -282,6 +294,7 @@ class NotificationDeliveryOrchestrator:
             routing,
             channels,
             now,
+            timezone=self._plan_timezone(),
         )
         if plan.suppressed_by_quiet_hours:
             return []
@@ -334,6 +347,7 @@ class NotificationDeliveryOrchestrator:
             routing,
             channels,
             now,
+            timezone=self._plan_timezone(),
         )
         if plan.suppressed_by_quiet_hours:
             return []
@@ -363,6 +377,7 @@ class NotificationDeliveryOrchestrator:
             routing_value,
             channels,
             moment,
+            timezone=self._plan_timezone(),
         )
         if plan.suppressed_by_quiet_hours:
             return [], ()

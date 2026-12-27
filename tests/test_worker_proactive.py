@@ -19,6 +19,7 @@ from pda_notifications.policy import (
     NotificationPolicy,
     QuietHours,
     RoutingDecision,
+    TimezoneSource,
 )
 from pda_notifications.proactive import (
     BriefingPolicy,
@@ -27,6 +28,7 @@ from pda_notifications.proactive import (
     ProactiveChannel,
     ProactivePolicy,
     ProactiveProposalPayload,
+    ProactiveReasonCode,
     ProactiveSettingCategory,
 )
 from pda_notifications.proactive_store import (
@@ -139,7 +141,7 @@ class Harness:
         self,
         *,
         start: datetime = NOW,
-        timezone: str = SEOUL,
+        timezone: TimezoneSource = SEOUL,
         providers: Mapping[BriefingSource, BriefingProvider] | None = None,
     ) -> None:
         self.clock = FakeClock(start)
@@ -535,6 +537,74 @@ def test_quiet_hours_precheck_defers_without_llm() -> None:
             "2026-12-26T22:00:00Z",
             "2026-12-26T22:00:00+00:00",
         }
+
+    asyncio.run(run())
+
+
+def test_runtime_quiet_hours_and_scheduler_follow_live_timezone_provider() -> None:
+    async def run() -> None:
+        start = datetime(2026, 12, 26, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+        zone = ["Asia/Seoul"]
+
+        def provider() -> str:
+            return zone[0]
+
+        harness = Harness(start=start, timezone=provider)
+        await harness.save_policy(make_policy(category_channel="push"))
+        harness.notification_policies.set(
+            harness.owner,
+            NotificationPolicy(
+                quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+            ),
+        )
+        scheduler = make_scheduler(harness.clock)
+        harness.runtime.set_scheduler(scheduler)
+        payload = ProactiveJobPayload(
+            rule_id="greeting-rule",
+            trigger="greeting",
+            category="greeting",
+            due_at=harness.clock.now - timedelta(minutes=1),
+        )
+
+        deferred = await harness.runtime.precheck(
+            harness.owner, payload, now=harness.clock.now
+        )
+        assert deferred is not None
+        assert deferred.decision == "defer"
+        assert deferred.reason_code == ProactiveReasonCode.QUIET_HOURS
+        assert deferred.next_review_at == datetime(2026, 12, 26, 22, 0, tzinfo=UTC)
+        before_input = await harness.runtime.prepare_input(
+            harness.owner, payload, now=harness.clock.now
+        )
+        assert before_input.quiet_hours is True
+
+        seoul_jobs = await harness.runtime.schedule_rules(
+            harness.owner, now=harness.clock.now
+        )
+        assert [result.job.due_at for result in seoul_jobs] == [
+            datetime(2026, 12, 26, 23, 0, tzinfo=UTC),
+            datetime(2026, 12, 27, 11, 0, tzinfo=UTC),
+        ]
+
+        zone[0] = "America/New_York"
+
+        assert (
+            await harness.runtime.precheck(
+                harness.owner, payload, now=harness.clock.now
+            )
+            is None
+        )
+        after_input = await harness.runtime.prepare_input(
+            harness.owner, payload, now=harness.clock.now
+        )
+        assert after_input.quiet_hours is False
+        ny_jobs = await harness.runtime.schedule_rules(
+            harness.owner, now=harness.clock.now
+        )
+        assert [result.job.due_at for result in ny_jobs] == [
+            datetime(2026, 12, 27, 13, 0, tzinfo=UTC),
+            datetime(2026, 12, 27, 1, 0, tzinfo=UTC),
+        ]
 
     asyncio.run(run())
 
