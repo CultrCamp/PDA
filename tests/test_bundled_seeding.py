@@ -59,6 +59,8 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
             str(schedule_dir.resolve()),
             "--resources",
             "default",
+            "--timezone",
+            "Asia/Seoul",
         )
         assert [
             tool.name for tool in await manager.list_tools(owner, by_label["시계"].id)
@@ -87,6 +89,11 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
             by_label["시계"].id,
             IntegrationUpdate(enabled=False, widget_enabled=True),
         )
+        await manager.update(
+            owner,
+            by_label["일정"].id,
+            IntegrationUpdate(enabled=False, widget_enabled=True),
+        )
         again = await ensure_bundled_integrations(
             manager,
             owner,
@@ -99,6 +106,20 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         assert current.enabled is False
         assert current.widget_enabled is True
         assert current.args == ("clock", "--timezone", "UTC")
+        calendar = await manager.get(owner, by_label["달력"].id)
+        assert calendar.args == ("calendar", "--timezone", "UTC")
+        schedule = await manager.get(owner, by_label["일정"].id)
+        assert schedule.enabled is False
+        assert schedule.widget_enabled is True
+        assert schedule.args == (
+            "schedule",
+            "--data-dir",
+            str(schedule_dir.resolve()),
+            "--resources",
+            "default",
+            "--timezone",
+            "UTC",
+        )
         assert len(await manager.list_integrations(owner)) == 3
 
     asyncio.run(exercise())
@@ -206,8 +227,6 @@ def test_reconciliation_updates_clock_and_calendar_and_preserves_user_state(
                 args=("clock", "--timezone", "America/Los_Angeles"),
             ),
         )
-        schedule_args_before = by_label["일정"].args
-
         reconciled = await ensure_bundled_integrations(
             manager,
             owner,
@@ -224,7 +243,15 @@ def test_reconciliation_updates_clock_and_calendar_and_preserves_user_state(
         assert current["달력"].args == ("calendar", "--timezone", "Europe/Berlin")
         assert current["달력"].enabled is True
         assert current["달력"].widget_enabled is False
-        assert current["일정"].args == schedule_args_before
+        assert current["일정"].args == (
+            "schedule",
+            "--data-dir",
+            str(schedule_dir.resolve()),
+            "--resources",
+            "default",
+            "--timezone",
+            "Europe/Berlin",
+        )
         assert current["사용자 시계"].id == user.id
         assert current["사용자 시계"].source is IntegrationSource.USER
         assert current["사용자 시계"].args == (
@@ -261,7 +288,6 @@ def test_reconciliation_continues_after_one_bundled_spec_fails(
         )
         by_label = {item.label: item for item in created}
         clock_id = by_label["시계"].id
-        schedule_args_before = by_label["일정"].args
         real_update = manager.update
         failed: list[UUID] = []
 
@@ -296,7 +322,15 @@ def test_reconciliation_continues_after_one_bundled_spec_fails(
             "--timezone",
             "Europe/Berlin",
         )
-        assert after_failure["일정"].args == schedule_args_before
+        assert after_failure["일정"].args == (
+            "schedule",
+            "--data-dir",
+            str(schedule_dir.resolve()),
+            "--resources",
+            "default",
+            "--timezone",
+            "Europe/Berlin",
+        )
 
         reconciled = await ensure_bundled_integrations(
             manager,

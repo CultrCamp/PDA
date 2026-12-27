@@ -6,6 +6,7 @@ recorded only after the push service returns a 2xx response.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -14,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 type Severity = Literal["CRITICAL", "HIGH", "NORMAL", "LOW", "SILENT"]
 type Channel = Literal["inbox", "push"]
+type TimezoneProvider = Callable[[], tzinfo | str | None]
+type TimezoneSource = tzinfo | str | TimezoneProvider | None
 
 SEVERITIES: tuple[Severity, ...] = ("CRITICAL", "HIGH", "NORMAL", "LOW", "SILENT")
 
@@ -31,12 +34,14 @@ _ROUTING: dict[Severity, tuple[tuple[Channel, ...], bool, bool, int | None]] = {
 _DEFAULT_QUIET_EXEMPT: frozenset[Severity] = frozenset({"CRITICAL", "HIGH"})
 
 
-def _resolve_tz(timezone: tzinfo | str | None) -> tzinfo | None:
+def _resolve_tz(timezone: TimezoneSource) -> tzinfo | None:
     if timezone is None:
         return None
     if isinstance(timezone, str):
         return ZoneInfo(timezone)
-    return timezone
+    if isinstance(timezone, tzinfo):
+        return timezone
+    return _resolve_tz(timezone())
 
 
 class QuietHours(BaseModel):
@@ -48,18 +53,17 @@ class QuietHours(BaseModel):
     start: time = time(22, 0)
     end: time = time(7, 0)
 
-    def contains(self, moment: datetime, timezone: tzinfo | str | None = None) -> bool:
+    def contains(self, moment: datetime, timezone: TimezoneSource = None) -> bool:
         if not self.enabled:
             return False
         if self.start == self.end:
             return False
-        if timezone is None:
+        tz = _resolve_tz(timezone)
+        if tz is None:
             current = moment.timetz().replace(tzinfo=None)
         else:
             if moment.tzinfo is None:
                 raise ValueError("moment must be timezone-aware when timezone is set")
-            tz = _resolve_tz(timezone)
-            assert tz is not None
             current = moment.astimezone(tz).time()
         if self.start < self.end:
             return self.start <= current < self.end
@@ -70,7 +74,7 @@ def quiet_hours_end(
     moment: datetime,
     quiet_hours: QuietHours,
     *,
-    timezone: tzinfo | str | None = None,
+    timezone: TimezoneSource = None,
 ) -> datetime:
     """Return the UTC instant at which the current quiet window ends."""
     if moment.tzinfo is None:
@@ -138,7 +142,7 @@ def decide_routing(
     policy: NotificationPolicy,
     *,
     now: datetime | None = None,
-    timezone: tzinfo | str | None = None,
+    timezone: TimezoneSource = None,
 ) -> RoutingDecision:
     if severity not in _ROUTING:
         raise ValueError(f"unknown severity: {severity}")

@@ -64,11 +64,16 @@ test("attachmentStatusLabel reports upload, attached, expired and deleted states
   );
 });
 
-test("formatAttachmentExpiry renders local YYYY-MM-DD and ignores invalid values", () => {
-  assert.equal(formatAttachmentExpiry("2027-01-23T12:00:00"), "2027-01-23");
-  assert.equal(formatAttachmentExpiry(null), null);
-  assert.equal(formatAttachmentExpiry(undefined), null);
-  assert.equal(formatAttachmentExpiry("not-a-date"), null);
+test("formatAttachmentExpiry renders YYYY-MM-DD in the explicit timezone", () => {
+  const instant = "2027-01-23T02:00:00Z";
+  assert.equal(formatAttachmentExpiry(instant, "Asia/Seoul"), "2027-01-23");
+  assert.equal(formatAttachmentExpiry(instant, "America/New_York"), "2027-01-22");
+  assert.equal(formatAttachmentExpiry(null, "Asia/Seoul"), null);
+  assert.equal(formatAttachmentExpiry(undefined, "Asia/Seoul"), null);
+  assert.equal(formatAttachmentExpiry("not-a-date", "Asia/Seoul"), null);
+  assert.equal(formatAttachmentExpiry(instant, null), null);
+  assert.equal(formatAttachmentExpiry(instant, undefined), null);
+  assert.equal(formatAttachmentExpiry(instant, "Mars/Phobos"), null);
 });
 
 test("attachmentAcceptValue collects allowed extensions", () => {

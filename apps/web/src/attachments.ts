@@ -1,4 +1,5 @@
 import type { Attachment, AttachmentKind, AttachmentLimits } from "./chat.ts";
+import { formatIsoDateInZone } from "./serverTimezoneFormat.ts";
 
 export const ATTACHMENT_KIND_LABELS: Record<AttachmentKind, string> = {
   image: "이미지",
@@ -28,14 +29,11 @@ export function attachmentStatusLabel(attachment: Attachment): string {
   return "첨부 대기";
 }
 
-export function formatAttachmentExpiry(expiresAt: string | null | undefined): string | null {
-  if (!expiresAt) return null;
-  const date = new Date(expiresAt);
-  if (Number.isNaN(date.getTime())) return null;
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+export function formatAttachmentExpiry(
+  expiresAt: string | null | undefined,
+  timeZone: string | null | undefined,
+): string | null {
+  return formatIsoDateInZone(expiresAt, timeZone);
 }
 
 export function attachmentAcceptValue(limits: AttachmentLimits | null): string | undefined {

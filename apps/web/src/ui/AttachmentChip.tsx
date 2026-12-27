@@ -6,6 +6,7 @@ import {
 } from "../attachments";
 import { attachmentContentPath } from "../chat";
 import type { Attachment } from "../chat";
+import { useDisplayTimezone } from "../ServerTimezoneContext";
 
 export interface AttachmentChipProps {
   readonly attachment: Attachment;
@@ -21,7 +22,8 @@ export function AttachmentChip({
   onRemove,
   removeDisabled = false,
 }: AttachmentChipProps) {
-  const expiry = formatAttachmentExpiry(attachment.expires_at);
+  const timeZone = useDisplayTimezone();
+  const expiry = formatAttachmentExpiry(attachment.expires_at, timeZone);
   const meta =
     mode === "pending"
       ? `${ATTACHMENT_KIND_LABELS[attachment.kind]} · ${formatAttachmentSize(attachment.size)}`

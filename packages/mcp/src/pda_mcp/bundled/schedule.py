@@ -16,7 +16,7 @@ from uuid import uuid4
 from pydantic import Field, ValidationError
 
 from pda_mcp.bundled.server import StrictModel, build_tool_spec, validate_arguments
-from pda_mcp.bundled.time import parse_aware, parse_local, utc_iso
+from pda_mcp.bundled.time import parse_aware, parse_local, utc_iso, zone
 from pda_mcp.model import canonical_hash
 from pda_mcp.transports import TransportUnavailable
 from pda_security.tools import Effect
@@ -71,7 +71,7 @@ class ScheduleCreateArguments(StrictModel):
     kind: ScheduleKind
     title: str = Field(min_length=1, max_length=200)
     at: str = Field(min_length=1, max_length=64)
-    timezone: str = Field(min_length=1, max_length=64)
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
     repeat: ScheduleRepeat = "none"
     id: str | None = Field(default=None, min_length=1, max_length=64)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
@@ -270,6 +270,7 @@ class ScheduleServer:
     store: ScheduleStore
     resources: tuple[str, ...] = ("default",)
     enabled: bool = True
+    timezone: str = "UTC"
     now: Callable[[], datetime] = field(default=_utc_now)
 
     def __post_init__(self) -> None:
@@ -281,6 +282,10 @@ class ScheduleServer:
             )
         ):
             raise ValueError("invalid_resources")
+        try:
+            zone(self.timezone)
+        except TransportUnavailable:
+            raise ValueError("invalid_timezone") from None
 
     @property
     def name(self) -> str:
@@ -311,7 +316,8 @@ class ScheduleServer:
                 name="schedule.create",
                 description=(
                     "Create an event, VTODO, or reminder in a configured resource. "
-                    "The timestamp is interpreted in the supplied IANA timezone."
+                    "The timestamp is interpreted in the supplied IANA timezone, "
+                    "or in the server's default timezone when omitted."
                 ),
                 effect=Effect.CALENDAR_WRITE,
                 input_model=ScheduleCreateArguments,
@@ -321,7 +327,9 @@ class ScheduleServer:
                 name="schedule.update",
                 description=(
                     "Update an existing event, VTODO, or reminder in a configured "
-                    "resource and revalidate its timezone and repeat rule."
+                    "resource and revalidate its timezone and repeat rule. The "
+                    "stored timezone is preserved unless a new IANA timezone is "
+                    "supplied."
                 ),
                 effect=Effect.CALENDAR_WRITE,
                 input_model=ScheduleUpdateArguments,
@@ -400,8 +408,9 @@ class ScheduleServer:
 
     def _create(self, args: ScheduleCreateArguments) -> dict[str, object]:
         self._check_resource(args.resource)
+        timezone_name = args.timezone or self.timezone
         title, local_text, utc_text, request_hash = _validate_fields(
-            args.kind, args.title, args.at, args.timezone, args.repeat
+            args.kind, args.title, args.at, timezone_name, args.repeat
         )
         if args.id is not None:
             if not _ID_PATTERN.fullmatch(args.id):
@@ -432,7 +441,7 @@ class ScheduleServer:
             "title": title,
             "at": local_text,
             "at_utc": utc_text,
-            "timezone": args.timezone,
+            "timezone": timezone_name,
             "repeat": args.repeat,
             "created_at": now,
             "updated_at": now,

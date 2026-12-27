@@ -137,6 +137,7 @@ TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, env
 
 ## 7. 감사 및 배포 보안
 감사 레코드는 auth/config/process mode/tool request/execution/result/notification/security events, UTC timestamp, actor, correlation/target/status/error code, secret redaction. 임의 원문·토큰·비밀번호·MCP 비밀 저장 금지. append-only 권한/보존/무결성 점검, 비상 저널 합류. 운영 로그/opentelemetry에 민감 원문 미포함.
+사용자 직접 지시의 예외로 LLM 대화 로그는 기본 OFF이며, 사용자가 켜면 `사용자의 요청 전문`과 `필터되지 않은 LLM 응답 전문`을 저장한다. 이는 표시·음성 필터·파싱·요약·축약·마스킹 전의 전문이며 일반 운영 로그·감사·트레이스에 복제하지 않는다. 별도 시스템 자격 증명·전송 헤더는 제외하고 시스템 프롬프트·이력 전체로 기록 범위를 확대하지 않는다. 임시 대화 원문은 로그 ON에서도 영속화하지 않는다. 원문 로그는 민감 사용자 데이터로 취급해 접근·보존·회전·삭제 정책을 적용한다. 이 예외는 그 밖의 로그·원문·비밀에 대한 기록 권한을 확대하지 않는다. 결정 근거: [ADR-003 추가 승인](adrs/ADR-003.md#adr-003-추가-승인-사용자-선택-llm-대화-원문-기록-fr-102326).
 인증 감사는 성공·실패 로그인, Credential·Device·Device Key·Session·신뢰·Device Proof·Step-up·복구·정책 변경·마이그레이션·복원·폐기 이벤트를 디바이스·보증 수준과 함께 기록한다. 성공 상태 변경과 감사는 같은 트랜잭션에 커밋하고 일반 인증 접근마다 감사 행을 추가하지 않는다. 폐기는 append-only 폐기 원장에도 남겨 백업 복원 후 부활을 막는다. 감사·원장·토큰·키·복구 코드 원문은 로그에 남기지 않는다.
 컨테이너 non-root, read-only filesystem 가능 범위, 최소 capability/network egress, resource limits. ICMP가 필요한 worker만 제한된 권한. DB/Redis public expose 금지. 외부 Watchdog에는 heartbeat 검증 비밀과 비상 알림 최소 권한만. 별도 사용자/구독 relay 공개 금지.
 공개 전 소스/asset license, secret scan(현재 파일+Git history), 개인 도메인/호스트/토큰/기억/설정 제거, 라이선스 attribution와 대응 소스 의무 검증. 유출 의심 자격 증명은 즉시 교체.

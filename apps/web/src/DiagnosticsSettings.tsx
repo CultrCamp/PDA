@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatRequestError } from "./chat";
-import { formatLocalDateTime } from "./dateGroups";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
 import {
   captureKindLabel,
   captureOutcomeLabel,
@@ -26,6 +26,7 @@ import type {
   CaptureSteps,
   DiagnosticsFailure,
 } from "./diagnostics";
+import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Button } from "./ui/primitives";
 
 function FailureNotice({ failure }: { failure: DiagnosticsFailure }) {
@@ -44,6 +45,7 @@ function FailureNotice({ failure }: { failure: DiagnosticsFailure }) {
 }
 
 export function DiagnosticsSettings() {
+  const timeZone = useDisplayTimezone();
   const [streams, setStreams] = useState<CaptureStreamSummary[] | null>(null);
   const [streamsError, setStreamsError] = useState<DiagnosticsFailure | null>(null);
   const [selectedStream, setSelectedStream] = useState<CaptureStreamSummary | null>(null);
@@ -340,7 +342,7 @@ export function DiagnosticsSettings() {
               <dt>가장 오래된 기록</dt>
               <dd>
                 {captureSummary.oldest_captured_at
-                  ? formatLocalDateTime(captureSummary.oldest_captured_at)
+                  ? formatDateTimeInZone(captureSummary.oldest_captured_at, timeZone)
                   : "없음"}
               </dd>
             </div>
@@ -415,11 +417,12 @@ export function DiagnosticsSettings() {
                 >
                   <strong>{stream.character?.name ?? "캐릭터 없음"}</strong>
                   <span className="diagnostics-meta">
-                    {formatLocalDateTime(stream.first_captured_at)} –{" "}
-                    {formatLocalDateTime(stream.last_captured_at)}
+                    {formatDateTimeInZone(stream.first_captured_at, timeZone)} –{" "}
+                    {formatDateTimeInZone(stream.last_captured_at, timeZone)}
                   </span>
                   <span className="diagnostics-meta">
-                    {stream.step_count}단계 · 마지막 {formatLocalDateTime(stream.last_captured_at)}
+                    {stream.step_count}단계 · 마지막{" "}
+                    {formatDateTimeInZone(stream.last_captured_at, timeZone)}
                   </span>
                 </button>
               </li>
@@ -504,14 +507,14 @@ export function DiagnosticsSettings() {
                             <span className="diagnostics-meta">
                               {step.capture_status === "missing" ? (
                                 <>
-                                  {formatLocalDateTime(step.started_at)} ·{" "}
+                                  {formatDateTimeInZone(step.started_at, timeZone)} ·{" "}
                                   {captureOutcomeLabel(step.outcome)}
                                   {step.error_code ? ` · ${step.error_code}` : ""} ·{" "}
                                   {step.usage.total_tokens} tokens
                                 </>
                               ) : (
                                 <>
-                                  {formatLocalDateTime(step.started_at)} ·{" "}
+                                  {formatDateTimeInZone(step.started_at, timeZone)} ·{" "}
                                   {step.usage.total_tokens} tokens ·{" "}
                                   {step.components.length}개 구성 요소
                                 </>

@@ -10,6 +10,8 @@ import {
 } from "./chat";
 import type { EphemeralStatus, RetentionSetting } from "./chat";
 import { useKnowledgeCharacter } from "./KnowledgeView";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Button } from "./ui/primitives";
 
 type MemorySource = {
@@ -119,6 +121,7 @@ function memoryScopeConfig(scope: MemoryPanelScope | undefined): MemoryScopeConf
  * - legacy (no scope prop): current behavior (shared + active character).
  */
 function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
+  const timeZone = useDisplayTimezone();
   const [items, setItems] = useState<MemoryRecord[]>([]);
   const [query, setQuery] = useState("");
   const [layer, setLayer] = useState("");
@@ -337,7 +340,7 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
                 <li key={index}>
                   {source.source_kind}
                   {source.source_character_id && ` · 캐릭터 ${source.source_character_id}`}
-                  {source.source_time && <> · <time dateTime={source.source_time}>{new Date(source.source_time).toLocaleString()}</time></>}
+                  {source.source_time && <> · <time dateTime={source.source_time}>{formatDateTimeInZone(source.source_time, timeZone)}</time></>}
                   {source.source_deleted ? " · 원문 삭제됨" :
                     source.source_kind === "conversation" && !source.conversation_id ? " · 원문 접근 제한" :
                     source.citation_label ? ` · ${source.citation_label}` : ""}
@@ -361,7 +364,7 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
           <h4>수정 이력</h4>
           <ul>
             {history.map((revision) => (
-              <li key={revision.id}><time dateTime={revision.created_at}>{new Date(revision.created_at).toLocaleString()}</time> · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
+              <li key={revision.id}><time dateTime={revision.created_at}>{formatDateTimeInZone(revision.created_at, timeZone)}</time> · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
             ))}
           </ul>
           <h4>링크</h4>

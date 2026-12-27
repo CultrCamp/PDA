@@ -511,10 +511,13 @@ def create_server_app(
                 ]
             )
             vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
-            timezone = ZoneInfo(getattr(config, "timezone", None) or "UTC")
+
+            def current_timezone() -> ZoneInfo:
+                return timezone_resolver.zoneinfo
+
             notification_store = PostgresNotificationStore(sessions, chat_cipher)
             notification_service = NotificationService(
-                notification_store, timezone=timezone
+                notification_store, timezone=current_timezone
             )
             notifications_config: NotificationsConfig | None = getattr(
                 config, "notifications", None
@@ -532,6 +535,7 @@ def create_server_app(
                 notification_store,
                 service=notification_service,
                 validator=destination_validator,
+                timezone=current_timezone,
             )
             app.state.notification_store = notification_store
             app.state.notification_channel_store = notification_store
@@ -602,7 +606,7 @@ def create_server_app(
                 proactive_delivery_store,
                 notification_service,
                 dispatcher=push_dispatcher,
-                timezone=timezone,
+                timezone=current_timezone,
                 collector=briefing_collector,
             )
             app.state.proactive_runtime = proactive_runtime

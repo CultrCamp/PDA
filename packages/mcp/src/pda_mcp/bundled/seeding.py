@@ -39,7 +39,15 @@ def _desired_args(
         return ("calendar", "--timezone", timezone)
     if spec.kind == "schedule":
         directory = str(Path(schedule_data_dir).expanduser().resolve())
-        return ("schedule", "--data-dir", directory, "--resources", "default")
+        return (
+            "schedule",
+            "--data-dir",
+            directory,
+            "--resources",
+            "default",
+            "--timezone",
+            timezone,
+        )
     raise ValueError("unknown_bundled_kind")
 
 

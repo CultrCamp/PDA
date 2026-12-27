@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import { readServerTimezone, ServerTimezoneRequestError } from "./serverTimezoneApi";
 import type { ServerTimezoneView } from "./serverTimezoneApi";
+import { resolveDisplayTimezone } from "./serverTimezoneFormat.ts";
 
 export type ServerTimezoneStatus =
   | "idle"
@@ -182,4 +183,9 @@ export function useServerTimezone(): ServerTimezoneContextValue {
     throw new Error("useServerTimezone must be used within ServerTimezoneProvider");
   }
   return value;
+}
+
+export function useDisplayTimezone(): string | null {
+  const { state } = useServerTimezone();
+  return resolveDisplayTimezone(state);
 }

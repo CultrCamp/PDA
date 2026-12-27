@@ -21,6 +21,7 @@ from pda_notifications.policy import (
     NotificationPolicy,
     RoutingDecision,
     Severity,
+    TimezoneSource,
     _resolve_tz,
     decide_routing,
 )
@@ -65,12 +66,12 @@ class NotificationService:
         policy: NotificationPolicy | None = None,
         renotify_seconds: int | None = None,
         renotify_limit: int | None = None,
-        timezone: tzinfo | str | None = None,
+        timezone: TimezoneSource = None,
     ) -> None:
         self._store = store
         self._now = now or (lambda: _utc(None))
         self._policy = policy or NotificationPolicy()
-        self._timezone = _resolve_tz(timezone)
+        self._timezone = timezone
         self._renotify_seconds = (
             renotify_seconds
             if renotify_seconds is not None
@@ -88,7 +89,7 @@ class NotificationService:
 
     @property
     def timezone(self) -> tzinfo | None:
-        return self._timezone
+        return _resolve_tz(self._timezone)
 
     def set_policy(self, policy: NotificationPolicy) -> None:
         self._policy = policy

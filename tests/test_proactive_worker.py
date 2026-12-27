@@ -12,6 +12,7 @@ from pda_notifications.policy import (
     NotificationPolicy,
     QuietHours,
     RoutingDecision,
+    TimezoneSource,
 )
 from pda_notifications.proactive import (
     ProactiveCategoryPolicy,
@@ -126,6 +127,7 @@ class Harness:
         dispatcher: PushDispatcher | None = None,
         deliveries: InMemoryProactiveDeliveryStore | None = None,
         mark_delivered: bool = False,
+        timezone: TimezoneSource = SEOUL,
     ) -> None:
         self.clock = FakeClock(start)
         self.owner = uuid4()
@@ -150,7 +152,7 @@ class Harness:
             recent_activity=self.activity,
             notifications=self.notifications,
             dispatcher=self.dispatcher,
-            timezone=SEOUL,
+            timezone=timezone,
             worker_id="worker-1",
             now=self.clock,
         )
@@ -318,6 +320,60 @@ def test_quiet_hours_defers_without_creating_notification() -> None:
         )
         assert deferred_claim is not None
         assert deferred_claim.attempts == 2
+
+    asyncio.run(run())
+
+
+def test_proactive_worker_quiet_hours_tracks_live_timezone_provider() -> None:
+    start = datetime(2026, 12, 26, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+    zone = ["Asia/Seoul"]
+
+    def provider() -> str:
+        return zone[0]
+
+    harness = Harness(start=start, timezone=provider)
+
+    async def run() -> None:
+        await save_policy(harness, make_policy())
+        harness.notification_policies.set(
+            harness.owner,
+            NotificationPolicy(
+                quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+            ),
+        )
+        await enqueue(
+            harness,
+            make_proposal(
+                dedup_key="greeting:seoul-quiet",
+                due_at=harness.clock.now - timedelta(minutes=1),
+            ),
+        )
+
+        assert await harness.worker.tick_owner(harness.owner) is True
+        assert await harness.notifications.list_notifications(harness.owner) == []
+        assert isinstance(harness.dispatcher, RecordingDispatcher)
+        assert harness.dispatcher.calls == []
+        assert (
+            await harness.deliveries.claim_due(
+                harness.owner, "probe", now=harness.clock.now
+            )
+            is None
+        )
+
+        zone[0] = "America/New_York"
+        await enqueue(
+            harness,
+            make_proposal(
+                dedup_key="greeting:ny-allowed",
+                due_at=harness.clock.now - timedelta(minutes=1),
+            ),
+        )
+
+        assert await harness.worker.tick_owner(harness.owner) is True
+        notifications = await harness.notifications.list_notifications(harness.owner)
+        assert len(notifications) == 1
+        assert notifications[0].dedup_key == "greeting:ny-allowed"
+        assert len(harness.dispatcher.calls) == 1
 
     asyncio.run(run())
 

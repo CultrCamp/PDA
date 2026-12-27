@@ -15,6 +15,8 @@ PROACTIVE_JOB_KIND = "proactive"
 PROACTIVE_DELIVERY_KIND = "proactive_delivery"
 PROACTIVE_JOB_KINDS = frozenset({PROACTIVE_JOB_KIND, PROACTIVE_DELIVERY_KIND})
 
+type ProactiveTimezone = tzinfo | Callable[[], tzinfo]
+
 
 class RuleTrigger(StrEnum):
     MORNING_BRIEFING = "morning_briefing"
@@ -136,11 +138,11 @@ class ProactiveRuleScheduler:
         self,
         scheduler: PriorityJobScheduler,
         *,
-        timezone: tzinfo,
+        timezone: ProactiveTimezone,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        if not isinstance(timezone, tzinfo):
-            raise TypeError("timezone must be a tzinfo")
+        if not isinstance(timezone, tzinfo) and not callable(timezone):
+            raise TypeError("timezone must be a tzinfo or callable")
         self._scheduler = scheduler
         self._timezone = timezone
         self._clock = clock if clock is not None else scheduler.clock
@@ -153,7 +155,9 @@ class ProactiveRuleScheduler:
 
     def _timezone_for(self, spec: ProactiveScheduleSpec) -> tzinfo:
         if spec.timezone is None:
-            return self._timezone
+            if isinstance(self._timezone, tzinfo):
+                return self._timezone
+            return self._timezone()
         return ZoneInfo(spec.timezone)
 
     def next_due(

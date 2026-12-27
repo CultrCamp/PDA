@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
     from pda_notifications.channels.store import NotificationDeliveryStore
@@ -79,7 +80,9 @@ def _safe_error_code(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-async def build_runtime(install: InstallConfig) -> NotifyRuntime:
+async def build_runtime(
+    install: InstallConfig, *, config_path: Path | None = None
+) -> NotifyRuntime:
     """Create notification-only dependencies and a DB engine for one worker."""
     from pda_persistence.db import create_engine
 
@@ -91,13 +94,15 @@ async def build_runtime(install: InstallConfig) -> NotifyRuntime:
         command_timeout=5.0,
     )
     try:
-        return await _build_runtime_on_engine(install, engine)
+        return await _build_runtime_on_engine(install, engine, config_path=config_path)
     except BaseException:
         await engine.dispose()
         raise
 
 
-async def _build_runtime_on_engine(install: InstallConfig, engine) -> NotifyRuntime:
+async def _build_runtime_on_engine(
+    install: InstallConfig, engine, *, config_path: Path | None = None
+) -> NotifyRuntime:
     from sqlalchemy import select
 
     from pda_notifications.channels.safe_destination import SafeDestinationValidator
@@ -108,11 +113,16 @@ async def _build_runtime_on_engine(install: InstallConfig, engine) -> NotifyRunt
     from pda_notifications.worker import NotifyWorker
     from pda_persistence.db import create_sessionmaker
     from pda_persistence.env_config import ensure_key_ring, ensure_vapid_keys
+    from pda_persistence.install_config import resolve_config_path
     from pda_persistence.notifications import (
         PostgresNotificationPolicyStore,
         PostgresNotificationStore,
     )
     from pda_persistence.schema import owner
+    from pda_persistence.server_timezone import (
+        PostgresServerTimezoneStore,
+        ServerTimezoneResolver,
+    )
 
     config = install.server
     sessions = create_sessionmaker(engine)
@@ -120,6 +130,17 @@ async def _build_runtime_on_engine(install: InstallConfig, engine) -> NotifyRunt
         owner_id = (
             await session.execute(select(owner.c.id).limit(1))
         ).scalar_one_or_none()
+
+    resolved_config_path = config_path or resolve_config_path()
+    timezone_resolver = ServerTimezoneResolver(
+        PostgresServerTimezoneStore(sessions),
+        resolved_config_path,
+        fallback_timezone=config.timezone,
+    )
+    await timezone_resolver.initialize()
+
+    def current_timezone() -> ZoneInfo:
+        return timezone_resolver.zoneinfo
 
     cipher = ensure_key_ring(config.chat_keys_ref, config.active_key_version)
     store = PostgresNotificationStore(sessions, cipher)
@@ -133,7 +154,7 @@ async def _build_runtime_on_engine(install: InstallConfig, engine) -> NotifyRunt
     else:
         policy = NotificationPolicy()
 
-    service = NotificationService(store, policy=policy)
+    service = NotificationService(store, policy=policy, timezone=current_timezone)
     vapid_keys = ensure_vapid_keys(config.vapid_keys_ref)
     push_dispatcher = PushDispatcher(
         service,
@@ -150,6 +171,7 @@ async def _build_runtime_on_engine(install: InstallConfig, engine) -> NotifyRunt
         store,
         service=service,
         validator=validator,
+        timezone=current_timezone,
     )
     worker = NotifyWorker(
         store,
@@ -159,6 +181,7 @@ async def _build_runtime_on_engine(install: InstallConfig, engine) -> NotifyRunt
     )
 
     async def reload_policy() -> None:
+        await timezone_resolver.resolve()
         if owner_id is None:
             return
         current, _version = await policy_store.get(owner_id)
@@ -251,8 +274,14 @@ async def _serve(runtime: NotifyRuntime, poll_interval: float) -> None:
         _restore_stop_handlers(loop, installed)
 
 
-async def _run(install: InstallConfig, *, poll_interval: float, once: bool) -> int:
-    runtime = await build_runtime(install)
+async def _run(
+    install: InstallConfig,
+    *,
+    poll_interval: float,
+    once: bool,
+    config_path: Path | None = None,
+) -> int:
+    runtime = await build_runtime(install, config_path=config_path)
     try:
         if once:
             if runtime.reload_policy is not None:
@@ -275,8 +304,9 @@ def main(argv: list[str] | None = None) -> int:
 
     _configure_logging()
     args = _parser().parse_args(argv)
+    resolved = resolve_config_path(args.config)
     try:
-        install = load_install_config(resolve_config_path(args.config))
+        install = load_install_config(resolved)
     except InstallConfigError as exc:
         logger.error("notify_worker_config_error code=%s", exc.code)
         return 2
@@ -286,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
                 install,
                 poll_interval=args.poll_interval,
                 once=args.once,
+                config_path=resolved,
             )
         )
     except KeyboardInterrupt:
