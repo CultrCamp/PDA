@@ -4748,14 +4748,6 @@
    "widget_instance"
   ],
   [
-   "widget_instance_placement_check",
-   "widget_instance"
-  ],
-  [
-   "widget_instance_placement_not_null",
-   "widget_instance"
-  ],
-  [
    "widget_instance_render_mode_check",
    "widget_instance"
   ],
@@ -4797,14 +4789,6 @@
   ],
   [
    "widget_registry_pkey",
-   "widget_registry"
-  ],
-  [
-   "widget_registry_placement_check",
-   "widget_registry"
-  ],
-  [
-   "widget_registry_placement_not_null",
    "widget_registry"
   ],
   [
@@ -10795,12 +10779,6 @@
   ],
   [
    "widget_instance",
-   "placement",
-   "text",
-   "NO"
-  ],
-  [
-   "widget_instance",
    "render_mode",
    "text",
    "NO"
@@ -10851,12 +10829,6 @@
    "widget_registry",
    "params_schema",
    "jsonb",
-   "NO"
-  ],
-  [
-   "widget_registry",
-   "placement",
-   "text",
    "NO"
   ],
   [
@@ -10914,5 +10886,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "73dc40333b67fce4201aeed6f899bdb97d6602742cf7708e1543102fb5b9ab9e"
+ "definitions_digest": "11ef270d8bf33aa490448ad251b490a8ec5ce73cb07fe316fbe3d01483435b9f"
 }

@@ -158,15 +158,14 @@ def test_widget_parts_persist_for_second_device_history_and_replay(
         assert len(widget_rows) == 2
         template_row = next(row for row in widget_rows if row["widget_id"] == "card")
         assert template_row["render_mode"] == "template"
-        # The DB column keeps its server default until #297 drops it.
-        assert template_row["placement"] == "inline"
+        assert "placement" not in template_row
         assert b"<p>ok</p>" not in template_row["sanitized_html_cipher"]
         assert b"{{ state }}" not in template_row["source_cipher"]
         assert b"state" not in template_row["data_cipher"]
         assert template_row["key_version"] == 1
         generated_row = next(row for row in widget_rows if row["widget_id"] is None)
         assert generated_row["render_mode"] == "generated"
-        assert generated_row["placement"] == "inline"
+        assert "placement" not in generated_row
         assert b"<p>inline</p>" not in generated_row["sanitized_html_cipher"]
         assert b"{{ note }}" not in generated_row["source_cipher"]
 
@@ -390,8 +389,7 @@ def test_tool_rendered_widget_persists_events_and_replays_on_second_device(
         assert json.loads(data_text) == {"state": "<b>ok</b>"}
         widget_row = next(row for row in widget_rows if row["widget_id"] == "card")
         assert widget_row["render_mode"] == "template"
-        # The DB column keeps its server default until #297 drops it.
-        assert widget_row["placement"] == "inline"
+        assert "placement" not in widget_row
         assert widget_row["template_hash"]
 
     asyncio.run(exercise())
