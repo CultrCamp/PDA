@@ -1,11 +1,22 @@
+import type { ChildProcess } from "node:child_process";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import {
+  freshContextFromSession,
+  prepareOwnerAndProvider,
+  startRealServerHarness,
+  stopRealServerHarness,
+} from "./real-server";
+import type { RealServerMeta } from "./real-server";
 
-async function openAppearanceSettings(page: Page) {
-  await page.goto("/app");
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
-  await page.getByRole("link", { name: "설정", exact: true }).click();
-  await page.getByRole("link", { name: "화면 설정", exact: true }).click();
+async function waitForConnection(page: Page) {
+  await expect(
+    page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
+  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 20_000 });
+}
+
+async function openAppearanceSettings(page: Page, meta: RealServerMeta) {
+  await page.goto(`${meta.origin}/settings/appearance`);
   await expect(page.getByRole("heading", { name: "화면 설정" })).toBeVisible();
   await expect(page).toHaveURL(/\/settings\/appearance$/);
 }
@@ -13,10 +24,16 @@ async function openAppearanceSettings(page: Page) {
 test("Affection layout pack applies immediately, persists per device, and falls back safely", async ({
   page,
   browser,
-  baseURL,
 }) => {
-  await page.setViewportSize({ width: 1280, height: 860 });
-  await openAppearanceSettings(page);
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await prepareOwnerAndProvider(page, meta);
+    await openAppearanceSettings(page, meta);
 
   // Affection is the only built-in layout pack and active without any stored record.
   await expect(page.locator("html")).toHaveAttribute("data-layout", "affection");
@@ -25,7 +42,7 @@ test("Affection layout pack applies immediately, persists per device, and falls 
 
   // Sidebar navigation and the main panel form the Affection app shell.
   await page.getByRole("link", { name: "대화", exact: true }).click();
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await waitForConnection(page);
   const nav = await page.locator(".app-sidebar").boundingBox();
   const main = await page.locator("main.companion").boundingBox();
   expect(nav).not.toBeNull();
@@ -41,7 +58,7 @@ test("Affection layout pack applies immediately, persists per device, and falls 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-layout", "affection");
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await waitForConnection(page);
   const mobileNav = await page.locator(".mobile-tab-bar").boundingBox();
   const mobileMain = await page.locator("main.companion").boundingBox();
   expect(mobileNav).not.toBeNull();
@@ -73,24 +90,35 @@ test("Affection layout pack applies immediately, persists per device, and falls 
   await expect(page.getByRole("region", { name: "레이아웃" }).getByRole("radio", { name: /Affection/ })).toBeChecked();
 
   // A different browser context (device) keeps its own default selection.
-  const other = await browser.newContext({
-    baseURL,
+  const other = await freshContextFromSession(browser, page.context(), {
     ignoreHTTPSErrors: true,
   });
   try {
     const otherPage = await other.newPage();
-    await otherPage.goto("/app");
+    await otherPage.goto(`${meta.origin}/app`);
     await expect(otherPage.locator("html")).toHaveAttribute("data-layout", "affection");
   } finally {
     await other.close();
+  }
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
   }
 });
 
 test("Catppuccin palettes apply app-wide with color-scheme, persist, and fall back to Latte", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1280, height: 860 });
-  await openAppearanceSettings(page);
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await prepareOwnerAndProvider(page, meta);
+    await openAppearanceSettings(page, meta);
 
   // Default selection is Catppuccin/Latte with light color-scheme.
   await expect(page.getByRole("radio", { name: /Catppuccin\/Latte/ })).toBeChecked();
@@ -127,7 +155,7 @@ test("Catppuccin palettes apply app-wide with color-scheme, persist, and fall ba
   await page.reload();
   await expect(page.getByRole("radio", { name: /Catppuccin\/Mocha/ })).toBeChecked();
   await page.getByRole("link", { name: "대화", exact: true }).click();
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await waitForConnection(page);
   expect(
     await page.locator("main.companion").evaluate((element) => getComputedStyle(element).color),
   ).toBe("rgb(205, 214, 244)");
@@ -187,6 +215,11 @@ test("Catppuccin palettes apply app-wide with color-scheme, persist, and fall ba
   await page.getByRole("button", { name: "기본값으로 되돌리기" }).click();
   await expect(page.getByRole("radio", { name: /Catppuccin\/Latte/ })).toBeChecked();
   await expect(page.locator("html")).toHaveAttribute("data-layout", "affection");
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
 });
 
 const PALETTE_KEYS = [
@@ -216,6 +249,14 @@ const MOCHA_COLORS: Record<(typeof PALETTE_KEYS)[number], string> = {
   mantle: "#181825", crust: "#11111b",
 };
 
+async function openCustomSkinModal(page: Page) {
+  const dialog = page.getByRole("dialog", { name: /커스텀 컬러 스킴 (추가|수정)/ });
+  if (!(await dialog.isVisible())) {
+    await page.getByRole("button", { name: "새 커스텀 컬러 스킴 추가" }).click();
+  }
+  await expect(dialog).toBeVisible();
+}
+
 async function fillCustomSkinForm(
   page: Page,
   options: {
@@ -225,6 +266,7 @@ async function fillCustomSkinForm(
     colors: Record<(typeof PALETTE_KEYS)[number], string>;
   },
 ) {
+  await openCustomSkinModal(page);
   await page.getByLabel("스킴 이름", { exact: true }).fill(options.scheme);
   await page.getByLabel("팔레트 이름", { exact: true }).fill(options.palette);
   await page.getByLabel("밝기 구분", { exact: true }).selectOption(options.brightness);
@@ -243,8 +285,24 @@ async function cssToken(page: Page, name: string): Promise<string> {
 test("custom skins can be added, grouped, edited, deleted, validated, and synced across tabs", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await openAppearanceSettings(page);
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await prepareOwnerAndProvider(page, meta);
+    await openAppearanceSettings(page, meta);
+
+  // The custom skin form lives in a modal opened from the skin section header.
+  const addSkinButton = page.getByRole("button", { name: "새 커스텀 컬러 스킴 추가" });
+  await addSkinButton.click();
+  const createDialog = page.getByRole("dialog", { name: "커스텀 컬러 스킴 추가" });
+  await expect(createDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(createDialog).toBeHidden();
+  await expect(addSkinButton).toBeFocused();
 
   // Add a custom skin: immediately selected and applied.
   await fillCustomSkinForm(page, {
@@ -253,12 +311,12 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     brightness: "light",
     colors: { ...LATTE_COLORS, base: "#fafafa" },
   });
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("radio", { name: /MyScheme\/Dawn/ })).toBeChecked();
   expect(await cssToken(page, "--color-base")).toBe("#fafafa");
   await expect(page.getByRole("button", { name: "MyScheme/Dawn 수정" })).toBeVisible();
   await expect(page.getByRole("button", { name: "MyScheme/Dawn 삭제" })).toBeVisible();
-  await expect(page.getByRole("status").filter({ hasText: "커스텀 스킨을 추가하고 선택했습니다" })).toContainText(
+  await expect(page.getByRole("status").filter({ hasText: "커스텀 컬러 스킴을 추가하고 선택했습니다" })).toContainText(
     "MyScheme/Dawn",
   );
 
@@ -269,7 +327,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     brightness: "dark",
     colors: { ...MOCHA_COLORS, base: "#181a2a" },
   });
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("radio", { name: /MyScheme\/Dawn/ })).toBeVisible();
   await expect(page.getByRole("radio", { name: /MyScheme\/Dusk/ })).toBeChecked();
   expect(await cssToken(page, "--color-base")).toBe("#181a2a");
@@ -284,7 +342,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     brightness: "light",
     colors: LATTE_COLORS,
   });
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "이미 존재하는 스킨입니다: MyScheme/Dawn" })).toBeVisible();
   await expect(page.getByLabel("팔레트 이름", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByRole("radio", { name: /MyScheme\/Dusk/ })).toBeChecked();
@@ -297,19 +355,19 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     brightness: "light",
     colors: LATTE_COLORS,
   });
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "내장 스킴 이름" })).toBeVisible();
 
   await page.getByLabel("스킴 이름", { exact: true }).fill("Bad/Scheme");
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "'/'를 사용할 수 없습니다" })).toBeVisible();
 
   await page.getByLabel("스킴 이름", { exact: true }).fill("x".repeat(33));
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "32자 이하여야 합니다" })).toBeVisible();
 
   await page.getByLabel("스킴 이름", { exact: true }).fill("");
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "스킴 이름을 입력해 주세요" })).toBeVisible();
 
   // Invalid color is rejected at the field and never saved or applied.
@@ -319,7 +377,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     brightness: "light",
     colors: { ...LATTE_COLORS, base: "#12345" },
   });
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "6자리 16진수 색 값이어야 합니다" })).toBeVisible();
   await expect(page.getByLabel("base", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByRole("radio", { name: /Bad\/Color/ })).toHaveCount(0);
@@ -333,7 +391,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     colors: { ...LATTE_COLORS, text: "#777777", base: "#777777" },
   });
   await expect(page.getByRole("note").filter({ hasText: "대비가 낮습니다" }).first()).toBeVisible();
-  await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+  await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("radio", { name: /Low\/Contrast/ })).toBeChecked();
   expect(await cssToken(page, "--color-base")).toBe("#777777");
   await expect(page.getByRole("note").filter({ hasText: "대비가 낮습니다" }).first()).toBeVisible();
@@ -357,8 +415,8 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
   // Another tab in the same browser context syncs via storage events.
   const secondTab = await page.context().newPage();
   try {
-    await secondTab.goto("/app");
-    await expect(secondTab.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+    await secondTab.goto(`${meta.origin}/app`);
+    await waitForConnection(secondTab);
     expect(await cssToken(secondTab, "--color-base")).toBe("#f0f0ff");
 
     await page.getByRole("radio", { name: /Catppuccin\/Mocha/ }).check();
@@ -370,7 +428,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
       brightness: "dark",
       colors: { ...MOCHA_COLORS, base: "#abcdef" },
     });
-    await page.getByRole("button", { name: "커스텀 스킨 추가" }).click();
+    await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
     await expect.poll(() => cssToken(secondTab, "--color-base")).toBe("#abcdef");
     await page.getByRole("button", { name: "Sync/Skin 삭제" }).click();
     await expect.poll(() => cssToken(secondTab, "--color-base")).toBe("#eff1f5");
@@ -402,4 +460,9 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
   await expect(page.getByRole("radio", { name: /Broken\/Color/ })).toHaveCount(0);
   await expect(page.getByRole("radio", { name: /Catppuccin\/Fake/ })).toHaveCount(0);
   expect(await cssToken(page, "--color-base")).toBe("#eeeeee");
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
 });

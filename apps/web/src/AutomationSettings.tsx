@@ -241,17 +241,17 @@ export function AutomationSettings() {
         <>
           <section className="ui-card settings-card" aria-label="전역">
             <h2>전역</h2>
-            <label>
+            <label className="settings-check-row">
               <input
                 type="checkbox"
                 checked={policy.enabled}
                 disabled={busy}
                 onChange={(event) => updatePolicy({ enabled: event.target.checked })}
               />
-              능동 메시지
+              <span>능동 메시지</span>
             </label>
-            <label>
-              전체 일일 상한
+            <label className="settings-field-row">
+              <span>전체 일일 상한</span>
               <input
                 type="number"
                 min="0"
@@ -261,8 +261,8 @@ export function AutomationSettings() {
                 onChange={(event) => updatePolicy({ daily_cap: parseCount(event.target.value) })}
               />
             </label>
-            <label>
-              최근 활동 기준(분)
+            <label className="settings-field-row">
+              <span>최근 활동 기준(분)</span>
               <input
                 type="number"
                 min="0"
@@ -286,8 +286,8 @@ export function AutomationSettings() {
 
           <section className="ui-card settings-card" aria-label="브리핑">
             <h2>브리핑</h2>
-            <div className="settings-actions-row">
-              <label>
+            <div className="settings-field-row">
+              <label className="settings-check-row">
                 <input
                   type="checkbox"
                   checked={policy.briefings.morning_enabled}
@@ -296,7 +296,7 @@ export function AutomationSettings() {
                     updateBriefing({ morning_enabled: event.target.checked })
                   }
                 />
-                아침 브리핑
+                <span>아침 브리핑</span>
               </label>
               <input
                 type="time"
@@ -306,8 +306,8 @@ export function AutomationSettings() {
                 onChange={(event) => updateBriefing({ morning_time: event.target.value })}
               />
             </div>
-            <div className="settings-actions-row">
-              <label>
+            <div className="settings-field-row">
+              <label className="settings-check-row">
                 <input
                   type="checkbox"
                   checked={policy.briefings.evening_enabled}
@@ -316,7 +316,7 @@ export function AutomationSettings() {
                     updateBriefing({ evening_enabled: event.target.checked })
                   }
                 />
-                저녁 브리핑
+                <span>저녁 브리핑</span>
               </label>
               <input
                 type="time"
@@ -374,7 +374,7 @@ export function AutomationSettings() {
                 aria-label={label}
               >
                 <h2>{label}</h2>
-                <label>
+                <label className="settings-check-row">
                   <input
                     type="checkbox"
                     checked={entry.enabled}
@@ -383,10 +383,10 @@ export function AutomationSettings() {
                       updateCategory(category, { enabled: event.target.checked })
                     }
                   />
-                  사용
+                  <span>사용</span>
                 </label>
-                <label>
-                  채널
+                <label className="settings-field-row">
+                  <span>채널</span>
                   <select
                     value={entry.channel}
                     disabled={busy}
@@ -400,8 +400,8 @@ export function AutomationSettings() {
                     <option value="push">{CHANNEL_LABEL.push}</option>
                   </select>
                 </label>
-                <label>
-                  일일 상한
+                <label className="settings-field-row">
+                  <span>일일 상한</span>
                   <input
                     type="number"
                     min="0"
@@ -413,8 +413,8 @@ export function AutomationSettings() {
                     }
                   />
                 </label>
-                <label>
-                  쿨다운(분)
+                <label className="settings-field-row">
+                  <span>쿨다운(분)</span>
                   <input
                     type="number"
                     min="0"
@@ -460,17 +460,17 @@ export function AutomationSettings() {
 
       {notificationPolicy && (
         <section className="ui-card settings-card" aria-label="방해 금지">
-          <label>
+          <label className="settings-check-row">
             <input
               type="checkbox"
               checked={notificationPolicy.quiet_hours.enabled}
               disabled={busy}
               onChange={(event) => updateQuietHours({ enabled: event.target.checked })}
             />
-            방해 금지
+            <span>방해 금지</span>
           </label>
-          <label>
-            시작
+          <label className="settings-field-row">
+            <span>시작</span>
             <input
               type="time"
               value={timeInputValue(notificationPolicy.quiet_hours.start)}
@@ -478,8 +478,8 @@ export function AutomationSettings() {
               onChange={(event) => updateQuietHours({ start: event.target.value })}
             />
           </label>
-          <label>
-            종료
+          <label className="settings-field-row">
+            <span>종료</span>
             <input
               type="time"
               value={timeInputValue(notificationPolicy.quiet_hours.end)}
@@ -487,9 +487,11 @@ export function AutomationSettings() {
               onChange={(event) => updateQuietHours({ end: event.target.value })}
             />
           </label>
-          <Button size="sm" disabled={busy} onClick={() => void onSaveQuiet()}>
-            방해 금지 저장
-          </Button>
+          <div className="settings-actions-row">
+            <Button size="sm" disabled={busy} onClick={() => void onSaveQuiet()}>
+              방해 금지 저장
+            </Button>
+          </div>
         </section>
       )}
     </div>

@@ -229,13 +229,13 @@ export function ServerConnectionFields({
       <fieldset>
         <legend>Redis</legend>
         {fieldError("redis")}
-        <label>
+        <label className="settings-check-row">
           <input
             type="checkbox"
             checked={draft.redisEnabled}
             onChange={(event) => update("redisEnabled", event.target.checked)}
           />
-          Redis 사용
+          <span>Redis 사용</span>
         </label>
         {draft.redisEnabled && (
           <>
@@ -299,13 +299,13 @@ export function ServerConnectionFields({
               {fieldError("redis.password")}
             </div>
             </div>
-            <label>
+            <label className="settings-check-row">
               <input
                 type="checkbox"
                 checked={draft.redisTls}
                 onChange={(event) => update("redisTls", event.target.checked)}
               />
-              Redis TLS 사용
+              <span>Redis TLS 사용</span>
             </label>
             {fieldError("redis.tls")}
           </>

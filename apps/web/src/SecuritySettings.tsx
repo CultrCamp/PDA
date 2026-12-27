@@ -60,15 +60,17 @@ export function SecuritySettings({ onChanged }: SecuritySettingsProps) {
         }}
       >
         <h2>Passkey 추가</h2>
-        <label htmlFor="passkey-name">Passkey 이름</label>
-        <input
-          id="passkey-name"
-          value={passkeyName}
-          onChange={(event) => setPasskeyName(event.target.value)}
-          required
-          maxLength={80}
-          placeholder="예: iPhone, 노트북"
-        />
+        <label className="settings-field-row" htmlFor="passkey-name">
+          <span>Passkey 이름</span>
+          <input
+            id="passkey-name"
+            value={passkeyName}
+            onChange={(event) => setPasskeyName(event.target.value)}
+            required
+            maxLength={80}
+            placeholder="예: iPhone, 노트북"
+          />
+        </label>
         <Button type="submit" variant="primary" size="sm" disabled={busy}>
           Passkey 추가
         </Button>
