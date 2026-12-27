@@ -348,7 +348,7 @@ def create_server_app(
             async def reconcile_bundled_timezone(timezone: str) -> None:
                 manager = getattr(app.state, "mcp_manager", None)
                 bundled_command = getattr(app.state, "bundled_mcp_command", None)
-                if manager is None or bundled_command is None:
+                if manager is None:
                     return
                 async with sessions() as session:
                     owner_id = (

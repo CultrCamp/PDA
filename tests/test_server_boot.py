@@ -5,12 +5,13 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Self
-from uuid import uuid4
+from typing import Any, Self, cast
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -21,6 +22,8 @@ from pda_api.server import (
     create_server_app_from_config,
     load_boot_install_config,
 )
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import Integration, IntegrationUpdate
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import (
@@ -773,6 +776,47 @@ def _login(client: TestClient, device: Authenticator) -> None:
     assert logged_in.status_code == 200
 
 
+def _owner_id(dsn: str) -> UUID:
+    row = _db_row(dsn, "SELECT id FROM owner LIMIT 1")
+    assert row is not None
+    return cast(UUID, row[0])
+
+
+def _call_mcp_tool(
+    client: TestClient,
+    owner_id: UUID,
+    integration_id: UUID,
+    name: str,
+    arguments: dict[str, object],
+) -> dict[str, object]:
+    portal = client.portal
+    assert portal is not None
+    manager = cast(MCPManager, cast(FastAPI, client.app).state.mcp_manager)
+    return portal.call(manager.call_tool, owner_id, integration_id, name, arguments)
+
+
+def _add_tested_provider(client: TestClient, endpoint: str) -> str:
+    created = client.post(
+        "/api/v1/providers",
+        headers=_headers(client),
+        json={
+            "provider_key": "synthetic",
+            "endpoint": endpoint,
+            "capabilities": ["llm"],
+            "capability_models": {"llm": MODEL},
+            "api_key": SECRET,
+        },
+    )
+    assert created.status_code == 201
+    provider_id = str(created.json()["id"])
+    tested = client.post(
+        f"/api/v1/providers/{provider_id}/test",
+        headers=_headers(client),
+    )
+    assert tested.json()["status"] == "ok"
+    return provider_id
+
+
 def test_boot_syncs_db_timezone_from_yaml_and_bundled_mcp_args(
     tmp_path: Path,
     postgres_dsn: str,
@@ -1017,3 +1061,409 @@ def test_runtime_timezone_change_applies_immediately_and_survives_restart(
     assert final_app.state.server_timezone_service is None
     assert final_app.state.server_timezone_resolver is None
     assert final_app.state.server_timezone_store is None
+
+
+def test_setup_complete_reconciles_bundled_mcp_to_effective_timezone(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    with _SyntheticProvider(SECRET) as provider:
+        endpoint = f"http://127.0.0.1:{provider.port}/v1"
+        app = create_server_app(
+            config,
+            migrations_dir=ROOT / "migrations",
+            config_path=config_path,
+        )
+        with TestClient(app, base_url=ORIGIN) as client:
+            _register_owner(client, _read_setup_token(capsys))
+            _add_tested_provider(client, endpoint)
+            body = _setup_input(postgres_dsn, fake_redis_url)
+            body["timezone"] = "Europe/Berlin"
+            completed = client.post(
+                "/api/v1/setup/complete",
+                headers=_headers(client),
+                json=body,
+            )
+            assert completed.status_code == 200
+            assert client.get("/api/v1/settings/timezone").json() == {
+                "timezone": "Europe/Berlin",
+                "version": 1,
+            }
+            bundled = _bundled_by_label(client)
+            assert tuple(bundled["시계"]["args"]) == (
+                "clock",
+                "--timezone",
+                "Europe/Berlin",
+            )
+            assert tuple(bundled["달력"]["args"]) == (
+                "calendar",
+                "--timezone",
+                "Europe/Berlin",
+            )
+    assert load_install_config(config_path).server.timezone == "Europe/Berlin"
+    assert _db_timezone_record(postgres_dsn) == ServerTimezoneRecord("Europe/Berlin", 1)
+
+
+def test_setup_complete_logs_missing_bundled_command_without_failing(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    with _SyntheticProvider(SECRET) as provider:
+        endpoint = f"http://127.0.0.1:{provider.port}/v1"
+        app = create_server_app(
+            config,
+            migrations_dir=ROOT / "migrations",
+            config_path=config_path,
+        )
+        with TestClient(app, base_url=ORIGIN) as client:
+            _register_owner(client, _read_setup_token(capsys))
+            _add_tested_provider(client, endpoint)
+            app.state.bundled_mcp_command = None
+            body = _setup_input(postgres_dsn, fake_redis_url)
+            body["timezone"] = "Europe/Berlin"
+            with caplog.at_level(logging.WARNING):
+                completed = client.post(
+                    "/api/v1/setup/complete",
+                    headers=_headers(client),
+                    json=body,
+                )
+            assert completed.status_code == 200
+            assert "bundled_mcp_command_missing" in caplog.text
+            assert SECRET not in caplog.text
+            items = client.get("/api/v1/integrations").json()["items"]
+            assert items == []
+    assert load_install_config(config_path).server.timezone == "Europe/Berlin"
+
+
+def test_runtime_timezone_change_reconciles_live_bundled_tools_and_preserves_user_state(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    first = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(first, base_url=ORIGIN) as client:
+        device = _register_owner(client, _read_setup_token(capsys))
+
+    restarted = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(restarted, base_url=ORIGIN) as client:
+        _login(client, device)
+        owner_id = _owner_id(postgres_dsn)
+        before = _bundled_by_label(client)
+        clock_id = UUID(str(before["시계"]["id"]))
+        calendar_id = UUID(str(before["달력"]["id"]))
+        schedule_args_before = tuple(before["일정"]["args"])
+        assert tuple(before["시계"]["args"]) == ("clock", "--timezone", "Asia/Seoul")
+        assert tuple(before["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Asia/Seoul",
+        )
+
+        clock_now = _call_mcp_tool(client, owner_id, clock_id, "clock.now", {})
+        assert clock_now["timezone"] == "Asia/Seoul"
+        clock_override = _call_mcp_tool(
+            client, owner_id, clock_id, "clock.now", {"timezone": "UTC"}
+        )
+        assert clock_override["timezone"] == "UTC"
+        calendar_today = _call_mcp_tool(
+            client, owner_id, calendar_id, "calendar.today", {}
+        )
+        assert calendar_today["timezone"] == "Asia/Seoul"
+        d_day = _call_mcp_tool(
+            client,
+            owner_id,
+            calendar_id,
+            "calendar.d_day",
+            {"target": "9999-12-31"},
+        )
+        assert d_day["base_date"] == calendar_today["date"]
+        utc_today = _call_mcp_tool(
+            client,
+            owner_id,
+            calendar_id,
+            "calendar.today",
+            {"timezone": "UTC"},
+        )
+        assert utc_today["timezone"] == "UTC"
+        d_day_override = _call_mcp_tool(
+            client,
+            owner_id,
+            calendar_id,
+            "calendar.d_day",
+            {"target": "9999-12-31", "timezone": "UTC"},
+        )
+        assert d_day_override["base_date"] == utc_today["date"]
+
+        clock_patched = client.patch(
+            f"/api/v1/integrations/{clock_id}",
+            headers=_headers(client),
+            json={"widget_enabled": True},
+        )
+        assert clock_patched.status_code == 200
+        assert clock_patched.json()["enabled"] is True
+        assert clock_patched.json()["widget_enabled"] is True
+        calendar_patched = client.patch(
+            f"/api/v1/integrations/{calendar_id}",
+            headers=_headers(client),
+            json={"enabled": False, "widget_enabled": True},
+        )
+        assert calendar_patched.status_code == 200
+        assert calendar_patched.json()["enabled"] is False
+        assert calendar_patched.json()["widget_enabled"] is True
+        command = cast(str, restarted.state.bundled_mcp_command)
+        user_created = client.post(
+            "/api/v1/integrations",
+            headers=_headers(client),
+            json={
+                "label": "사용자 시계",
+                "kind": "mcp_stdio",
+                "command": command,
+                "args": ["clock", "--timezone", "America/Los_Angeles"],
+            },
+        )
+        assert user_created.status_code == 201
+        user_id = UUID(str(user_created.json()["id"]))
+
+        updated = client.put(
+            "/api/v1/settings/timezone",
+            headers=_headers(client),
+            json={"timezone": "Europe/Berlin", "expected_version": 1},
+        )
+        assert updated.status_code == 200
+        assert updated.json() == {"timezone": "Europe/Berlin", "version": 2}
+        resolver = restarted.state.server_timezone_resolver
+        assert resolver.timezone_name == "Europe/Berlin"
+
+        clock_now_after = _call_mcp_tool(client, owner_id, clock_id, "clock.now", {})
+        assert clock_now_after["timezone"] == "Europe/Berlin"
+        clock_override_after = _call_mcp_tool(
+            client, owner_id, clock_id, "clock.now", {"timezone": "UTC"}
+        )
+        assert clock_override_after["timezone"] == "UTC"
+
+        disabled_calendar = _bundled_by_label(client)
+        assert tuple(disabled_calendar["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        assert disabled_calendar["달력"]["enabled"] is False
+        assert disabled_calendar["달력"]["widget_enabled"] is True
+        reenabled = client.patch(
+            f"/api/v1/integrations/{calendar_id}",
+            headers=_headers(client),
+            json={"enabled": True},
+        )
+        assert reenabled.status_code == 200
+        assert reenabled.json()["enabled"] is True
+        assert reenabled.json()["widget_enabled"] is True
+
+        calendar_today_after = _call_mcp_tool(
+            client, owner_id, calendar_id, "calendar.today", {}
+        )
+        assert calendar_today_after["timezone"] == "Europe/Berlin"
+        calendar_override_after = _call_mcp_tool(
+            client,
+            owner_id,
+            calendar_id,
+            "calendar.today",
+            {"timezone": "UTC"},
+        )
+        assert calendar_override_after["timezone"] == "UTC"
+        d_day_after = _call_mcp_tool(
+            client,
+            owner_id,
+            calendar_id,
+            "calendar.d_day",
+            {"target": "9999-12-31"},
+        )
+        assert d_day_after["base_date"] == calendar_today_after["date"]
+        d_day_override_after = _call_mcp_tool(
+            client,
+            owner_id,
+            calendar_id,
+            "calendar.d_day",
+            {"target": "9999-12-31", "timezone": "UTC"},
+        )
+        assert d_day_override_after["base_date"] == calendar_override_after["date"]
+
+        after = {
+            str(item["label"]): item
+            for item in client.get("/api/v1/integrations").json()["items"]
+        }
+        assert len(after) == 4
+        assert tuple(after["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        assert after["시계"]["enabled"] is True
+        assert after["시계"]["widget_enabled"] is True
+        assert tuple(after["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Europe/Berlin",
+        )
+        assert after["달력"]["enabled"] is True
+        assert after["달력"]["widget_enabled"] is True
+        assert tuple(after["일정"]["args"]) == schedule_args_before
+        assert after["사용자 시계"]["id"] == str(user_id)
+        assert after["사용자 시계"]["source"] == "user"
+        assert tuple(after["사용자 시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "America/Los_Angeles",
+        )
+        assert after["사용자 시계"]["enabled"] is True
+
+
+def test_runtime_timezone_change_survives_bundled_reconcile_failure_and_recovers_on_boot(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config = _server_config(tmp_path, postgres_dsn, fake_redis_url)
+    write_install_config(config_path, InstallConfig(server=config, providers=()))
+    first = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(first, base_url=ORIGIN) as client:
+        device = _register_owner(client, _read_setup_token(capsys))
+
+    restarted = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+    )
+    with TestClient(restarted, base_url=ORIGIN) as client:
+        _login(client, device)
+        before = _bundled_by_label(client)
+        assert tuple(before["시계"]["args"]) == ("clock", "--timezone", "Asia/Seoul")
+        assert tuple(before["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Asia/Seoul",
+        )
+        manager = cast(MCPManager, restarted.state.mcp_manager)
+        real_update = manager.update
+        failed: list[UUID] = []
+
+        async def flaky_update(
+            owner_id: UUID,
+            integration_id: UUID,
+            patch: IntegrationUpdate,
+        ) -> Integration:
+            if not failed:
+                failed.append(integration_id)
+                raise RuntimeError("update failed")
+            return await real_update(owner_id, integration_id, patch)
+
+        monkeypatch.setattr(manager, "update", flaky_update)
+
+        with caplog.at_level(logging.WARNING):
+            updated = client.put(
+                "/api/v1/settings/timezone",
+                headers=_headers(client),
+                json={"timezone": "Europe/Berlin", "expected_version": 1},
+            )
+        assert updated.status_code == 200
+        assert updated.json() == {"timezone": "Europe/Berlin", "version": 2}
+        assert "bundled_mcp_seed_failed" in caplog.text
+        assert SECRET not in caplog.text
+        assert load_install_config(config_path).server.timezone == "Europe/Berlin"
+        assert _db_timezone_record(postgres_dsn) == ServerTimezoneRecord(
+            "Europe/Berlin", 2
+        )
+        assert restarted.state.server_timezone_resolver.timezone_name == "Europe/Berlin"
+        after_failure = _bundled_by_label(client)
+        assert tuple(after_failure["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Asia/Seoul",
+        )
+        assert tuple(after_failure["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Europe/Berlin",
+        )
+
+        restarted.state.bundled_mcp_command = None
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            updated_again = client.put(
+                "/api/v1/settings/timezone",
+                headers=_headers(client),
+                json={"timezone": "Asia/Tokyo", "expected_version": 2},
+            )
+        assert updated_again.status_code == 200
+        assert updated_again.json() == {"timezone": "Asia/Tokyo", "version": 3}
+        assert "bundled_mcp_command_missing" in caplog.text
+        assert SECRET not in caplog.text
+        assert load_install_config(config_path).server.timezone == "Asia/Tokyo"
+        assert _db_timezone_record(postgres_dsn) == ServerTimezoneRecord(
+            "Asia/Tokyo", 3
+        )
+        assert restarted.state.server_timezone_resolver.timezone_name == "Asia/Tokyo"
+        after_missing = _bundled_by_label(client)
+        assert tuple(after_missing["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Asia/Seoul",
+        )
+        assert tuple(after_missing["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Europe/Berlin",
+        )
+
+    install = load_install_config(config_path)
+    final_app = create_server_app(
+        install.server,
+        migrations_dir=ROOT / "migrations",
+        config_path=config_path,
+        boot_providers=install.providers,
+    )
+    with TestClient(final_app, base_url=ORIGIN) as client:
+        _login(client, device)
+        assert client.get("/api/v1/settings/timezone").json() == {
+            "timezone": "Asia/Tokyo",
+            "version": 3,
+        }
+        recovered = _bundled_by_label(client)
+        assert tuple(recovered["시계"]["args"]) == (
+            "clock",
+            "--timezone",
+            "Asia/Tokyo",
+        )
+        assert tuple(recovered["달력"]["args"]) == (
+            "calendar",
+            "--timezone",
+            "Asia/Tokyo",
+        )

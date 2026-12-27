@@ -18,7 +18,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from pda_api.integrations import seed_bundled_integrations
-from pda_api.server_timezone import ServerTimezoneError, ServerTimezoneService
+from pda_api.server_timezone import (
+    ServerTimezoneError,
+    ServerTimezoneService,
+    ServerTimezoneView,
+)
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.env_config import ServerEnvConfig, build_redis_client
 from pda_persistence.install_config import (
@@ -809,10 +813,13 @@ def install_setup(
                 "install_config_write_failed",
                 "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
             ) from None
+        synced_timezone: ServerTimezoneView | None = None
         timezone_service = getattr(request.app.state, "server_timezone_service", None)
         if timezone_service is not None:
             try:
-                await timezone_service.sync_after_setup_write(server.timezone)
+                synced_timezone = await timezone_service.sync_after_setup_write(
+                    server.timezone
+                )
             except ServerTimezoneError as exc:
                 if previous_config is not None:
                     try:
@@ -851,13 +858,18 @@ def install_setup(
             ) from None
         manager = getattr(request.app.state, "mcp_manager", None)
         bundled_command = getattr(request.app.state, "bundled_mcp_command", None)
-        if manager is not None and bundled_command is not None:
+        if manager is not None:
+            effective_timezone = (
+                synced_timezone.timezone
+                if synced_timezone is not None
+                else _effective_timezone(request, server.timezone)
+            )
             await seed_bundled_integrations(
                 manager,
                 owner_id,
                 command=bundled_command,
                 schedule_data_dir=server.mcp_schedule_data_dir,
-                timezone=server.timezone,
+                timezone=effective_timezone,
             )
         logger.info("setup_completed schema_version=%s", INSTALL_SCHEMA_VERSION)
         return SetupCompleteResponse(schema_version=INSTALL_SCHEMA_VERSION)
