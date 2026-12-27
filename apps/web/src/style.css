@@ -152,7 +152,8 @@ input, select, textarea {
   background: var(--color-bg); color: var(--color-text);
   border: 1px solid var(--color-border); border-radius: 10px; padding: 8px 10px; min-height: 34px;
 }
-input[type="checkbox"], input[type="radio"] {
+.settings-detail-canvas input[type="checkbox"], .settings-detail-canvas input[type="radio"],
+.setup-wizard input[type="checkbox"], .setup-wizard input[type="radio"] {
   width: 16px; height: 16px; min-height: 0; padding: 0; margin: 0;
   flex: none; accent-color: var(--color-primary);
 }
@@ -814,8 +815,19 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 }
 .appearance-field-error { color: var(--color-danger); font-size: 11px; }
 .appearance-custom-form { display: flex; flex-direction: column; gap: 12px; }
-.appearance-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-.appearance-form-field { display: flex; flex-direction: column; gap: 4px; }
+.appearance-form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.appearance-form-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-width, 180px);
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--color-text);
+  font-size: 12px;
+}
+.appearance-form-field > label { min-width: 0; color: inherit; font-size: inherit; }
+.appearance-form-field > input,
+.appearance-form-field > select { grid-column: 2; width: 100%; min-width: 0; }
+.appearance-form-field > .appearance-field-error { grid-column: 2; }
 .appearance-color-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .appearance-color-field { display: flex; flex-direction: column; gap: 2px; }
 .appearance-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -830,8 +842,27 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .bundle-mcp-list { list-style: none; margin: 0; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
 .provider-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .provider-form { display: flex; flex-direction: column; gap: 10px; }
-.provider-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-.provider-form-row { display: flex; flex-direction: column; gap: 4px; }
+.provider-form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.provider-form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-width, 180px);
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  color: var(--color-text);
+  font-size: 12px;
+}
+.provider-form-row > label { min-width: 0; color: inherit; font-size: inherit; }
+.provider-form-row > input:not([type="checkbox"]):not([type="radio"]),
+.provider-form-row > select,
+.provider-form-row > textarea,
+.provider-form-row > .timezone-combobox,
+.provider-form-row > .slot-release-form { grid-column: 2; width: 100%; min-width: 0; }
+.provider-form-row > .provider-error,
+.provider-form-row > .provider-meta,
+.provider-form-row > .notice { grid-column: 2; margin: 0; }
+.provider-form-row > .ui-button { grid-column: 2; justify-self: start; }
+.provider-form-row > .slot-release-form { flex-direction: column; align-items: stretch; }
 .provider-checkboxes { display: flex; flex-wrap: wrap; gap: 8px; }
 .provider-checkboxes label { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); font-size: 12px; }
 .provider-checkboxes input { min-height: 0; padding: 0; }
@@ -867,6 +898,24 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .character-activate-row, .character-motion-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .character-modal { width: min(100%, 46rem); }
 .character-create-form { display: flex; flex-direction: column; gap: 10px; }
+.character-create-form > label:not(:has(> input[type="checkbox"])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-width, 180px);
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--color-text);
+  font-size: 12px;
+}
+.character-create-form > label > input:not([type="checkbox"]),
+.character-create-form > label > select { grid-column: 2; width: 100%; min-width: 0; }
+.character-create-form > label > textarea { grid-column: 1 / -1; width: 100%; min-width: 0; }
+.character-create-form > label:has(> input[type="checkbox"]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text);
+  font-size: 12px;
+}
 .character-memory-section { display: flex; flex-direction: column; gap: 8px; }
 .personality-base-text { white-space: pre-wrap; font-size: 12px; color: var(--color-text); }
 
@@ -901,9 +950,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .setup-wizard { display: flex; flex-direction: column; gap: 14px; }
 .setup-form { display: flex; flex-direction: column; gap: 10px; }
 .setup-grid { display: grid; gap: 10px; align-items: start; }
-.setup-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.setup-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.setup-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.setup-grid-2, .setup-grid-3, .setup-grid-4 { grid-template-columns: minmax(0, 1fr); }
 .setup-wizard section { display: flex; flex-direction: column; gap: 10px; }
 .timezone-combobox { position: relative; display: flex; flex-direction: column; gap: 0; }
 .timezone-combobox input { width: 100%; padding-right: 38px; }
@@ -997,8 +1044,20 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .notification-settings { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .notification-settings-form { display: flex; flex-direction: column; gap: 10px; }
 .notification-settings-section { gap: 12px; }
-.notification-settings-policy-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-.notification-settings-field { display: flex; flex-direction: column; gap: 4px; }
+.notification-settings-policy-grid { grid-template-columns: minmax(0, 1fr); }
+.settings-form-grid label.notification-settings-field,
+.notification-settings-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-width, 180px);
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  color: var(--color-text);
+  font-size: 12px;
+}
+.notification-settings-field > input,
+.notification-settings-field > select { grid-column: 2; width: 100%; min-width: 0; }
+.notification-settings-field > .provider-error { grid-column: 2; }
 .notification-settings-channel-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 12px; align-items: start;

@@ -596,7 +596,7 @@ export function withCustomSkin(
       return { ok: false, errors: { form: "내장 팔레트는 수정할 수 없습니다." } };
     }
     if (!state.customSkins.some((item) => item.id === editingId)) {
-      return { ok: false, errors: { form: "수정할 커스텀 스킨을 찾을 수 없습니다." } };
+      return { ok: false, errors: { form: "수정할 커스텀 컬러 스킴을 찾을 수 없습니다." } };
     }
     customSkins = state.customSkins.map((item) => (item.id === editingId ? skin : item));
   } else {

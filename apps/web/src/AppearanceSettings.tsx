@@ -163,8 +163,8 @@ export function AppearanceSettings() {
     }
     setFeedback(
       editingId
-        ? `커스텀 스킨을 수정했습니다: ${result.skin.id}`
-        : `커스텀 스킨을 추가하고 선택했습니다: ${result.skin.id}`,
+        ? `커스텀 컬러 스킴을 수정했습니다: ${result.skin.id}`
+        : `커스텀 컬러 스킴을 추가하고 선택했습니다: ${result.skin.id}`,
     );
     closeForm();
   }
@@ -172,7 +172,7 @@ export function AppearanceSettings() {
   function removeCustomSkin(skin: ColorSkin) {
     deleteCustomSkin(skin.id);
     if (editingId === skin.id) closeForm();
-    setFeedback(`커스텀 스킨을 삭제했습니다: ${skin.id}`);
+    setFeedback(`커스텀 컬러 스킴을 삭제했습니다: ${skin.id}`);
   }
 
   const totalBuiltin = builtinSkins.length;
@@ -215,8 +215,8 @@ export function AppearanceSettings() {
             size="sm"
             className="provider-add-button"
             onClick={openCreate}
-            aria-label="새 커스텀 스킨 추가"
-            title="새 커스텀 스킨 추가"
+            aria-label="새 커스텀 컬러 스킴 추가"
+            title="새 커스텀 컬러 스킴 추가"
           >
             +
           </Button>
@@ -318,7 +318,7 @@ export function AppearanceSettings() {
           >
             <div className="provider-modal-header">
               <h2 id="custom-skin-title">
-                {editingId ? "커스텀 스킨 수정" : "커스텀 스킨 추가"}
+                {editingId ? "커스텀 컬러 스킴 수정" : "커스텀 컬러 스킴 추가"}
               </h2>
               <Button
                 ref={closeButtonRef}
@@ -326,7 +326,7 @@ export function AppearanceSettings() {
                 size="sm"
                 className="chip"
                 onClick={closeForm}
-                aria-label="커스텀 스킨 닫기"
+                aria-label="커스텀 컬러 스킴 닫기"
               >
                 닫기
               </Button>
@@ -430,7 +430,7 @@ export function AppearanceSettings() {
               )}
               <div className="appearance-actions">
                 <Button type="submit" variant="primary" size="sm">
-                  {editingId ? "변경 저장" : "커스텀 스킨 추가"}
+                  {editingId ? "변경 저장" : "커스텀 컬러 스킴 추가"}
                 </Button>
                 {editingId && (
                   <Button type="button" variant="ghost" size="sm" onClick={closeForm}>
