@@ -59,15 +59,3 @@ export function wrapWidgetDocument(
 export function widgetParts(parts: readonly MessagePart[] | undefined): WidgetPart[] {
   return (parts ?? []).filter((part): part is WidgetPart => part.type === "widget");
 }
-
-export function inlineWidgetParts(
-  parts: readonly MessagePart[] | undefined,
-): WidgetPart[] {
-  return widgetParts(parts).filter((part) => part.placement !== "screen");
-}
-
-export function screenWidgetParts(
-  parts: readonly MessagePart[] | undefined,
-): WidgetPart[] {
-  return widgetParts(parts).filter((part) => part.placement === "screen");
-}

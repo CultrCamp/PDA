@@ -72,12 +72,22 @@ class SmokeProvider:
                 (
                     '{"type":"widget","mode":"generated","template":'
                     '"<p class=\\"inline-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"위젯 데이터"},"placement":"inline"},'
+                    '"data":{"value":"위젯 데이터"}},'
                 ),
                 (
                     '{"type":"widget","mode":"generated","template":'
                     '"<p class=\\"screen-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"전용 화면 데이터"},"placement":"screen"}]}'
+                    '"data":{"value":"전용 화면 데이터"}}]}'
+                ),
+            )
+        elif scenario == "/widget-single":
+            deltas = (
+                '{"version":1,"chat":"단일 위젯 응답","voice":"단일 위젯 응답","parts":[',
+                '{"type":"text","text":"단일 위젯 응답"},',
+                (
+                    '{"type":"widget","mode":"generated","template":'
+                    '"<p class=\\"single-widget\\">{{ value }}</p>",'
+                    '"data":{"value":"단일 위젯 데이터"}}]}'
                 ),
             )
         else:

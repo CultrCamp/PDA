@@ -31,6 +31,7 @@ import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
 import { previousAssistantReply, turnOutcome } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
+import { widgetParts } from "./widgets";
 import {
   describeDegradedDiagnostics,
   detectBlockedSlot,
@@ -1310,9 +1311,7 @@ export function App() {
   useEffect(() => {
     const source = partialWidgetList ?? displayedReply?.parts;
     if (!source) return;
-    const widgets = source.filter(
-      (part): part is WidgetPart => part.type === "widget" && part.placement === "screen",
-    );
+    const widgets = widgetParts(source);
     if (widgets.length > 0) setWidgetRailParts(widgets);
   }, [displayedReply, partialWidgetList]);
 
@@ -1557,7 +1556,6 @@ export function App() {
                       latestTurn={latestTurn}
                       reply={displayedReply}
                       partial={partial}
-                      partialWidgetList={partialWidgetList}
                       inProgress={inProgress}
                       cancelling={cancelling}
                       onCancel={(turnId) => void cancel(turnId)}

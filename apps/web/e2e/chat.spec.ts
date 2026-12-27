@@ -80,7 +80,7 @@ test("assistant reply renders LaTeX math while preserving surrounding plain text
   await expect(caption.locator(".caption-text")).toContainText("로 알려져 있습니다.");
 });
 
-test("widget parts render on both devices, in dedicated screen placement, and after reload", async ({
+test("widget parts render only in WidgetRail on both devices, after reload, and in history detail", async ({
   page,
   browser,
   baseURL,
@@ -93,46 +93,82 @@ test("widget parts render on both devices, in dedicated screen placement, and af
     await expect(page.getByRole("status")).toHaveText("정상 · WS");
     await send(page, "/widget");
 
-    for (const client of [page, mobile]) {
+    const assertRailWidgets = async (client: Page) => {
       const caption = client.getByRole("region", { name: "에이전트 응답" });
-      await expect(caption.locator(".widget-frame[data-widget-placement='inline']")).toHaveCount(1);
-      await expect(
-        caption.frameLocator(".widget-frame iframe").locator(".inline-widget"),
-      ).toHaveText("위젯 데이터");
-      await expect(
-        client.locator(".widget-screen .widget-frame[data-widget-placement='screen']"),
-      ).toHaveCount(1);
+      await expect(caption.locator(".widget-frame")).toHaveCount(0);
+      await expect(caption.locator(".caption-text").first()).toContainText("위젯 응답");
+      const rail = client.locator(".widget-rail .widget-screen");
+      await expect(rail.locator(".widget-frame")).toHaveCount(2);
+      await expect(client.locator(".widget-frame")).toHaveCount(2);
       await expect(
         client
-          .locator(".widget-screen")
-          .frameLocator("iframe")
+          .frameLocator(".widget-rail .widget-screen .widget-frame:nth-child(1) iframe")
+          .locator(".inline-widget"),
+      ).toHaveText("위젯 데이터");
+      await expect(
+        client
+          .frameLocator(".widget-rail .widget-screen .widget-frame:nth-child(2) iframe")
           .locator(".screen-widget"),
       ).toHaveText("전용 화면 데이터");
+    };
+
+    for (const client of [page, mobile]) {
+      await assertRailWidgets(client);
     }
 
     // Reloading fetches stored parts for history replay on both devices without duplication.
     for (const client of [page, mobile]) {
       await client.reload();
       await expect(client.getByRole("status")).toHaveText("정상 · WS");
-      const caption = client.getByRole("region", { name: "에이전트 응답" });
-      await expect(caption.locator(".widget-frame")).toHaveCount(1);
+      await assertRailWidgets(client);
+    }
+
+    // History detail shows text in the message body and widgets in a separate section.
+    const activeResponse = await page.request.get("/api/v1/conversations/active");
+    expect(activeResponse.ok()).toBe(true);
+    const active = (await activeResponse.json()) as { id: string };
+    for (const client of [page, mobile]) {
+      await client.goto(`/app/chat/${encodeURIComponent(active.id)}`);
+      const message = client
+        .locator(".history-message")
+        .filter({ hasText: "위젯 응답" })
+        .first();
+      await expect(message).toBeVisible();
+      await expect(message.locator(".history-message-text")).toContainText("위젯 응답");
+      await expect(message.locator(".history-message-text .widget-frame")).toHaveCount(0);
+      await expect(message.locator(".widget-screen .widget-frame")).toHaveCount(2);
       await expect(
-        caption.locator(".widget-frame[data-widget-placement='inline']"),
-      ).toHaveCount(1);
-      await expect(
-        caption.frameLocator(".widget-frame iframe").locator(".inline-widget"),
+        message
+          .frameLocator(".widget-screen .widget-frame:nth-child(1) iframe")
+          .locator(".inline-widget"),
       ).toHaveText("위젯 데이터");
       await expect(
-        client.locator(".widget-screen .widget-frame[data-widget-placement='screen']"),
-      ).toHaveCount(1);
-      await expect(
-        client.locator(".widget-screen").frameLocator("iframe").locator(".screen-widget"),
+        message
+          .frameLocator(".widget-screen .widget-frame:nth-child(2) iframe")
+          .locator(".screen-widget"),
       ).toHaveText("전용 화면 데이터");
-      await expect(client.locator(".widget-frame")).toHaveCount(2);
     }
   } finally {
     await phone.close();
   }
+});
+
+test("single placement-free generated widget renders only in WidgetRail", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("status")).toHaveText("정상 · WS");
+  await send(page, "/widget-single");
+
+  const caption = page.getByRole("region", { name: "에이전트 응답" });
+  await expect(caption.locator(".widget-frame")).toHaveCount(0);
+  await expect(caption.locator(".caption-text").first()).toContainText("단일 위젯 응답");
+  const rail = page.locator(".widget-rail .widget-screen");
+  await expect(rail.locator(".widget-frame")).toHaveCount(1);
+  await expect(page.locator(".widget-frame")).toHaveCount(1);
+  await expect(
+    page
+      .frameLocator(".widget-rail .widget-screen .widget-frame iframe")
+      .locator(".single-widget"),
+  ).toHaveText("단일 위젯 데이터");
 });
 
 async function send(page: Page, text: string) {

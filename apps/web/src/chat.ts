@@ -35,7 +35,6 @@ export type WidgetPart = {
   type: "widget";
   widget_id?: string | null;
   mode: "template" | "guideline" | "generated";
-  placement: "inline" | "screen";
   html: string;
   template_hash: string;
   widget_version: number;

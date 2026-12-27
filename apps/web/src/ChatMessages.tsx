@@ -1,5 +1,5 @@
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
-import type { Conversation, Message, WidgetPart } from "./chat";
+import type { Conversation, Message } from "./chat";
 import { replyFailureMessage } from "./chatTurn.ts";
 import { MathText } from "./MathRenderer";
 import { MessageContent } from "./MessageContent";
@@ -12,7 +12,6 @@ export interface ChatMessagesProps {
   readonly latestTurn: Message | undefined;
   readonly reply: Message | undefined;
   readonly partial: string | undefined;
-  readonly partialWidgetList: WidgetPart[] | undefined;
   readonly inProgress: boolean;
   readonly cancelling: readonly string[];
   readonly onCancel: (turnId: string) => void;
@@ -27,7 +26,6 @@ export function ChatMessages({
   latestTurn,
   reply,
   partial,
-  partialWidgetList,
   inProgress,
   cancelling,
   onCancel,
@@ -102,7 +100,6 @@ export function ChatMessages({
             {partial && (
               <MessageContent
                 text={partial}
-                widgetParts={partialWidgetList}
                 className="caption-text partial"
                 partial
               />

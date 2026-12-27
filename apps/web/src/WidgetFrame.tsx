@@ -34,10 +34,9 @@ function readWidgetTokens(): Record<string, string> {
 
 export interface WidgetFrameProps {
   readonly part: WidgetPart;
-  readonly screen?: boolean;
 }
 
-export function WidgetFrame({ part, screen = false }: WidgetFrameProps) {
+export function WidgetFrame({ part }: WidgetFrameProps) {
   const title = part.widget_id ? `위젯 ${part.widget_id}` : "위젯";
   const [tokens, setTokens] = useState<Record<string, string>>(readWidgetTokens);
 
@@ -55,9 +54,8 @@ export function WidgetFrame({ part, screen = false }: WidgetFrameProps) {
 
   return (
     <figure
-      className={`widget-frame${screen ? " widget-frame-screen" : ""}`}
+      className="widget-frame"
       data-widget-mode={part.mode}
-      data-widget-placement={part.placement}
       data-widget-id={part.widget_id ?? undefined}
     >
       <iframe
