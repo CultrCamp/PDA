@@ -32,8 +32,6 @@ function unsupportedReasonText(reason: CaptureUnsupportedReason): string {
 export interface ComposerAttachmentState {
   readonly items: readonly Attachment[];
   readonly limits: AttachmentLimits | null;
-  readonly consent: boolean;
-  readonly onConsentChange: (value: boolean) => void;
   readonly attaching: boolean;
   readonly onFiles: (files: FileList | null) => void;
   readonly onRemove: (attachmentId: string) => void;
@@ -94,7 +92,6 @@ export function ChatComposer({
     !conversation ||
     busy ||
     attachments.attaching ||
-    !attachments.consent ||
     !canAttachMore(attachments.limits, attachments.items.length);
 
   const captureActive = capture.status === "active";
@@ -223,15 +220,6 @@ export function ChatComposer({
             )}
           </div>
           <div className="composer-actions">
-            <label className="attachment-consent">
-              <input
-                type="checkbox"
-                checked={attachments.consent}
-                disabled={busy || attachments.attaching || !conversation}
-                onChange={(event) => attachments.onConsentChange(event.target.checked)}
-              />
-              첨부 동의
-            </label>
             <input
               ref={attachmentInputRef}
               type="file"

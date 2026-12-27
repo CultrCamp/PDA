@@ -181,7 +181,6 @@ export function App() {
   const [awaitingTurnId, setAwaitingTurnId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachmentLimits, setAttachmentLimits] = useState<AttachmentLimits | null>(null);
-  const [attachConsent, setAttachConsent] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [loadError, setLoadError] = useState(false);
@@ -1144,10 +1143,6 @@ export function App() {
   async function attachFiles(fileList: FileList | null) {
     const files = Array.from(fileList ?? []);
     if (files.length === 0 || attaching || !conversation) return;
-    if (!attachConsent) {
-      setNotice("첨부 파일 분석과 전송에 동의해야 첨부할 수 있습니다.");
-      return;
-    }
     setAttaching(true);
     setNotice("");
     let count = attachments.length;
@@ -1162,7 +1157,7 @@ export function App() {
           setNotice("한 메시지에 첨부할 수 있는 파일 수를 초과했습니다.");
           break;
         }
-        const uploaded = await uploadAttachment(file, attachConsent);
+        const uploaded = await uploadAttachment(file);
         count += 1;
         setAttachments((previous) => [...previous, uploaded]);
       }
@@ -1261,7 +1256,6 @@ export function App() {
       } else if (turn.state === "succeeded") {
         setDraft("");
         setAttachments([]);
-        setAttachConsent(false);
       }
     } catch (error) {
       setNotice(
@@ -1289,7 +1283,6 @@ export function App() {
     if (outcome === "succeeded") {
       setDraft("");
       setAttachments([]);
-      setAttachConsent(false);
     }
   }, [awaitingTurnId, messages, lastEventSeq]);
 
@@ -1612,8 +1605,6 @@ export function App() {
                   attachments={{
                     items: attachments,
                     limits: attachmentLimits,
-                    consent: attachConsent,
-                    onConsentChange: setAttachConsent,
                     attaching,
                     onFiles: (files) => void attachFiles(files),
                     onRemove: (attachmentId) => void removeAttachment(attachmentId),
