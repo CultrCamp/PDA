@@ -5,10 +5,11 @@ export const SERVER_TIME_PLACEHOLDER = "-";
 
 export function resolveDisplayTimezone(
   state: { status: ServerTimezoneStatus; timezone: string | null },
-  browserTimezone: string | null = detectBrowserTimezone(),
+  browserTimezone?: string | null,
 ): string | null {
   if (state.status === "unavailable") {
-    return normalizeTimezoneCandidate(browserTimezone) ?? "UTC";
+    const candidate = browserTimezone === undefined ? detectBrowserTimezone() : browserTimezone;
+    return normalizeTimezoneCandidate(candidate) ?? "UTC";
   }
   return normalizeTimezoneCandidate(state.timezone);
 }
