@@ -91,29 +91,6 @@ _NEUTRAL_EMOTION = CanonicalEmotion(
     dominance=0.5,
 )
 
-_EXPRESSION_BY_EMOTION: dict[str, str] = {
-    "neutral": "neutral",
-    "joy": "happy",
-    "sadness": "neutral",
-    "anger": "neutral",
-    "fear": "neutral",
-    "surprise": "surprised",
-    "disgust": "neutral",
-    "affection": "happy",
-    "relief": "happy",
-    "embarrassment": "shy",
-    "curiosity": "focused",
-    "amusement": "amused",
-    "gratitude": "happy",
-    "concern": "neutral",
-    "anticipation": "focused",
-    "calm": "neutral",
-    "pride": "smug",
-    "shyness": "shy",
-    "focus": "focused",
-    "sleepiness": "sleepy",
-}
-
 
 def split_sentences(pending: str) -> tuple[list[str], str]:
     """Split streamed text into sentences exactly as the voice path does."""
@@ -421,9 +398,7 @@ def _recent_vocalizations(
     histories = getattr(app.state, "speech_utterance_history", None)
     if not isinstance(histories, dict):
         return ()
-    history: deque[VocalizationEvent] | None = histories.get(
-        (owner_id, character_id)
-    )
+    history: deque[VocalizationEvent] | None = histories.get((owner_id, character_id))
     if history is None:
         return ()
     return tuple(history)
@@ -470,6 +445,7 @@ class UtteranceSnapshot:
     language: str
     candidates: tuple[SpeechBinding, ...]
     manifests: Mapping[CapabilityKey, CapabilityManifest]
+    expression: str = "neutral"
     targets: tuple[SpeechProviderTarget | None, ...] = ()
     capabilities: tuple[SpeechCapabilities | None, ...] = ()
     resolution_codes: tuple[str | None, ...] = ()
@@ -513,7 +489,10 @@ async def active_character_context(
 def _character_event_fields(
     snapshot: UtteranceSnapshot,
 ) -> dict[str, Any]:
-    if snapshot.character_id == "pda.default" and snapshot.character_generation_id is None:
+    if (
+        snapshot.character_id == "pda.default"
+        and snapshot.character_generation_id is None
+    ):
         return {}
     return {
         "character_generation_id": (
@@ -535,9 +514,11 @@ async def snapshot_utterance(
     utterance_id = uuid4()
     warnings: list[str] = []
 
-    character, character_generation_id, character_epoch = (
-        await active_character_context(app, owner_id)
-    )
+    (
+        character,
+        character_generation_id,
+        character_epoch,
+    ) = await active_character_context(app, owner_id)
 
     profile: CharacterSpeechProfile | None = None
     profile_store = getattr(app.state, "speech_profiles", None)
@@ -554,14 +535,17 @@ async def snapshot_utterance(
         warnings.append("profile_default_fallback")
 
     emotion = _NEUTRAL_EMOTION
+    expression = "neutral"
     emotion_service = getattr(app.state, "emotion", None)
     if character is not None and emotion_service is not None:
         try:
             emotion_snapshot = await emotion_service.snapshot(character.persona_id)
             emotion = canonical_emotion(emotion_snapshot)
+            expression = emotion_snapshot.expression.expression
         except Exception:  # noqa: BLE001 - speech degrades to neutral emotion.
             logger.debug("utterance_emotion_unavailable", exc_info=False)
             emotion = _NEUTRAL_EMOTION
+            expression = "neutral"
 
     emotion_voice_style = await resolve_emotion_voice_style(app, owner_id)
     voice_style = character.voice.style if character is not None else None
@@ -592,6 +576,7 @@ async def snapshot_utterance(
         character_version=character.version if character is not None else 0,
         profile=profile,
         emotion=emotion,
+        expression=expression,
         emotion_voice_style=emotion_voice_style,
         voice_style=voice_style,
         language=language,
@@ -757,7 +742,9 @@ def _voice_plan_payload(
         if segment_emotion is not None
         else ir.emotion.intensity
     )
-    provider = manifest.provider if manifest is not None else compilation.speech.provider
+    provider = (
+        manifest.provider if manifest is not None else compilation.speech.provider
+    )
     return {
         "generation_id": str(snapshot.generation_id),
         "utterance_id": str(snapshot.utterance_id),
@@ -785,7 +772,7 @@ def _voice_plan_payload(
             "kind": "speech",
             "segment_type": segment.type,
             "emotion": ir.emotion.primary,
-            "expression": _EXPRESSION_BY_EMOTION.get(ir.emotion.primary, "neutral"),
+            "expression": snapshot.expression,
             "motion": "speaking",
             "intensity": intensity,
             "style": list(ir.delivery.style),
@@ -877,11 +864,7 @@ class PhraseSynthesizer:
             selected = resolution.selected
             selected_index = resolution.selected_index
             compilation = resolution.compilation
-            if (
-                selected is None
-                or selected_index is None
-                or compilation is None
-            ):
+            if selected is None or selected_index is None or compilation is None:
                 final_code = last_code or _initial_failure_code(snapshot, resolution)
                 await emit_failure(final_code)
                 if final_code == "audio_limit" and not audio_state["emitted"]:
@@ -916,9 +899,7 @@ class PhraseSynthesizer:
                 )
                 continue
 
-            manifest = snapshot.manifests.get(
-                (selected.provider_id, selected.model_id)
-            )
+            manifest = snapshot.manifests.get((selected.provider_id, selected.model_id))
             try:
                 result = await self._synthesize_binding(
                     phrase,
@@ -934,7 +915,7 @@ class PhraseSynthesizer:
                     cancelled=cancelled,
                     audio_state=audio_state,
                 )
-            except (HTTPException, AuthUnavailable):
+            except HTTPException, AuthUnavailable:
                 raise
             except Exception as exc:  # noqa: BLE001 - provider failures fall back.
                 code = error_code(exc)
@@ -1066,9 +1047,7 @@ class PhraseSynthesizer:
                 raise SpeechProviderError("empty_audio")
             return "ok"
 
-        return await asyncio.wait_for(
-            attempt(), timeout=TTS_PHRASE_TIMEOUT_SECONDS
-        )
+        return await asyncio.wait_for(attempt(), timeout=TTS_PHRASE_TIMEOUT_SECONDS)
 
 
 class TerminalGuard:
@@ -1198,11 +1177,12 @@ class _BoundedPhraseQueue:
                 self._condition.notify_all()
                 return
             size = len(phrase.raw_text)
-            while not self._closed and self._items and (
-                len(self._items) >= self._max_phrases
-                or (
-                    self._chars > 0
-                    and self._chars + size > self._max_chars
+            while (
+                not self._closed
+                and self._items
+                and (
+                    len(self._items) >= self._max_phrases
+                    or (self._chars > 0 and self._chars + size > self._max_chars)
                 )
             ):
                 await self._condition.wait()
@@ -1381,6 +1361,15 @@ class SpeechUtteranceRunner:
                     await queue.put(None)
                     return "completed"
                 cursor = 0
+                turn_start_cursor = getattr(store, "turn_start_cursor", None)
+                if callable(turn_start_cursor):
+                    try:
+                        cursor = max(
+                            0,
+                            int(await turn_start_cursor(self._owner_id, self._turn_id)),
+                        )
+                    except ChatMissing, ChatUnavailable:
+                        cursor = 0
                 pending = ""
                 speech_filter = SpeechTextFilter()
                 sentence_index = 0
@@ -1440,10 +1429,7 @@ class SpeechUtteranceRunner:
                                     self._turn_id,
                                     speech_filter.suppressed_bytes,
                                 )
-                            if (
-                                not state.tts_failed
-                                and self._is_speech_enabled()
-                            ):
+                            if not state.tts_failed and self._is_speech_enabled():
                                 pending += tail
                                 sentences, remainder = split_sentences(pending)
                                 for sentence in sentences:
@@ -1482,9 +1468,11 @@ class SpeechUtteranceRunner:
                         emit_chunk=emit_chunk,
                         emit_failure=emit_failure,
                         authorize=self._authorize,
-                        cancelled=lambda: self._is_cancelled()
-                        or not self._is_speech_enabled()
-                        or self._stale,
+                        cancelled=lambda: (
+                            self._is_cancelled()
+                            or not self._is_speech_enabled()
+                            or self._stale
+                        ),
                     )
                     if result == "cancelled":
                         if self._is_cancelled() or self._stale:
@@ -1514,9 +1502,7 @@ class SpeechUtteranceRunner:
 
             async def stop_children() -> None:
                 children = [
-                    task
-                    for task in (producer, consumer, watcher)
-                    if task is not None
+                    task for task in (producer, consumer, watcher) if task is not None
                 ]
                 for task in children:
                     if not task.done():
@@ -1581,8 +1567,7 @@ class SpeechUtteranceRunner:
                     break
             if completed_turn and not self.guard.terminated:
                 skipped = (
-                    self._speech_enabled is not None
-                    and not self._is_speech_enabled()
+                    self._speech_enabled is not None and not self._is_speech_enabled()
                 )
                 if self._on_completed is not None:
                     self._on_completed()
@@ -1609,7 +1594,7 @@ class SpeechUtteranceRunner:
                 await queue.clear()
             await self.guard.terminate_stopped()
             raise
-        except (ChatUnavailable, ChatMissing):
+        except ChatUnavailable, ChatMissing:
             for task in (producer, consumer, watcher):
                 if task is not None and not task.done():
                     task.cancel()
@@ -1619,7 +1604,7 @@ class SpeechUtteranceRunner:
             if children:
                 await asyncio.gather(*children, return_exceptions=True)
             await self.guard.terminate_failed("chat", "chat_unavailable")
-        except (HTTPException, AuthUnavailable):
+        except HTTPException, AuthUnavailable:
             for task in (producer, consumer, watcher):
                 if task is not None and not task.done():
                     task.cancel()

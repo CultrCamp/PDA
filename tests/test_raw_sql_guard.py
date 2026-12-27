@@ -44,6 +44,8 @@ def _find_raw_sql(path: Path) -> list[tuple[int, str]]:
                 name = func.attr
             if name == "text" and node.args:
                 findings.append((node.lineno, "text()"))
+            elif name == "literal_column" and node.args:
+                findings.append((node.lineno, "literal_column()"))
             elif name == "exec_driver_sql":
                 findings.append((node.lineno, "exec_driver_sql()"))
             elif name == "execute" and node.args:
@@ -76,3 +78,12 @@ def test_application_code_has_no_raw_sql() -> None:
 def test_allowlist_only_contains_existing_files() -> None:
     missing = [path for path in ALLOWED if not (ROOT / path).is_file()]
     assert missing == []
+
+
+def test_find_raw_sql_detects_literal_column(tmp_path: Path) -> None:
+    path = tmp_path / "sample.py"
+    path.write_text(
+        'from sqlalchemy import literal_column\nvalue = literal_column("x")\n',
+        encoding="utf-8",
+    )
+    assert (2, "literal_column()") in _find_raw_sql(path)

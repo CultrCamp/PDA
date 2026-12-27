@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import func, insert, select
 
 from pda_memory import MemoryEngine, MemoryProposal, MemorySource
@@ -14,9 +15,13 @@ from pda_persistence.postgres import PostgresChat
 from pda_persistence.retention import PostgresRetentionStore
 from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import (
+    attachment_blob,
+    chat_submission,
     conversation,
     deletion_tombstone,
     message,
+    message_attachment,
+    message_part,
     outbox,
     owner,
     persona,
@@ -82,13 +87,13 @@ async def exercise(dsn: str) -> None:
             now=now,
         )
         assert policy.version == 1
-        assert await chat.recalculate_expiry(owner_id, 7, now) == 2
         messages = await chat.messages(owner_id, 0, 10)
         expires_at = messages[0].expires_at
         assert expires_at is not None
         assert abs(
             (expires_at - messages[0].created_at) - timedelta(days=7)
         ) < timedelta(seconds=10)
+        assert await chat.recalculate_expiry(owner_id, 7, now) == 2
 
         memory_engine = MemoryEngine(PostgresMemoryStore(sessions), clock=lambda: now)
         created = await memory_engine.apply(
@@ -121,6 +126,14 @@ async def exercise(dsn: str) -> None:
         assert result.messages_expired == 2
         assert result.conversations_archived == 1
         async with sessions() as session:
+            remaining_receipts = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(chat_submission)
+                    .where(chat_submission.c.owner_id == owner_id)
+                )
+            ).scalar_one()
+            assert remaining_receipts == 0
             stale = (
                 (
                     await session.execute(
@@ -259,5 +272,148 @@ async def exercise(dsn: str) -> None:
         stopped = await routing.ephemeral_stop(owner_id)
         assert stopped.active is False
         assert (await routing.active(owner_id)).id == replacement.id
+    finally:
+        await engine.dispose()
+
+
+def test_postgres_retention_cleanup_batches_large_expired_sets(
+    postgres_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(_exercise_batched_cleanup(postgres_dsn, monkeypatch))
+
+
+async def _exercise_batched_cleanup(dsn: str, monkeypatch) -> None:
+    url = dsn
+    assert await apply_migrations(url, Path("migrations")) != []
+    owner_id, persona_id = uuid4(), uuid4()
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(persona_id=persona_id, tone="concise")
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(), owner_id=owner_id, persona_id=persona_id
+                )
+            )
+        chat = PostgresChat(sessions, cipher)
+        for index in range(5):
+            await chat.submit(owner_id, uuid4(), f"synthetic {index}", uuid4())
+        messages = await chat.messages(owner_id, 0, 20)
+        assert len(messages) == 5
+        conversation_id = messages[0].conversation_id
+        assert conversation_id is not None
+        message_ids = [item.id for item in messages]
+        refs: list = []
+        async with sessions() as session, session.begin():
+            for message_id in message_ids:
+                await session.execute(
+                    insert(message_part).values(
+                        id=uuid4(),
+                        message_id=message_id,
+                        position=0,
+                        part_type="text",
+                        text_or_ref_cipher=b"x",
+                        key_version=1,
+                    )
+                )
+                ref = uuid4()
+                refs.append(ref)
+                await session.execute(
+                    insert(attachment_blob).values(
+                        ref=ref,
+                        owner_id=owner_id,
+                        content_cipher=b"x",
+                        key_version=1,
+                    )
+                )
+                await session.execute(
+                    insert(message_attachment).values(
+                        id=uuid4(),
+                        owner_id=owner_id,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        ref=ref,
+                        kind="text",
+                        mime="text/plain",
+                        size=1,
+                        content_hash="synthetic",
+                        consent=True,
+                        persistence=True,
+                        status="attached",
+                    )
+                )
+        monkeypatch.setattr("pda_persistence.postgres.RETENTION_BATCH_SIZE", 2)
+        later = datetime.now(UTC) + timedelta(days=31)
+        result = await chat.cleanup_expired(owner_id, later)
+        assert result.messages_expired == 5
+        assert result.attachments_expired == 5
+        async with sessions() as session:
+            remaining_parts = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(message_part)
+                    .where(message_part.c.message_id.in_(message_ids))
+                )
+            ).scalar_one()
+            remaining_blobs = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(attachment_blob)
+                    .where(attachment_blob.c.ref.in_(refs))
+                )
+            ).scalar_one()
+        assert remaining_parts == 0
+        assert remaining_blobs == 0
+        expired = await chat.messages(owner_id, 0, 20)
+        assert all(item.expired for item in expired)
+    finally:
+        await engine.dispose()
+
+
+def test_postgres_retention_set_rolls_back_when_recalculation_fails(
+    postgres_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(_exercise_retention_rollback(postgres_dsn, monkeypatch))
+
+
+async def _exercise_retention_rollback(dsn: str, monkeypatch) -> None:
+    url = dsn
+    assert await apply_migrations(url, Path("migrations")) != []
+    owner_id = uuid4()
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresRetentionStore(sessions)
+
+        async def fail_recalculation(*_args, **_kwargs) -> int:
+            raise RuntimeError("recalculation failed")
+
+        monkeypatch.setattr(
+            "pda_persistence.postgres.recalculate_expiry_in_session",
+            fail_recalculation,
+        )
+        with pytest.raises(RuntimeError, match="recalculation failed"):
+            await store.set(
+                owner_id,
+                retention_days=7,
+                archive_days=None,
+                expected_version=0,
+                now=datetime.now(UTC),
+            )
+        policy = await store.get(owner_id)
+        assert policy.version == 0
+        assert policy.retention_days == 30
     finally:
         await engine.dispose()

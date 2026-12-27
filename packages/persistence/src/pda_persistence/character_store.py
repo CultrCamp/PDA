@@ -66,15 +66,35 @@ class PostgresCharacters:
             rows = (
                 (
                     await session.execute(
-                        select(character_bundle.c.id)
+                        select(
+                            character_bundle,
+                            persona.c.core_version,
+                            persona_traits.c.tone,
+                            persona_traits.c.base_system_prompt_cipher,
+                            persona_traits.c.base_system_prompt_key_version,
+                        )
+                        .join(
+                            persona,
+                            persona.c.id == character_bundle.c.persona_id,
+                        )
+                        .join(
+                            persona_traits,
+                            persona_traits.c.persona_id == persona.c.id,
+                        )
                         .where(character_bundle.c.owner_id == owner_id)
                         .order_by(character_bundle.c.name, character_bundle.c.id)
                     )
                 )
-                .scalars()
+                .mappings()
                 .all()
             )
-        return [await self.get(owner_id, character_id) for character_id in rows]
+            return [
+                bundle_from_row(
+                    dict(row),
+                    system_prompt=self.chat.personality_base(row, row["persona_id"]),
+                )
+                for row in rows
+            ]
 
     async def _get(
         self, session: AsyncSession, owner_id: UUID, character_id: UUID
@@ -164,10 +184,7 @@ class PostgresCharacters:
                     .join(
                         character_bundle,
                         (character_bundle.c.id == active_character.c.character_id)
-                        & (
-                            character_bundle.c.owner_id
-                            == active_character.c.owner_id
-                        ),
+                        & (character_bundle.c.owner_id == active_character.c.owner_id),
                     )
                     .join(persona, persona.c.id == character_bundle.c.persona_id)
                     .join(

@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 import json
 import secrets
+from importlib.resources import files
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -8,8 +10,10 @@ import httpx2
 import pytest
 
 from pda_agent_runtime.character_card import (
+    FILL_SYSTEM_PROMPT,
     CharacterCardFillError,
     build_character_card_fill_request,
+    load_fill_prompt,
     parse_character_card_fill,
 )
 from pda_agent_runtime.llm_slot import LLMSlotStore
@@ -237,3 +241,49 @@ def test_character_card_fill_reports_missing_provider_and_invalid_output(
             assert invalid.json()["code"] == "invalid_model_output"
 
     asyncio.run(run())
+
+
+def test_character_card_fill_prompt_manifest_and_hash_are_verified(
+    tmp_path: Path,
+) -> None:
+    root = files("pda_agent_runtime").joinpath("prompts", "character_card_fill")
+    manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+    prompt_bytes = root.joinpath("prompt.md").read_bytes()
+    prompt_text = prompt_bytes.decode("utf-8")
+
+    assert manifest["role"] == "character_card_fill"
+    assert manifest["prompt_version"] == 1
+    assert manifest["prompt_file"] == "prompt.md"
+    assert manifest["prompt_sha256"] == hashlib.sha256(prompt_bytes).hexdigest()
+    assert manifest["input_schema"] == "CharacterCardFillRequest"
+    assert manifest["output_schema"] == "CharacterCardFill"
+    assert manifest["allowed_tool_classes"] == []
+    assert manifest["execution_mode"] == "llm"
+    assert FILL_SYSTEM_PROMPT == prompt_text
+    assert load_fill_prompt() == prompt_text
+
+    def write_case(
+        name: str, *, prompt: bytes = prompt_bytes, **changes: object
+    ) -> Path:
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "prompt.md").write_bytes(prompt)
+        data = dict(manifest)
+        data.update(changes)
+        (directory / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        return directory
+
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("bad-hash", prompt_sha256="0" * 64))
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("bad-role", role="main"))
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("tools", allowed_tool_classes=["server_read"]))
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("traversal", prompt_file="../prompt.md"))
+    missing = write_case("missing")
+    data = dict(manifest)
+    del data["prompt_version"]
+    (missing / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_fill_prompt(missing)

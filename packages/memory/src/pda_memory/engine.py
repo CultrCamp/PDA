@@ -134,8 +134,8 @@ class MemoryEngine:
         if proposal.op == "contradict":
             return await self._contradict(owner_id, proposal, actor=actor, now=at)
         if proposal.op == "delete":
-            return await self._delete(owner_id, proposal, now=at)
-        return await self._pin(owner_id, proposal, now=at)
+            return await self._delete(owner_id, proposal, actor=actor, now=at)
+        return await self._pin(owner_id, proposal, actor=actor, now=at)
 
     def _scope_error(
         self, proposal: MemoryProposal, *, actor: MemoryActor
@@ -230,6 +230,22 @@ class MemoryEngine:
             return await self._merge_duplicate(
                 owner_id, duplicate, proposal, actor=actor, now=now
             )
+        if actor != "user":
+            deleted = await self._store.find_deleted_duplicate(
+                owner_id,
+                scope_kind=proposal.scope_kind,
+                character_id=proposal.character_id,
+                area=proposal.area,
+                type=proposal.type,
+                content=proposal.content,
+            )
+            if deleted is not None:
+                return MemoryOutcome(
+                    applied=False,
+                    kind="skipped",
+                    reason="tombstoned",
+                    memory=deleted,
+                )
 
         memory_id = uuid4()
         revision = self._revision(
@@ -470,12 +486,24 @@ class MemoryEngine:
         )
 
     async def _delete(
-        self, owner_id: UUID, proposal: MemoryProposal, *, now: datetime
+        self,
+        owner_id: UUID,
+        proposal: MemoryProposal,
+        *,
+        actor: MemoryActor,
+        now: datetime,
     ) -> MemoryOutcome:
         existing = await self._load_for_update(owner_id, proposal)
         if existing.status == "deleted":
             return MemoryOutcome(
                 applied=False, kind="skipped", reason="tombstoned", memory=existing
+            )
+        core_error = self._core_error(
+            proposal, actor=actor, current_layer=existing.layer
+        )
+        if core_error is not None:
+            return MemoryOutcome(
+                applied=False, kind="skipped", reason=core_error, memory=existing
             )
         if existing.version != proposal.expected_version:
             raise MemoryConflict("memory_version_conflict")
@@ -485,12 +513,24 @@ class MemoryEngine:
         return MemoryOutcome(applied=True, kind="deleted", memory=deleted)
 
     async def _pin(
-        self, owner_id: UUID, proposal: MemoryProposal, *, now: datetime
+        self,
+        owner_id: UUID,
+        proposal: MemoryProposal,
+        *,
+        actor: MemoryActor,
+        now: datetime,
     ) -> MemoryOutcome:
         existing = await self._load_for_update(owner_id, proposal)
         if existing.status == "deleted":
             return MemoryOutcome(
                 applied=False, kind="skipped", reason="tombstoned", memory=existing
+            )
+        core_error = self._core_error(
+            proposal, actor=actor, current_layer=existing.layer
+        )
+        if core_error is not None:
+            return MemoryOutcome(
+                applied=False, kind="skipped", reason=core_error, memory=existing
             )
         if existing.version != proposal.expected_version:
             raise MemoryConflict("memory_version_conflict")

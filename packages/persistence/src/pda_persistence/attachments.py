@@ -35,6 +35,8 @@ from pda_persistence.schema import (
 )
 from pda_persistence.settings import ChatCipher
 
+RETENTION_BATCH_SIZE = 1000
+
 
 def blob_binding(ref: UUID) -> bytes:
     return b"attachment-blob:" + ref.bytes
@@ -195,40 +197,47 @@ async def attach_to_message(
 async def expire_attachments(
     session: AsyncSession, attachment_ids: Sequence[UUID], now: datetime
 ) -> int:
-    if not attachment_ids:
+    unique_ids = list(dict.fromkeys(attachment_ids))
+    if not unique_ids:
         return 0
-    refs = (
-        (
-            await session.execute(
-                select(message_attachment.c.ref).where(
-                    message_attachment.c.id.in_(list(attachment_ids)),
-                    message_attachment.c.deleted_at.is_(None),
+    expired = 0
+    for start in range(0, len(unique_ids), RETENTION_BATCH_SIZE):
+        chunk = unique_ids[start : start + RETENTION_BATCH_SIZE]
+        refs = (
+            (
+                await session.execute(
+                    select(message_attachment.c.ref).where(
+                        message_attachment.c.id.in_(chunk),
+                        message_attachment.c.deleted_at.is_(None),
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
-    if not refs:
-        return 0
-    result = await session.execute(
-        update(message_attachment)
-        .where(
-            message_attachment.c.id.in_(list(attachment_ids)),
-            message_attachment.c.deleted_at.is_(None),
+        if not refs:
+            continue
+        result = await session.execute(
+            update(message_attachment)
+            .where(
+                message_attachment.c.id.in_(chunk),
+                message_attachment.c.deleted_at.is_(None),
+            )
+            .values(
+                status="expired",
+                deleted_at=now,
+                derived_cipher=None,
+                derived_key_version=None,
+                ref=None,
+            )
         )
-        .values(
-            status="expired",
-            deleted_at=now,
-            derived_cipher=None,
-            derived_key_version=None,
-            ref=None,
-        )
-    )
-    await session.execute(
-        delete(attachment_blob).where(attachment_blob.c.ref.in_(refs))
-    )
-    return affected_rows(result)
+        for ref_start in range(0, len(refs), RETENTION_BATCH_SIZE):
+            ref_chunk = refs[ref_start : ref_start + RETENTION_BATCH_SIZE]
+            await session.execute(
+                delete(attachment_blob).where(attachment_blob.c.ref.in_(ref_chunk))
+            )
+        expired += affected_rows(result)
+    return expired
 
 
 async def expire_message_attachments(

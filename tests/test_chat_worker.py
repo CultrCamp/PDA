@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
-from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_persistence.chat import (
     ChatRole,
@@ -1159,8 +1159,7 @@ def test_worker_persistent_turn_recalls_allowed_memories_for_character(
         assert searches == [(owner, character_id)]
         assert provider.request is not None
         assert any(
-            message.role == "system"
-            and "User prefers synthetic tea." in message.text
+            message.role == "system" and "User prefers synthetic tea." in message.text
             for message in provider.request.messages
         )
 
@@ -1182,9 +1181,7 @@ def test_worker_switch_during_running_turn_drains_stream_and_holds_slot(
 
     class SwitchStore(_FakeStore):
         def __init__(self) -> None:
-            super().__init__(
-                claim_result=claim, history=[("user", "Hello")]
-            )
+            super().__init__(claim_result=claim, history=[("user", "Hello")])
             self.switched = False
             self.delivered: list[str] = []
             self.first_delta = asyncio.Event()
@@ -1454,6 +1451,161 @@ def test_chat_logging_logs_raw_request_and_response_when_enabled(
     assert len(response_records) == 1
     assert "raw request" in request_records[0].getMessage()
     assert "raw response" in response_records[0].getMessage()
+
+
+@pytest.mark.parametrize("flag", ["ephemeral", "temporary"])
+def test_chat_logging_never_logs_ephemeral_or_temporary_claims(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    flag: str,
+) -> None:
+    claim = replace(_running_claim(), **{flag: True})
+    store = _FakeStore(claim_result=claim, history=[("user", "secret request")])
+    owner = uuid4()
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(model="mock-text", deltas=("secret response",)),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / f"logging-{flag}-slot", subscription_id=owner
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner,
+        chat_logging=True,
+    )
+    with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+        assert asyncio.run(worker.tick()) is True
+    assert "chat_request" not in caplog.text
+    assert "chat_response" not in caplog.text
+    assert "secret request" not in caplog.text
+    assert "secret response" not in caplog.text
+
+
+def test_chat_logging_logs_partial_stream_failure_text(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    claim = _running_claim()
+    store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
+    owner = uuid4()
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(
+            LLMGateway(
+                MockLLMProvider(
+                    model="mock-text",
+                    deltas=("partial ", "reply"),
+                    failure=LLMRateLimited,
+                ),
+                slot_store=LLMSlotStore.initialize(
+                    tmp_path / "logging-failed-slot", subscription_id=owner
+                ),
+                timeout_seconds=2,
+            ),
+            "mock-text",
+        ),
+        owner,
+        chat_logging=True,
+    )
+    with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+        assert asyncio.run(worker.tick()) is True
+
+    assert store.finished == [("chat.failed", None, "rate_limited")]
+    response_records = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("chat_response")
+    ]
+    assert len(response_records) == 1
+    response = response_records[0].getMessage()
+    assert f"trace_id={claim.turn.trace_id}" in response
+    assert f"job_id={claim.turn.id}" in response
+    assert "status=failed" in response
+    assert "code=rate_limited" in response
+    assert "text=partial reply" in response
+    failed_warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("chat_failed")
+    ]
+    assert failed_warnings
+    assert all("partial reply" not in message for message in failed_warnings)
+
+
+def test_chat_logging_logs_partial_text_when_cancelled(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    claim = _running_claim()
+    store = _QueuedCancelStore(
+        [claim],
+        cancel_after_deltas={claim.turn.id: 0},
+    )
+    owner = uuid4()
+    slot_dir = tmp_path / "logging-cancelled-slot"
+    LLMSlotStore.initialize(slot_dir, subscription_id=owner)
+    provider = _UnconfirmedCancelStreamingProvider(("partial ", "late "))
+    gateway = LLMGateway(
+        provider,
+        slot_store=LLMSlotStore(slot_dir, subscription_id=owner),
+        timeout_seconds=2,
+    )
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(gateway, "mock-text"),
+        owner,
+        chat_logging=True,
+    )
+    with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+        assert asyncio.run(worker.tick()) is True
+
+    assert store.finished == [("chat.cancelled", None, None)]
+    response_records = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("chat_response")
+    ]
+    assert len(response_records) == 1
+    response = response_records[0].getMessage()
+    assert f"trace_id={claim.turn.trace_id}" in response
+    assert f"job_id={claim.turn.id}" in response
+    assert "status=cancelled" in response
+    assert "text=partial " in response
+
+
+@pytest.mark.parametrize("error_type", [LLMSlotUnavailable, OSError])
+def test_worker_blocks_without_claiming_when_slot_state_is_unavailable(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    error_type: type[Exception],
+) -> None:
+    class BrokenSlotGateway:
+        @property
+        def active_request_id(self) -> UUID | None:
+            raise error_type("slot unavailable")
+
+        def slot_state(self):
+            raise error_type("slot unavailable")
+
+    owner_id = uuid4()
+    store = _FakeStore()
+    worker = ChatWorker(
+        cast(PostgresChat, store),
+        MainAgent(cast(LLMGateway, BrokenSlotGateway()), "mock-text"),
+        owner_id,
+    )
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(worker.tick()) is False
+    assert store.calls == [("heartbeat", "blocked")]
+    blocked_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if "chat_worker_blocked" in record.getMessage()
+    ]
+    assert len(blocked_logs) == 1
+    assert "reason=slot_unavailable" in blocked_logs[0]
 
 
 def test_worker_renders_structured_widget_parts_and_stores_sources(

@@ -191,6 +191,11 @@ class RoutingChat(PostgresChat):
             return await self.ephemeral.events(owner_id, after, limit)
         return await super().events(owner_id, after, limit)
 
+    async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int:
+        if await self.ephemeral.has_active(owner_id):
+            return await self.ephemeral.turn_start_cursor(owner_id, turn_id)
+        return await super().turn_start_cursor(owner_id, turn_id)
+
     async def submit(
         self,
         owner_id: UUID,

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from pda_agent_runtime.llm_gateway import LLMGatewayBusy
+from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.specialist.executor import (
     RoleExecutionResult,
     RoleExecutionStatus,
@@ -38,6 +40,7 @@ from pda_scheduler import (
     PriorityJobScheduler,
     effective_priority,
 )
+from pda_worker.reconciler import SlotInspector
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +79,7 @@ RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
     {
         "provider_error",
         "provider_timeout",
+        "provider_busy",
         "llm_unavailable",
         "timeout",
         "rate_limited",
@@ -167,6 +171,7 @@ class SpecialistWorker:
         should_yield: Callable[[], Awaitable[bool]] | None = None,
         lease_renew_interval_seconds: float | None = None,
         kinds: Collection[str | AgentRole] | None = None,
+        slot_stores: Iterable[SlotInspector] = (),
     ) -> None:
         self._scheduler = scheduler
         self._owner_id = owner_id
@@ -188,6 +193,12 @@ class SpecialistWorker:
         if lease_renew_interval_seconds <= 0:
             raise ValueError("lease_renew_interval_seconds must be positive")
         self._lease_renew_interval_seconds = lease_renew_interval_seconds
+        self._slot_stores: tuple[SlotInspector, ...] = tuple(slot_stores)
+        self._deterministic_kinds: frozenset[str] = frozenset(
+            role.value
+            for role, manifest in self._executor.registry.manifests().items()
+            if manifest.execution_mode == "deterministic"
+        )
         self._active_priority: Priority | None = None
 
     @property
@@ -204,13 +215,55 @@ class SpecialistWorker:
             value = value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
 
+    def _llm_slot_blocked(self) -> bool:
+        if self._slot_stores:
+            for store in self._slot_stores:
+                try:
+                    state = store.inspect()
+                except LLMSlotUnavailable:
+                    logger.warning("specialist_slot_inspect_unavailable")
+                    return True
+                except Exception:
+                    logger.warning("specialist_slot_inspect_failed", exc_info=True)
+                    return True
+                if state.lifecycle_state in {"active", "unknown"}:
+                    return True
+            return False
+        gateway = getattr(self._executor, "gateway", None)
+        slot_state_getter = getattr(gateway, "slot_state", None)
+        if not callable(slot_state_getter):
+            return False
+        try:
+            state = slot_state_getter()
+        except LLMSlotUnavailable:
+            logger.warning("specialist_slot_inspect_unavailable")
+            return True
+        except Exception:
+            logger.warning("specialist_slot_inspect_failed", exc_info=True)
+            return True
+        return getattr(state, "lifecycle_state", None) in {"active", "unknown"}
+
+    def _claimable_kinds(self) -> tuple[bool, Collection[str] | None]:
+        if not self._llm_slot_blocked():
+            return True, self._kinds
+        if self._kinds is None:
+            kinds = self._deterministic_kinds
+        else:
+            kinds = self._deterministic_kinds & self._kinds
+        if not kinds:
+            return False, kinds
+        return True, kinds
+
     def next_priority(self, *, now: datetime | None = None) -> Priority | None:
         """Return the highest claimable effective priority without claiming."""
+        claimable, kinds = self._claimable_kinds()
+        if not claimable:
+            return None
         resolved_now = self._now(now)
         with self._scheduler.repository.transaction():
             jobs = self._scheduler.repository.list_jobs(
                 states=(JobState.QUEUED, JobState.RETRY_WAIT),
-                kinds=self._kinds,
+                kinds=kinds,
             )
         best: Priority | None = None
         for job in jobs:
@@ -227,9 +280,10 @@ class SpecialistWorker:
         return best
 
     async def tick(self) -> bool:
-        claimed = await run_sync(
-            self._scheduler.claim, self._worker_id, kinds=self._kinds
-        )
+        claimable, kinds = self._claimable_kinds()
+        if not claimable:
+            return False
+        claimed = await run_sync(self._scheduler.claim, self._worker_id, kinds=kinds)
         if claimed is None:
             return False
         job, lease = claimed
@@ -417,6 +471,16 @@ class SpecialistWorker:
             return await self._executor.execute(request, **kwargs)
         except asyncio.CancelledError:
             raise
+        except LLMGatewayBusy:
+            return RoleExecutionResult(
+                status=RoleExecutionStatus.FAILED,
+                role=request.intake.role,
+                error_code="provider_busy",
+                usage=request.usage,
+                checkpoint_ref=request.checkpoint_ref,
+                llm_called=False,
+                llm_failed=False,
+            )
         except Exception:
             logger.exception(
                 "specialist_execution_failed job_id=%s role=%s",

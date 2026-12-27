@@ -99,6 +99,17 @@ def with_attachment_context(
     return updated
 
 
+def _reply_failure_code(exc: Exception) -> str:
+    if isinstance(exc, ToolLoopError):
+        return exc.code
+    if isinstance(exc, LLMGatewayBusy):
+        return "provider_busy"
+    if isinstance(exc, LLMProviderError):
+        _, classified = classify_llm_error(exc)
+        return "reply_failed" if classified == "provider_error" else classified
+    return "reply_failed"
+
+
 def _widget_record(rendered: RenderedWidget) -> WidgetRecord:
     part = WidgetPart(
         widget_id=rendered.widget_id,
@@ -165,18 +176,43 @@ class ChatWorker:
             raise ValueError("Lease renewal interval must be in (0, 2] seconds")
         self._lease_renew_interval_seconds = lease_renew_interval_seconds
 
+    async def _record_blocked(
+        self,
+        *,
+        reason: str,
+        request_id: UUID | None,
+        owner_epoch: int | None = None,
+        unknown_reason: str | None = None,
+    ) -> bool:
+        await self._store.record_worker_heartbeat(self._worker_id, "blocked")
+        logger.warning(
+            "chat_worker_blocked reason=%s request_id=%s owner_epoch=%s unknown_reason=%s",
+            reason,
+            request_id,
+            owner_epoch,
+            unknown_reason,
+        )
+        return False
+
     async def tick(self) -> bool:
         async with self._store.worker_lock() as acquired:
             if not acquired:
                 return False
-            previous = self._main.gateway.active_request_id
+            try:
+                previous = self._main.gateway.active_request_id
+            except LLMSlotUnavailable, OSError:
+                return await self._record_blocked(
+                    reason="slot_unavailable", request_id=None
+                )
             if previous is not None:
-                await self._main.gateway.confirm_termination(previous)
-                remaining = self._main.gateway.active_request_id
-                if remaining is not None:
-                    await self._store.record_worker_heartbeat(
-                        self._worker_id, "blocked"
+                try:
+                    await self._main.gateway.confirm_termination(previous)
+                    remaining = self._main.gateway.active_request_id
+                except LLMSlotUnavailable, OSError:
+                    return await self._record_blocked(
+                        reason="slot_unavailable", request_id=previous
                     )
+                if remaining is not None:
                     reason = "slot_held"
                     owner_epoch: int | None = None
                     unknown_reason: str | None = None
@@ -184,20 +220,18 @@ class ChatWorker:
                     if callable(slot_state_getter):
                         try:
                             slot_state = slot_state_getter()
-                        except LLMSlotUnavailable:
+                        except LLMSlotUnavailable, OSError:
                             slot_state = None
                         if slot_state is not None:
                             reason = slot_state.lifecycle_state
                             owner_epoch = slot_state.owner_epoch
                             unknown_reason = slot_state.unknown_reason
-                    logging.getLogger(__name__).warning(
-                        "chat_worker_blocked reason=%s request_id=%s owner_epoch=%s unknown_reason=%s",
-                        reason,
-                        remaining,
-                        owner_epoch,
-                        unknown_reason,
+                    return await self._record_blocked(
+                        reason=reason,
+                        request_id=remaining,
+                        owner_epoch=owner_epoch,
+                        unknown_reason=unknown_reason,
                     )
-                    return False
             await self._store.record_worker_heartbeat(self._worker_id, "ready")
             claim = await self._store.claim(self._owner_id, self._worker_id)
             if claim is None:
@@ -230,15 +264,7 @@ class ChatWorker:
                 await self._apply_memory(claim, history, reply)
                 await self._apply_personality(claim, history, reply)
         except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
-            if isinstance(exc, ToolLoopError):
-                code = exc.code
-            elif isinstance(exc, LLMGatewayBusy):
-                code = "provider_busy"
-            elif isinstance(exc, LLMProviderError):
-                _, classified = classify_llm_error(exc)
-                code = "reply_failed" if classified == "provider_error" else classified
-            else:
-                code = "reply_failed"
+            code = _reply_failure_code(exc)
             logging.getLogger(__name__).warning(
                 "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
                 code,
@@ -368,7 +394,15 @@ class ChatWorker:
                 and prompt_hash
                 else None
             )
-            log_chat = self._chat_logging
+            log_chat = (
+                self._chat_logging and not claim.ephemeral and not claim.temporary
+            )
+            raw_received: list[str] = []
+
+            def on_raw_text(text: str) -> None:
+                if log_chat:
+                    raw_received.append(text)
+
             if log_chat:
                 request_text = next(
                     (text for role, text in reversed(history) if role == "user"),
@@ -381,20 +415,39 @@ class ChatWorker:
                     request_text,
                 )
             tools = await self._tool_session(claim)
-            result = await self._main.run_turn(
-                claim.request_id,
-                claim.core_version,
-                claim.tone,
-                model_history,
-                publish_delta,
-                system_prompt=claim.system_prompt,
-                personality_expression=claim.personality_expression,
-                memory_context=memory_context,
-                tools=tools,
-                check_cancelled=check_cancelled,
-                capture=capture,
-            )
+            try:
+                result = await self._main.run_turn(
+                    claim.request_id,
+                    claim.core_version,
+                    claim.tone,
+                    model_history,
+                    publish_delta,
+                    system_prompt=claim.system_prompt,
+                    personality_expression=claim.personality_expression,
+                    memory_context=memory_context,
+                    tools=tools,
+                    check_cancelled=check_cancelled,
+                    capture=capture,
+                    on_raw_text=on_raw_text,
+                )
+            except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
+                if log_chat:
+                    logger.info(
+                        "chat_response trace_id=%s job_id=%s status=failed code=%s text=%s",
+                        claim.turn.trace_id,
+                        claim.turn.id,
+                        _reply_failure_code(exc),
+                        "".join(raw_received),
+                    )
+                raise
             if result is None:
+                if log_chat:
+                    logger.info(
+                        "chat_response trace_id=%s job_id=%s status=cancelled text=%s",
+                        claim.turn.trace_id,
+                        claim.turn.id,
+                        "".join(raw_received),
+                    )
                 return None
             if log_chat:
                 logger.info(

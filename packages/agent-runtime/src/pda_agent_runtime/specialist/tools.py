@@ -477,7 +477,8 @@ class RoleToolBridge:
         }
         key = uuid5(
             NAMESPACE_URL,
-            f"pda:role-tool:{self.intake.job_id}:{step_index}:{call.id}",
+            f"pda:role-tool:{self.intake.job_id}:{step_index}:{entry.tool_id}:"
+            f"{content_hash(server_arguments)}",
         )
         try:
             record = await self.service.prepare(

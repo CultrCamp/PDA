@@ -316,17 +316,13 @@ class SpeechOutputService:
         self._tasks.clear()
         self._stops.clear()
 
-    async def _follow(
-        self, owner_id: UUID, turn_id: UUID, stop: asyncio.Event
-    ) -> None:
+    async def _follow(self, owner_id: UUID, turn_id: UUID, stop: asyncio.Event) -> None:
         output_seq = 0
 
         async def emit(kind: str, payload: dict[str, Any]) -> None:
             nonlocal output_seq
             output_seq += 1
-            self.hub.publish(
-                owner_id, speech_event(turn_id, output_seq, kind, payload)
-            )
+            self.hub.publish(owner_id, speech_event(turn_id, output_seq, kind, payload))
 
         runner = _SpeechUtteranceRunner(
             self._app,

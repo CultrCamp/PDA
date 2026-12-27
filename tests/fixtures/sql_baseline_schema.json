@@ -13,6 +13,7 @@
   "chat_attempt",
   "chat_job",
   "chat_outbox",
+  "chat_submission",
   "context_capture",
   "conversation",
   "deletion_tombstone",
@@ -658,6 +659,30 @@
   [
    "chat_outbox_type_not_null",
    "chat_outbox"
+  ],
+  [
+   "chat_submission_created_at_not_null",
+   "chat_submission"
+  ],
+  [
+   "chat_submission_idempotency_key_not_null",
+   "chat_submission"
+  ],
+  [
+   "chat_submission_owner_id_fkey",
+   "chat_submission"
+  ],
+  [
+   "chat_submission_owner_id_not_null",
+   "chat_submission"
+  ],
+  [
+   "chat_submission_pkey",
+   "chat_submission"
+  ],
+  [
+   "chat_submission_request_hash_not_null",
+   "chat_submission"
   ],
   [
    "context_capture_capture_status_check",
@@ -4966,6 +4991,10 @@
    "chat_outbox"
   ],
   [
+   "chat_submission_pkey",
+   "chat_submission"
+  ],
+  [
    "context_capture_memory_ids",
    "context_capture"
   ],
@@ -6376,6 +6405,42 @@
    "type",
    "text",
    "NO"
+  ],
+  [
+   "chat_submission",
+   "conversation_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "chat_submission",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "chat_submission",
+   "idempotency_key",
+   "uuid",
+   "NO"
+  ],
+  [
+   "chat_submission",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "chat_submission",
+   "request_hash",
+   "bytea",
+   "NO"
+  ],
+  [
+   "chat_submission",
+   "turn_id",
+   "uuid",
+   "YES"
   ],
   [
    "context_capture",
@@ -10914,5 +10979,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "73dc40333b67fce4201aeed6f899bdb97d6602742cf7708e1543102fb5b9ab9e"
+ "definitions_digest": "d2acf363fe7307920d3206a5705c7149af652946429ed47329056f0c10b3c4e3"
 }

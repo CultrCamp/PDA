@@ -106,7 +106,11 @@ class _Store:
         del trace_id, now
         self.activated.append((character_id, body, idempotency_key))
         assert prevalidated_bundle_version == self.target.version
-        self.state = _state(self.target, version=body.expected_version + 1, epoch=body.expected_epoch + 1)
+        self.state = _state(
+            self.target,
+            version=body.expected_version + 1,
+            epoch=body.expected_epoch + 1,
+        )
         return self.state
 
 
@@ -246,9 +250,17 @@ def test_activate_api_maps_preflight_and_conflict_errors() -> None:
     }
     body = {"expected_version": 1, "expected_epoch": 1}
     for error, status, code in (
-        (CharacterBundleInvalid("live2d_asset_unavailable", "bad"), 400, "live2d_asset_unavailable"),
+        (
+            CharacterBundleInvalid("live2d_asset_unavailable", "bad"),
+            400,
+            "live2d_asset_unavailable",
+        ),
         (CharacterValidationUnavailable(), 503, "character_validation_unavailable"),
-        (CharacterConflict("active_character_conflict"), 409, "active_character_conflict"),
+        (
+            CharacterConflict("active_character_conflict"),
+            409,
+            "active_character_conflict",
+        ),
     ):
         validator = _Validator(error)
         app, store, _v, _speech, _voice = _api_app(

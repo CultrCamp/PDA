@@ -20,7 +20,6 @@ from sqlalchemy import (
     delete,
     func,
     literal,
-    literal_column,
     or_,
     select,
     update,
@@ -32,6 +31,7 @@ from sqlalchemy.dialects.postgresql import (
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.types import UserDefinedType
 
 from pda_memory.knowledge import (
     CipherProtocol,
@@ -110,6 +110,22 @@ _DOCUMENT_COLUMNS = (
     "updated_at",
     "deleted_at",
 )
+
+
+class _PgInternalChar(UserDefinedType):
+    """PostgreSQL internal single-byte ``"char"`` used by ts_filter weights."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_kwargs: object) -> str:
+        return '"char"'
+
+
+def _ts_filter_weight(weight: str):
+    return cast(
+        literal([weight], type_=ARRAY(Text)),
+        ARRAY(_PgInternalChar()),
+    )
 
 
 def _resource_predicate(document_id, grant: ScopedSearchGrant):
@@ -621,13 +637,13 @@ class PostgresKnowledgeStore:
             view = _metadata.tables["v_active_fts_candidates"]
             statement = select(
                 func.tsvector_to_array(
-                    func.ts_filter(view.c.tsv, literal_column("'{A}'"))
+                    func.ts_filter(view.c.tsv, _ts_filter_weight("A"))
                 ).label("title"),
                 func.tsvector_to_array(
-                    func.ts_filter(view.c.tsv, literal_column("'{B}'"))
+                    func.ts_filter(view.c.tsv, _ts_filter_weight("B"))
                 ).label("tags"),
                 func.tsvector_to_array(
-                    func.ts_filter(view.c.tsv, literal_column("'{C}'"))
+                    func.ts_filter(view.c.tsv, _ts_filter_weight("C"))
                 ).label("body"),
             ).where(
                 _scope_predicate(view, grant),

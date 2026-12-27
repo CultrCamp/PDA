@@ -333,3 +333,51 @@ def test_ephemeral_api_flow_keeps_temporary_flag_across_context() -> None:
         busy = client.post("/api/v1/ephemeral/start", headers=headers, json={})
         assert busy.status_code == 409
         assert busy.json()["code"] == "conversation_busy"
+
+
+def test_ephemeral_event_list_is_capped_and_sequence_stays_monotonic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pda_persistence import ephemeral as ephemeral_module
+
+    assert ephemeral_module.MAX_EPHEMERAL_EVENTS == 2000
+    owner_id = uuid4()
+    clock = _Clock(datetime(2026, 12, 22, 12, 0, tzinfo=UTC))
+    store = EphemeralConversationStore(clock=clock)
+    monkeypatch.setattr(ephemeral_module, "MAX_EPHEMERAL_EVENTS", 5)
+
+    async def run() -> None:
+        await _start(store, owner_id)
+        await store.submit(owner_id, uuid4(), "cap", uuid4())  # seq 1
+        claim = await store.claim(owner_id, uuid4())  # seq 2
+        assert claim is not None
+        for _ in range(10):
+            assert await store.delta(claim, "x") is True  # seq 3..12
+        events = await store.events(owner_id, 0, 100)
+        assert [event.seq for event in events] == [8, 9, 10, 11, 12]
+        assert len(events) == 5
+        session = await store.session(owner_id)
+        assert session is not None
+        assert session.next_event_seq == 12
+
+    asyncio.run(run())
+
+
+def test_ephemeral_turn_start_cursor_returns_min_seq_for_turn() -> None:
+    owner_id = uuid4()
+    store = EphemeralConversationStore()
+
+    async def run() -> None:
+        assert await store.turn_start_cursor(owner_id, uuid4()) == 0
+        await _start(store, owner_id)
+        first = await store.submit(owner_id, uuid4(), "first", uuid4())
+        second = await store.submit(owner_id, uuid4(), "second", uuid4())
+        claim = await store.claim(owner_id, uuid4())
+        assert claim is not None and claim.turn.id == first.id
+        assert await store.turn_start_cursor(owner_id, first.id) == 1
+        assert await store.turn_start_cursor(owner_id, second.id) == 2
+        assert await store.turn_start_cursor(owner_id, uuid4()) == 0
+        routing = RoutingChat(cast(Any, None), cast(Any, None), store)
+        assert await routing.turn_start_cursor(owner_id, first.id) == 1
+
+    asyncio.run(run())

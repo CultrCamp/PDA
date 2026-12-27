@@ -471,7 +471,9 @@ def install_notifications(
         push_counts = {"sent": 0, "failed": 0, "deactivated": 0}
         dispatcher_instance = dispatcher(request)
         if dispatcher_instance is not None:
-            outcome = await dispatcher_instance.deliver(owner_id, notification.id)
+            outcome = await dispatcher_instance.deliver(
+                owner_id, notification.id, routing=routing
+            )
             push_counts = {
                 "sent": outcome.sent,
                 "failed": outcome.failed,

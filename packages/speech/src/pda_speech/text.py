@@ -35,7 +35,7 @@ def _split_long(text: str, start: int, end: int, segments: list[str]) -> None:
     cursor = start
     while end - cursor > MAX_SEGMENT_CHARS:
         limit = cursor + MAX_SEGMENT_CHARS
-        break_at = text.rfind(" ", cursor + 1, limit + 1)
+        break_at = text.rfind(" ", cursor + 1, limit)
         cut = break_at + 1 if break_at > cursor else limit
         segments.append(text[cursor:cut])
         cursor = cut

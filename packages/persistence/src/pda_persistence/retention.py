@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -114,6 +114,8 @@ class InMemoryRetentionStore:
 
 
 class PostgresRetentionStore:
+    recalculates_expiry = True
+
     def __init__(self, session_factory) -> None:
         self._sessions = session_factory
 
@@ -161,6 +163,24 @@ class PostgresRetentionStore:
         expected_version: int,
         now: datetime,
     ) -> RetentionPolicy:
+        return await self.set_and_recalculate(
+            owner_id,
+            retention_days=retention_days,
+            archive_days=archive_days,
+            expected_version=expected_version,
+            now=now,
+        )
+
+    async def set_and_recalculate(
+        self,
+        owner_id: UUID,
+        *,
+        retention_days: int,
+        archive_days: int | None,
+        expected_version: int,
+        now: datetime,
+    ) -> RetentionPolicy:
+        """Persist the policy and recalculate expiry in one transaction."""
         async with self._connection() as session, session.begin():
             row = (
                 await session.execute(
@@ -195,6 +215,9 @@ class PostgresRetentionStore:
                         updated_at=now,
                     )
                 )
+            from pda_persistence.postgres import recalculate_expiry_in_session
+
+            await recalculate_expiry_in_session(session, owner_id, retention_days)
         return RetentionPolicy(
             owner_id=owner_id,
             retention_days=retention_days,
@@ -202,3 +225,37 @@ class PostgresRetentionStore:
             version=next_version,
             updated_at=now,
         )
+
+
+class RetentionService:
+    """Applies retention policy updates and keeps expiry recalculation consistent."""
+
+    def __init__(self, store: RetentionStore, repository: object | None = None) -> None:
+        self._store = store
+        self._repository = repository
+
+    async def get_policy(self, owner_id: UUID) -> RetentionPolicy:
+        return await self._store.get(owner_id)
+
+    async def update_policy(
+        self,
+        owner_id: UUID,
+        *,
+        retention_days: int,
+        archive_days: int | None,
+        expected_version: int,
+        now: datetime | None = None,
+    ) -> RetentionPolicy:
+        timestamp = now if now is not None else datetime.now(UTC)
+        policy = await self._store.set(
+            owner_id,
+            retention_days=retention_days,
+            archive_days=archive_days,
+            expected_version=expected_version,
+            now=timestamp,
+        )
+        if not getattr(self._store, "recalculates_expiry", False):
+            recalculate = getattr(self._repository, "recalculate_expiry", None)
+            if callable(recalculate):
+                await recalculate(owner_id, policy.retention_days, timestamp)
+        return policy

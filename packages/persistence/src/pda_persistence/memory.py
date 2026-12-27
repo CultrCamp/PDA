@@ -204,6 +204,45 @@ class PostgresMemoryStore:
                 row, sources.get(row["current_revision_id"], ())
             )
 
+    async def find_deleted_duplicate(
+        self,
+        owner_id: UUID,
+        *,
+        scope_kind: str,
+        character_id: UUID | None,
+        area: str,
+        type: str,
+        content: str,
+    ) -> MemoryRecord | None:
+        normalized = normalize_content(content)
+        async with self._connection() as session:
+            row = (
+                (
+                    await session.execute(
+                        select(memory)
+                        .where(
+                            memory.c.owner_id == owner_id,
+                            memory.c.status == "deleted",
+                            memory.c.scope_kind == scope_kind,
+                            memory.c.character_id.is_not_distinct_from(character_id),
+                            memory.c.area == area,
+                            memory.c.type == type,
+                            memory.c.normalized_content == normalized,
+                        )
+                        .order_by(memory.c.created_at, memory.c.id)
+                        .limit(1)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            sources = await self._sources(session, [row["current_revision_id"]])
+            return self._record_from_row(
+                row, sources.get(row["current_revision_id"], ())
+            )
+
     async def create(
         self,
         owner_id: UUID,

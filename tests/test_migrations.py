@@ -59,6 +59,8 @@ EXPECTED_ORDER = [
     "0033_notification_channels.sql",
     "0034_context_capture_tombstone.sql",
     "0035_context_capture_limits.sql",
+    "0036_chat_submission_receipt.sql",
+    "0037_chat_submission_tombstone.sql",
 ]
 
 

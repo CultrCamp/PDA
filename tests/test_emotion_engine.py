@@ -1,4 +1,5 @@
 import asyncio
+import math
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -297,3 +298,28 @@ def test_expression_intensity_setting_defaults_and_clamps() -> None:
     assert asyncio.run(engine.get_expression_intensity(owner_id)) == 0.4
     assert asyncio.run(engine.set_expression_intensity(owner_id, 5)) == 1.0
     assert asyncio.run(engine.set_expression_intensity(owner_id, -1)) == 0.0
+
+
+def test_expression_intensity_helper_clamps_and_rejects_non_finite() -> None:
+    from pda_emotion.engine import clamp_expression_intensity
+
+    assert clamp_expression_intensity(0.4) == 0.4
+    assert clamp_expression_intensity(5) == 1.0
+    assert clamp_expression_intensity(-1) == 0.0
+    for bad in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="expression intensity must be finite"):
+            clamp_expression_intensity(bad)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_expression_intensity_setting_rejects_non_finite_values(bad: float) -> None:
+    owner_id = uuid4()
+    store = InMemoryEmotionStore()
+    engine = EmotionEngine(store)
+    assert asyncio.run(engine.set_expression_intensity(owner_id, 0.4)) == 0.4
+
+    with pytest.raises(ValueError, match="finite"):
+        asyncio.run(store.set_expression_intensity(owner_id, bad))
+    with pytest.raises(ValueError, match="finite"):
+        asyncio.run(engine.set_expression_intensity(owner_id, bad))
+    assert asyncio.run(engine.get_expression_intensity(owner_id)) == 0.4

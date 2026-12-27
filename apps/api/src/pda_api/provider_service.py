@@ -15,7 +15,6 @@ from pda_api.decision_runtime import (
     build_decision_provider_config,
     create_decision_adapter,
 )
-from pda_decision_providers.auth import auth_headers, build_tls_context
 from pda_decision_providers.errors import DecisionError, DecisionErrorCode
 from pda_decision_providers.metrics import DecisionMetrics
 from pda_persistence.install_config import InstallProviderConfig
@@ -582,34 +581,9 @@ class ProviderService:
             if not health.healthy:
                 status = "error"
                 error_code = "provider_error"
-            else:
-                timeout = min(item.timeout_seconds, 10.0)
-                tls_context = build_tls_context(config.auth)
-                async with httpx2.AsyncClient(
-                    timeout=httpx2.Timeout(timeout=timeout, connect=timeout),
-                    follow_redirects=False,
-                    trust_env=False,
-                    transport=self._transport,
-                    verify=tls_context if tls_context is not None else True,
-                ) as client:
-                    response = await client.get(
-                        item.endpoint, headers=auth_headers(config.auth)
-                    )
-                if response.status_code in (401, 403):
-                    status = "error"
-                    error_code = "auth_failed"
-                elif response.status_code >= 500:
-                    status = "error"
-                    error_code = "provider_error"
         except DecisionError as exc:
             status = "error"
             error_code = _DECISION_TEST_ERROR_CODES.get(exc.code, "provider_error")
-        except httpx2.TimeoutException:
-            status = "error"
-            error_code = "timeout"
-        except httpx2.HTTPError, OSError, ValueError:
-            status = "error"
-            error_code = "provider_error"
         latency = int((time.monotonic() - started) * 1000)
         capability = ProviderCapabilityView(
             text_models=[],

@@ -7,7 +7,7 @@ import hashlib
 import logging
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, time, timedelta
-from typing import Protocol
+from typing import Protocol, cast
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -57,10 +57,36 @@ from pda_notifications.store import NotificationLeaseLost, NotificationMissing
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEASE_SECONDS = 300.0
+_LEASE_TIMEOUT_MARGIN_SECONDS = 30.0
 
 
 class PushDeliverer(Protocol):
     async def deliver(self, owner_id: UUID, notification_id: UUID) -> PushOutcome: ...
+
+
+class _LeaseSafeStore(Protocol):
+    async def list_due_task_ids(
+        self, now: datetime, *, limit: int | None = None
+    ) -> list[UUID]: ...
+
+    async def claim_due_task_by_id(
+        self,
+        task_id: UUID,
+        now: datetime,
+        *,
+        lease_owner: str,
+        lease_seconds: float,
+    ) -> DeliveryTask | None: ...
+
+    async def renew_task_lease(
+        self,
+        task_id: UUID,
+        *,
+        lease_owner: str,
+        lease_epoch: int,
+        lease_seconds: float,
+        now: datetime,
+    ) -> DeliveryTask: ...
 
 
 class TickResult(BaseModel):
@@ -129,23 +155,48 @@ class NotifyWorker:
     def orchestrator(self) -> NotificationDeliveryOrchestrator:
         return self._orchestrator
 
-    async def tick(self, limit: int | None = None) -> TickResult:
-        now = self._now()
-        recovered = await self._store.recover_expired_leases(now)
-        expired = await self._store.expire_tasks(now)
-        tasks = await self._store.claim_due_tasks(
-            now,
-            lease_owner=self._worker_id,
-            lease_seconds=self._lease_seconds,
-            limit=limit,
+    def _lease_store(self) -> _LeaseSafeStore:
+        return cast(_LeaseSafeStore, self._store)
+
+    async def _renew_task_lease(
+        self, task: DeliveryTask, routing: NotificationRouting
+    ) -> None:
+        lease_seconds = max(
+            self._lease_seconds,
+            float(routing.timeout_seconds) + _LEASE_TIMEOUT_MARGIN_SECONDS,
         )
-        await self._store.record_heartbeat(self._worker_id, now, status="ready")
+        await self._lease_store().renew_task_lease(
+            task.id,
+            lease_owner=self._worker_id,
+            lease_epoch=task.lease_epoch,
+            lease_seconds=lease_seconds,
+            now=self._now(),
+        )
+
+    async def tick(self, limit: int | None = None) -> TickResult:
+        start_now = self._now()
+        recovered = await self._store.recover_expired_leases(start_now)
+        expired = await self._store.expire_tasks(start_now)
+        due_task_ids = await self._lease_store().list_due_task_ids(
+            start_now, limit=limit
+        )
+        await self._store.record_heartbeat(self._worker_id, start_now, status="ready")
 
         sent = retried = failed = unknown = 0
-        fallback_enqueued = lease_lost = 0
-        for task in tasks:
+        fallback_enqueued = lease_lost = claimed_count = 0
+        for task_id in due_task_ids:
+            claim_now = self._now()
+            task = await self._lease_store().claim_due_task_by_id(
+                task_id,
+                claim_now,
+                lease_owner=self._worker_id,
+                lease_seconds=self._lease_seconds,
+            )
+            if task is None:
+                continue
+            claimed_count += 1
             try:
-                state, fallback_count = await self._process_task(task, now)
+                state, fallback_count = await self._process_task(task, claim_now)
             except NotificationLeaseLost:
                 lease_lost += 1
                 continue
@@ -159,11 +210,12 @@ class NotifyWorker:
             else:
                 failed += 1
 
-        await self._store.record_heartbeat(self._worker_id, now, status="ready")
+        end_now = self._now()
+        await self._store.record_heartbeat(self._worker_id, end_now, status="ready")
         return TickResult(
             recovered_leases=len(recovered),
             expired=len(expired),
-            claimed=len(tasks),
+            claimed=claimed_count,
             sent=sent,
             retried=retried,
             failed=failed,
@@ -196,6 +248,7 @@ class NotifyWorker:
         now: datetime,
     ) -> tuple[str, int]:
         routing = await self._store.get_routing(task.owner_id)
+        await self._renew_task_lease(task, routing)
         push_sent = 0
         error_code: str | None = None
         if self._push is None:
@@ -283,6 +336,7 @@ class NotifyWorker:
             raise ValueError("push task routed to channel handler")
         kind: ChannelKind = task.channel
         routing = await self._store.get_routing(task.owner_id)
+        await self._renew_task_lease(task, routing)
         try:
             record = await self._store.get_channel(task.owner_id, kind)
         except NotificationChannelNotConfigured:

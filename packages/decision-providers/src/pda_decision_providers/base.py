@@ -9,7 +9,11 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 
-from pda_decision_providers.circuit import CircuitBreaker, CircuitOpenError
+from pda_decision_providers.circuit import (
+    CircuitBreaker,
+    CircuitOpenError,
+    CircuitState,
+)
 from pda_decision_providers.config import (
     AuthConfig,
     CircuitBreakerConfig,
@@ -147,6 +151,8 @@ class BaseDecisionProvider(ABC):
     ) -> CanonicalDecisionResponse:
         start = time.perf_counter()
         model_id = request.target.model_id
+        probe_admitted = False
+        outcome_recorded = False
         try:
             try:
                 self._breaker.allow()
@@ -157,10 +163,12 @@ class BaseDecisionProvider(ABC):
                     DecisionProviderUnavailable("Circuit breaker is open"),
                     reason="circuit_open",
                 )
+            probe_admitted = self._breaker.state is CircuitState.HALF_OPEN
             self._metrics.record_circuit_state(self.provider_id, self._breaker.state)
 
             response = await self._retry_loop(request)
             self._breaker.record_success()
+            outcome_recorded = True
             self._metrics.record_circuit_state(self.provider_id, self._breaker.state)
             latency_ms = int((time.perf_counter() - start) * 1000)
             self._metrics.record_request(
@@ -174,6 +182,7 @@ class BaseDecisionProvider(ABC):
         except DecisionError as exc:
             if exc.code not in _BREAKER_EXEMPT:
                 self._breaker.record_failure()
+                outcome_recorded = True
                 self._metrics.record_circuit_state(
                     self.provider_id, self._breaker.state
                 )
@@ -187,6 +196,9 @@ class BaseDecisionProvider(ABC):
             )
             self._log_request(request, "error", error_code=str(exc.code))
             raise
+        finally:
+            if probe_admitted and not outcome_recorded:
+                self._breaker.release_probe()
 
     async def _retry_loop(
         self, request: CanonicalDecisionRequest

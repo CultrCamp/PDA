@@ -299,6 +299,31 @@ async def exercise(dsn: str) -> None:
         assert tombstoned.applied is False
         assert tombstoned.reason == "tombstoned"
 
+        tombstoned_recreate = await engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                origin_character_id=character_id,
+                content="  user prefers synthetic green tea. ",
+                sources=(source,),
+                fact_kind="explicit",
+                confidence=0.9,
+                importance=0.6,
+            ),
+            actor="memory_role",
+            origin_character_id=character_id,
+            origin_conversation_id=conversation_id,
+            origin_turn_id=turn_id,
+            now=now,
+        )
+        assert tombstoned_recreate.applied is False
+        assert tombstoned_recreate.kind == "skipped"
+        assert tombstoned_recreate.reason == "tombstoned"
+        assert tombstoned_recreate.memory is not None
+        assert tombstoned_recreate.memory.id == memory.id
+
         private = character_memory.memory
         private_deleted = await engine.apply(
             owner_id,

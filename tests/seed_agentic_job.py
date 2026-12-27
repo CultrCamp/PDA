@@ -17,9 +17,7 @@ from pda_scheduler import JobConflict, NewJob, Priority, PriorityJobScheduler
 
 
 async def _resolve_owner(dsn: str) -> UUID | None:
-    engine = create_engine(
-        dsn, pool_size=1, pool_timeout=5.0, command_timeout=5.0
-    )
+    engine = create_engine(dsn, pool_size=1, pool_timeout=5.0, command_timeout=5.0)
     try:
         sessions = create_sessionmaker(engine)
         async with sessions() as session:
@@ -42,9 +40,7 @@ def main(argv: list[str]) -> int:
         print("owner_missing", file=sys.stderr)
         return 1
 
-    repo_engine = create_engine(
-        dsn, pool_size=2, pool_timeout=5.0, command_timeout=5.0
-    )
+    repo_engine = create_engine(dsn, pool_size=2, pool_timeout=5.0, command_timeout=5.0)
     repo_sessions = create_sessionmaker(repo_engine)
     repository = PostgresJobRepository(
         repo_sessions, owner_id=owner_id, dispose_engine=repo_engine

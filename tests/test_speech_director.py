@@ -158,6 +158,15 @@ def test_long_text_is_sliced_without_losing_characters() -> None:
     assert len(speech) == 4
 
 
+def test_long_text_space_at_max_segment_boundary_never_exceeds_limit() -> None:
+    text = "a" * 300 + " " + "b" * 10
+    plan = _plan(text=text)
+    speech = _speech_segments(plan.ir)
+    assert "".join(segment.text for segment in speech) == text
+    assert all(len(segment.text) <= 300 for segment in speech)
+    assert speech[0].text == "a" * 300
+
+
 def test_malicious_tags_are_preserved_verbatim_and_never_interpreted() -> None:
     text = "<speak><prosody rate='2'>[laughter]<break time='5s'/></prosody></speak>"
     flat = _profile(

@@ -2,7 +2,10 @@
 
 import asyncio
 import base64
+import hashlib
 import json
+from importlib.resources import files
+from pathlib import Path
 from uuid import UUID
 
 import httpx2
@@ -21,6 +24,7 @@ from pda_providers.vision import (
     VisionRateLimitError,
     VisionRequest,
     VisionTimeoutError,
+    load_vision_prompt,
 )
 
 KEY = "private-vision-key"
@@ -199,3 +203,47 @@ def test_adapter_creates_vision_provider_and_typecast_is_unsupported() -> None:
     assert capabilities.model == "vision-model"
     with pytest.raises(UnsupportedVisionModel):
         TypecastAdapter().create_vision(context, "vision-model")
+
+
+def test_vision_prompt_manifest_and_hash_are_verified(tmp_path: Path) -> None:
+    root = files("pda_providers").joinpath("prompts", "vision")
+    manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+    prompt_bytes = root.joinpath("prompt.md").read_bytes()
+    prompt_text = prompt_bytes.decode("utf-8")
+
+    assert manifest["role"] == "vision"
+    assert manifest["prompt_version"] == 1
+    assert manifest["prompt_file"] == "prompt.md"
+    assert manifest["prompt_sha256"] == hashlib.sha256(prompt_bytes).hexdigest()
+    assert manifest["input_schema"] == "VisionRequest"
+    assert manifest["output_schema"] == "VisionResult"
+    assert manifest["allowed_tool_classes"] == []
+    assert manifest["execution_mode"] == "llm"
+    assert DEFAULT_VISION_PROMPT == prompt_text
+    assert load_vision_prompt() == prompt_text
+
+    def write_case(
+        name: str, *, prompt: bytes = prompt_bytes, **changes: object
+    ) -> Path:
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "prompt.md").write_bytes(prompt)
+        data = dict(manifest)
+        data.update(changes)
+        (directory / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        return directory
+
+    with pytest.raises(ValueError):
+        load_vision_prompt(write_case("bad-hash", prompt_sha256="0" * 64))
+    with pytest.raises(ValueError):
+        load_vision_prompt(write_case("bad-role", role="main"))
+    with pytest.raises(ValueError):
+        load_vision_prompt(write_case("tools", allowed_tool_classes=["server_read"]))
+    with pytest.raises(ValueError):
+        load_vision_prompt(write_case("traversal", prompt_file="../prompt.md"))
+    missing = write_case("missing")
+    data = dict(manifest)
+    del data["prompt_version"]
+    (missing / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_vision_prompt(missing)

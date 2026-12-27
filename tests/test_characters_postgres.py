@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import httpx2
 import pytest
-from sqlalchemy import insert, select, update
+from sqlalchemy import event, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from pda_api.main import create_app
@@ -503,5 +503,43 @@ async def exercise_activation(dsn):
                 CharacterActivate(expected_version=3, expected_epoch=3),
                 idempotency_key=uuid4(),
             )
+    finally:
+        await engine.dispose()
+
+
+def test_character_list_uses_single_join_query(postgres_dsn: str) -> None:
+    asyncio.run(_exercise_list_query_count(postgres_dsn))
+
+
+async def _exercise_list_query_count(dsn: str) -> None:
+    url = dsn
+    await apply_migrations(url, Path("migrations"))
+    owner_id = uuid4()
+    cipher = ChatCipher({1: b"x" * 32}, 1)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        chat = PostgresChat(sessions, cipher)
+        await chat.ensure_owner_conversation(owner_id)
+        store = PostgresCharacters(chat)
+        await store.create(owner_id, CharacterCreate(name="First", model_id="iruka"))
+        await store.create(
+            owner_id, CharacterCreate(name="Second", model_id="hanaka-haru")
+        )
+        statements: list[str] = []
+
+        def record(_conn, _cursor, statement, *_args, **_kwargs) -> None:
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", record)
+        try:
+            listed = await store.list(owner_id)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", record)
+        assert len(listed) == 2
+        assert len(statements) == 1
+        assert "JOIN persona" in statements[0]
     finally:
         await engine.dispose()

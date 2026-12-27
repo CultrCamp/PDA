@@ -1616,6 +1616,117 @@ class PostgresNotificationStore:
                     claimed.append(self._task_from_row(updated))
         return claimed
 
+    async def list_due_task_ids(
+        self, now: datetime, *, limit: int | None = None
+    ) -> list[UUID]:
+        limit_value = None if limit is None else max(0, int(limit))
+        if limit_value == 0:
+            return []
+        query = (
+            select(notification_delivery_task.c.id)
+            .where(
+                notification_delivery_task.c.state.in_(("pending", "retry_wait")),
+                notification_delivery_task.c.next_attempt_at <= now,
+                notification_delivery_task.c.expires_at > now,
+                notification_delivery_task.c.attempt_count
+                < notification_delivery_task.c.max_attempts,
+            )
+            .order_by(
+                notification_delivery_task.c.next_attempt_at,
+                notification_delivery_task.c.created_at,
+                notification_delivery_task.c.id,
+            )
+        )
+        if limit_value is not None:
+            query = query.limit(limit_value)
+        async with self._connection() as session:
+            rows = (await session.execute(query)).scalars().all()
+        return [row for row in rows]
+
+    async def claim_due_task_by_id(
+        self,
+        task_id: UUID,
+        now: datetime,
+        *,
+        lease_owner: str,
+        lease_seconds: float,
+    ) -> DeliveryTask | None:
+        lease_until = now + timedelta(seconds=lease_seconds)
+        async with self._connection() as session, session.begin():
+            updated = (
+                (
+                    await session.execute(
+                        update(notification_delivery_task)
+                        .where(
+                            notification_delivery_task.c.id == task_id,
+                            notification_delivery_task.c.state.in_(
+                                ("pending", "retry_wait")
+                            ),
+                            notification_delivery_task.c.next_attempt_at <= now,
+                            notification_delivery_task.c.expires_at > now,
+                            notification_delivery_task.c.attempt_count
+                            < notification_delivery_task.c.max_attempts,
+                        )
+                        .values(
+                            state="leased",
+                            lease_owner=lease_owner,
+                            lease_until=lease_until,
+                            lease_epoch=notification_delivery_task.c.lease_epoch + 1,
+                            attempt_count=notification_delivery_task.c.attempt_count
+                            + 1,
+                            updated_at=now,
+                        )
+                        .returning(notification_delivery_task)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        if updated is None:
+            return None
+        return self._task_from_row(updated)
+
+    async def renew_task_lease(
+        self,
+        task_id: UUID,
+        *,
+        lease_owner: str,
+        lease_epoch: int,
+        lease_seconds: float,
+        now: datetime,
+    ) -> DeliveryTask:
+        lease_until = now + timedelta(seconds=lease_seconds)
+        async with self._connection() as session, session.begin():
+            updated = (
+                (
+                    await session.execute(
+                        update(notification_delivery_task)
+                        .where(
+                            notification_delivery_task.c.id == task_id,
+                            notification_delivery_task.c.state == "leased",
+                            notification_delivery_task.c.lease_owner == lease_owner,
+                            notification_delivery_task.c.lease_epoch == lease_epoch,
+                        )
+                        .values(lease_until=lease_until, updated_at=now)
+                        .returning(notification_delivery_task)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if updated is None:
+                exists_row = (
+                    await session.execute(
+                        select(notification_delivery_task.c.id).where(
+                            notification_delivery_task.c.id == task_id
+                        )
+                    )
+                ).first()
+                if exists_row is None:
+                    raise NotificationMissing
+                raise NotificationLeaseLost("notification_delivery_lease_lost")
+        return self._task_from_row(updated)
+
     async def complete_task(
         self,
         task_id: UUID,
