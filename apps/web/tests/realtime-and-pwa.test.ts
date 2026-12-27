@@ -10,7 +10,6 @@ import {
   isCacheableShellPath,
   shouldCacheResponse,
 } from "../src/pwa.ts";
-import { localDateToUtcBoundary } from "../src/dateRange.ts";
 import { renderServiceWorker } from "../sw-plugin.ts";
 import { describeDegradedDiagnostics, detectBlockedSlot } from "../src/slotDiagnostics.ts";
 import { isTurnFinished, turnOutcome } from "../src/chatTurn.ts";
@@ -274,17 +273,6 @@ test("detectInstallSupport classifies installed, prompt-ready, iOS manual, and u
   });
   assert.equal(unsupported.status, "unsupported");
   assert.match(unsupported.guidance, /지원되지 않/);
-});
-
-test("localDateToUtcBoundary converts local calendar day bounds to UTC ISO strings", () => {
-  const start = localDateToUtcBoundary("2026-12-18", "start");
-  const end = localDateToUtcBoundary("2026-12-18", "end");
-  assert.ok(start && end);
-  const expectedStart = new Date(2026, 11, 18, 0, 0, 0, 0).toISOString();
-  const expectedEnd = new Date(2026, 11, 18, 23, 59, 59, 999).toISOString();
-  assert.equal(start, expectedStart);
-  assert.equal(end, expectedEnd);
-  assert.equal(localDateToUtcBoundary("invalid", "start"), undefined);
 });
 
 test("rendered Service Worker enforces versioned cache eviction and bypasses API/no-store responses", () => {

@@ -61,7 +61,7 @@
 
 ## 3. 사용자 스토리
 
-전체 목록은 [US-14](../../user_story/US-14.md)에 둔다.
+전체 목록은 [US-15](../../user_story/US-15.md)에 둔다.
 
 ## 4. 구현 결정
 
@@ -134,11 +134,11 @@
 
 | 원문·요구사항 | 담당 이슈 | 검증 기준·증거 |
 | --- | --- | --- |
-| US-14.1~14.13, 14.30~14.31, 14.35 (메일 계정 CRUD, 화이트리스트 공용 목록, 상태·접근성·반응형) | [#303](https://github.com/CultrCamp/PDA/issues/303), [#305](https://github.com/CultrCamp/PDA/issues/305) | SSR/단위 테스트, 실제 서버 Playwright E2E, 화면 증거 |
-| US-14.14~14.19, 14.25~14.28 (실행 파일·설정 해석, 메일 MCP 추가·수정, 중복·발견 실패, 배지, 위젯 미제공) | [#300](https://github.com/CultrCamp/PDA/issues/300), [#301](https://github.com/CultrCamp/PDA/issues/301), [#302](https://github.com/CultrCamp/PDA/issues/302), [#304](https://github.com/CultrCamp/PDA/issues/304) | STDIO 전송 테스트, 실제 `pda-mail-mcp` STDIO 테스트, API 테스트, 웹 단위/SSR 테스트 |
-| US-14.16~14.17, 14.22~14.24 (다중 등록·동시 활성화·독립 활성/비활성/삭제·수정) | [#302](https://github.com/CultrCamp/PDA/issues/302), [#304](https://github.com/CultrCamp/PDA/issues/304), [#305](https://github.com/CultrCamp/PDA/issues/305) | API 다중 활성화·격리 테스트, UI 테스트, 실제 서버 E2E |
-| US-14.20~14.21, 14.33~14.34 (계정 범위·범위 밖 거부·계정 R/W·화이트리스트·읽음 상태 보존) | [#301](https://github.com/CultrCamp/PDA/issues/301), [#302](https://github.com/CultrCamp/PDA/issues/302), [#305](https://github.com/CultrCamp/PDA/issues/305) | 실제 `pda-mail-mcp` 계정 범위 테스트, 정책·카탈로그 회귀 테스트, E2E |
-| US-14.15, 14.29, 14.32 (즉시 도구 발견, 새로고침·다기기 유지, 채팅 도구 구분) | [#300](https://github.com/CultrCamp/PDA/issues/300), [#302](https://github.com/CultrCamp/PDA/issues/302), [#305](https://github.com/CultrCamp/PDA/issues/305) | 전송·API 테스트, 실제 서버 E2E |
+| US-15.1~14.13, 14.30~14.31, 14.35 (메일 계정 CRUD, 화이트리스트 공용 목록, 상태·접근성·반응형) | [#303](https://github.com/CultrCamp/PDA/issues/303), [#305](https://github.com/CultrCamp/PDA/issues/305) | SSR/단위 테스트, 실제 서버 Playwright E2E, 화면 증거 |
+| US-15.14~14.19, 14.25~14.28 (실행 파일·설정 해석, 메일 MCP 추가·수정, 중복·발견 실패, 배지, 위젯 미제공) | [#300](https://github.com/CultrCamp/PDA/issues/300), [#301](https://github.com/CultrCamp/PDA/issues/301), [#302](https://github.com/CultrCamp/PDA/issues/302), [#304](https://github.com/CultrCamp/PDA/issues/304) | STDIO 전송 테스트, 실제 `pda-mail-mcp` STDIO 테스트, API 테스트, 웹 단위/SSR 테스트 |
+| US-15.16~14.17, 14.22~14.24 (다중 등록·동시 활성화·독립 활성/비활성/삭제·수정) | [#302](https://github.com/CultrCamp/PDA/issues/302), [#304](https://github.com/CultrCamp/PDA/issues/304), [#305](https://github.com/CultrCamp/PDA/issues/305) | API 다중 활성화·격리 테스트, UI 테스트, 실제 서버 E2E |
+| US-15.20~14.21, 14.33~14.34 (계정 범위·범위 밖 거부·계정 R/W·화이트리스트·읽음 상태 보존) | [#301](https://github.com/CultrCamp/PDA/issues/301), [#302](https://github.com/CultrCamp/PDA/issues/302), [#305](https://github.com/CultrCamp/PDA/issues/305) | 실제 `pda-mail-mcp` 계정 범위 테스트, 정책·카탈로그 회귀 테스트, E2E |
+| US-15.15, 14.29, 14.32 (즉시 도구 발견, 새로고침·다기기 유지, 채팅 도구 구분) | [#300](https://github.com/CultrCamp/PDA/issues/300), [#302](https://github.com/CultrCamp/PDA/issues/302), [#305](https://github.com/CultrCamp/PDA/issues/305) | 전송·API 테스트, 실제 서버 E2E |
 
 - 상위 명세 이슈: [#298](https://github.com/CultrCamp/PDA/issues/298)
 - 구현 이슈: [#300](https://github.com/CultrCamp/PDA/issues/300), [#301](https://github.com/CultrCamp/PDA/issues/301), [#302](https://github.com/CultrCamp/PDA/issues/302), [#303](https://github.com/CultrCamp/PDA/issues/303), [#304](https://github.com/CultrCamp/PDA/issues/304), [#305](https://github.com/CultrCamp/PDA/issues/305)

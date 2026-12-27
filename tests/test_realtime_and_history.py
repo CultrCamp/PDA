@@ -1,7 +1,9 @@
 """Seam 1 tests: REST/WS/SSE shared event envelope, cursor replay, scoping, revoked reconnect, and history."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +19,11 @@ from pda_persistence.chat import (
     Conversation,
     Message,
     Turn,
+)
+from pda_persistence.server_timezone import (
+    InMemoryServerTimezoneStore,
+    ServerTimezoneResolver,
+    ServerTimezoneSnapshot,
 )
 from test_auth import ORIGIN, Authenticator, post, setup
 
@@ -240,6 +247,7 @@ class _InMemoryHistoryChat:
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]:
         if all_conversations:
             items = [
@@ -265,6 +273,8 @@ class _InMemoryHistoryChat:
             items = [msg for msg in items if msg.created_at >= from_at]
         if to_at is not None:
             items = [msg for msg in items if msg.created_at <= to_at]
+        if to_before is not None:
+            items = [msg for msg in items if msg.created_at < to_before]
         if all_conversations:
             return items[after : after + limit]
         return items[:limit]
@@ -302,6 +312,36 @@ def _fixture():
     chat = _InMemoryHistoryChat(owner_id)
     app.state.chat = chat
     return app, store, chat, token
+
+
+def _timezone_resolver(timezone: str) -> ServerTimezoneResolver:
+    resolver = ServerTimezoneResolver(InMemoryServerTimezoneStore(), Path("unused.yaml"))
+    resolver.set_snapshot(ServerTimezoneSnapshot(timezone, 1, ZoneInfo(timezone)))
+    return resolver
+
+
+def _set_chat_messages(
+    chat: _InMemoryHistoryChat, entries: list[tuple[datetime, str]]
+) -> list[Message]:
+    turn_id = uuid4()
+    messages = [
+        Message(
+            id=uuid4(),
+            conversation_id=chat.active_conv.id,
+            turn_id=turn_id,
+            sequence=index + 1,
+            role="user",
+            text=text,
+            state="succeeded",
+            error_code=None,
+            created_at=created_at,
+            version=1,
+        )
+        for index, (created_at, text) in enumerate(entries)
+    ]
+    chat._conversations = {chat.active_conv.id: (chat.owner_id, chat.active_conv)}
+    chat._messages = {chat.active_conv.id: messages}
+    return messages
 
 
 def test_rest_ws_and_sse_share_event_envelope_and_honor_cursor_replay() -> None:
@@ -471,6 +511,249 @@ def test_history_list_reopen_search_date_filter_and_owner_isolation() -> None:
         assert invalid_range.status_code == 422
 
 
+_BOUNDARY_ENTRIES = [
+    (datetime(2026, 6, 14, 14, 59, 59, 999999, tzinfo=UTC), "before start keep"),
+    (datetime(2026, 6, 14, 15, 0, 0, tzinfo=UTC), "start keep"),
+    (datetime(2026, 6, 15, 14, 59, 59, 999999, tzinfo=UTC), "before end drop"),
+    (datetime(2026, 6, 15, 15, 0, 0, tzinfo=UTC), "next midnight keep"),
+]
+
+
+def _message_endpoints(chat: _InMemoryHistoryChat) -> list[tuple[str, dict[str, str]]]:
+    return [
+        (f"/api/v1/conversations/{chat.active_conv.id}/messages", {}),
+        ("/api/v1/messages", {"scope": "all"}),
+    ]
+
+
+def _get_page(
+    client: TestClient,
+    path: str,
+    base_params: dict[str, str],
+    params: dict[str, str],
+):
+    return client.get(path, params={**base_params, **params})
+
+
+def test_message_date_filter_uses_server_timezone_boundaries_and_combines_with_query() -> (
+    None
+):
+    app, _store, chat, token = _fixture()
+    messages = _set_chat_messages(chat, _BOUNDARY_ENTRIES)
+    ids_by_text = {message.text: str(message.id) for message in messages}
+    all_ids = {str(message.id) for message in messages}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        for path, base_params in _message_endpoints(chat):
+            day = _get_page(
+                client,
+                path,
+                base_params,
+                {"from_date": "2026-06-15", "to_date": "2026-06-15"},
+            )
+            assert day.status_code == 200
+            assert {item["id"] for item in day.json()["items"]} == {
+                ids_by_text["start keep"],
+                ids_by_text["before end drop"],
+            }
+
+            from_only = _get_page(
+                client, path, base_params, {"from_date": "2026-06-15"}
+            )
+            assert from_only.status_code == 200
+            assert {item["id"] for item in from_only.json()["items"]} == {
+                ids_by_text["start keep"],
+                ids_by_text["before end drop"],
+                ids_by_text["next midnight keep"],
+            }
+
+            to_only = _get_page(client, path, base_params, {"to_date": "2026-06-15"})
+            assert to_only.status_code == 200
+            assert {item["id"] for item in to_only.json()["items"]} == {
+                ids_by_text["before start keep"],
+                ids_by_text["start keep"],
+                ids_by_text["before end drop"],
+            }
+
+            multi_day = _get_page(
+                client,
+                path,
+                base_params,
+                {"from_date": "2026-06-14", "to_date": "2026-06-16"},
+            )
+            assert multi_day.status_code == 200
+            assert {item["id"] for item in multi_day.json()["items"]} == all_ids
+
+            with_query = _get_page(
+                client,
+                path,
+                base_params,
+                {"from_date": "2026-06-15", "to_date": "2026-06-15", "q": "keep"},
+            )
+            assert with_query.status_code == 200
+            assert [item["id"] for item in with_query.json()["items"]] == [
+                ids_by_text["start keep"]
+            ]
+
+            instant_range = _get_page(
+                client,
+                path,
+                base_params,
+                {"from": "2026-06-14T15:00:00Z", "to": "2026-06-15T15:00:00Z"},
+            )
+            assert instant_range.status_code == 200
+            assert {item["id"] for item in instant_range.json()["items"]} == {
+                ids_by_text["start keep"],
+                ids_by_text["before end drop"],
+                ids_by_text["next midnight keep"],
+            }
+
+
+def test_message_date_filter_validation_matrix() -> None:
+    app, _store, chat, token = _fixture()
+    _set_chat_messages(chat, _BOUNDARY_ENTRIES)
+    invalid_cases = [
+        {"from": "2026-06-15T00:00:00Z", "from_date": "2026-06-15"},
+        {"to": "2026-06-15T00:00:00Z", "to_date": "2026-06-15"},
+        {"from": "2026-06-15T00:00:00Z", "to_date": "2026-06-15"},
+        {"from_date": "2026-06-15", "to": "2026-06-15T00:00:00Z"},
+        {"from_date": "2026-1-1"},
+        {"from_date": "2026-13-01"},
+        {"from_date": "2026-02-30"},
+        {"from_date": "not-a-date"},
+        {"to_date": "2026-1-1"},
+        {"to_date": "2026-13-01"},
+        {"to_date": "2026-02-30"},
+        {"to_date": "not-a-date"},
+        {"from_date": "2026-06-16", "to_date": "2026-06-15"},
+        {"to_date": "9999-12-31"},
+    ]
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        for path, base_params in _message_endpoints(chat):
+            for case in invalid_cases:
+                response = client.get(path, params={**base_params, **case})
+                assert response.status_code == 422, (path, case, response.text)
+
+            same_day = client.get(
+                path,
+                params={
+                    **base_params,
+                    "from_date": "2026-06-15",
+                    "to_date": "2026-06-15",
+                },
+            )
+            assert same_day.status_code == 200
+
+            instant = client.get(
+                path,
+                params={
+                    **base_params,
+                    "from": "2026-06-15T00:00:00Z",
+                    "to": "2026-06-15T01:00:00Z",
+                },
+            )
+            assert instant.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("day", "entries", "expected_texts"),
+    [
+        (
+            "2026-03-08",
+            [
+                (datetime(2026, 3, 8, 4, 59, 59, 999999, tzinfo=UTC), "before start"),
+                (datetime(2026, 3, 8, 5, 0, 0, tzinfo=UTC), "start"),
+                (datetime(2026, 3, 8, 12, 0, 0, tzinfo=UTC), "midday"),
+                (datetime(2026, 3, 9, 3, 59, 59, 999999, tzinfo=UTC), "before end"),
+                (datetime(2026, 3, 9, 4, 0, 0, tzinfo=UTC), "next midnight"),
+            ],
+            {"start", "midday", "before end"},
+        ),
+        (
+            "2026-11-01",
+            [
+                (datetime(2026, 11, 1, 3, 59, 59, 999999, tzinfo=UTC), "before start"),
+                (datetime(2026, 11, 1, 4, 0, 0, tzinfo=UTC), "start"),
+                (datetime(2026, 11, 1, 12, 0, 0, tzinfo=UTC), "midday"),
+                (datetime(2026, 11, 2, 4, 59, 59, 999999, tzinfo=UTC), "before end"),
+                (datetime(2026, 11, 2, 5, 0, 0, tzinfo=UTC), "next midnight"),
+            ],
+            {"start", "midday", "before end"},
+        ),
+    ],
+)
+def test_message_date_filter_handles_dst_transitions(
+    day: str,
+    entries: list[tuple[datetime, str]],
+    expected_texts: set[str],
+) -> None:
+    app, _store, chat, token = _fixture()
+    app.state.server_timezone_resolver = _timezone_resolver("America/New_York")
+    _set_chat_messages(chat, entries)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        for path, base_params in _message_endpoints(chat):
+            response = client.get(
+                path,
+                params={**base_params, "from_date": day, "to_date": day},
+            )
+            assert response.status_code == 200
+            assert {item["text"] for item in response.json()["items"]} == expected_texts
+
+
+def test_message_date_filter_follows_live_timezone_change() -> None:
+    app, _store, chat, token = _fixture()
+    resolver = _timezone_resolver("Asia/Seoul")
+    app.state.server_timezone_resolver = resolver
+    _set_chat_messages(
+        chat,
+        [
+            (datetime(2026, 6, 14, 16, 0, 0, tzinfo=UTC), "seoul-only"),
+            (datetime(2026, 6, 15, 5, 0, 0, tzinfo=UTC), "both"),
+            (datetime(2026, 6, 15, 16, 0, 0, tzinfo=UTC), "new-york-only"),
+        ],
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        for path, base_params in _message_endpoints(chat):
+            seoul = client.get(
+                path,
+                params={
+                    **base_params,
+                    "from_date": "2026-06-15",
+                    "to_date": "2026-06-15",
+                },
+            )
+            assert seoul.status_code == 200
+            assert {item["text"] for item in seoul.json()["items"]} == {
+                "seoul-only",
+                "both",
+            }
+
+            resolver.set_snapshot(
+                ServerTimezoneSnapshot("America/New_York", 2, ZoneInfo("America/New_York"))
+            )
+
+            new_york = client.get(
+                path,
+                params={
+                    **base_params,
+                    "from_date": "2026-06-15",
+                    "to_date": "2026-06-15",
+                },
+            )
+            assert new_york.status_code == 200
+            assert {item["text"] for item in new_york.json()["items"]} == {
+                "both",
+                "new-york-only",
+            }
+
+            resolver.set_snapshot(
+                ServerTimezoneSnapshot("Asia/Seoul", 3, ZoneInfo("Asia/Seoul"))
+            )
+
+
 def test_event_streams_are_strictly_scoped_per_owner() -> None:
     app, _store, chat, token = _fixture()
     with TestClient(app, base_url=ORIGIN) as client:
@@ -594,6 +877,14 @@ def test_postgres_chat_decrypts_for_search_and_enforces_owner_scope(
             assert matched[0].id == msg_a_id
             assert matched[0].conversation_id == conv_a
             assert matched[0].text == "홈랩 Prometheus 알림 점검"
+            exclusive = await store.messages(
+                owner_id, 0, 10, all_conversations=True, to_before=now
+            )
+            assert [item.id for item in exclusive] == [msg_b_id]
+            inclusive = await store.messages(
+                owner_id, 0, 10, all_conversations=True, to_at=now
+            )
+            assert {item.id for item in inclusive} == {msg_a_id, msg_b_id}
             with pytest.raises(ChatMissing):
                 await store.messages(owner_id, 0, 10, conversation_id=uuid4())
         finally:

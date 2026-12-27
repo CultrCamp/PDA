@@ -175,6 +175,40 @@ def test_ephemeral_cancel_and_lease_expiry() -> None:
     asyncio.run(run())
 
 
+def test_ephemeral_messages_to_before_is_exclusive() -> None:
+    owner_id = uuid4()
+    clock = _Clock(datetime(2026, 12, 22, 12, 0, tzinfo=UTC))
+    store = EphemeralConversationStore(clock=clock)
+    routing = RoutingChat(cast(Any, None), cast(Any, None), store)
+
+    async def run() -> None:
+        await _start(store, owner_id)
+        await store.submit(owner_id, uuid4(), "first", uuid4())
+        clock.now += timedelta(minutes=1)
+        await store.submit(owner_id, uuid4(), "second", uuid4())
+        boundary = datetime(2026, 12, 22, 12, 1, tzinfo=UTC)
+
+        exclusive = await store.messages(owner_id, 0, 50, to_before=boundary)
+        assert [m.text for m in exclusive] == ["first"]
+        inclusive = await store.messages(owner_id, 0, 50, to_at=boundary)
+        assert [m.text for m in inclusive] == ["first", "second"]
+
+        via_routing = await routing.messages(owner_id, 0, 50, to_before=boundary)
+        assert [m.text for m in via_routing] == ["first"]
+        status = await store.status(owner_id)
+        assert status.conversation_id is not None
+        via_routing_conversation = await routing.messages(
+            owner_id,
+            0,
+            50,
+            conversation_id=status.conversation_id,
+            to_before=boundary,
+        )
+        assert [m.text for m in via_routing_conversation] == ["first"]
+
+    asyncio.run(run())
+
+
 def test_routing_chat_routes_active_and_turns_to_ephemeral_store() -> None:
     owner_id = uuid4()
     store = EphemeralConversationStore()

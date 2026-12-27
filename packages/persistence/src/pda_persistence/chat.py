@@ -253,6 +253,7 @@ class ChatRepository(Protocol):
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]: ...
 
     async def submit(
