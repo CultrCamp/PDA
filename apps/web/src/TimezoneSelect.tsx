@@ -128,8 +128,11 @@ export function TimezoneSelect({
       <Button
         type="button"
         size="sm"
+        variant="ghost"
         className="timezone-toggle"
         aria-label="시간대 목록 열기"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         tabIndex={-1}
         disabled={disabled}
         onMouseDown={(event) => event.preventDefault()}
@@ -142,7 +145,7 @@ export function TimezoneSelect({
           }
         }}
       >
-        ▾
+        <span aria-hidden="true">▾</span>
       </Button>
       {open && (
         <ul

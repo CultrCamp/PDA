@@ -8,6 +8,7 @@ import {
   subscribeForWebPush,
 } from "./notifications.ts";
 import type { PushSubscriptionView } from "./notifications.ts";
+import { Button } from "./ui/primitives";
 
 export interface PushSubscriptionsSectionProps {
   readonly swRegistration?: ServiceWorkerRegistration | null;
@@ -244,13 +245,13 @@ export function PushSubscriptionsSection({
           <p className="pwa-note" role="alert">
             구독 목록을 불러오지 못했습니다.
           </p>
-          <button
+          <Button
             type="button"
-            className="chip chip-sm"
+            size="sm"
             onClick={() => setReloadNonce((value) => value + 1)}
           >
             다시 시도
-          </button>
+          </Button>
         </>
       )}
 
@@ -281,15 +282,17 @@ export function PushSubscriptionsSection({
                     <span>{label}</span>
                     <span className="badge">{item.active ? "활성" : "비활성"}</span>
                   </span>
-                  <button
+                  <Button
                     type="button"
+                    size="sm"
+                    variant="ghost"
                     disabled={pushBusy || deletingId !== null}
                     aria-busy={deleting}
                     aria-label={`${label} 구독 삭제`}
                     onClick={() => void onDeleteSubscription(item)}
                   >
                     {deleting ? "삭제 중…" : "구독 삭제"}
-                  </button>
+                  </Button>
                 </li>
               );
             })}
@@ -297,18 +300,22 @@ export function PushSubscriptionsSection({
         </>
       )}
 
-      <button
-        type="button"
-        disabled={
-          pushBusy ||
-          deletingId !== null ||
-          !pushSupport.supported ||
-          !effectiveSwRegistration
-        }
-        onClick={() => void onEnablePush()}
-      >
-        {pushBusy ? "구독 중…" : "이 기기에서 Web Push 켜기"}
-      </button>
+      <div className="provider-actions">
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          disabled={
+            pushBusy ||
+            deletingId !== null ||
+            !pushSupport.supported ||
+            !effectiveSwRegistration
+          }
+          onClick={() => void onEnablePush()}
+        >
+          {pushBusy ? "구독 중…" : "이 기기에서 Web Push 켜기"}
+        </Button>
+      </div>
 
       {feedback && (
         <p

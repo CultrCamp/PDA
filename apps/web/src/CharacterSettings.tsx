@@ -522,7 +522,7 @@ export function CharacterSettings() {
   const activeCharacter = items.find((item) => item.id === activeId);
   return <div className="character-settings">
     <div className="settings-grid">
-    <section className="provider-section" aria-label="등록된 캐릭터">
+    <section className="provider-section settings-grid-span" aria-label="등록된 캐릭터">
       <div className="provider-section-header">
         <h2>캐릭터</h2>
         <Button type="button" variant="primary" size="sm" className="provider-add-button" disabled={locked} onClick={openCreate} aria-label="새 캐릭터 등록" title="새 캐릭터 등록">+</Button>

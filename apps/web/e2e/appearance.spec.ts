@@ -216,6 +216,14 @@ const MOCHA_COLORS: Record<(typeof PALETTE_KEYS)[number], string> = {
   mantle: "#181825", crust: "#11111b",
 };
 
+async function openCustomSkinModal(page: Page) {
+  const dialog = page.getByRole("dialog", { name: /커스텀 스킨 (추가|수정)/ });
+  if (!(await dialog.isVisible())) {
+    await page.getByRole("button", { name: "새 커스텀 스킨 추가" }).click();
+  }
+  await expect(dialog).toBeVisible();
+}
+
 async function fillCustomSkinForm(
   page: Page,
   options: {
@@ -225,6 +233,7 @@ async function fillCustomSkinForm(
     colors: Record<(typeof PALETTE_KEYS)[number], string>;
   },
 ) {
+  await openCustomSkinModal(page);
   await page.getByLabel("스킴 이름", { exact: true }).fill(options.scheme);
   await page.getByLabel("팔레트 이름", { exact: true }).fill(options.palette);
   await page.getByLabel("밝기 구분", { exact: true }).selectOption(options.brightness);
@@ -245,6 +254,15 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openAppearanceSettings(page);
+
+  // The custom skin form lives in a modal opened from the skin section header.
+  const addSkinButton = page.getByRole("button", { name: "새 커스텀 스킨 추가" });
+  await addSkinButton.click();
+  const createDialog = page.getByRole("dialog", { name: "커스텀 스킨 추가" });
+  await expect(createDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(createDialog).toBeHidden();
+  await expect(addSkinButton).toBeFocused();
 
   // Add a custom skin: immediately selected and applied.
   await fillCustomSkinForm(page, {

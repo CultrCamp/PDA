@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useAppearance } from "./useAppearance";
+import { useModalFocusTrap } from "./useModalFocusTrap";
 import {
   CATPPUCCIN_LICENSE_NOTICE,
   CATPPUCCIN_SCHEME,
@@ -71,10 +72,13 @@ export function AppearanceSettings() {
   } = useAppearance();
   const current = resolveLayoutId(layout);
 
+  const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<CustomSkinInput>(EMPTY_FORM);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [errors, setErrors] = useState<SkinValidationErrors>({});
   const [feedback, setFeedback] = useState("");
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const previewColors = useMemo(() => parsePaletteColors(form.colors), [form.colors]);
   const previewWarnings = useMemo(
@@ -119,6 +123,23 @@ export function AppearanceSettings() {
     setFeedback("");
   }
 
+  const closeForm = useCallback(() => {
+    setFormOpen(false);
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setErrors({});
+  }, []);
+
+  useModalFocusTrap(formOpen, dialogRef, closeButtonRef, closeForm);
+
+  function openCreate() {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setErrors({});
+    setFeedback("");
+    setFormOpen(true);
+  }
+
   function startEdit(skin: ColorSkin) {
     setEditingId(skin.id);
     setForm({
@@ -129,13 +150,7 @@ export function AppearanceSettings() {
     });
     setErrors({});
     setFeedback("");
-  }
-
-  function cancelEdit() {
-    setEditingId(null);
-    setForm(EMPTY_FORM);
-    setErrors({});
-    setFeedback("");
+    setFormOpen(true);
   }
 
   function submitCustomSkin(event: FormEvent<HTMLFormElement>) {
@@ -151,14 +166,12 @@ export function AppearanceSettings() {
         ? `커스텀 스킨을 수정했습니다: ${result.skin.id}`
         : `커스텀 스킨을 추가하고 선택했습니다: ${result.skin.id}`,
     );
-    setEditingId(null);
-    setForm(EMPTY_FORM);
-    setErrors({});
+    closeForm();
   }
 
   function removeCustomSkin(skin: ColorSkin) {
     deleteCustomSkin(skin.id);
-    if (editingId === skin.id) cancelEdit();
+    if (editingId === skin.id) closeForm();
     setFeedback(`커스텀 스킨을 삭제했습니다: ${skin.id}`);
   }
 
@@ -194,7 +207,20 @@ export function AppearanceSettings() {
       </section>
 
       <section className="ui-card settings-card appearance-section appearance-skin-section" aria-label="컬러 스킴">
-        <h2>내장 · 커스텀 컬러 스킴 ({builtinGroups.length}개 스킴 · {totalBuiltin}개 내장)</h2>
+        <div className="settings-card-head">
+          <h2>내장 · 커스텀 컬러 스킴 ({builtinGroups.length}개 스킴 · {totalBuiltin}개 내장)</h2>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            className="provider-add-button"
+            onClick={openCreate}
+            aria-label="새 커스텀 스킨 추가"
+            title="새 커스텀 스킨 추가"
+          >
+            +
+          </Button>
+        </div>
         {builtinGroups.map(([scheme, skins]) => (
           <fieldset key={scheme} className="appearance-skin-options">
             <legend>
@@ -255,6 +281,7 @@ export function AppearanceSettings() {
             })}
           </fieldset>
         ))}
+        {feedback && <p role="status">{feedback}</p>}
         <p className="provider-meta" role="status">
           현재 컬러 스킴: <strong>{skinId}</strong>
         </p>
@@ -267,125 +294,154 @@ export function AppearanceSettings() {
         </p>
       </section>
 
-      <section className="ui-card settings-card appearance-section appearance-custom-section" aria-label="커스텀 스킨">
-        <h2>{editingId ? "커스텀 스킨 수정" : "커스텀 스킨 추가"}</h2>
-        <form className="appearance-custom-form" onSubmit={submitCustomSkin} noValidate>
-          <div className="appearance-form-grid">
-            <div className="appearance-form-field">
-              <label htmlFor="custom-skin-scheme">스킴 이름</label>
-              <input
-                id="custom-skin-scheme"
-                value={form.scheme}
-                aria-invalid={errors.scheme ? true : undefined}
-                aria-describedby={errors.scheme ? "custom-skin-scheme-error" : undefined}
-                onChange={(event) => updateField("scheme", event.target.value)}
-              />
-              {errors.scheme && (
-                <p id="custom-skin-scheme-error" className="appearance-field-error" role="alert">
-                  {errors.scheme}
-                </p>
-              )}
-            </div>
-            <div className="appearance-form-field">
-              <label htmlFor="custom-skin-palette">팔레트 이름</label>
-              <input
-                id="custom-skin-palette"
-                value={form.palette}
-                aria-invalid={errors.palette ? true : undefined}
-                aria-describedby={errors.palette ? "custom-skin-palette-error" : undefined}
-                onChange={(event) => updateField("palette", event.target.value)}
-              />
-              {errors.palette && (
-                <p id="custom-skin-palette-error" className="appearance-field-error" role="alert">
-                  {errors.palette}
-                </p>
-              )}
-            </div>
-            <div className="appearance-form-field">
-              <label htmlFor="custom-skin-brightness">밝기 구분</label>
-              <select
-                id="custom-skin-brightness"
-                value={form.brightness}
-                aria-invalid={errors.brightness ? true : undefined}
-                aria-describedby={errors.brightness ? "custom-skin-brightness-error" : undefined}
-                onChange={(event) => updateField("brightness", event.target.value)}
-              >
-                <option value="light">light (밝은 팔레트)</option>
-                <option value="dark">dark (어두운 팔레트)</option>
-              </select>
-              {errors.brightness && (
-                <p
-                  id="custom-skin-brightness-error"
-                  className="appearance-field-error"
-                  role="alert"
-                >
-                  {errors.brightness}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <fieldset className="appearance-color-grid">
-            <legend>팔레트 26색 값 (6자리 16진수)</legend>
-            {PALETTE_COLOR_KEYS.map((key) => {
-              const error = errors.colors?.[key];
-              return (
-                <div key={key} className="appearance-color-field">
-                  <label htmlFor={`custom-color-${key}`}>{key}</label>
-                  <input
-                    id={`custom-color-${key}`}
-                    value={form.colors[key] ?? ""}
-                    placeholder="#rrggbb"
-                    aria-invalid={error ? true : undefined}
-                    aria-describedby={error ? `custom-color-${key}-error` : undefined}
-                    onChange={(event) => updateColor(key, event.target.value)}
-                  />
-                  {error && (
-                    <p
-                      id={`custom-color-${key}-error`}
-                      className="appearance-field-error"
-                      role="alert"
-                    >
-                      {error}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </fieldset>
-
-          {previewWarnings.length > 0 && (
-            <div className="appearance-contrast-warning" role="note">
-              {previewWarnings.map((warning) => (
-                <p key={warning}>{warning}</p>
-              ))}
-            </div>
-          )}
-          {errors.form && (
-            <p className="appearance-field-error" role="alert">
-              {errors.form}
-            </p>
-          )}
-          {feedback && <p role="status">{feedback}</p>}
-          <div className="appearance-actions">
-            <Button type="submit" variant="primary" size="sm">
-              {editingId ? "변경 저장" : "커스텀 스킨 추가"}
-            </Button>
-            {editingId && (
-              <Button type="button" variant="ghost" size="sm" onClick={cancelEdit}>
-                수정 취소
-              </Button>
-            )}
-          </div>
-        </form>
-      </section>
-
       </div>
       <div className="appearance-actions">
         <Button type="button" variant="ghost" size="sm" onClick={resetAppearance}>
           기본값으로 되돌리기
         </Button>
       </div>
+
+      {formOpen && (
+        <div
+          className="provider-modal-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeForm();
+          }}
+        >
+          <section
+            ref={dialogRef}
+            className="provider-modal appearance-skin-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="custom-skin-title"
+          >
+            <div className="provider-modal-header">
+              <h2 id="custom-skin-title">
+                {editingId ? "커스텀 스킨 수정" : "커스텀 스킨 추가"}
+              </h2>
+              <Button
+                ref={closeButtonRef}
+                type="button"
+                size="sm"
+                className="chip"
+                onClick={closeForm}
+                aria-label="커스텀 스킨 닫기"
+              >
+                닫기
+              </Button>
+            </div>
+            <form className="appearance-custom-form" onSubmit={submitCustomSkin} noValidate>
+              <div className="appearance-form-grid">
+                <div className="appearance-form-field">
+                  <label htmlFor="custom-skin-scheme">스킴 이름</label>
+                  <input
+                    id="custom-skin-scheme"
+                    value={form.scheme}
+                    aria-invalid={errors.scheme ? true : undefined}
+                    aria-describedby={errors.scheme ? "custom-skin-scheme-error" : undefined}
+                    onChange={(event) => updateField("scheme", event.target.value)}
+                  />
+                  {errors.scheme && (
+                    <p id="custom-skin-scheme-error" className="appearance-field-error" role="alert">
+                      {errors.scheme}
+                    </p>
+                  )}
+                </div>
+                <div className="appearance-form-field">
+                  <label htmlFor="custom-skin-palette">팔레트 이름</label>
+                  <input
+                    id="custom-skin-palette"
+                    value={form.palette}
+                    aria-invalid={errors.palette ? true : undefined}
+                    aria-describedby={errors.palette ? "custom-skin-palette-error" : undefined}
+                    onChange={(event) => updateField("palette", event.target.value)}
+                  />
+                  {errors.palette && (
+                    <p id="custom-skin-palette-error" className="appearance-field-error" role="alert">
+                      {errors.palette}
+                    </p>
+                  )}
+                </div>
+                <div className="appearance-form-field">
+                  <label htmlFor="custom-skin-brightness">밝기 구분</label>
+                  <select
+                    id="custom-skin-brightness"
+                    value={form.brightness}
+                    aria-invalid={errors.brightness ? true : undefined}
+                    aria-describedby={errors.brightness ? "custom-skin-brightness-error" : undefined}
+                    onChange={(event) => updateField("brightness", event.target.value)}
+                  >
+                    <option value="light">light (밝은 팔레트)</option>
+                    <option value="dark">dark (어두운 팔레트)</option>
+                  </select>
+                  {errors.brightness && (
+                    <p
+                      id="custom-skin-brightness-error"
+                      className="appearance-field-error"
+                      role="alert"
+                    >
+                      {errors.brightness}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <fieldset className="appearance-color-grid">
+                <legend>팔레트 26색 값 (6자리 16진수)</legend>
+                {PALETTE_COLOR_KEYS.map((key) => {
+                  const error = errors.colors?.[key];
+                  return (
+                    <div key={key} className="appearance-color-field">
+                      <label htmlFor={`custom-color-${key}`}>{key}</label>
+                      <input
+                        id={`custom-color-${key}`}
+                        value={form.colors[key] ?? ""}
+                        placeholder="#rrggbb"
+                        aria-invalid={error ? true : undefined}
+                        aria-describedby={error ? `custom-color-${key}-error` : undefined}
+                        onChange={(event) => updateColor(key, event.target.value)}
+                      />
+                      {error && (
+                        <p
+                          id={`custom-color-${key}-error`}
+                          className="appearance-field-error"
+                          role="alert"
+                        >
+                          {error}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </fieldset>
+
+              {previewWarnings.length > 0 && (
+                <div className="appearance-contrast-warning" role="note">
+                  {previewWarnings.map((warning) => (
+                    <p key={warning}>{warning}</p>
+                  ))}
+                </div>
+              )}
+              {errors.form && (
+                <p className="appearance-field-error" role="alert">
+                  {errors.form}
+                </p>
+              )}
+              <div className="appearance-actions">
+                <Button type="submit" variant="primary" size="sm">
+                  {editingId ? "변경 저장" : "커스텀 스킨 추가"}
+                </Button>
+                {editingId && (
+                  <Button type="button" variant="ghost" size="sm" onClick={closeForm}>
+                    수정 취소
+                  </Button>
+                )}
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
