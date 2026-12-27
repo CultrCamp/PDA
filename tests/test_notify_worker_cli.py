@@ -6,10 +6,11 @@ import asyncio
 import logging
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import insert, select
@@ -20,6 +21,7 @@ from pda_notifications.channels.config import (
     WebhookSeedConfig,
 )
 from pda_notifications.delivery import NotificationDeliveryOrchestrator
+from pda_notifications.policy import NotificationPolicy, QuietHours
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore
 from pda_notifications.worker import NotifyWorker, TickResult
@@ -27,12 +29,14 @@ from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import InstallConfig, write_install_config
+from pda_persistence.notifications import PostgresNotificationPolicyStore
 from pda_persistence.schema import (
     notification_channel,
     owner,
     settings,
     worker_heartbeat,
 )
+from pda_persistence.server_timezone import PostgresServerTimezoneStore
 from pda_worker import notify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -225,7 +229,10 @@ def test_main_once_runs_tick_and_records_heartbeat_then_closes(
         reload_policy=fake_reload_policy,
     )
 
-    async def fake_build_runtime(_install: InstallConfig) -> notify.NotifyRuntime:
+    async def fake_build_runtime(
+        _install: InstallConfig, *, config_path: Path | None = None
+    ) -> notify.NotifyRuntime:
+        del config_path
         return runtime
 
     monkeypatch.setattr(NotifyWorker, "tick", fake_tick)
@@ -347,3 +354,115 @@ def test_main_once_with_postgres_seeds_config_and_records_notify_heartbeat(
     assert kinds == ["webhook"]
     assert heartbeat == {"role": "notify", "status": "ready"}
     assert routing is not None
+
+
+def test_notify_worker_runtime_resolves_service_timezone_and_refreshes_without_restart(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    async def prepare_owner() -> UUID:
+        await apply_migrations(postgres_dsn, ROOT / "migrations")
+        engine = create_engine(
+            postgres_dsn,
+            pool_size=1,
+            pool_timeout=3.0,
+            command_timeout=3.0,
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            async with sessions() as session, session.begin():
+                await session.execute(insert(owner).values(id=owner_id))
+            return owner_id
+        finally:
+            await engine.dispose()
+
+    owner_id = asyncio.run(prepare_owner())
+    parts = urlsplit(postgres_dsn)
+    sslmode = parse_qs(parts.query).get("sslmode", [None])[0]
+    config = InstallConfig(
+        schema_version=1,
+        server=ServerEnvConfig.model_validate(
+            {
+                "postgres_host": parts.hostname,
+                "postgres_port": parts.port or 5432,
+                "postgres_database": parts.path.lstrip("/") or "postgres",
+                "postgres_username": parts.username or "postgres",
+                "postgres_password": parts.password,
+                "postgres_sslmode": sslmode,
+                "timezone": "Asia/Seoul",
+                "chat_keys_ref": tmp_path / "chat-keys.json",
+                "active_key_version": 1,
+                "vapid_keys_ref": tmp_path / "vapid-keys.json",
+            }
+        ),
+    )
+    config_path = tmp_path / "config.yaml"
+    write_install_config(config_path, config)
+    fixed = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
+
+    async def scenario() -> None:
+        runtime = await notify.build_runtime(config, config_path=config_path)
+        try:
+            engine = create_engine(
+                postgres_dsn,
+                pool_size=1,
+                pool_timeout=3.0,
+                command_timeout=3.0,
+            )
+            sessions = create_sessionmaker(engine)
+            try:
+                policy_store = PostgresNotificationPolicyStore(sessions)
+                await policy_store.set(
+                    owner_id,
+                    NotificationPolicy(
+                        quiet_hours=QuietHours(
+                            enabled=True,
+                            start=time(22, 0),
+                            end=time(7, 0),
+                        )
+                    ),
+                    expected_version=0,
+                    now=fixed,
+                )
+                assert runtime.reload_policy is not None
+                await runtime.reload_policy()
+
+                assert runtime.worker.service.timezone == ZoneInfo("Asia/Seoul")
+                assert (
+                    runtime.worker.service.routing(
+                        "NORMAL", now=fixed
+                    ).deferred_by_quiet_hours
+                    is True
+                )
+
+                timezone_store = PostgresServerTimezoneStore(sessions)
+                record = await timezone_store.get()
+                assert record is not None
+                await timezone_store.update_with_yaml(
+                    "America/New_York",
+                    expected_version=record.version,
+                    config_path=config_path,
+                )
+                assert runtime.reload_policy is not None
+                await runtime.reload_policy()
+
+                assert runtime.worker.service.timezone == ZoneInfo("America/New_York")
+                assert (
+                    runtime.worker.service.routing(
+                        "NORMAL", now=fixed
+                    ).deferred_by_quiet_hours
+                    is False
+                )
+
+                stored_policy, _version = await policy_store.get(owner_id)
+                assert stored_policy.quiet_hours == QuietHours(
+                    enabled=True,
+                    start=time(22, 0),
+                    end=time(7, 0),
+                )
+            finally:
+                await engine.dispose()
+        finally:
+            await runtime.close()
+
+    asyncio.run(scenario())

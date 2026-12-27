@@ -8,7 +8,11 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
-from pda_notifications.policy import NotificationPolicy, QuietHours
+from pda_notifications.policy import (
+    NotificationPolicy,
+    QuietHours,
+    TimezoneSource,
+)
 from pda_notifications.proactive import (
     BriefingPolicy,
     ProactiveCategory,
@@ -95,7 +99,7 @@ def evaluate(
     *,
     notification_policy: NotificationPolicy | None = None,
     now: datetime = NOW,
-    timezone: str | ZoneInfo | None = None,
+    timezone: TimezoneSource = None,
     recent_activity: RecentActivity | None = None,
     daily_count: int = 0,
     category_count: int = 0,
@@ -341,6 +345,57 @@ def test_quiet_hours_defer_uses_service_timezone() -> None:
     )
     assert inbox_result.decision == "send"
     assert inbox_result.effective_channel == "inbox"
+
+
+def test_quiet_hours_defer_accepts_live_timezone_provider() -> None:
+    policy = make_policy(category_channel="push")
+    quiet = QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    notification_policy = NotificationPolicy(quiet_hours=quiet)
+    inside_seoul = datetime(2026, 12, 26, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+    zone = ["Asia/Seoul"]
+
+    def provider() -> str:
+        return zone[0]
+
+    proposal = make_proposal(due_at=inside_seoul - timedelta(minutes=1))
+
+    deferred = evaluate(
+        proposal,
+        policy,
+        notification_policy=notification_policy,
+        now=inside_seoul,
+        timezone=provider,
+    )
+    assert deferred.decision == "defer"
+    assert deferred.reason_code == ProactiveReasonCode.QUIET_HOURS
+    assert deferred.resolution_code == ProactiveResolutionCode.DEFER_QUIET_HOURS
+    assert deferred.next_review_at == datetime(2026, 12, 26, 22, 0, tzinfo=UTC)
+    assert deferred.routing.deferred_by_quiet_hours is True
+
+    zone[0] = "America/New_York"
+
+    sent = evaluate(
+        proposal,
+        policy,
+        notification_policy=notification_policy,
+        now=inside_seoul,
+        timezone=provider,
+    )
+    assert sent.decision == "send"
+    assert sent.effective_channel == "push"
+    assert sent.routing.deferred_by_quiet_hours is False
+
+    revalidated = revalidate_proactive_delivery(
+        proposal,
+        policy=policy,
+        notification_policy=notification_policy,
+        now=inside_seoul,
+        timezone=provider,
+        recent_activity=RecentActivity(),
+        daily_count=0,
+        category_count=0,
+    )
+    assert revalidated.decision == "send"
 
 
 def test_recent_activity_suppresses_greeting_but_not_briefing() -> None:

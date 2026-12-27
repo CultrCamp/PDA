@@ -395,3 +395,28 @@ def test_service_routing_uses_configured_timezone() -> None:
     )
     assert decision.push_allowed is True
     assert decision.deferred_by_quiet_hours is False
+
+
+def test_service_routing_tracks_live_timezone_provider_without_policy_change() -> None:
+    store = InMemoryNotificationStore()
+    policy = NotificationPolicy(
+        quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    )
+    zone = ["Asia/Seoul"]
+
+    def provider() -> str:
+        return zone[0]
+
+    service = NotificationService(store, now=_now, policy=policy, timezone=provider)
+    moment = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+
+    assert service.timezone == ZoneInfo("Asia/Seoul")
+    assert service.routing("NORMAL", now=moment).deferred_by_quiet_hours is True
+
+    zone[0] = "America/New_York"
+
+    assert service.timezone == ZoneInfo("America/New_York")
+    decision = service.routing("NORMAL", now=moment)
+    assert decision.push_allowed is True
+    assert decision.deferred_by_quiet_hours is False
+    assert service.policy is policy
