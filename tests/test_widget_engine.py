@@ -7,7 +7,7 @@ import time
 from uuid import uuid4
 
 import pytest
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
@@ -17,7 +17,9 @@ from pda_mcp.model import (
 )
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.widgets import (
+    RenderedWidget,
     WidgetEngine,
+    WidgetRenderArguments,
     WidgetRenderError,
     WidgetRequest,
     build_widget_render_tool,
@@ -44,14 +46,12 @@ def _manager(store: InMemoryIntegrationStore) -> MCPManager:
                 "widget_id": "card",
                 "mode": "template",
                 "template": "<section><p>{{ state }}</p></section>",
-                "placement": "screen",
                 "version": 3,
             },
             {
                 "widget_id": "guide",
                 "mode": "guideline",
                 "guideline": "render status cards",
-                "placement": "inline",
             },
         ]
 
@@ -85,7 +85,8 @@ def test_registered_template_path_resolves_widget_and_metadata() -> None:
             ),
         )
         assert rendered.mode == "template"
-        assert rendered.placement == "screen"
+        assert not hasattr(rendered, "placement")
+        assert "placement" not in RenderedWidget.__dataclass_fields__
         assert rendered.version == 3
         assert rendered.widget_id == "card"
         assert rendered.html == "<section><p>&lt;b&gt;ok&lt;/b&gt;</p></section>"
@@ -152,6 +153,7 @@ def test_guideline_path_renders_declarative_json_with_data_refs() -> None:
             ),
         )
         assert rendered.mode == "guideline"
+        assert not hasattr(rendered, "placement")
         assert rendered.guideline == "render status cards"
         assert rendered.widget_id == "guide"
         assert rendered.source == source
@@ -183,12 +185,11 @@ def test_generated_template_path_stores_source_and_data() -> None:
                 mode="generated",
                 template="<p>{{ value }}</p>",
                 data={"value": "ok"},
-                placement="screen",
             ),
         )
         assert rendered.mode == "generated"
         assert rendered.widget_id is None
-        assert rendered.placement == "screen"
+        assert not hasattr(rendered, "placement")
         assert rendered.html == "<p>ok</p>"
         assert rendered.template == "<p>{{ value }}</p>"
         assert rendered.data == {"value": "ok"}
@@ -323,6 +324,7 @@ def test_render_tool_runs_through_policy_audit_and_widget_namespace() -> None:
             "mode": "generated",
             "template": "<p>{{ value }}</p>",
             "data": {"value": "<b>x</b>"},
+            "placement": "screen",
         }
         call = await service.prepare(reader, trace, "widget.render", arguments, uuid4())
         receipt = await service.execute(reader, call.id, "widget.render", arguments)
@@ -330,6 +332,32 @@ def test_render_tool_runs_through_policy_audit_and_widget_namespace() -> None:
         assert receipt.result is not None
         assert receipt.result["html"] == "<p>&lt;b&gt;x&lt;/b&gt;</p>"
         assert receipt.result["mode"] == "generated"
+        assert "placement" not in receipt.result
         assert any(a.namespace == "widget" for a in store.audit)
 
     asyncio.run(exercise())
+
+
+def test_render_tool_arguments_omit_placement_and_still_forbid_other_extras() -> None:
+    schema = WidgetRenderArguments.model_json_schema()
+    assert "placement" not in schema["properties"]
+    assert "placement" not in WidgetRequest.model_fields
+
+    arguments = WidgetRenderArguments.model_validate(
+        {
+            "resource_id": "widget",
+            "mode": "generated",
+            "template": "<p>x</p>",
+            "placement": "screen",
+        }
+    )
+    assert not hasattr(arguments, "placement")
+    with pytest.raises(ValidationError):
+        WidgetRenderArguments.model_validate(
+            {
+                "resource_id": "widget",
+                "mode": "generated",
+                "template": "<p>x</p>",
+                "extra": True,
+            }
+        )

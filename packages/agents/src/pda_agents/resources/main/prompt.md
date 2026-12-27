@@ -55,7 +55,6 @@ Respond in JSONC using the following default response template:
     inside strings to reference values from "data".
   - "generated": `{"type":"widget","mode":"generated","template":"...","data":{...}}`
     provides a small read-only Jinja2 template rendered in a sandbox.
-  - optional "placement": "inline" (default) or "screen".
   If a widget cannot be rendered or has no data, omit the widget part and keep
   the text reply.
 

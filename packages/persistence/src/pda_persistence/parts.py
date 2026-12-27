@@ -12,7 +12,14 @@ CONTENT_PARTS_VERSION = 1
 MAX_PARTS_PER_MESSAGE = 16
 
 type RenderMode = Literal["template", "guideline", "generated"]
-type Placement = Literal["inline", "screen"]
+
+
+def _strip_legacy_placement(data: object) -> object:
+    if isinstance(data, dict) and "placement" in data:
+        cleaned = dict(data)
+        cleaned.pop("placement")
+        return cleaned
+    return data
 
 
 class PartModel(BaseModel):
@@ -33,7 +40,11 @@ class WidgetSpecPart(PartModel):
     template: str | None = Field(default=None, max_length=65536)
     source: dict[str, object] | None = None
     data: dict[str, object] = Field(default_factory=dict)
-    placement: Placement | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_legacy_placement(cls, data: object) -> object:
+        return _strip_legacy_placement(data)
 
     @model_validator(mode="after")
     def _check_mode_payload(self) -> WidgetSpecPart:
@@ -61,10 +72,14 @@ class WidgetPart(PartModel):
     type: Literal["widget"] = "widget"
     widget_id: str | None = None
     mode: RenderMode
-    placement: Placement = "inline"
     html: str
     template_hash: str
     widget_version: int = Field(default=1, ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_legacy_placement(cls, data: object) -> object:
+        return _strip_legacy_placement(data)
 
 
 class WidgetRecord(PartModel):
@@ -142,7 +157,6 @@ __all__ = [
     "MAX_PARTS_PER_MESSAGE",
     "MessagePart",
     "PartModel",
-    "Placement",
     "RenderMode",
     "ReplyPart",
     "StoredPart",

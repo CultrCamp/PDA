@@ -27,7 +27,7 @@ from uuid import UUID
 import nh3
 from jinja2 import StrictUndefined, TemplateError
 from jinja2.sandbox import SandboxedEnvironment, SecurityError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from pda_mcp.model import (
     IntegrationRepository,
@@ -53,7 +53,6 @@ MAX_DATA_DEPTH = 10
 DEFAULT_RENDER_TIMEOUT_SECONDS = 2.0
 
 type RenderMode = Literal["template", "guideline", "generated"]
-type Placement = Literal["inline", "screen"]
 type Tone = Literal["neutral", "ok", "warn", "fail"]
 
 _ALLOWED_TAGS = frozenset(
@@ -125,14 +124,12 @@ class WidgetRequest(BaseModel):
     template: str | None = None
     source: dict[str, object] | None = None
     data: dict[str, object] = Field(default_factory=dict)
-    placement: Placement | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RenderedWidget:
     widget_id: str | None
     mode: RenderMode
-    placement: Placement
     html: str
     template_hash: str
     version: int = 1
@@ -547,11 +544,9 @@ class WidgetEngine:
         if spec.mode is not WidgetMode.TEMPLATE or not spec.template:
             raise WidgetRenderError("widget_mode_mismatch")
         html = await self._render_jinja_async(spec.template, request.data)
-        placement: Placement = request.placement or spec.placement.value
         return RenderedWidget(
             widget_id=spec.widget_id,
             mode="template",
-            placement=placement,
             html=html,
             template_hash=spec.template_hash or template_hash(spec.template),
             version=spec.version,
@@ -568,7 +563,6 @@ class WidgetEngine:
             raise WidgetRenderError("widget_payload_not_allowed")
         guideline: str | None = None
         version = 1
-        placement: Placement = request.placement or "inline"
         if request.widget_id is not None:
             found = await self._find_widget(owner_id, request.widget_id)
             if found is None:
@@ -578,12 +572,10 @@ class WidgetEngine:
                 raise WidgetRenderError("widget_mode_mismatch")
             guideline = spec.guideline
             version = spec.version
-            placement = request.placement or spec.placement.value
         html = await self._render_declarative_async(request.source, request.data)
         return RenderedWidget(
             widget_id=request.widget_id,
             mode="guideline",
-            placement=placement,
             html=html,
             template_hash=canonical_hash(request.source),
             version=version,
@@ -598,11 +590,9 @@ class WidgetEngine:
         if request.widget_id is not None or request.source is not None:
             raise WidgetRenderError("widget_payload_not_allowed")
         html = await self._render_jinja_async(request.template, request.data)
-        placement: Placement = request.placement or "inline"
         return RenderedWidget(
             widget_id=None,
             mode="generated",
-            placement=placement,
             html=html,
             template_hash=template_hash(request.template),
             version=1,
@@ -656,7 +646,15 @@ class WidgetRenderArguments(ToolArguments):
     template: str | None = None
     source: dict[str, Any] | None = None
     data: dict[str, Any] = Field(default_factory=dict)
-    placement: Placement | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_legacy_placement(cls, data: object) -> object:
+        if isinstance(data, dict) and "placement" in data:
+            cleaned = dict(data)
+            cleaned.pop("placement")
+            return cleaned
+        return data
 
 
 def build_widget_render_tool(
@@ -687,7 +685,6 @@ def build_widget_render_tool(
                     template=args.template,
                     source=args.source,
                     data=dict(args.data),
-                    placement=args.placement,
                 ),
             )
         except WidgetRenderError as exc:
@@ -700,7 +697,6 @@ def build_widget_render_tool(
             return {
                 "widget_id": rendered.widget_id,
                 "mode": rendered.mode,
-                "placement": rendered.placement,
                 "template_hash": rendered.template_hash,
                 "version": rendered.version,
                 "rendered": True,
@@ -708,7 +704,6 @@ def build_widget_render_tool(
         return {
             "widget_id": rendered.widget_id,
             "mode": rendered.mode,
-            "placement": rendered.placement,
             "html": rendered.html,
             "template_hash": rendered.template_hash,
             "version": rendered.version,

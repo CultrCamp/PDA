@@ -67,7 +67,6 @@ def _widget_record() -> WidgetRecord:
         part=WidgetPart(
             widget_id="card",
             mode="template",
-            placement="screen",
             html="<section><p>ok</p></section>",
             template_hash="a" * 64,
             widget_version=2,
@@ -82,7 +81,6 @@ def _generated_widget_record() -> WidgetRecord:
         part=WidgetPart(
             widget_id=None,
             mode="generated",
-            placement="inline",
             html="<p>inline</p>",
             template_hash="b" * 64,
             widget_version=1,
@@ -127,6 +125,9 @@ def test_widget_parts_persist_for_second_device_history_and_replay(
                 widget.part,
                 generated.part,
             )
+            for part in assistant[0].parts[1:]:
+                assert isinstance(part, WidgetPart)
+                assert "placement" not in part.model_dump(mode="json")
             events = await other_device.events(settings.owner_id, 0, 50)
             types = [event.type for event in events]
             assert types.count("chat.part") == 2
@@ -136,6 +137,9 @@ def test_widget_parts_persist_for_second_device_history_and_replay(
                 widget.part,
                 generated.part,
             ]
+            for event in part_events:
+                event_json = event.model_dump(mode="json")
+                assert "placement" not in event_json["payload"]["part"]
 
         # Stored rows keep only ciphertext for rendered HTML, source and data.
         engine = create_engine(postgres_dsn)
@@ -154,7 +158,8 @@ def test_widget_parts_persist_for_second_device_history_and_replay(
         assert len(widget_rows) == 2
         template_row = next(row for row in widget_rows if row["widget_id"] == "card")
         assert template_row["render_mode"] == "template"
-        assert template_row["placement"] == "screen"
+        # The DB column keeps its server default until #297 drops it.
+        assert template_row["placement"] == "inline"
         assert b"<p>ok</p>" not in template_row["sanitized_html_cipher"]
         assert b"{{ state }}" not in template_row["source_cipher"]
         assert b"state" not in template_row["data_cipher"]
@@ -227,9 +232,16 @@ def test_ephemeral_store_keeps_widget_parts_in_memory_only() -> None:
         messages = await store.messages(owner, 0, 10)
         assistant = next(m for m in messages if m.role == "assistant")
         assert assistant.parts == (TextPart(text="상태"), _widget_record().part)
+        assert "placement" not in assistant.parts[1].model_dump(mode="json")
         events = await store.events(owner, 0, 50)
         types = [event.type for event in events if event.stream_id == turn.id]
         assert types.index("chat.part") < types.index("chat.completed")
+        part_event = next(
+            event
+            for event in events
+            if event.type == "chat.part" and event.stream_id == turn.id
+        )
+        assert "placement" not in part_event.model_dump(mode="json")["payload"]["part"]
 
     asyncio.run(exercise())
 
@@ -243,7 +255,6 @@ async def _widget_turn_manager(owner: UUID):
                 "widget_id": "card",
                 "mode": "template",
                 "template": "<p>{{ state }}</p>",
-                "placement": "screen",
                 "version": 2,
             }
         ],
@@ -332,13 +343,18 @@ def test_tool_rendered_widget_persists_events_and_replays_on_second_device(
             assert isinstance(widget_part, WidgetPart)
             assert widget_part.widget_id == "card"
             assert widget_part.mode == "template"
-            assert widget_part.placement == "screen"
+            assert not hasattr(widget_part, "placement")
+            assert "placement" not in widget_part.model_dump(mode="json")
             assert widget_part.html == "<p>&lt;b&gt;ok&lt;/b&gt;</p>"
             assert widget_part.widget_version == 2
             events = await other_device.events(owner, 0, 100)
             part_events = [event for event in events if event.type == "chat.part"]
             assert len(part_events) == 1
             assert part_events[0].payload.part == widget_part
+            assert (
+                "placement"
+                not in part_events[0].model_dump(mode="json")["payload"]["part"]
+            )
             types = [event.type for event in events]
             assert types.index("chat.part") < types.index("chat.completed")
 
@@ -374,7 +390,8 @@ def test_tool_rendered_widget_persists_events_and_replays_on_second_device(
         assert json.loads(data_text) == {"state": "<b>ok</b>"}
         widget_row = next(row for row in widget_rows if row["widget_id"] == "card")
         assert widget_row["render_mode"] == "template"
-        assert widget_row["placement"] == "screen"
+        # The DB column keeps its server default until #297 drops it.
+        assert widget_row["placement"] == "inline"
         assert widget_row["template_hash"]
 
     asyncio.run(exercise())
