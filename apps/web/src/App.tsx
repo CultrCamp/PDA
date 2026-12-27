@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AvatarMotionState } from "@pda/live2d-adapter";
 import { AvatarStage } from "./AvatarStage";
@@ -31,6 +31,7 @@ import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
 import { previousAssistantReply, turnOutcome } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
+import { resolveWidgetRailParts } from "./widgets";
 import {
   describeDegradedDiagnostics,
   detectBlockedSlot,
@@ -117,6 +118,10 @@ import { ChevronRightIcon } from "./ui/icons";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
 
+function sameWidgetParts(a: readonly WidgetPart[], b: readonly WidgetPart[]): boolean {
+  return a.length === b.length && a.every((part, index) => part === b[index]);
+}
+
 function detectBrowserCaptureCapabilities(): CaptureCapabilities {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
     return {
@@ -189,7 +194,9 @@ export function App() {
   const [voiceAvailable, setVoiceAvailable] = useState(true);
   const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
   const [ephemeralBusy, setEphemeralBusy] = useState(false);
-  const [widgetRailParts, setWidgetRailParts] = useState<WidgetPart[]>([]);
+  const [widgetRailSuppressedParts, setWidgetRailSuppressedParts] = useState<
+    WidgetPart[] | null
+  >(null);
   const { intensity: expressionIntensity } = useExpressionIntensity();
   const { reducedMotion } = useAvatarPreferences();
   const [captureCapabilities] = useState<CaptureCapabilities>(detectBrowserCaptureCapabilities);
@@ -233,6 +240,7 @@ export function App() {
   const trackerRef = useRef(new RealtimeEventTracker());
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
+  const partialWidgetListRef = useRef<WidgetPart[] | undefined>(undefined);
   const chatModeRef = useRef<ChatMode>(chatMode);
   chatModeRef.current = chatMode;
   const speechOutputRef = useRef(true);
@@ -556,7 +564,7 @@ export function App() {
       setMessages([]);
       setPartials({});
       setPartialWidgets({});
-      setWidgetRailParts([]);
+      setWidgetRailSuppressedParts(null);
       setAttachments([]);
       setAwaitingTurnId(null);
       setCancelling([]);
@@ -622,7 +630,9 @@ export function App() {
       setLastEventSeq(trackerRef.current.lastSeq);
       setPartials({});
       setPartialWidgets({});
-      setWidgetRailParts([]);
+      setWidgetRailSuppressedParts(
+        resolveWidgetRailParts(messagesRef.current, partialWidgetListRef.current),
+      );
       setEmotion(null);
       setAwaitingTurnId(null);
       setCancelling([]);
@@ -1068,7 +1078,7 @@ export function App() {
     setMessages([]);
     setPartials({});
     setPartialWidgets({});
-    setWidgetRailParts([]);
+    setWidgetRailSuppressedParts(null);
     setAttachments([]);
     setAwaitingTurnId(null);
     diagnosticsIssueRef.current = null;
@@ -1316,6 +1326,7 @@ export function App() {
   const partial = latestTurn && inProgress ? partials[latestTurn.turn_id] : undefined;
   const partialWidgetList =
     latestTurn && inProgress ? partialWidgets[latestTurn.turn_id] : undefined;
+  partialWidgetListRef.current = partialWidgetList;
   // Keep the previous reply visible until the new turn's partial or final reply arrives.
   const displayedReply =
     reply ??
@@ -1323,15 +1334,17 @@ export function App() {
       ? previousAssistantReply(messages, latestTurn?.turn_id)
       : undefined);
 
-  // Sticky widget rail: keep the last rendered widget set until a new payload arrives.
-  useEffect(() => {
-    const source = partialWidgetList ?? displayedReply?.parts;
-    if (!source) return;
-    const widgets = source.filter(
-      (part): part is WidgetPart => part.type === "widget" && part.placement === "screen",
-    );
-    if (widgets.length > 0) setWidgetRailParts(widgets);
-  }, [displayedReply, partialWidgetList]);
+  // Sticky widget rail: stream partial widgets, otherwise keep the latest succeeded reply's
+  // widgets until a new widget set arrives. Cancelled/failed turns never populate the rail.
+  const resolvedWidgetRailParts = useMemo(
+    () => resolveWidgetRailParts(messages, partialWidgetList),
+    [messages, partialWidgetList],
+  );
+  const widgetRailParts =
+    widgetRailSuppressedParts !== null &&
+    sameWidgetParts(widgetRailSuppressedParts, resolvedWidgetRailParts)
+      ? []
+      : resolvedWidgetRailParts;
 
   const baseAvatarMotion: AvatarMotionState =
     Object.keys(partials).length > 0 || turns.some((turn) => turn.state === "running")
@@ -1572,7 +1585,6 @@ export function App() {
                       latestTurn={latestTurn}
                       reply={displayedReply}
                       partial={partial}
-                      partialWidgetList={partialWidgetList}
                       inProgress={inProgress}
                       cancelling={cancelling}
                       onCancel={(turnId) => void cancel(turnId)}

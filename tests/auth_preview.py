@@ -123,7 +123,6 @@ def preview():
                 "widget_id": "server-card",
                 "mode": "template",
                 "template": "<p>{{ state }}</p>",
-                "placement": "inline",
             }
         ]
 

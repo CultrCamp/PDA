@@ -114,7 +114,6 @@ def _widget_record(rendered: RenderedWidget) -> WidgetRecord:
     part = WidgetPart(
         widget_id=rendered.widget_id,
         mode=rendered.mode,
-        placement=rendered.placement,
         html=rendered.html,
         template_hash=rendered.template_hash,
         widget_version=rendered.version,
@@ -530,7 +529,6 @@ class ChatWorker:
                                 template=part.template,
                                 source=part.source,
                                 data=part.data,
-                                placement=part.placement,
                             ),
                         )
                 except (WidgetRenderError, TimeoutError) as exc:

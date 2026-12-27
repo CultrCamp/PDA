@@ -107,7 +107,6 @@ def test_data_tool_then_widget_render_returns_compact_metadata_and_stores_widget
                     "widget_id": "card",
                     "mode": "template",
                     "template": "<p>{{ state }}</p>",
-                    "placement": "screen",
                     "version": 2,
                 }
             ],
@@ -134,7 +133,8 @@ def test_data_tool_then_widget_render_returns_compact_metadata_and_stores_widget
                             name=widget_alias,
                             arguments=(
                                 '{"mode":"template","widget_id":"card",'
-                                '"data":{"state":"<b>ok</b>"}}'
+                                '"data":{"state":"<b>ok</b>"},'
+                                '"placement":"screen"}'
                             ),
                         ),
                     )
@@ -163,6 +163,12 @@ def test_data_tool_then_widget_render_returns_compact_metadata_and_stores_widget
             tool for tool in provider.requests[1].tools if tool.name == widget_alias
         ]
         assert len(widget_tools) == 1
+        parameters = widget_tools[0].parameters
+        assert isinstance(parameters, dict)
+        properties = parameters.get("properties")
+        assert isinstance(properties, dict)
+        assert "placement" not in properties
+        assert "placement" not in widget_tools[0].description.lower()
         widget_message = next(
             message
             for message in provider.requests[2].messages
@@ -172,7 +178,7 @@ def test_data_tool_then_widget_render_returns_compact_metadata_and_stores_widget
         assert '"rendered":true' in widget_message.text
         assert '"widget_id":"card"' in widget_message.text
         assert '"version":2' in widget_message.text
-        assert '"placement":"screen"' in widget_message.text
+        assert '"placement"' not in widget_message.text
         assert '"html"' not in widget_message.text
         assert "<p>" not in widget_message.text
         assert '"template":' not in widget_message.text
@@ -187,7 +193,8 @@ def test_data_tool_then_widget_render_returns_compact_metadata_and_stores_widget
         widget = stored[1]
         assert widget.part.widget_id == "card"
         assert widget.part.mode == "template"
-        assert widget.part.placement == "screen"
+        assert not hasattr(widget.part, "placement")
+        assert "placement" not in widget.part.model_dump(mode="json")
         assert widget.part.widget_version == 2
         assert widget.part.html == "<p>&lt;b&gt;ok&lt;/b&gt;</p>"
         assert widget.template == "<p>{{ state }}</p>"
@@ -226,7 +233,6 @@ def test_widget_render_guideline_mode_stores_guideline_source_and_data(
                     "widget_id": "guide",
                     "mode": "guideline",
                     "guideline": "show status cards",
-                    "placement": "inline",
                     "version": 3,
                 }
             ],
@@ -275,7 +281,8 @@ def test_widget_render_guideline_mode_stores_guideline_source_and_data(
         assert isinstance(widget, WidgetRecord)
         assert widget.part.widget_id == "guide"
         assert widget.part.mode == "guideline"
-        assert widget.part.placement == "inline"
+        assert not hasattr(widget.part, "placement")
+        assert "placement" not in widget.part.model_dump(mode="json")
         assert widget.part.widget_version == 3
         assert "Status" in widget.part.html
         assert "ok" in widget.part.html

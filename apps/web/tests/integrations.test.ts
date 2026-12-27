@@ -17,7 +17,11 @@ import {
   summarizeToolEffects,
   transportSummary,
 } from "../src/integrations.ts";
-import type { IntegrationItem, IntegrationToolItem } from "../src/integrations.ts";
+import type {
+  IntegrationItem,
+  IntegrationToolItem,
+  WidgetSpecItem,
+} from "../src/integrations.ts";
 
 function integration(overrides: Partial<IntegrationItem> = {}): IntegrationItem {
   return {
@@ -245,4 +249,28 @@ test("post-create discovery failures are classified so the UI can keep the saved
 
 test("kind labels cover every supported transport", () => {
   assert.deepEqual(Object.keys(KIND_LABELS).sort(), ["mcp_http", "mcp_stdio", "native"]);
+});
+
+test("WidgetSpecItem carries mode, version and enabled without placement", () => {
+  const widget: WidgetSpecItem = {
+    widget_id: "clock.time",
+    mode: "template",
+    template: "<p>{{ local }}</p>",
+    guideline: null,
+    params_schema: {},
+    version: 1,
+    template_hash: "a".repeat(64),
+    enabled: false,
+  };
+  assert.equal(Object.hasOwn(widget, "placement"), false);
+  assert.deepEqual(Object.keys(widget).sort(), [
+    "enabled",
+    "guideline",
+    "mode",
+    "params_schema",
+    "template",
+    "template_hash",
+    "version",
+    "widget_id",
+  ]);
 });

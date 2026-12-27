@@ -62,7 +62,6 @@ _WIDGET: dict[str, object] = {
             "offset": {"type": "string"},
         },
     },
-    "placement": "inline",
     "version": 1,
 }
 

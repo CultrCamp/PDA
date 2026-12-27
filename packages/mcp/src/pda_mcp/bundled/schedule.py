@@ -217,7 +217,6 @@ _WIDGET: dict[str, object] = {
             "items": {"type": "array"},
         },
     },
-    "placement": "inline",
     "version": 1,
 }
 

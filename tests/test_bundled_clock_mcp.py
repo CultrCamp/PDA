@@ -178,8 +178,12 @@ def test_clock_widget_capability_renders_registered_template() -> None:
                 widget_enabled=True,
             ),
         )
+        raw_widgets = await MemoryBundledClient(_clock()).list_widgets()
+        assert [item["widget_id"] for item in raw_widgets] == ["clock.time"]
+        assert "placement" not in raw_widgets[0]
         widgets = await manager.list_widgets(owner, integration.id)
         assert [item.widget_id for item in widgets] == ["clock.time"]
+        assert "placement" not in widgets[0].model_dump(mode="json")
         assert validate_widget_spec(widgets[0].model_dump()).template_hash
         result = await manager.call_tool(owner, integration.id, "clock.now", {})
         rendered = await WidgetEngine(store).render(

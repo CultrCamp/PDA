@@ -1,20 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ChatEvent, Message, WidgetPart } from "../src/chat.ts";
+import type { ChatEvent, Message, MessagePart, WidgetPart } from "../src/chat.ts";
 import { RealtimeEventTracker, mergeMessages } from "../src/realtime.ts";
-import {
-  inlineWidgetParts,
-  screenWidgetParts,
-  widgetParts,
-  wrapWidgetDocument,
-} from "../src/widgets.ts";
+import { resolveWidgetRailParts, widgetParts, wrapWidgetDocument } from "../src/widgets.ts";
 
 function widget(overrides: Partial<WidgetPart> = {}): WidgetPart {
   return {
     type: "widget",
     widget_id: "card",
     mode: "template",
-    placement: "inline",
     html: "<p>ok</p>",
     template_hash: "a".repeat(64),
     widget_version: 1,
@@ -56,36 +50,128 @@ test("wrapWidgetDocument embeds sanitized html with a restrictive CSP and no scr
   assert.doesNotMatch(doc, /<script/i);
 });
 
-test("widget placement helpers split inline and screen widgets", () => {
-  const parts = [
+test("widgetParts returns every widget part in order and ignores legacy placement", () => {
+  const legacy = {
+    ...widget({ widget_id: "legacy-card", mode: "guideline" }),
+    placement: "inline",
+  } as WidgetPart;
+  const parts: readonly MessagePart[] = [
     { type: "text", text: "본문" },
-    widget(),
-    widget({ placement: "screen", widget_id: "screen-card" }),
-  ] as const;
-  assert.equal(widgetParts(parts).length, 2);
+    widget({ widget_id: "template-card", mode: "template" }),
+    legacy,
+    widget({ widget_id: "generated-card", mode: "generated" }),
+  ];
+  const widgets = widgetParts(parts);
   assert.deepEqual(
-    inlineWidgetParts(parts).map((part) => part.widget_id),
-    ["card"],
+    widgets.map((part) => part.widget_id),
+    ["template-card", "legacy-card", "generated-card"],
   );
   assert.deepEqual(
-    screenWidgetParts(parts).map((part) => part.widget_id),
-    ["screen-card"],
+    widgets.map((part) => part.mode),
+    ["template", "guideline", "generated"],
   );
 });
 
-test("RealtimeEventTracker collects chat.part once and clears it on terminal", () => {
+function railMessage(
+  overrides: Partial<Pick<Message, "role" | "state" | "parts">> = {},
+): Pick<Message, "role" | "state" | "parts"> {
+  return { role: "assistant", state: "succeeded", parts: [], ...overrides };
+}
+
+test("resolveWidgetRailParts shows streaming partial widgets while in progress", () => {
+  const previous = widget({ widget_id: "previous" });
+  const streaming = widget({ widget_id: "streaming" });
+  const messages = [
+    railMessage({ parts: [previous] }),
+    railMessage({ state: "running" }),
+  ];
+  assert.deepEqual(
+    resolveWidgetRailParts(messages, [streaming]).map((part) => part.widget_id),
+    ["streaming"],
+  );
+});
+
+test("resolveWidgetRailParts shows widgets from the latest succeeded assistant reply", () => {
+  const messages = [
+    railMessage({ parts: [widget({ widget_id: "first" })] }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [widget({ widget_id: "second" })] }),
+  ];
+  assert.deepEqual(
+    resolveWidgetRailParts(messages).map((part) => part.widget_id),
+    ["second"],
+  );
+});
+
+test("resolveWidgetRailParts keeps previous succeeded widgets across a text-only follow-up", () => {
+  const previous = [widget({ widget_id: "sticky" })];
+  const messages = [
+    railMessage({ parts: previous }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [{ type: "text", text: "후속 답변" }] }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(messages), previous);
+});
+
+test("resolveWidgetRailParts replaces widgets when a newer succeeded reply has widgets", () => {
+  const first = widget({ widget_id: "first" });
+  const second = widget({ widget_id: "second" });
+  const messages = [
+    railMessage({ parts: [first] }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [{ type: "text", text: "중간 답변" }] }),
+    railMessage({ role: "user" }),
+    railMessage({ parts: [second] }),
+  ];
+  const resolved = resolveWidgetRailParts(messages);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0], second);
+});
+
+test("resolveWidgetRailParts drops cancelled turn partial widgets when the stream clears", () => {
+  const previous = [widget({ widget_id: "previous" })];
+  const cancelledPartial = [widget({ widget_id: "cancelled-partial" })];
+  const withPrevious = [
+    railMessage({ parts: previous }),
+    railMessage({ role: "user", state: "cancelled" }),
+    railMessage({ state: "cancelled" }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(withPrevious, cancelledPartial), cancelledPartial);
+  assert.deepEqual(resolveWidgetRailParts(withPrevious, undefined), previous);
+  const withoutPrevious = [
+    railMessage({ role: "user", state: "failed" }),
+    railMessage({ state: "failed" }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(withoutPrevious, undefined), []);
+});
+
+test("resolveWidgetRailParts ignores cancelled/failed widgets and returns [] for empty history", () => {
+  const messages = [
+    railMessage({ role: "user" }),
+    railMessage({ state: "cancelled", parts: [widget({ widget_id: "cancelled" })] }),
+    railMessage({ state: "failed", parts: [widget({ widget_id: "failed" })] }),
+  ];
+  assert.deepEqual(resolveWidgetRailParts(messages), []);
+  assert.deepEqual(resolveWidgetRailParts([]), []);
+});
+
+test("RealtimeEventTracker collects chat.part without placement and clears it on terminal", () => {
   const tracker = new RealtimeEventTracker();
   const streamId = "22222222-2222-4222-8222-222222222222";
   assert.equal(tracker.apply(makeEvent({ type: "chat.started", seq: 1 })).applied, true);
   const partEvent = makeEvent({
     type: "chat.part",
     seq: 2,
-    payload: { part: widget({ placement: "screen" }) },
+    payload: { part: widget({ mode: "generated" }) },
   });
   assert.equal(tracker.apply(partEvent).applied, true);
   assert.equal(tracker.apply(partEvent).applied, false);
   assert.equal(tracker.parts[streamId]?.length, 1);
-  assert.equal(tracker.parts[streamId]?.[0].placement, "screen");
+  assert.equal(tracker.parts[streamId]?.[0].mode, "generated");
+  assert.equal(
+    Object.hasOwn(tracker.parts[streamId]?.[0] ?? {}, "placement"),
+    false,
+  );
   assert.equal(tracker.apply(makeEvent({ type: "chat.completed", seq: 3 })).applied, true);
   assert.equal(tracker.parts[streamId], undefined);
 });
@@ -110,9 +196,14 @@ test("mergeMessages keeps parts on newer message versions", () => {
       ...existing[0],
       state: "succeeded",
       version: 2,
-      parts: [{ type: "text", text: "본문" }, widget()],
+      parts: [{ type: "text", text: "본문" }, widget({ mode: "generated" })],
     },
   ];
   const merged = mergeMessages(existing, incoming);
   assert.equal(merged[0].parts?.length, 2);
+  assert.deepEqual(merged[0].parts, incoming[0].parts);
+  assert.equal(
+    merged[0].parts?.some((part) => Object.hasOwn(part, "placement")),
+    false,
+  );
 });

@@ -130,6 +130,7 @@ def test_schedule_tools_expose_crud_schemas_and_stay_separate_from_calendar() ->
         )
         widgets = await client.list_widgets()
         assert [item["widget_id"] for item in widgets] == ["schedule.items"]
+        assert "placement" not in widgets[0]
 
     asyncio.run(exercise())
 

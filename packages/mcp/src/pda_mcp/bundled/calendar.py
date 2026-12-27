@@ -90,7 +90,6 @@ _WIDGET: dict[str, object] = {
             "timezone": {"type": "string"},
         },
     },
-    "placement": "inline",
     "version": 1,
 }
 

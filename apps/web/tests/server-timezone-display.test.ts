@@ -75,7 +75,6 @@ const { ChatMessages } = chatMessagesModule as {
     latestTurn: Message | undefined;
     reply: Message | undefined;
     partial: string | undefined;
-    partialWidgetList: undefined;
     inProgress: boolean;
     cancelling: readonly string[];
     onCancel: (turnId: string) => void;
@@ -131,7 +130,6 @@ function renderChatMessages(initialState: ServerTimezoneState, createdAt: string
         latestTurn: message(createdAt),
         reply: undefined,
         partial: undefined,
-        partialWidgetList: undefined,
         inProgress: false,
         cancelling: [],
         onCancel: () => {},

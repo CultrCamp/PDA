@@ -123,11 +123,6 @@ class WidgetMode(StrEnum):
     GUIDELINE = "guideline"
 
 
-class WidgetPlacement(StrEnum):
-    INLINE = "inline"
-    SCREEN = "screen"
-
-
 class IntegrationCreate(Model):
     label: Label
     kind: IntegrationKind = IntegrationKind.MCP_HTTP
@@ -277,10 +272,18 @@ class WidgetSpec(Model):
     template: str | None = None
     guideline: str | None = None
     params_schema: dict[str, object] = Field(default_factory=dict)
-    placement: WidgetPlacement = WidgetPlacement.INLINE
     version: int = Field(default=1, ge=1)
     template_hash: str = ""
     enabled: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_legacy_placement(cls, data: object) -> object:
+        if isinstance(data, dict) and "placement" in data:
+            cleaned = dict(data)
+            cleaned.pop("placement")
+            return cleaned
+        return data
 
     @model_validator(mode="after")
     def _check_payload(self) -> WidgetSpec:
@@ -402,7 +405,6 @@ __all__ = [
     "TransportKind",
     "WidgetId",
     "WidgetMode",
-    "WidgetPlacement",
     "WidgetSpec",
     "canonical_hash",
     "template_hash",

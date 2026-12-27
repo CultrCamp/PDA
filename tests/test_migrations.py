@@ -1,7 +1,10 @@
 """Alembic migration baseline tests (ADR-023)."""
 
 import asyncio
+import json
+from secrets import token_bytes
 from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -10,6 +13,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from pda_mcp.model import WidgetMode
 from pda_persistence.alembic_runner import (
     MigrationError,
     _is_ignorable_migration_error,
@@ -21,7 +25,11 @@ from pda_persistence.alembic_runner import (
     require_head,
 )
 from pda_persistence.db import create_engine, create_sessionmaker
+from pda_persistence.integrations import PostgresIntegrationStore
+from pda_persistence.parts import WidgetPart
+from pda_persistence.postgres import PostgresChat
 from pda_persistence.schema import metadata
+from pda_persistence.settings import ChatCipher
 
 EXPECTED_ORDER = [
     "0001_base.sql",
@@ -61,6 +69,7 @@ EXPECTED_ORDER = [
     "0035_context_capture_limits.sql",
     "0036_chat_submission_receipt.sql",
     "0037_chat_submission_tombstone.sql",
+    "0038_drop_widget_placement.sql",
 ]
 
 
@@ -566,6 +575,16 @@ def test_schema_metadata_covers_owner_table() -> None:
     owner_table = metadata.tables["owner"]
     assert {column.name for column in owner_table.columns} >= {"id", "created_at"}
     assert select(owner_table).limit(1) is not None
+
+
+def test_schema_metadata_drops_widget_placement() -> None:
+    for table_name, constraint_name in (
+        ("widget_instance", "widget_instance_placement_check"),
+        ("widget_registry", "widget_registry_placement_check"),
+    ):
+        table = metadata.tables[table_name]
+        assert "placement" not in table.c
+        assert constraint_name not in {c.name for c in table.constraints}
 
 
 def test_owner_event_sequence_defaults_zero_and_rejects_negative(
@@ -1203,6 +1222,553 @@ def test_context_capture_limits_migration_downgrade_removes_missing_rows(
                         )
                 finally:
                     await savepoint.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downgrade(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+
+        def encrypt_field(value: object, binding: bytes) -> bytes:
+            encoded = (
+                value
+                if isinstance(value, str)
+                else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            )
+            return cipher.encrypt(encoded, binding)[0]
+
+        owner_id = uuid4()
+        persona_id = uuid4()
+        conversation_id = uuid4()
+        job_id = uuid4()
+        message_id = uuid4()
+        text_part_id = uuid4()
+        template_part_id = uuid4()
+        guideline_part_id = uuid4()
+        integration_id = uuid4()
+
+        message_text = "위젯 응답"
+        template_html = "<section><p>ok</p></section>"
+        template_source = "<section><p>{{ state }}</p></section>"
+        template_data = {"state": "ok"}
+        template_hash = "a" * 64
+        guideline_html = "<p>guide</p>"
+        guideline_source = {
+            "guideline": "Render a compact table.",
+            "source": {"rows": [{"name": "cpu", "value": 42}]},
+        }
+        guideline_data = {"rows": [{"name": "cpu", "value": 42}]}
+        guideline_hash = "c" * 64
+
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "b8e4f1a6c2d9")
+                )
+                await connection.commit()
+
+            message_cipher, _ = cipher.encrypt(message_text, message_id.bytes)
+            text_cipher, _ = cipher.encrypt(message_text, text_part_id.bytes)
+
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("INSERT INTO owner (id) VALUES (:owner)"),
+                    {"owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO persona (id, owner_id, name, core_version) "
+                        "VALUES (:persona, :owner, 'Main', 1)"
+                    ),
+                    {"persona": persona_id, "owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO conversation "
+                        "(id, owner_id, persona_id, active) "
+                        "VALUES (:conversation, :owner, :persona, true)"
+                    ),
+                    {
+                        "conversation": conversation_id,
+                        "owner": owner_id,
+                        "persona": persona_id,
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO chat_job "
+                        "(id, conversation_id, input_sequence, idempotency_key, "
+                        "trace_id, state) "
+                        "VALUES (:job, :conversation, 1, :idempotency, :trace, "
+                        "'succeeded')"
+                    ),
+                    {
+                        "job": job_id,
+                        "conversation": conversation_id,
+                        "idempotency": uuid4(),
+                        "trace": uuid4(),
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO message "
+                        "(id, conversation_id, turn_id, sequence, role, "
+                        "content_cipher, key_version) "
+                        "VALUES (:message, :conversation, :job, 1, 'assistant', "
+                        ":content, 1)"
+                    ),
+                    {
+                        "message": message_id,
+                        "conversation": conversation_id,
+                        "job": job_id,
+                        "content": message_cipher,
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO message_part "
+                        "(id, message_id, position, part_type, "
+                        "text_or_ref_cipher, key_version) "
+                        "VALUES (:id, :message, 0, 'text', :cipher, 1)"
+                    ),
+                    {
+                        "id": text_part_id,
+                        "message": message_id,
+                        "cipher": text_cipher,
+                    },
+                )
+
+                async def insert_widget_part(
+                    *,
+                    part_id: UUID,
+                    position: int,
+                    widget_id: str,
+                    render_mode: str,
+                    placement: str,
+                    template_hash_value: str,
+                    html: str,
+                    source: object,
+                    data: object,
+                    widget_version: int,
+                ) -> None:
+                    html_cipher, key_version = cipher.encrypt(html, part_id.bytes)
+                    source_cipher = encrypt_field(source, part_id.bytes)
+                    data_cipher = encrypt_field(data, part_id.bytes)
+                    await connection.execute(
+                        text(
+                            "INSERT INTO message_part "
+                            "(id, message_id, position, part_type, "
+                            "rendered_html_cipher, source_spec_cipher, "
+                            "data_cipher, widget_version, key_version, "
+                            "render_status) "
+                            "VALUES (:id, :message, :position, 'widget', "
+                            ":html, :source, :data, :widget_version, "
+                            ":key_version, 'succeeded')"
+                        ),
+                        {
+                            "id": part_id,
+                            "message": message_id,
+                            "position": position,
+                            "html": html_cipher,
+                            "source": source_cipher,
+                            "data": data_cipher,
+                            "widget_version": widget_version,
+                            "key_version": key_version,
+                        },
+                    )
+                    await connection.execute(
+                        text(
+                            "INSERT INTO widget_instance "
+                            "(message_part_id, widget_id, template_hash, "
+                            "render_mode, placement, sanitized_html_cipher, "
+                            "source_cipher, data_cipher, key_version) "
+                            "VALUES (:part, :widget, :hash, :mode, :placement, "
+                            ":html, :source, :data, :key_version)"
+                        ),
+                        {
+                            "part": part_id,
+                            "widget": widget_id,
+                            "hash": template_hash_value,
+                            "mode": render_mode,
+                            "placement": placement,
+                            "html": html_cipher,
+                            "source": source_cipher,
+                            "data": data_cipher,
+                            "key_version": key_version,
+                        },
+                    )
+
+                await insert_widget_part(
+                    part_id=template_part_id,
+                    position=1,
+                    widget_id="card",
+                    render_mode="template",
+                    placement="inline",
+                    template_hash_value=template_hash,
+                    html=template_html,
+                    source=template_source,
+                    data=template_data,
+                    widget_version=2,
+                )
+                await insert_widget_part(
+                    part_id=guideline_part_id,
+                    position=2,
+                    widget_id="guide",
+                    render_mode="guideline",
+                    placement="screen",
+                    template_hash_value=guideline_hash,
+                    html=guideline_html,
+                    source=guideline_source,
+                    data=guideline_data,
+                    widget_version=3,
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration "
+                        "(id, owner_id, label, kind, endpoint, widget_enabled, "
+                        "created_at, updated_at) "
+                        "VALUES (:integration, :owner, 'monitoring', 'mcp_http', "
+                        "'https://mcp.example.test/mcp', true, now(), now())"
+                    ),
+                    {"integration": integration_id, "owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO widget_registry "
+                        "(integration_id, widget_id, version, mode, "
+                        "template_or_guideline, template_hash, params_schema, "
+                        "placement, enabled) "
+                        "VALUES (:integration, 'card', 2, 'template', "
+                        "'<p>{{ state }}</p>', :hash, '{}'::jsonb, 'inline', true), "
+                        "(:integration, 'guide', 1, 'guideline', "
+                        "'Render a compact table.', :guideline_hash, "
+                        "'{\"type\":\"object\"}'::jsonb, 'screen', true)"
+                    ),
+                    {
+                        "integration": integration_id,
+                        "hash": template_hash,
+                        "guideline_hash": guideline_hash,
+                    },
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT table_name || '.' || column_name "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name IN "
+                                "('widget_instance', 'widget_registry')"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                constraints = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT conname FROM pg_constraint "
+                                "WHERE conrelid IN ("
+                                "'widget_instance'::regclass, "
+                                "'widget_registry'::regclass)"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert "widget_instance.placement" not in columns
+            assert "widget_registry.placement" not in columns
+            assert "widget_instance_placement_check" not in constraints
+            assert "widget_registry_placement_check" not in constraints
+
+            sessions = create_sessionmaker(engine)
+            chat = PostgresChat(sessions, cipher)
+            messages = await chat.messages(owner_id, 0, 10)
+            assert [item.text for item in messages] == [message_text]
+            widget_parts = [
+                part for part in messages[0].parts if isinstance(part, WidgetPart)
+            ]
+            assert [part.widget_id for part in widget_parts] == ["card", "guide"]
+            assert [part.mode for part in widget_parts] == ["template", "guideline"]
+            assert [part.html for part in widget_parts] == [
+                template_html,
+                guideline_html,
+            ]
+            assert [part.template_hash for part in widget_parts] == [
+                template_hash,
+                guideline_hash,
+            ]
+            assert [part.widget_version for part in widget_parts] == [2, 3]
+
+            expected_payloads = (
+                (
+                    template_part_id,
+                    "card",
+                    "template",
+                    template_hash,
+                    template_html,
+                    template_source,
+                    template_data,
+                    2,
+                ),
+                (
+                    guideline_part_id,
+                    "guide",
+                    "guideline",
+                    guideline_hash,
+                    guideline_html,
+                    guideline_source,
+                    guideline_data,
+                    3,
+                ),
+            )
+            async with engine.connect() as connection:
+                for (
+                    part_id,
+                    widget_id,
+                    render_mode,
+                    expected_hash,
+                    expected_html,
+                    expected_source,
+                    expected_data,
+                    expected_version,
+                ) in expected_payloads:
+                    message_part_row = (
+                        await connection.execute(
+                            text(
+                                "SELECT rendered_html_cipher, source_spec_cipher, "
+                                "data_cipher, widget_version, key_version "
+                                "FROM message_part WHERE id = :id"
+                            ),
+                            {"id": part_id},
+                        )
+                    ).one()
+                    assert (
+                        cipher.decrypt(
+                            message_part_row.rendered_html_cipher,
+                            message_part_row.key_version,
+                            part_id.bytes,
+                        )
+                        == expected_html
+                    )
+                    expected_source_text = (
+                        expected_source
+                        if isinstance(expected_source, str)
+                        else json.dumps(
+                            expected_source,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                    )
+                    assert (
+                        cipher.decrypt(
+                            message_part_row.source_spec_cipher,
+                            message_part_row.key_version,
+                            part_id.bytes,
+                        )
+                        == expected_source_text
+                    )
+                    assert json.loads(
+                        cipher.decrypt(
+                            message_part_row.data_cipher,
+                            message_part_row.key_version,
+                            part_id.bytes,
+                        )
+                    ) == expected_data
+                    assert message_part_row.widget_version == expected_version
+
+                    widget_row = (
+                        await connection.execute(
+                            text(
+                                "SELECT widget_id, template_hash, render_mode, "
+                                "sanitized_html_cipher, source_cipher, "
+                                "data_cipher, key_version "
+                                "FROM widget_instance WHERE message_part_id = :id"
+                            ),
+                            {"id": part_id},
+                        )
+                    ).one()
+                    assert widget_row.widget_id == widget_id
+                    assert widget_row.template_hash == expected_hash
+                    assert widget_row.render_mode == render_mode
+                    assert (
+                        cipher.decrypt(
+                            widget_row.sanitized_html_cipher,
+                            widget_row.key_version,
+                            part_id.bytes,
+                        )
+                        == expected_html
+                    )
+                    assert (
+                        cipher.decrypt(
+                            widget_row.source_cipher,
+                            widget_row.key_version,
+                            part_id.bytes,
+                        )
+                        == expected_source_text
+                    )
+                    assert json.loads(
+                        cipher.decrypt(
+                            widget_row.data_cipher,
+                            widget_row.key_version,
+                            part_id.bytes,
+                        )
+                    ) == expected_data
+
+            integrations = PostgresIntegrationStore(sessions, cipher)
+            registry = await integrations.list_widgets(owner_id, integration_id)
+            assert [widget.widget_id for widget in registry] == ["card", "guide"]
+            card, guide = registry
+            assert card.mode is WidgetMode.TEMPLATE
+            assert card.template == "<p>{{ state }}</p>"
+            assert card.guideline is None
+            assert card.version == 2
+            assert card.template_hash == template_hash
+            assert card.params_schema == {}
+            assert card.enabled is True
+            assert "placement" not in card.model_dump(mode="json")
+            assert guide.mode is WidgetMode.GUIDELINE
+            assert guide.guideline == "Render a compact table."
+            assert guide.template is None
+            assert guide.version == 1
+            assert guide.template_hash == guideline_hash
+            assert guide.params_schema == {"type": "object"}
+            assert "placement" not in guide.model_dump(mode="json")
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "b8e4f1a6c2d9")
+                )
+                await connection.commit()
+
+            async with engine.begin() as connection:
+                restored_defaults = {
+                    row.table_name: row.column_default
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT table_name, column_default "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND column_name = 'placement' "
+                                "AND table_name IN "
+                                "('widget_instance', 'widget_registry')"
+                            )
+                        )
+                    ).all()
+                }
+                assert set(restored_defaults) == {
+                    "widget_instance",
+                    "widget_registry",
+                }
+                for default in restored_defaults.values():
+                    assert default is not None
+                    assert "inline" in default
+                restored_constraints = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT conname FROM pg_constraint "
+                                "WHERE conrelid IN ("
+                                "'widget_instance'::regclass, "
+                                "'widget_registry'::regclass)"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert {
+                    "widget_instance_placement_check",
+                    "widget_registry_placement_check",
+                } <= restored_constraints
+                instance_placements = (
+                    (
+                        await connection.execute(
+                            text("SELECT placement FROM widget_instance")
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert set(instance_placements) == {"inline"}
+                registry_placements = (
+                    (
+                        await connection.execute(
+                            text("SELECT placement FROM widget_registry")
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert set(registry_placements) == {"inline"}
+                for table_name in ("widget_instance", "widget_registry"):
+                    savepoint = await connection.begin_nested()
+                    try:
+                        with pytest.raises(IntegrityError):
+                            await connection.execute(
+                                text(
+                                    f"UPDATE {table_name} "
+                                    "SET placement = 'sidebar'"
+                                )
+                            )
+                    finally:
+                        await savepoint.rollback()
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                replayed_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT table_name || '.' || column_name "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name IN "
+                                "('widget_instance', 'widget_registry')"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert "widget_instance.placement" not in replayed_columns
+            assert "widget_registry.placement" not in replayed_columns
+            replayed = await chat.messages(owner_id, 0, 10)
+            replayed_widgets = [
+                part for part in replayed[0].parts if isinstance(part, WidgetPart)
+            ]
+            assert [part.widget_id for part in replayed_widgets] == ["card", "guide"]
+            assert [part.html for part in replayed_widgets] == [
+                template_html,
+                guideline_html,
+            ]
+            assert [part.widget_version for part in replayed_widgets] == [2, 3]
+            registry_after = await integrations.list_widgets(
+                owner_id, integration_id
+            )
+            assert [widget.widget_id for widget in registry_after] == [
+                "card",
+                "guide",
+            ]
         finally:
             await engine.dispose()
 

@@ -77,7 +77,6 @@ def validate_widget_spec(raw: dict[str, object]) -> WidgetSpec:
     """Validate one discovered widget definition before caching it."""
     mode = WidgetMode(str(raw.get("mode", "template")))
     params_schema = _validate_schema(raw.get("params_schema"))
-    placement = str(raw.get("placement", "inline"))
     version = _version(raw)
     if mode is WidgetMode.TEMPLATE:
         template = validate_template(str(raw.get("template", "")))
@@ -86,7 +85,6 @@ def validate_widget_spec(raw: dict[str, object]) -> WidgetSpec:
             mode=mode,
             template=template,
             params_schema=params_schema,
-            placement=placement,  # type: ignore[arg-type]
             version=version,
             template_hash=template_hash(template),
             enabled=bool(raw.get("enabled", True)),
@@ -98,7 +96,6 @@ def validate_widget_spec(raw: dict[str, object]) -> WidgetSpec:
             mode=mode,
             guideline=guideline,
             params_schema=params_schema,
-            placement=placement,  # type: ignore[arg-type]
             version=version,
             template_hash=template_hash(guideline),
             enabled=bool(raw.get("enabled", True)),

@@ -21,7 +21,6 @@ from pda_mcp.model import (
     MCPServerAuthType,
     OAuth2Flow,
     WidgetMode,
-    WidgetPlacement,
     WidgetSpec,
 )
 from pda_persistence.db import (
@@ -106,7 +105,6 @@ def _row_to_widget(row) -> WidgetSpec:
         template=payload if mode is WidgetMode.TEMPLATE else None,
         guideline=payload if mode is WidgetMode.GUIDELINE else None,
         params_schema=dict(row["params_schema"] or {}),
-        placement=WidgetPlacement(row["placement"]),
         version=row["version"],
         template_hash=row["template_hash"],
         enabled=row["enabled"],
@@ -426,7 +424,6 @@ class PostgresIntegrationStore:
                             ),
                             "template_hash": widget.template_hash,
                             "params_schema": dict(widget.params_schema),
-                            "placement": widget.placement.value,
                             "enabled": widget.enabled,
                         }
                         for widget in widgets

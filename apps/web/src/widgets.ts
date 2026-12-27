@@ -1,4 +1,4 @@
-import type { MessagePart, WidgetPart } from "./chat";
+import type { Message, MessagePart, WidgetPart } from "./chat";
 
 const WIDGET_DOCUMENT_STYLE = `
 :root { color-scheme: light dark; }
@@ -60,14 +60,17 @@ export function widgetParts(parts: readonly MessagePart[] | undefined): WidgetPa
   return (parts ?? []).filter((part): part is WidgetPart => part.type === "widget");
 }
 
-export function inlineWidgetParts(
-  parts: readonly MessagePart[] | undefined,
+export function resolveWidgetRailParts(
+  messages: readonly Pick<Message, "role" | "state" | "parts">[],
+  partialWidgetList?: readonly WidgetPart[],
 ): WidgetPart[] {
-  return widgetParts(parts).filter((part) => part.placement !== "screen");
-}
-
-export function screenWidgetParts(
-  parts: readonly MessagePart[] | undefined,
-): WidgetPart[] {
-  return widgetParts(parts).filter((part) => part.placement === "screen");
+  const partial = widgetParts(partialWidgetList);
+  if (partial.length > 0) return partial;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== "assistant" || message.state !== "succeeded") continue;
+    const widgets = widgetParts(message.parts);
+    if (widgets.length > 0) return widgets;
+  }
+  return [];
 }

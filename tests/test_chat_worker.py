@@ -1608,8 +1608,13 @@ def test_worker_blocks_without_claiming_when_slot_state_is_unavailable(
     assert "reason=slot_unavailable" in blocked_logs[0]
 
 
+@pytest.mark.parametrize(
+    "widget_extra",
+    ["", ',"placement":"screen"'],
+    ids=["placement-free", "legacy-placement-ignored"],
+)
 def test_worker_renders_structured_widget_parts_and_stores_sources(
-    tmp_path: Path,
+    tmp_path: Path, widget_extra: str
 ) -> None:
     async def exercise():
         claim = replace(_running_claim(), system_prompt="")
@@ -1620,7 +1625,7 @@ def test_worker_renders_structured_widget_parts_and_stores_sources(
                 '{"version":1,"chat":"상태 확인","voice":"상태 확인",',
                 '"parts":[{"type":"text","text":"상태 확인"},',
                 '{"type":"widget","mode":"generated","template":"<p>{{ state }}</p>",',
-                '"data":{"state":"<b>ok</b>"},"placement":"screen"}]}',
+                f'"data":{{"state":"<b>ok</b>"}}{widget_extra}}}]}}',
             ),
         )
         owner = uuid4()
@@ -1640,7 +1645,8 @@ def test_worker_renders_structured_widget_parts_and_stores_sources(
         assert isinstance(stored[1], WidgetRecord)
         widget = stored[1]
         assert widget.part.mode == "generated"
-        assert widget.part.placement == "screen"
+        assert not hasattr(widget.part, "placement")
+        assert "placement" not in widget.part.model_dump(mode="json")
         assert widget.part.html == "<p>&lt;b&gt;ok&lt;/b&gt;</p>"
         assert widget.template == "<p>{{ state }}</p>"
         assert widget.data == {"state": "<b>ok</b>"}

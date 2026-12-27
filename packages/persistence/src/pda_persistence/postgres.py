@@ -1024,7 +1024,6 @@ class PostgresChat:
                     widget_id=widget.widget_id,
                     template_hash=widget.template_hash,
                     render_mode=widget.mode,
-                    placement=widget.placement,
                     sanitized_html_cipher=html_cipher,
                     source_cipher=source_cipher,
                     data_cipher=data_cipher,
@@ -1045,7 +1044,6 @@ class PostgresChat:
                         widget_instance.c.widget_id,
                         widget_instance.c.template_hash,
                         widget_instance.c.render_mode,
-                        widget_instance.c.placement,
                     )
                     .outerjoin(
                         widget_instance,
@@ -1081,7 +1079,6 @@ class PostgresChat:
                 WidgetPart(
                     widget_id=row["widget_id"],
                     mode=row["render_mode"],
-                    placement=row["placement"] or "inline",
                     html=html,
                     template_hash=row["template_hash"] or "",
                     widget_version=row["widget_version"] or 1,

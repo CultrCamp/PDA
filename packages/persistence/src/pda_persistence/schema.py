@@ -701,7 +701,6 @@ widget_instance = Table(
     Column("widget_id", Text, nullable=True),
     Column("template_hash", Text, nullable=False),
     Column("render_mode", Text, nullable=False),
-    Column("placement", Text, nullable=False, server_default=text("'inline'")),
     Column("sanitized_html_cipher", _BYTEA, nullable=False),
     Column("source_cipher", _BYTEA, nullable=True),
     Column("data_cipher", _BYTEA, nullable=True),
@@ -715,10 +714,6 @@ widget_instance = Table(
     CheckConstraint(
         "render_mode IN ('template', 'guideline', 'generated')",
         name="widget_instance_render_mode_check",
-    ),
-    CheckConstraint(
-        "placement IN ('inline', 'screen')",
-        name="widget_instance_placement_check",
     ),
 )
 
@@ -2635,16 +2630,11 @@ widget_registry = Table(
     Column("template_or_guideline", Text, nullable=False),
     Column("template_hash", Text, nullable=False),
     Column("params_schema", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
-    Column("placement", Text, nullable=False, server_default=text("'inline'")),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
     CheckConstraint("length(widget_id) > 0", name="widget_registry_widget_id_check"),
     CheckConstraint("version > 0", name="widget_registry_version_check"),
     CheckConstraint(
         "mode IN ('template', 'guideline')", name="widget_registry_mode_check"
-    ),
-    CheckConstraint(
-        "placement IN ('inline', 'screen')",
-        name="widget_registry_placement_check",
     ),
 )
 
