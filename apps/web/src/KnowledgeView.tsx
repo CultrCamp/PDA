@@ -11,6 +11,8 @@ import type {
   DocumentSummary, EmbeddingSpace, IndexStatus, KnowledgeArea, KnowledgeDocument, KnowledgeScope,
   ScopeMode, SearchHit, SearchResult, Target, TargetInput,
 } from "./knowledge";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Button } from "./ui/primitives";
 
 const areaOptions = Object.entries(areaLabels) as [KnowledgeArea, string][];
@@ -23,7 +25,6 @@ const conflictLabels = { contradicts: "충돌", supersedes: "대체", merges: "�
 const dependencyLabels = {
   depends_on: "의존", routes_to: "라우팅", backs_up: "백업", monitors: "감시", hosted_on: "호스팅",
 };
-const dateFormat = new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short" });
 const tokenBudget = 2400;
 
 type Failure = { state: "error" | "permission_denied"; message: string };
@@ -74,8 +75,8 @@ function FailureMessage({ problem }: { problem: Failure }) {
   return <p className="provider-error" role="alert" data-async-state={problem.state}>{problem.message}</p>;
 }
 
-function SearchCard({ hit, targets, onOpen, disabled }: {
-  hit: SearchHit; targets: Target[]; onOpen: () => void; disabled: boolean;
+function SearchCard({ hit, targets, onOpen, disabled, timeZone }: {
+  hit: SearchHit; targets: Target[]; onOpen: () => void; disabled: boolean; timeZone: string | null;
 }) {
   const meta = formatProvenanceMeta(hit);
   const expiresAt = hit.provenance.expires_at;
@@ -91,7 +92,7 @@ function SearchCard({ hit, targets, onOpen, disabled }: {
         {expiresAt && (
           <span data-warning={expiringSoon}>
             {expiringSoon ? "만료 임박" : "만료"}{" "}
-            <time dateTime={expiresAt}>{dateFormat.format(new Date(expiresAt))}</time>
+            <time dateTime={expiresAt}>{formatDateTimeInZone(expiresAt, timeZone)}</time>
           </span>
         )}
         {hit.conflicts.map((conflict) => (
@@ -102,7 +103,7 @@ function SearchCard({ hit, targets, onOpen, disabled }: {
         ))}
       </div>
       <p className="provider-meta">
-        {meta.source} · {meta.timestampLabel} <time dateTime={meta.timestamp}>{dateFormat.format(new Date(meta.timestamp))}</time>
+        {meta.source} · {meta.timestampLabel} <time dateTime={meta.timestamp}>{formatDateTimeInZone(meta.timestamp, timeZone)}</time>
       </p>
       <p className="provider-meta">FTS {hit.fts_rank ?? "—"} · 벡터 {hit.vector_rank ?? "—"} · RRF {hit.rrf_score.toFixed(4)}</p>
       {hit.area === "infrastructure" && (
@@ -125,6 +126,7 @@ const initialDraft = {
 };
 
 export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string | null }) {
+  const timeZone = useDisplayTimezone();
   const [documents, setDocuments] = useState<DocumentSummary[]>();
   const [targets, setTargets] = useState<Target[]>([]);
   const [status, setStatus] = useState<IndexStatus>();
@@ -395,7 +397,8 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
         {result?.degraded && <p data-async-state="degraded" role="status">벡터 검색을 사용할 수 없어 전문 검색 결과만 표시합니다.</p>}
         {result?.hits.length === 0 && <p data-async-state="empty" role="status">검색 결과가 없습니다.</p>}
         {result?.hits.map((hit) => <SearchCard key={hit.chunk_id} hit={hit} targets={targets}
-          disabled={Boolean(operation)} onOpen={() => void openDocument(hit.document_id)} />)}
+          disabled={Boolean(operation)} timeZone={timeZone}
+          onOpen={() => void openDocument(hit.document_id)} />)}
       </section>
 
       <section className="provider-section memory-panel" aria-label="문서 관리">
@@ -410,7 +413,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
             }}>
               <option value="">새 문서</option>
               {documents.map((item) => <option key={item.id} value={item.id}>
-                {documentNames[item.id] ?? [areaLabels[item.area], scopeLabels[item.scope_kind], dateFormat.format(new Date(item.updated_at)), item.id.slice(0, 8)].join(" · ")}
+                {documentNames[item.id] ?? [areaLabels[item.area], scopeLabels[item.scope_kind], formatDateTimeInZone(item.updated_at, timeZone), item.id.slice(0, 8)].join(" · ")}
               </option>)}
             </select>
           </label>

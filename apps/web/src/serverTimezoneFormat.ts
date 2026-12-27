@@ -1,3 +1,89 @@
+import { detectBrowserTimezone, normalizeTimezoneCandidate } from "./timezoneOptions.ts";
+import type { ServerTimezoneStatus } from "./ServerTimezoneContext.tsx";
+
+export const SERVER_TIME_PLACEHOLDER = "-";
+
+export function resolveDisplayTimezone(
+  state: { status: ServerTimezoneStatus; timezone: string | null },
+  browserTimezone?: string | null,
+): string | null {
+  if (state.status === "unavailable") {
+    const candidate = browserTimezone === undefined ? detectBrowserTimezone() : browserTimezone;
+    return normalizeTimezoneCandidate(candidate) ?? "UTC";
+  }
+  return normalizeTimezoneCandidate(state.timezone);
+}
+
+function parseInstant(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date;
+}
+
+export function formatDateTimeInZone(
+  iso: string | null | undefined,
+  timeZone: string | null | undefined,
+): string {
+  const date = parseInstant(iso);
+  if (!date) return SERVER_TIME_PLACEHOLDER;
+  const normalized = normalizeTimezoneCandidate(timeZone);
+  if (!normalized) return SERVER_TIME_PLACEHOLDER;
+  try {
+    return new Intl.DateTimeFormat("ko-KR", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: normalized,
+    }).format(date);
+  } catch {
+    return SERVER_TIME_PLACEHOLDER;
+  }
+}
+
+export function formatTimeInZone(
+  iso: string | null | undefined,
+  timeZone: string | null | undefined,
+): string {
+  const date = parseInstant(iso);
+  if (!date) return SERVER_TIME_PLACEHOLDER;
+  const normalized = normalizeTimezoneCandidate(timeZone);
+  if (!normalized) return SERVER_TIME_PLACEHOLDER;
+  try {
+    return new Intl.DateTimeFormat("ko-KR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: normalized,
+    }).format(date);
+  } catch {
+    return SERVER_TIME_PLACEHOLDER;
+  }
+}
+
+export function formatIsoDateInZone(
+  iso: string | null | undefined,
+  timeZone: string | null | undefined,
+): string | null {
+  const date = parseInstant(iso);
+  if (!date) return null;
+  const normalized = normalizeTimezoneCandidate(timeZone);
+  if (!normalized) return null;
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: normalized,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date);
+    const year = parts.find((part) => part.type === "year")?.value;
+    const month = parts.find((part) => part.type === "month")?.value;
+    const day = parts.find((part) => part.type === "day")?.value;
+    if (!year || !month || !day) return null;
+    return `${year}-${month}-${day}`;
+  } catch {
+    return null;
+  }
+}
+
 export function utcOffsetLabel(timeZone: string, instant: Date = new Date()): string | null {
   if (typeof timeZone !== "string") return null;
   const trimmed = timeZone.trim();

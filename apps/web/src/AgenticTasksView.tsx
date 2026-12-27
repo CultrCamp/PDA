@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { formatLocalDateTime } from "./dateGroups.ts";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { JobRequestError, jobStateLabel, readJob, readJobs } from "./jobs.ts";
 import type { JobView } from "./jobs.ts";
 import { linkClickHandler, navigateTo } from "./navigation.ts";
+import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Badge, Button } from "./ui/primitives";
 import type { BadgeTone } from "./ui/primitives";
 import { MobileTopBar } from "./ui/shell";
@@ -87,6 +88,7 @@ export function AgenticTasksView({
   online = true,
   backendMode = "unknown",
 }: AgenticTasksViewProps) {
+  const timeZone = useDisplayTimezone();
   const [items, setItems] = useState<JobView[]>([]);
   const [job, setJob] = useState<JobView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -254,18 +256,22 @@ export function AgenticTasksView({
                 <dd>{job.attempts}</dd>
                 <dt>생성</dt>
                 <dd>
-                  <time dateTime={job.created_at}>{formatLocalDateTime(job.created_at)}</time>
+                  <time dateTime={job.created_at}>
+                    {formatDateTimeInZone(job.created_at, timeZone)}
+                  </time>
                 </dd>
                 <dt>갱신</dt>
                 <dd>
-                  <time dateTime={job.updated_at}>{formatLocalDateTime(job.updated_at)}</time>
+                  <time dateTime={job.updated_at}>
+                    {formatDateTimeInZone(job.updated_at, timeZone)}
+                  </time>
                 </dd>
                 {job.next_attempt_at && (
                   <>
                     <dt>다음 시도</dt>
                     <dd>
                       <time dateTime={job.next_attempt_at}>
-                        {formatLocalDateTime(job.next_attempt_at)}
+                        {formatDateTimeInZone(job.next_attempt_at, timeZone)}
                       </time>
                     </dd>
                   </>
@@ -322,7 +328,7 @@ export function AgenticTasksView({
                       <span>우선순위 {jobPriorityLabel(item.priority)}</span>
                       <span>시도 {item.attempts}</span>
                       <time dateTime={item.updated_at}>
-                        {formatLocalDateTime(item.updated_at)}
+                        {formatDateTimeInZone(item.updated_at, timeZone)}
                       </time>
                     </span>
                   </a>

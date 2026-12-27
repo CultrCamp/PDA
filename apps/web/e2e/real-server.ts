@@ -228,13 +228,23 @@ export async function prepareOwnerAndProvider(
 export async function apiRequest<T = unknown>(
   page: Page,
   requestPath: string,
-  options: { method?: string; body?: unknown } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<{ status: number; body: T }> {
   const method = (options.method ?? "GET").toUpperCase();
   const hasBody = options.body !== undefined && method !== "GET";
   const result = await page.evaluate(
-    async ({ path: pathValue, method: methodValue, includeBody, body }) => {
-      const headers: Record<string, string> = {};
+    async ({
+      path: pathValue,
+      method: methodValue,
+      includeBody,
+      body,
+      extraHeaders,
+    }) => {
+      const headers: Record<string, string> = { ...extraHeaders };
       if (methodValue !== "GET") {
         const csrf =
           document.cookie
@@ -268,6 +278,54 @@ export async function apiRequest<T = unknown>(
       method,
       includeBody: hasBody,
       body: options.body ?? null,
+      extraHeaders: options.headers ?? {},
+    },
+  );
+  return { status: result.status, body: result.body as T };
+}
+
+export async function uploadAttachment<T = unknown>(
+  page: Page,
+  input: {
+    filename: string;
+    content: string;
+    contentType?: string;
+    persist?: boolean;
+  },
+): Promise<{ status: number; body: T }> {
+  const result = await page.evaluate(
+    async ({ filename, content, contentType, persist }) => {
+      const csrf =
+        document.cookie
+          .split("; ")
+          .find((cookie) => cookie.startsWith("__Host-pda-csrf="))
+          ?.split("=")[1] ?? "";
+      const form = new FormData();
+      form.set("file", new File([content], filename, { type: contentType }));
+      form.set("consent", "true");
+      form.set("persist", persist ? "true" : "false");
+      const response = await fetch("/api/v1/attachments", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "X-CSRF-Token": csrf },
+        body: form,
+      });
+      const text = await response.text();
+      let parsed: unknown = null;
+      if (text.length > 0) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = null;
+        }
+      }
+      return { status: response.status, body: parsed };
+    },
+    {
+      filename: input.filename,
+      content: input.content,
+      contentType: input.contentType ?? "text/plain",
+      persist: input.persist ?? true,
     },
   );
   return { status: result.status, body: result.body as T };
