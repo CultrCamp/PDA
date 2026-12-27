@@ -148,6 +148,7 @@ class RoutingChat(PostgresChat):
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]:
         if conversation_id is not None:
             if await self.ephemeral.is_ephemeral_conversation(
@@ -161,10 +162,17 @@ class RoutingChat(PostgresChat):
                     query=query,
                     from_at=from_at,
                     to_at=to_at,
+                    to_before=to_before,
                 )
         elif not all_conversations and await self.ephemeral.has_active(owner_id):
             return await self.ephemeral.messages(
-                owner_id, after, limit, query=query, from_at=from_at, to_at=to_at
+                owner_id,
+                after,
+                limit,
+                query=query,
+                from_at=from_at,
+                to_at=to_at,
+                to_before=to_before,
             )
         return await super().messages(
             owner_id,
@@ -175,6 +183,7 @@ class RoutingChat(PostgresChat):
             query=query,
             from_at=from_at,
             to_at=to_at,
+            to_before=to_before,
         )
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[ChatEvent]:

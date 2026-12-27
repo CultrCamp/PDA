@@ -95,6 +95,14 @@ export type Message = {
   attachments?: Attachment[];
 };
 
+export type MessageFilters = {
+  q?: string;
+  from?: string;
+  to?: string;
+  from_date?: string;
+  to_date?: string;
+};
+
 export type EphemeralStatus = {
   active: boolean;
   recall_existing_memories: boolean;
@@ -186,7 +194,7 @@ export async function readConversation(
 export async function readConversationMessages(
   conversationId: string,
   signal: AbortSignal,
-  filters?: { q?: string; from?: string; to?: string },
+  filters?: MessageFilters,
 ): Promise<Message[]> {
   const messages: Message[] = [];
   let cursor: number | null = 0;
@@ -195,6 +203,8 @@ export async function readConversationMessages(
     if (filters?.q?.trim()) params.set("q", filters.q.trim());
     if (filters?.from) params.set("from", filters.from);
     if (filters?.to) params.set("to", filters.to);
+    if (filters?.from_date) params.set("from_date", filters.from_date);
+    if (filters?.to_date) params.set("to_date", filters.to_date);
     const page: { items: Message[]; next_cursor: number | null } = await chatRequest(
       `/conversations/${encodeURIComponent(conversationId)}/messages?${params.toString()}`,
       { signal },
@@ -206,7 +216,7 @@ export async function readConversationMessages(
 }
 
 export async function searchHistoryMessages(
-  filters: { q?: string; from?: string; to?: string; conversationId?: string },
+  filters: MessageFilters & { conversationId?: string },
   signal: AbortSignal,
 ): Promise<Message[]> {
   const params = new URLSearchParams({ limit: "100" });
@@ -218,6 +228,8 @@ export async function searchHistoryMessages(
   if (filters.q?.trim()) params.set("q", filters.q.trim());
   if (filters.from) params.set("from", filters.from);
   if (filters.to) params.set("to", filters.to);
+  if (filters.from_date) params.set("from_date", filters.from_date);
+  if (filters.to_date) params.set("to_date", filters.to_date);
   const page = await chatRequest<{ items: Message[]; next_cursor: number | null }>(
     `/messages?${params.toString()}`,
     { signal },
