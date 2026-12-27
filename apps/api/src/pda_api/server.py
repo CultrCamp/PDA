@@ -46,6 +46,7 @@ from pda_api.provider_service import (
     apply_install_providers,
 )
 from pda_api.providers import install_providers
+from pda_api.runtime_info import configure_runtime_info
 from pda_api.server_timezone import ServerTimezoneService
 from pda_api.setup import SetupSettings, backfill_setup_completion, install_setup
 from pda_api.setup_token import announce_setup_token
@@ -938,6 +939,7 @@ def create_server_app(
                 await redis_client.aclose()
 
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
+    configure_runtime_info(app, debug=config.debug)
     app.state.models_path = models_path
     auth_service = install_auth(app, auth_settings, store=None)
     install_tools(app, auth_service, store=None)

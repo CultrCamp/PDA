@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { AuthGate } from "./AuthGate";
 import { BootstrapRoot } from "./BootstrapRoot";
+import { DebugBuildBanner } from "./DebugBuildBanner";
 import "katex/dist/katex.min.css";
 import "./style.css";
 
@@ -17,6 +18,7 @@ const bootstrap = document.head.querySelector(
 
 createRoot(container).render(
   <StrictMode>
+    <DebugBuildBanner />
     {bootstrap ? <BootstrapRoot /> : <AuthGate><App /></AuthGate>}
   </StrictMode>,
 );

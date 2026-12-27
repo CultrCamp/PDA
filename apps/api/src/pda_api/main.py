@@ -33,6 +33,7 @@ from pda_api.frames import (
 from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.realtime import owner_events_from, parse_last_event_id, sse_event_id
+from pda_api.runtime_info import install_runtime_info
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
 from pda_api.voice import VoiceSessionRegistry
 from pda_attachments import (
@@ -683,6 +684,7 @@ def create_app(
     install_jobs(app, owner)
     install_diagnostics(app, owner)
     install_server_timezone(app, owner)
+    install_runtime_info(app)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
