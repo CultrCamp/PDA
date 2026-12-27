@@ -20,8 +20,9 @@ import { MobileTopBar } from "./ui/shell";
 import { AttachmentChip } from "./ui/AttachmentChip";
 import { Badge, Button, CompanionAvatar } from "./ui/primitives";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import {
-  formatLocalDateTime as formatLocalTime,
   groupByDate,
   isoLocalDate,
   localTimezoneLabel,
@@ -78,6 +79,7 @@ export function HistoryView({
   backendMode,
   onReturnToActive,
 }: HistoryViewProps) {
+  const timeZone = useDisplayTimezone();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [characters, setCharacters] = useState<CharacterBundle[]>([]);
   const [characterFilter, setCharacterFilter] = useState("");
@@ -605,7 +607,7 @@ export function HistoryView({
                                 <Badge tone="neutral">첨부 {sources.attachments}</Badge>
                               )}
                               <span className="conversation-time">
-                                {formatLocalTime(conv.last_activity ?? conv.created_at)}
+                                {formatDateTimeInZone(conv.last_activity ?? conv.created_at, timeZone)}
                               </span>
                               <span className="conversation-count">
                                 메시지 {conv.message_count ?? 0}건
@@ -725,7 +727,7 @@ export function HistoryView({
                             {STATE_LABELS[message.state]}
                           </Badge>
                           <time dateTime={message.created_at}>
-                            {formatLocalTime(message.created_at)}
+                            {formatDateTimeInZone(message.created_at, timeZone)}
                           </time>
                           {message.expired && <Badge tone="warning">원문 만료</Badge>}
                           {!conversationId && message.conversation_id && (
@@ -790,7 +792,7 @@ export function HistoryView({
                 {highlighted.preview || "아직 기록된 메시지가 없습니다."}
               </p>
               <p className="history-detail-meta">
-                마지막 활동 {formatLocalTime(highlighted.last_activity ?? highlighted.created_at)} ·
+                마지막 활동 {formatDateTimeInZone(highlighted.last_activity ?? highlighted.created_at, timeZone)} ·
                 메시지 {highlighted.message_count ?? 0}건
               </p>
               <p className="history-detail-meta">

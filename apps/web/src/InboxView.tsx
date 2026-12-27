@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatRequestError } from "./chat.ts";
-import { formatLocalDateTime, formatLocalTime, groupByDate } from "./dateGroups";
+import { groupByDate } from "./dateGroups";
 import { linkClickHandler, navigateTo } from "./navigation.ts";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { formatDateTimeInZone, formatTimeInZone } from "./serverTimezoneFormat";
 import {
   ackNotification,
   describeError,
@@ -101,6 +103,7 @@ export function InboxView({
   backendMode = "unknown",
   syncRevision = 0,
 }: InboxViewProps) {
+  const timeZone = useDisplayTimezone();
   const [items, setItems] = useState<Notification[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [severityFilter, setSeverityFilter] = useState<Severity | "">("");
@@ -407,7 +410,7 @@ export function InboxView({
       {loading && items.length > 0 && lastSyncedAt && (
         <div className="state-banner state-banner-stale" role="status">
           <span>
-            마지막 동기화: {formatLocalTime(lastSyncedAt.toISOString())} · 일부 알림이 지연 표시될
+            마지막 동기화: {formatTimeInZone(lastSyncedAt.toISOString(), timeZone)} · 일부 알림이 지연 표시될
             수 있습니다.
           </span>
           <Button size="sm" onClick={() => setReloadNonce((value) => value + 1)}>
@@ -597,7 +600,7 @@ export function InboxView({
                             <Badge tone="neutral">미전달</Badge>
                           )}
                           <span className="inbox-meta">
-                            {formatLocalTime(item.created_at)}
+                            {formatTimeInZone(item.created_at, timeZone)}
                           </span>
                         </span>
                         <span className="inbox-summary">{item.summary}</span>
@@ -607,7 +610,7 @@ export function InboxView({
                             <span className="inbox-meta">관련 기록</span>
                           )}
                           <span className="inbox-meta">
-                            전달 {item.delivered_at ? formatLocalTime(item.delivered_at) : "없음"} ·
+                            전달 {item.delivered_at ? formatTimeInZone(item.delivered_at, timeZone) : "없음"} ·
                             재통지 {item.renotify_count}회
                           </span>
                         </span>
@@ -685,8 +688,8 @@ export function InboxView({
                         <span>
                           {CHANNEL_LABEL[delivery.channel] ?? delivery.channel}
                           {delivery.destination_ref ? ` · ${delivery.destination_ref}` : ""} · 시도{" "}
-                          {delivery.attempt} · {formatLocalDateTime(delivery.sent_at)}
-                          {delivery.retry_at ? ` · 재시도 ${formatLocalDateTime(delivery.retry_at)}` : ""}
+                          {delivery.attempt} · {formatDateTimeInZone(delivery.sent_at, timeZone)}
+                          {delivery.retry_at ? ` · 재시도 ${formatDateTimeInZone(delivery.retry_at, timeZone)}` : ""}
                           {delivery.error_redacted ? ` · ${delivery.error_redacted}` : ""}
                         </span>
                       </li>
@@ -704,13 +707,13 @@ export function InboxView({
                   <dt>상태</dt>
                   <dd>{STATUS_LABEL[selected.status]}</dd>
                   <dt>생성</dt>
-                  <dd>{formatLocalDateTime(selected.created_at)}</dd>
+                  <dd>{formatDateTimeInZone(selected.created_at, timeZone)}</dd>
                   <dt>읽음</dt>
-                  <dd>{formatLocalDateTime(selected.read_at)}</dd>
+                  <dd>{formatDateTimeInZone(selected.read_at, timeZone)}</dd>
                   <dt>확인</dt>
-                  <dd>{formatLocalDateTime(selected.ack_at)}</dd>
+                  <dd>{formatDateTimeInZone(selected.ack_at, timeZone)}</dd>
                   <dt>전달</dt>
-                  <dd>{formatLocalDateTime(selected.delivered_at)}</dd>
+                  <dd>{formatDateTimeInZone(selected.delivered_at, timeZone)}</dd>
                   <dt>재통지</dt>
                   <dd>{selected.renotify_count}회</dd>
                   <dt>출처</dt>

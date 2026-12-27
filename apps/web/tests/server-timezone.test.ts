@@ -69,8 +69,37 @@ const selectModule = await vite.ssrLoadModule("/src/TimezoneSelect.tsx");
 const sectionModule = await vite.ssrLoadModule("/src/ServerTimezoneSection.tsx");
 const settingsModule = await vite.ssrLoadModule("/src/ServerSettings.tsx");
 
-const { utcOffsetLabel } = formatModule as {
+type DisplayTimezoneState = {
+  status: "idle" | "loading" | "ready" | "error" | "unavailable";
+  timezone: string | null;
+};
+
+const {
+  utcOffsetLabel,
+  SERVER_TIME_PLACEHOLDER,
+  resolveDisplayTimezone,
+  formatDateTimeInZone,
+  formatTimeInZone,
+  formatIsoDateInZone,
+} = formatModule as {
   utcOffsetLabel: (timeZone: string, instant?: Date) => string | null;
+  SERVER_TIME_PLACEHOLDER: string;
+  resolveDisplayTimezone: (
+    state: DisplayTimezoneState,
+    browserTimezone?: string | null,
+  ) => string | null;
+  formatDateTimeInZone: (
+    iso: string | null | undefined,
+    timeZone: string | null | undefined,
+  ) => string;
+  formatTimeInZone: (
+    iso: string | null | undefined,
+    timeZone: string | null | undefined,
+  ) => string;
+  formatIsoDateInZone: (
+    iso: string | null | undefined,
+    timeZone: string | null | undefined,
+  ) => string | null;
 };
 
 const { readServerTimezone, updateServerTimezone, ServerTimezoneRequestError } =
@@ -93,6 +122,7 @@ const {
   serverTimezoneReducer,
   ServerTimezoneProvider,
   useServerTimezone,
+  useDisplayTimezone,
 } = contextModule as {
   initialServerTimezoneState: (
     mode: "authenticated" | "unavailable",
@@ -107,6 +137,7 @@ const {
     initialState?: ServerTimezoneState;
   }>;
   useServerTimezone: () => unknown;
+  useDisplayTimezone: () => string | null;
 };
 
 const { TimezoneSelect } = selectModule as {
@@ -253,6 +284,199 @@ test("utcOffsetLabel normalizes unicode minus and rejects non-offset labels", ()
       writable: true,
       value: original,
     });
+  }
+});
+
+test("SERVER_TIME_PLACEHOLDER is the dash placeholder", () => {
+  assert.equal(SERVER_TIME_PLACEHOLDER, "-");
+});
+
+test("resolveDisplayTimezone uses only the server timezone outside unavailable mode", () => {
+  assert.equal(
+    resolveDisplayTimezone({ status: "ready", timezone: "Asia/Seoul" }, "America/New_York"),
+    "Asia/Seoul",
+  );
+  assert.equal(
+    resolveDisplayTimezone(
+      { status: "loading", timezone: "Asia/Seoul" },
+      "America/New_York",
+    ),
+    "Asia/Seoul",
+  );
+  assert.equal(
+    resolveDisplayTimezone(
+      { status: "error", timezone: "  Asia/Seoul  " },
+      "America/New_York",
+    ),
+    "Asia/Seoul",
+  );
+  assert.equal(
+    resolveDisplayTimezone(
+      { status: "ready", timezone: "Mars/Phobos" },
+      "America/New_York",
+    ),
+    null,
+  );
+  for (const status of ["idle", "loading", "error"] as const) {
+    assert.equal(
+      resolveDisplayTimezone({ status, timezone: null }, "America/New_York"),
+      null,
+      `status ${status} must not fall back to the browser timezone`,
+    );
+  }
+});
+
+test("resolveDisplayTimezone falls back to browser or UTC only when unavailable", () => {
+  assert.equal(
+    resolveDisplayTimezone(
+      { status: "unavailable", timezone: null },
+      "America/New_York",
+    ),
+    "America/New_York",
+  );
+  assert.equal(
+    resolveDisplayTimezone(
+      { status: "unavailable", timezone: "Asia/Seoul" },
+      "  America/New_York  ",
+    ),
+    "America/New_York",
+  );
+  assert.equal(
+    resolveDisplayTimezone(
+      { status: "unavailable", timezone: null },
+      "Mars/Phobos",
+    ),
+    "UTC",
+  );
+  assert.equal(
+    resolveDisplayTimezone({ status: "unavailable", timezone: null }, null),
+    "UTC",
+  );
+  assert.equal(
+    resolveDisplayTimezone({ status: "unavailable", timezone: null }, "   "),
+    "UTC",
+  );
+});
+
+test("formatDateTimeInZone and formatTimeInZone format in the explicit timezone", () => {
+  const instant = "2026-06-15T18:30:00Z";
+  const date = new Date(instant);
+
+  const seoulDate = formatDateTimeInZone(instant, "Asia/Seoul");
+  const newYorkDate = formatDateTimeInZone(instant, "America/New_York");
+  assert.equal(
+    seoulDate,
+    new Intl.DateTimeFormat("ko-KR", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "Asia/Seoul",
+    }).format(date),
+  );
+  assert.equal(
+    newYorkDate,
+    new Intl.DateTimeFormat("ko-KR", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "America/New_York",
+    }).format(date),
+  );
+  assert.notEqual(seoulDate, newYorkDate);
+
+  const seoulTime = formatTimeInZone(instant, "Asia/Seoul");
+  const newYorkTime = formatTimeInZone(instant, "America/New_York");
+  assert.equal(
+    seoulTime,
+    new Intl.DateTimeFormat("ko-KR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Asia/Seoul",
+    }).format(date),
+  );
+  assert.equal(
+    newYorkTime,
+    new Intl.DateTimeFormat("ko-KR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "America/New_York",
+    }).format(date),
+  );
+  assert.notEqual(seoulTime, newYorkTime);
+});
+
+test("formatDateTimeInZone and formatTimeInZone return the placeholder for invalid inputs", () => {
+  for (const format of [formatDateTimeInZone, formatTimeInZone]) {
+    assert.equal(format(null, "Asia/Seoul"), SERVER_TIME_PLACEHOLDER);
+    assert.equal(format(undefined, "Asia/Seoul"), SERVER_TIME_PLACEHOLDER);
+    assert.equal(format("", "Asia/Seoul"), SERVER_TIME_PLACEHOLDER);
+    assert.equal(format("not-a-date", "Asia/Seoul"), SERVER_TIME_PLACEHOLDER);
+    assert.equal(format("2026-06-15T18:30:00Z", null), SERVER_TIME_PLACEHOLDER);
+    assert.equal(format("2026-06-15T18:30:00Z", undefined), SERVER_TIME_PLACEHOLDER);
+    assert.equal(format("2026-06-15T18:30:00Z", ""), SERVER_TIME_PLACEHOLDER);
+    assert.equal(
+      format("2026-06-15T18:30:00Z", "Mars/Phobos"),
+      SERVER_TIME_PLACEHOLDER,
+    );
+  }
+});
+
+test("formatIsoDateInZone returns the calendar date in the explicit timezone", () => {
+  const instant = "2027-01-23T02:00:00Z";
+  assert.equal(formatIsoDateInZone(instant, "Asia/Seoul"), "2027-01-23");
+  assert.equal(formatIsoDateInZone(instant, "America/New_York"), "2027-01-22");
+  assert.equal(formatIsoDateInZone(null, "Asia/Seoul"), null);
+  assert.equal(formatIsoDateInZone(undefined, "Asia/Seoul"), null);
+  assert.equal(formatIsoDateInZone("", "Asia/Seoul"), null);
+  assert.equal(formatIsoDateInZone("not-a-date", "Asia/Seoul"), null);
+  assert.equal(formatIsoDateInZone(instant, null), null);
+  assert.equal(formatIsoDateInZone(instant, undefined), null);
+  assert.equal(formatIsoDateInZone(instant, ""), null);
+  assert.equal(formatIsoDateInZone(instant, "Mars/Phobos"), null);
+});
+
+test("formatters never retry Intl without an explicit timezone", () => {
+  const original = Intl.DateTimeFormat;
+  const calls: Array<{ locale: unknown; timeZone: unknown }> = [];
+  const stub = function DateTimeFormat(
+    locale?: unknown,
+    options?: Record<string, unknown>,
+  ) {
+    calls.push({ locale, timeZone: options?.timeZone });
+    if (locale !== undefined) {
+      throw new RangeError("invalid time zone");
+    }
+    return new original(
+      locale as string | undefined,
+      options as Intl.DateTimeFormatOptions | undefined,
+    );
+  };
+  try {
+    Object.defineProperty(Intl, "DateTimeFormat", {
+      configurable: true,
+      writable: true,
+      value: stub,
+    });
+    assert.equal(
+      formatDateTimeInZone("2026-06-15T18:30:00Z", "Asia/Seoul"),
+      SERVER_TIME_PLACEHOLDER,
+    );
+    assert.equal(
+      formatTimeInZone("2026-06-15T18:30:00Z", "Asia/Seoul"),
+      SERVER_TIME_PLACEHOLDER,
+    );
+    assert.equal(
+      formatIsoDateInZone("2026-06-15T18:30:00Z", "Asia/Seoul"),
+      null,
+    );
+  } finally {
+    Object.defineProperty(Intl, "DateTimeFormat", {
+      configurable: true,
+      writable: true,
+      value: original,
+    });
+  }
+  assert.ok(calls.length > 0);
+  for (const call of calls) {
+    assert.equal(call.timeZone, "Asia/Seoul");
   }
 });
 
@@ -792,6 +1016,82 @@ test("ServerTimezoneSectionView does not expose implementation or infrastructure
 test("useServerTimezone requires the provider", () => {
   function Outside() {
     useServerTimezone();
+    return null;
+  }
+  assert.throws(
+    () => renderToStaticMarkup(React.createElement(Outside)),
+    /useServerTimezone must be used within ServerTimezoneProvider/,
+  );
+});
+
+test("useDisplayTimezone exposes the server timezone and falls back only when unavailable", () => {
+  function Probe() {
+    const zone = useDisplayTimezone();
+    return React.createElement("span", null, zone ?? "none");
+  }
+  function renderProbe(
+    mode: "authenticated" | "unavailable",
+    state: ServerTimezoneState,
+  ): string {
+    return renderToStaticMarkup(
+      React.createElement(
+        ServerTimezoneProvider,
+        { mode, initialState: state },
+        React.createElement(Probe),
+      ),
+    );
+  }
+
+  assert.equal(
+    renderProbe("authenticated", {
+      status: "ready",
+      timezone: "Asia/Seoul",
+      version: 1,
+      error: null,
+    }),
+    "<span>Asia/Seoul</span>",
+  );
+  assert.equal(
+    renderProbe("authenticated", {
+      status: "loading",
+      timezone: null,
+      version: null,
+      error: null,
+    }),
+    "<span>none</span>",
+  );
+  assert.equal(
+    renderProbe("authenticated", {
+      status: "error",
+      timezone: "Asia/Seoul",
+      version: 1,
+      error: LOAD_FALLBACK_MESSAGE,
+    }),
+    "<span>Asia/Seoul</span>",
+  );
+
+  const browserZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let expectedFallback = "UTC";
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: browserZone });
+    expectedFallback = browserZone;
+  } catch {
+    expectedFallback = "UTC";
+  }
+  assert.equal(
+    renderProbe("unavailable", {
+      status: "unavailable",
+      timezone: null,
+      version: null,
+      error: null,
+    }),
+    `<span>${expectedFallback}</span>`,
+  );
+});
+
+test("useDisplayTimezone requires the provider", () => {
+  function Outside() {
+    useDisplayTimezone();
     return null;
   }
   assert.throws(

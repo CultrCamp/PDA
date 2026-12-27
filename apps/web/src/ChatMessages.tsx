@@ -3,6 +3,8 @@ import type { Conversation, Message, WidgetPart } from "./chat";
 import { replyFailureMessage } from "./chatTurn.ts";
 import { MathText } from "./MathRenderer";
 import { MessageContent } from "./MessageContent";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { formatTimeInZone } from "./serverTimezoneFormat";
 import { AttachmentChip } from "./ui/AttachmentChip";
 import { Button, CompanionAvatar } from "./ui/primitives";
 
@@ -34,6 +36,7 @@ export function ChatMessages({
   conversation,
   onReconnect,
 }: ChatMessagesProps) {
+  const timeZone = useDisplayTimezone();
   const avatarUrl = conversation?.character
     ? resolveCharacterAvatarModel(conversation.character).avatarUrl
     : undefined;
@@ -60,10 +63,7 @@ export function ChatMessages({
       {latestTurn && (
         <div className="chat-message chat-message-user">
           <span className="chat-message-time">
-            {new Date(latestTurn.created_at).toLocaleTimeString("ko-KR", {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
+            {formatTimeInZone(latestTurn.created_at, timeZone)}
           </span>
           <div className="chat-bubble chat-bubble-user">
             <section className="user-caption" aria-label="내 발화" tabIndex={0}>
