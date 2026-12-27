@@ -120,7 +120,7 @@ test("new session joining with only session cookies restores latest conversation
     await pageB.goto(`${meta.origin}/app/inbox`);
     await expect(
       pageB.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-    ).toHaveText(/정상 · (WS|SSE)/, { timeout: 20_000 });
+    ).toHaveText(/정상/, { timeout: 20_000 });
     await expect(pageB.locator(".inbox-view")).toBeVisible({ timeout: 15_000 });
     await expect(pageB.locator(".inbox-view")).not.toHaveAttribute(
       "data-async-state",

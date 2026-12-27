@@ -59,6 +59,7 @@ from pda_providers.capture import (
 )
 
 _BINDING_PREFIX = b"context-capture:"
+RETENTION_BATCH_SIZE = 1000
 
 
 def _canonical_body_text(body: object) -> str:
@@ -286,31 +287,35 @@ async def _soft_delete_captures(
     )
     if not deleted:
         return 0
-    statement = pg_insert(deletion_tombstone).values(
-        [
-            {
-                "entity_type": "context_capture",
-                "entity_id": row["id"],
-                "deleted_at": now,
-                "scope_kind": (
-                    "character" if row["character_id"] is not None else "owner_shared"
-                ),
-                "version": 1,
+    for start in range(0, len(deleted), RETENTION_BATCH_SIZE):
+        chunk = deleted[start : start + RETENTION_BATCH_SIZE]
+        statement = pg_insert(deletion_tombstone).values(
+            [
+                {
+                    "entity_type": "context_capture",
+                    "entity_id": row["id"],
+                    "deleted_at": now,
+                    "scope_kind": (
+                        "character"
+                        if row["character_id"] is not None
+                        else "owner_shared"
+                    ),
+                    "version": 1,
+                    "propagation_state": "propagated",
+                }
+                for row in chunk
+            ]
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["entity_type", "entity_id"],
+            set_={
+                "deleted_at": statement.excluded.deleted_at,
+                "scope_kind": statement.excluded.scope_kind,
+                "version": statement.excluded.version,
                 "propagation_state": "propagated",
-            }
-            for row in deleted
-        ]
-    )
-    statement = statement.on_conflict_do_update(
-        index_elements=["entity_type", "entity_id"],
-        set_={
-            "deleted_at": statement.excluded.deleted_at,
-            "scope_kind": statement.excluded.scope_kind,
-            "version": statement.excluded.version,
-            "propagation_state": "propagated",
-        },
-    )
-    await session.execute(statement)
+            },
+        )
+        await session.execute(statement)
     return len(deleted)
 
 
@@ -342,15 +347,19 @@ async def soft_delete_captures_for_turns(
     ids = list(dict.fromkeys(turn_ids))
     if not ids:
         return 0
-    return await _soft_delete_captures(
-        session,
-        owner_id=owner_id,
-        match=and_(
-            context_capture.c.stream_kind == "conversation",
-            context_capture.c.turn_id.in_(ids),
-        ),
-        now=now,
-    )
+    deleted = 0
+    for start in range(0, len(ids), RETENTION_BATCH_SIZE):
+        chunk = ids[start : start + RETENTION_BATCH_SIZE]
+        deleted += await _soft_delete_captures(
+            session,
+            owner_id=owner_id,
+            match=and_(
+                context_capture.c.stream_kind == "conversation",
+                context_capture.c.turn_id.in_(chunk),
+            ),
+            now=now,
+        )
+    return deleted
 
 
 async def soft_delete_captures_for_memory(

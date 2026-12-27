@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import JsonValue
 
+from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.specialist.executor import (
     SAFE_FALLBACK_TEXT,
     RoleExecutionStatus,
@@ -113,6 +114,8 @@ class _FakeGateway:
                 raise LLMRequestCancelled("cancelled")
             if script.get("raise") == "provider_error":
                 raise LLMProviderError("provider error")
+            if script.get("raise") == "busy":
+                raise LLMGatewayBusy("slot busy")
             for text in script.get("deltas", ()):
                 yield LLMTextDelta(request.request_id, text)
             if script.get("hang"):
@@ -923,6 +926,26 @@ def test_usage_and_clock_metadata_are_included() -> None:
         )
         text = "\n".join(message.text for message in gateway.requests[0].messages)
         assert "2026-12-26T03:00:00+00:00" in text
+
+    asyncio.run(exercise())
+
+
+def test_gateway_busy_maps_to_provider_busy_without_llm_failure_flags() -> None:
+    async def exercise() -> None:
+        gateway = _FakeGateway([{"raise": "busy"}])
+        executor = RoleExecutor(gateway, MODEL, registry=_registry())
+        result = await executor.execute(
+            _request(
+                AgentRole.SECRETARY,
+                {"request": "add", "timezone": "UTC", "resources": []},
+            )
+        )
+
+        assert result.status is RoleExecutionStatus.FAILED
+        assert result.error_code == "provider_busy"
+        assert result.llm_called is False
+        assert result.llm_failed is False
+        assert len(gateway.requests) == 1
 
     asyncio.run(exercise())
 

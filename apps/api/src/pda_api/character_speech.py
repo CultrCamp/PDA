@@ -549,9 +549,7 @@ def install_character_speech(
             injected_manifests = getattr(app.state, "speech_capability_manifests", None)
             lookup = _capability_lookup(candidates.manifests, injected_manifests)
             resolver = CapabilityResolver()
-            resolution = resolver.resolve(
-                plan.ir, profile, candidates.bindings, lookup
-            )
+            resolution = resolver.resolve(plan.ir, profile, candidates.bindings, lookup)
             deadline = asyncio.get_running_loop().time() + PREVIEW_TIMEOUT_SECONDS
             failures: list[BindingFailure] = []
             usage = _UsageState()

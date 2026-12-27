@@ -120,13 +120,12 @@ export function PwaStatusPanel({
           <p className="pwa-badge-row">
             <span className="badge badge-primary">{installInfo.label}</span>
             <span className="badge">
-              {swRegistered ? "오프라인 Shell 활성" : "Service Worker 미등록"}
+              {swRegistered ? "오프라인 사용 가능" : "오프라인 사용 준비 중"}
             </span>
           </p>
           <p className="pwa-guidance">{installInfo.guidance}</p>
           <p className="pwa-note">
-            정적 앱 화면(Shell)만 오프라인 캐시하며, 대화·인증 등 민감 API 응답은{" "}
-            <code>no-store</code>로 캐시하지 않습니다.
+            앱 화면만 오프라인으로 저장하며, 대화·인증 같은 민감한 응답은 저장하지 않습니다.
           </p>
           {installInfo.status === "prompt-ready" && (
             <button type="button" onClick={() => void onInstall()} disabled={installing}>
@@ -156,34 +155,34 @@ export function PwaStatusPanel({
             <dd>{online ? "온라인" : "오프라인"}</dd>
             <dt>실시간 상태</dt>
             <dd>{connectionLabel}</dd>
-            <dt>활성 전송</dt>
+            <dt>연결 방식</dt>
             <dd>
               {activeTransport === "ws"
-                ? "WebSocket (/api/v1/events/ws)"
+                ? "실시간 연결"
                 : activeTransport === "sse"
-                  ? "SSE 텍스트 스트림 (/api/v1/events/stream)"
-                  : "미연결"}
+                  ? "텍스트 연결"
+                  : "연결 안 됨"}
             </dd>
-            <dt>동기화 커서</dt>
-            <dd>seq #{lastEventSeq}</dd>
-            <dt>서버 모드</dt>
+            <dt>동기화 상태</dt>
+            <dd>{lastEventSeq > 0 ? "최신" : "확인 중"}</dd>
+            <dt>서버 상태</dt>
             <dd>
               {backendMode === "degraded"
-                ? "제한 모드 (Degraded)"
+                ? "일부 기능 제한"
                 : backendMode === "normal"
-                  ? "정상 (Normal)"
+                  ? "정상"
                   : "확인 중"}
             </dd>
           </dl>
 
           <fieldset className="pwa-transport-fieldset">
-            <legend>실시간 전송 방식</legend>
+            <legend>연결 방식</legend>
             <div className="pwa-transport-options">
               {(
                 [
-                  ["auto", "자동 (WS 우선)"],
-                  ["ws", "WebSocket"],
-                  ["sse", "SSE (텍스트)"],
+                  ["auto", "자동"],
+                  ["ws", "실시간 연결"],
+                  ["sse", "텍스트 연결"],
                 ] as const
               ).map(([value, label]) => (
                 <button

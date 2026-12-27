@@ -1822,9 +1822,7 @@ def test_preview_survives_usage_record_failure(caplog) -> None:
 
 
 def test_preview_reuses_shared_helpers_without_emitting_voice_plan() -> None:
-    app, owner, character, _characters, _profiles, _engine = _app(
-        tts=MockTTSProvider()
-    )
+    app, owner, character, _characters, _profiles, _engine = _app(tts=MockTTSProvider())
     with TestClient(app, base_url=ORIGIN) as client:
         subscription = app.state.speech_output.hub.subscribe(owner)
         response = _preview(client, character.id, {"text": "안녕하세요."})

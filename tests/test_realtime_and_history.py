@@ -315,7 +315,9 @@ def _fixture():
 
 
 def _timezone_resolver(timezone: str) -> ServerTimezoneResolver:
-    resolver = ServerTimezoneResolver(InMemoryServerTimezoneStore(), Path("unused.yaml"))
+    resolver = ServerTimezoneResolver(
+        InMemoryServerTimezoneStore(), Path("unused.yaml")
+    )
     resolver.set_snapshot(ServerTimezoneSnapshot(timezone, 1, ZoneInfo(timezone)))
     return resolver
 
@@ -732,7 +734,9 @@ def test_message_date_filter_follows_live_timezone_change() -> None:
             }
 
             resolver.set_snapshot(
-                ServerTimezoneSnapshot("America/New_York", 2, ZoneInfo("America/New_York"))
+                ServerTimezoneSnapshot(
+                    "America/New_York", 2, ZoneInfo("America/New_York")
+                )
             )
 
             new_york = client.get(

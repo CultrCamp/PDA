@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
+from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.specialist.context import (
     AssembledContext,
     ContextAssembler,
@@ -655,6 +656,18 @@ class RoleExecutor:
                     steps=steps,
                     tool_calls=tool_calls,
                     checkpoint_ref=checkpoint_ref,
+                )
+            except LLMGatewayBusy:
+                return self._failed(
+                    role,
+                    "provider_busy",
+                    usage=next_usage(usage),
+                    attempts=attempts,
+                    steps=steps,
+                    tool_calls=tool_calls,
+                    checkpoint_ref=checkpoint_ref,
+                    llm_called=False,
+                    llm_failed=False,
                 )
             except asyncio.CancelledError:
                 await self._cancel(request_id)

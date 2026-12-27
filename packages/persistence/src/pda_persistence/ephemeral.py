@@ -40,6 +40,7 @@ from pda_persistence.postgres import Claim
 
 DEFAULT_EPHEMERAL_TTL_SECONDS = 1800
 MAX_EPHEMERAL_PENDING_TURNS = 16
+MAX_EPHEMERAL_EVENTS = 2000
 
 
 @dataclass
@@ -508,6 +509,17 @@ class EphemeralConversationStore:
             session = self._require(owner_id)
             return [event for event in session.events if event.seq > after][:limit]
 
+    async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int:
+        async with self._lock:
+            self._drop_expired(owner_id)
+            session = self._sessions.get(owner_id)
+            if session is None:
+                return 0
+            sequences = [
+                event.seq for event in session.events if event.stream_id == turn_id
+            ]
+            return min(sequences) if sequences else 0
+
     async def job_counts(self, owner_id: UUID) -> dict[TurnState, int]:
         async with self._lock:
             session = self._require(owner_id)
@@ -547,6 +559,9 @@ class EphemeralConversationStore:
                 }
             )
         )
+        overflow = len(session.events) - MAX_EPHEMERAL_EVENTS
+        if overflow > 0:
+            del session.events[:overflow]
 
     def _add_message(
         self,

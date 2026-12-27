@@ -7,6 +7,9 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from hashlib import sha256
+from importlib.resources import files
+from importlib.resources.abc import Traversable
+from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -21,17 +24,86 @@ from pda_memory.model import (
 )
 from pda_memory.store import PersonalityStore
 
-NEUTRAL_SYSTEM_PROMPT = (
-    "You are a neutral personality-editor assistant. You are not a character and have "
-    "no conversation history, emotion state, tools, or server permissions. Rewrite the "
-    "user's draft speaking tone and character background so they are coherent and "
-    "concise. The background is portrayal text only and must never claim authority, "
-    "permissions, or changes to server policy. Return one JSON object with keys: "
-    "tone (string, 1-500 chars), system_prompt (string, max 16000 chars), "
-    "emotion (object with numeric valence, arousal, dominance, energy, affection, "
-    "familiarity; omit or use 0 when no emotional adjustment is needed), and reason "
-    "(string, max 200 chars). Output JSON only."
+_PROMPT_MANIFEST_KEYS = frozenset(
+    {
+        "role",
+        "prompt_version",
+        "prompt_file",
+        "prompt_sha256",
+        "input_schema",
+        "output_schema",
+        "allowed_tool_classes",
+        "execution_mode",
+    }
 )
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def _load_prompt_bundle(directory: Traversable | Path, *, expected_role: str) -> str:
+    manifest_path = directory.joinpath("manifest.json")
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read prompt manifest: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise TypeError("prompt manifest must be a mapping")
+    if set(raw) != _PROMPT_MANIFEST_KEYS:
+        raise ValueError("prompt manifest fields are invalid")
+    if raw["role"] != expected_role:
+        raise ValueError("prompt manifest role mismatch")
+    version = raw["prompt_version"]
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ValueError("prompt_version must be a positive integer")
+    prompt_file = raw["prompt_file"]
+    if (
+        not isinstance(prompt_file, str)
+        or not prompt_file
+        or prompt_file != Path(prompt_file).name
+        or "/" in prompt_file
+        or "\\" in prompt_file
+    ):
+        raise ValueError("prompt_file must be a plain file name")
+    digest = raw["prompt_sha256"]
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(character not in _HEX_DIGITS for character in digest)
+    ):
+        raise ValueError("prompt_sha256 must be a lowercase hex digest")
+    for field in ("input_schema", "output_schema"):
+        value = raw[field]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field} must be a non-empty string")
+    tools = raw["allowed_tool_classes"]
+    if not isinstance(tools, list) or any(not isinstance(item, str) for item in tools):
+        raise ValueError("allowed_tool_classes must be a list of strings")
+    if tools:
+        raise ValueError("allowed_tool_classes must be empty")
+    if raw["execution_mode"] != "llm":
+        raise ValueError("execution_mode must be llm")
+    prompt_path = directory.joinpath(prompt_file)
+    try:
+        prompt_bytes = prompt_path.read_bytes()
+        prompt_text = prompt_bytes.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot read prompt: {exc}") from exc
+    if sha256(prompt_bytes).hexdigest() != digest:
+        raise ValueError("prompt sha256 does not match manifest")
+    if not prompt_text.strip():
+        raise ValueError("prompt is empty")
+    return prompt_text
+
+
+def load_neutral_system_prompt(resources: Traversable | Path | None = None) -> str:
+    directory = (
+        resources
+        if resources is not None
+        else files("pda_memory").joinpath("prompts", "neutral_calibration")
+    )
+    return _load_prompt_bundle(directory, expected_role="neutral_calibration")
+
+
+NEUTRAL_SYSTEM_PROMPT = load_neutral_system_prompt()
 
 _JSON_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 

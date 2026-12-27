@@ -211,9 +211,11 @@ class VoiceSession:
             from pda_api.voice_providers import speech_preferences
 
             options = await speech_preferences(self.app, self.owner_id)
-            character, character_generation, character_epoch = (
-                await active_character_context(self.app, self.owner_id)
-            )
+            (
+                character,
+                character_generation,
+                character_epoch,
+            ) = await active_character_context(self.app, self.owner_id)
             self.character_generation_id = character_generation
             self.character_epoch = character_epoch
             self.has_character_context = (

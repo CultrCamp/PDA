@@ -83,6 +83,20 @@ def test_resolver_requires_initialized_snapshot() -> None:
         _ = resolver.zoneinfo
 
 
+def test_resolver_day_utc_bounds_falls_back_when_uninitialized() -> None:
+    resolver = ServerTimezoneResolver(
+        _UnusedStore(), Path("unused.yaml"), fallback_timezone="Asia/Seoul"
+    )
+    assert resolver.initialized is False
+    start, end = resolver.day_utc_bounds(date(2026, 1, 1))
+    assert start == datetime(2025, 12, 31, 15, 0, tzinfo=UTC)
+    assert end == datetime(2026, 1, 1, 15, 0, tzinfo=UTC)
+    fallback_start, fallback_end = ServerTimezoneResolver.day_utc_bounds_for_timezone(
+        date(2026, 1, 1), "Asia/Seoul"
+    )
+    assert (fallback_start, fallback_end) == (start, end)
+
+
 def test_resolver_set_snapshot_validates_timezone_and_version() -> None:
     resolver = ServerTimezoneResolver(_UnusedStore(), Path("unused.yaml"))
     assert resolver.initialized is False

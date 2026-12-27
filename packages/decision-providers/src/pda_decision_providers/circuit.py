@@ -63,6 +63,10 @@ class CircuitBreaker:
                 raise CircuitOpenError("Circuit breaker is half-open and busy")
             self._half_open_calls += 1
 
+    def release_probe(self) -> None:
+        if self._state == CircuitState.HALF_OPEN and self._half_open_calls > 0:
+            self._half_open_calls -= 1
+
     def record_success(self) -> None:
         now = self._clock()
         self._outcomes.append((now, True))

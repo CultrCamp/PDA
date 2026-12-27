@@ -4,11 +4,10 @@ import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
 from fastapi import (
     Depends,
@@ -87,7 +86,7 @@ from pda_persistence.retention import (
     InMemoryRetentionStore,
     RetentionConflict,
     RetentionPolicy,
-    RetentionStore,
+    RetentionService,
     RetentionUnavailable,
 )
 from pda_persistence.server_timezone import ServerTimezoneResolver
@@ -633,12 +632,15 @@ def create_app(
             return None
         return store
 
-    def retention_store(request: Request) -> RetentionStore:
+    def retention_service(request: Request) -> RetentionService:
         store = getattr(request.app.state, "retention", None)
+        if isinstance(store, RetentionService):
+            return store
         if store is None:
             store = InMemoryRetentionStore()
             request.app.state.retention = store
-        return store
+        repository = getattr(request.app.state, "chat", None)
+        return RetentionService(store, repository)
 
     def retention_view(policy: RetentionPolicy) -> RetentionView:
         return RetentionView(
@@ -860,23 +862,19 @@ def create_app(
 
     @app.get("/api/v1/settings/retention")
     async def retention_setting(request: Request, owner_id: Owner) -> RetentionView:
-        return retention_view(await retention_store(request).get(owner_id))
+        return retention_view(await retention_service(request).get_policy(owner_id))
 
     @app.put("/api/v1/settings/retention")
     async def set_retention_setting(
         request: Request, body: RetentionInput, owner_id: Owner
     ) -> RetentionView:
-        now = datetime.now(UTC)
-        policy = await retention_store(request).set(
+        policy = await retention_service(request).update_policy(
             owner_id,
             retention_days=body.retention_days,
             archive_days=body.archive_days,
             expected_version=body.expected_version,
-            now=now,
+            now=datetime.now(UTC),
         )
-        recalculate = getattr(repository(request), "recalculate_expiry", None)
-        if callable(recalculate):
-            await recalculate(owner_id, policy.retention_days, now)
         return retention_view(policy)
 
     @app.get("/api/v1/ephemeral")
@@ -962,19 +960,11 @@ def create_app(
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
-    def day_utc_bounds(
-        request: Request, day: date
-    ) -> tuple[datetime, datetime]:
+    def day_utc_bounds(request: Request, day: date) -> tuple[datetime, datetime]:
         resolver = getattr(request.app.state, "server_timezone_resolver", None)
-        if isinstance(resolver, ServerTimezoneResolver) and resolver.initialized:
+        if isinstance(resolver, ServerTimezoneResolver):
             return resolver.day_utc_bounds(day)
-        zone = ZoneInfo(DEFAULT_TIMEZONE)
-        start = datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(UTC)
-        next_day = day + timedelta(days=1)
-        end = datetime(
-            next_day.year, next_day.month, next_day.day, tzinfo=zone
-        ).astimezone(UTC)
-        return start, end
+        return ServerTimezoneResolver.day_utc_bounds_for_timezone(day, DEFAULT_TIMEZONE)
 
     async def query_message_page(
         request: Request,
@@ -1005,7 +995,11 @@ def create_app(
                 parsed_to = date.fromisoformat(to_date)
         except ValueError:
             raise HTTPException(422) from None
-        if parsed_from is not None and parsed_to is not None and parsed_from > parsed_to:
+        if (
+            parsed_from is not None
+            and parsed_to is not None
+            and parsed_from > parsed_to
+        ):
             raise HTTPException(422)
         try:
             from_bound = (
@@ -1014,9 +1008,7 @@ def create_app(
                 else from_at
             )
             to_before = (
-                day_utc_bounds(request, parsed_to)[1]
-                if parsed_to is not None
-                else None
+                day_utc_bounds(request, parsed_to)[1] if parsed_to is not None else None
             )
         except OverflowError:
             raise HTTPException(422) from None

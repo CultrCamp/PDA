@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from pda_decision_providers.errors import (
     DecisionInvalidInput,
     DecisionProviderUnavailable,
     DecisionTimeout,
+    DecisionUnauthorized,
     UnsupportedError,
 )
 from pda_decision_providers.headers import (
@@ -238,4 +240,28 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
             refresh()
 
     async def _health(self) -> ProviderHealthStatus:
-        return ProviderHealthStatus(provider_id=self.provider_id, healthy=True)
+        headers = {"Accept": "application/json"}
+        headers.update(auth_headers(self._auth))
+        timeout = min(self._config.timeout_ms / 1000, 10.0)
+        try:
+            async with asyncio.timeout(timeout):
+                async with self._client(timeout) as client:
+                    response = await client.get(
+                        self._config.base_url.rstrip("/"), headers=headers
+                    )
+        except (TimeoutError, httpx2.TimeoutException) as exc:
+            raise DecisionTimeout("Decision provider health check timed out") from exc
+        except httpx2.HTTPError as exc:
+            raise DecisionProviderUnavailable(
+                "Decision provider health check transport failed"
+            ) from exc
+        if response.status_code in (401, 403):
+            raise DecisionUnauthorized("Decision provider rejected credentials")
+        if response.status_code >= 500:
+            raise DecisionProviderUnavailable(
+                f"Decision provider returned HTTP {response.status_code}"
+            )
+        return ProviderHealthStatus(
+            provider_id=self.provider_id,
+            healthy=200 <= response.status_code < 300,
+        )

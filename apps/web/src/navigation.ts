@@ -250,13 +250,13 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     items: [
       { href: "/settings/providers", label: "AI Provider" },
       { href: "/settings/integrations", label: "연동 · MCP", meta: "번들 3" },
-      { href: "/settings/permissions", label: "권한 · 정책", meta: "DENY 잠금" },
+      { href: "/settings/permissions", label: "권한 · 정책", meta: "접근 규칙" },
     ],
   },
   {
     title: "자동화 & 데이터",
     items: [
-      { href: "/settings/monitoring", label: "모니터링", meta: "L2 읽기" },
+      { href: "/settings/monitoring", label: "모니터링", meta: "상태 확인" },
       { href: "/settings/automation", label: "자동화", meta: "하트비트" },
       { href: "/settings/notifications", label: "알림" },
       { href: "/settings/memory", label: "기억 · 보존" },
@@ -277,7 +277,6 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
 export const SETTINGS_LICENSE_ITEM: SettingsNavItem = {
   href: "/licenses",
   label: "라이선스 · 출처 고지",
-  meta: "/licenses",
 };
 
 export function isSettingsPath(pathname: string): boolean {

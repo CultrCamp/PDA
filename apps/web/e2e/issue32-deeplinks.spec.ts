@@ -13,7 +13,7 @@ import type { RealServerMeta } from "./real-server";
 async function waitForConnected(page: Page): Promise<void> {
   await expect(
     page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
-  ).toHaveText(/정상 · (WS|SSE)/, { timeout: 20_000 });
+  ).toHaveText(/정상/, { timeout: 20_000 });
 }
 
 async function openNotificationFromInbox(

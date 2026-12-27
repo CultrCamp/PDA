@@ -156,6 +156,7 @@ class MainAgent:
         *,
         on_text: Callable[[str], Awaitable[bool]],
         on_tool_delta: Callable[[LLMToolCallDelta], None] | None = None,
+        on_raw_text: Callable[[str], None] | None = None,
     ) -> _StreamedAttempt:
         """Drain one provider attempt, stopping publication on rejection.
 
@@ -178,6 +179,8 @@ class MainAgent:
                                 "Reply exceeds the text profile limit"
                             )
                         raw_parts.append(event.text)
+                        if on_raw_text is not None:
+                            on_raw_text(event.text)
                         if not await on_text(event.text):
                             cancelled = True
                     elif isinstance(event, LLMToolCallDelta):
@@ -238,6 +241,7 @@ class MainAgent:
         tools: ToolSession | None = None,
         check_cancelled: Callable[[], Awaitable[bool]] | None = None,
         capture: LLMCaptureContext | None = None,
+        on_raw_text: Callable[[str], None] | None = None,
     ) -> MainTurnResult | None:
         """Run one Main turn, including a bounded tool-calling loop.
 
@@ -293,6 +297,7 @@ class MainAgent:
                 request,
                 on_text=on_text,
                 on_tool_delta=on_tool_delta,
+                on_raw_text=on_raw_text,
             )
             if attempt.cancelled:
                 return None

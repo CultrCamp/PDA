@@ -1,3 +1,4 @@
+import hashlib
 import inspect
 import json
 import logging
@@ -18,7 +19,6 @@ from sqlalchemy import (
     delete,
     func,
     literal,
-    literal_column,
     or_,
     select,
     update,
@@ -84,6 +84,7 @@ from pda_persistence.schema import (
     chat_attempt,
     chat_job,
     chat_outbox,
+    chat_submission,
     conversation,
     deletion_tombstone,
     message,
@@ -121,11 +122,49 @@ class Claim:
     bundle_version: int | None = None
 
 
+RETENTION_BATCH_SIZE = 1000
+
+
 def make_interval(*, days: int | None = None, secs: int | None = None):
-    """PostgreSQL make_interval() built from named arguments (no raw SQL)."""
+    """PostgreSQL make_interval() built from positional arguments (no raw SQL)."""
     if days is not None:
-        return func.make_interval(literal_column(f"days => {int(days)}"))
-    return func.make_interval(literal_column(f"secs => {int(secs or 0)}"))
+        return func.make_interval(0, 0, 0, int(days))
+    return func.make_interval(0, 0, 0, 0, 0, 0, float(secs or 0))
+
+
+def _submission_request_hash(text: str, attachment_ids: tuple[UUID, ...]) -> bytes:
+    payload = json.dumps(
+        {
+            "text": text,
+            "attachment_ids": sorted({str(item) for item in attachment_ids}),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).digest()
+
+
+class _ChatSubmissionRace(Exception):
+    """A concurrent submit inserted the same owner-scoped receipt first."""
+
+
+async def recalculate_expiry_in_session(
+    session: AsyncSession, owner_id: UUID, retention_days: int
+) -> int:
+    """Recalculate unexpired message and attachment expiry inside caller's tx."""
+    result = await session.execute(
+        update(message)
+        .where(
+            message.c.conversation_id == conversation.c.id,
+            conversation.c.owner_id == owner_id,
+            message.c.expired_at.is_(None),
+        )
+        .values(expires_at=message.c.created_at + make_interval(days=retention_days))
+        .execution_options(synchronize_session=False)
+    )
+    await recalculate_attachment_expiry(session, owner_id, retention_days)
+    return affected_rows(result)
 
 
 def _personality_expression(row) -> str:
@@ -749,6 +788,21 @@ class PostgresChat:
                 for row in rows
             ]
 
+    async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int:
+        async with self._connection() as session:
+            value = await session.scalar(
+                select(func.min(chat_outbox.c.seq))
+                .join(
+                    conversation,
+                    conversation.c.id == chat_outbox.c.conversation_id,
+                )
+                .where(
+                    conversation.c.owner_id == owner_id,
+                    chat_outbox.c.stream_id == turn_id,
+                )
+            )
+            return int(value) if value is not None else 0
+
     async def owner_events(
         self, owner_id: UUID, after: int, limit: int
     ) -> list[OwnerEvent]:
@@ -1057,6 +1111,30 @@ class PostgresChat:
         *,
         attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
+        request_hash = _submission_request_hash(text, attachment_ids)
+        while True:
+            try:
+                return await self._submit_once(
+                    owner_id,
+                    key,
+                    text,
+                    trace_id,
+                    attachment_ids=attachment_ids,
+                    request_hash=request_hash,
+                )
+            except _ChatSubmissionRace:
+                continue
+
+    async def _submit_once(
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...],
+        request_hash: bytes,
+    ) -> Turn:
         async with self._connection() as session, session.begin():
             while True:
                 active = await self._active(session, owner_id)
@@ -1073,6 +1151,61 @@ class PostgresChat:
                     break
                 # A concurrent character switch made this conversation inactive
                 # between the lookup and the lock; re-query the new active one.
+            generation_id = await session.scalar(
+                select(active_character.c.generation_id).where(
+                    active_character.c.owner_id == owner_id
+                )
+            )
+            receipt = (
+                (
+                    await session.execute(
+                        select(chat_submission).where(
+                            chat_submission.c.owner_id == owner_id,
+                            chat_submission.c.idempotency_key == key,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if receipt is not None:
+                if receipt["turn_id"] is None:
+                    # The receipt is a scrubbed tombstone for a deleted
+                    # conversation; the idempotency key must never resurrect it.
+                    raise ChatConflict
+                if bytes(receipt["request_hash"]) != request_hash:
+                    raise ChatConflict
+                prior = (
+                    (
+                        await session.execute(
+                            select(
+                                chat_job,
+                                message.c.id.label("message_id"),
+                                message.c.content_cipher,
+                                message.c.key_version,
+                            )
+                            .join(
+                                message,
+                                and_(
+                                    message.c.turn_id == chat_job.c.id,
+                                    message.c.role == "user",
+                                ),
+                            )
+                            .where(
+                                chat_job.c.id == receipt["turn_id"],
+                                chat_job.c.conversation_id
+                                == receipt["conversation_id"],
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if prior is None:
+                    raise ChatConflict
+                return Turn.model_validate(dict(prior)).model_copy(
+                    update={"character_generation_id": generation_id}
+                )
             prior = (
                 (
                     await session.execute(
@@ -1083,6 +1216,10 @@ class PostgresChat:
                             message.c.key_version,
                         )
                         .join(
+                            conversation,
+                            conversation.c.id == chat_job.c.conversation_id,
+                        )
+                        .join(
                             message,
                             and_(
                                 message.c.turn_id == chat_job.c.id,
@@ -1090,18 +1227,15 @@ class PostgresChat:
                             ),
                         )
                         .where(
-                            chat_job.c.conversation_id == active.id,
+                            conversation.c.owner_id == owner_id,
                             chat_job.c.idempotency_key == key,
                         )
+                        .order_by(chat_job.c.created_at, chat_job.c.id)
+                        .limit(1)
                     )
                 )
                 .mappings()
                 .first()
-            )
-            generation_id = await session.scalar(
-                select(active_character.c.generation_id).where(
-                    active_character.c.owner_id == owner_id
-                )
             )
             if prior is not None:
                 if self._read_text(prior, prior["message_id"]) != text:
@@ -1150,6 +1284,25 @@ class PostgresChat:
             turn = Turn.model_validate(dict(row)).model_copy(
                 update={"character_generation_id": generation_id}
             )
+            receipt_row = (
+                await session.execute(
+                    insert(chat_submission)
+                    .values(
+                        owner_id=owner_id,
+                        idempotency_key=key,
+                        conversation_id=active.id,
+                        turn_id=turn.id,
+                        request_hash=request_hash,
+                        created_at=datetime.now(UTC),
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=["owner_id", "idempotency_key"]
+                    )
+                    .returning(chat_submission.c.turn_id)
+                )
+            ).first()
+            if receipt_row is None:
+                raise _ChatSubmissionRace
             message_id = await self._message(
                 session, turn, sequence, "user", text, owner_id=owner_id
             )
@@ -1833,6 +1986,16 @@ class PostgresChat:
                     chat_outbox.c.conversation_id == conversation_id
                 )
             )
+            # Scrub the derived plaintext hash and references while keeping the
+            # (owner_id, idempotency_key) tombstone row so retries stay conflicts.
+            await session.execute(
+                update(chat_submission)
+                .where(
+                    chat_submission.c.owner_id == owner_id,
+                    chat_submission.c.conversation_id == conversation_id,
+                )
+                .values(request_hash=b"", conversation_id=None, turn_id=None)
+            )
             await delete_conversation_attachments(session, conversation_id)
             message_count = int(
                 await session.scalar(
@@ -1916,20 +2079,9 @@ class PostgresChat:
         """Apply a newly selected retention period to unexpired originals."""
         del now
         async with self._connection() as session, session.begin():
-            result = await session.execute(
-                update(message)
-                .where(
-                    message.c.conversation_id == conversation.c.id,
-                    conversation.c.owner_id == owner_id,
-                    message.c.expired_at.is_(None),
-                )
-                .values(
-                    expires_at=message.c.created_at + make_interval(days=retention_days)
-                )
-                .execution_options(synchronize_session=False)
+            return await recalculate_expiry_in_session(
+                session, owner_id, retention_days
             )
-            await recalculate_attachment_expiry(session, owner_id, retention_days)
-            return affected_rows(result)
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
         """Expire originals past TTL, mark provenance, prune outbox text, archive stale conversations."""
@@ -1982,34 +2134,45 @@ class PostgresChat:
             if expired:
                 from pda_persistence.schema import memory_source
 
-                await session.execute(
-                    delete(message_part).where(
-                        message_part.c.message_id.in_([row.id for row in expired])
-                    )
-                )
-                await session.execute(
-                    update(memory_source)
-                    .where(
-                        or_(
-                            memory_source.c.message_id.in_([row.id for row in expired]),
-                            memory_source.c.turn_id.in_(
-                                [row.turn_id for row in expired]
-                            ),
+                for start in range(0, len(expired), RETENTION_BATCH_SIZE):
+                    chunk = expired[start : start + RETENTION_BATCH_SIZE]
+                    message_ids = [row.id for row in chunk]
+                    turn_ids = [row.turn_id for row in chunk]
+                    await session.execute(
+                        delete(message_part).where(
+                            message_part.c.message_id.in_(message_ids)
                         )
                     )
-                    .values(source_deleted=True)
+                    await session.execute(
+                        update(memory_source)
+                        .where(
+                            or_(
+                                memory_source.c.message_id.in_(message_ids),
+                                memory_source.c.turn_id.in_(turn_ids),
+                            )
+                        )
+                        .values(source_deleted=True)
+                    )
+                    await soft_delete_captures_for_turns(
+                        session,
+                        owner_id=owner_id,
+                        turn_ids=turn_ids,
+                        now=now,
+                    )
+            attachments_expired = 0
+            for start in range(0, len(expired), RETENTION_BATCH_SIZE):
+                chunk = expired[start : start + RETENTION_BATCH_SIZE]
+                attachments_expired += await expire_message_attachments(
+                    session, [row.id for row in chunk], now
                 )
-                await soft_delete_captures_for_turns(
-                    session,
-                    owner_id=owner_id,
-                    turn_ids=[row.turn_id for row in expired],
-                    now=now,
-                )
-            attachments_expired = await expire_message_attachments(
-                session, [row.id for row in expired], now
-            )
             attachments_expired += await expire_stale_uploads(session, owner_id, now)
             cutoff = now - timedelta(days=retention_days)
+            await session.execute(
+                delete(chat_submission).where(
+                    chat_submission.c.owner_id == owner_id,
+                    chat_submission.c.created_at <= cutoff,
+                )
+            )
             pruned = await session.execute(
                 delete(chat_outbox)
                 .where(

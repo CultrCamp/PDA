@@ -76,7 +76,7 @@ function draftFromProfile(profile: CharacterSpeechProfile): Draft {
 
 function errorMessage(reason: unknown, fallback: string): string {
   if (reason instanceof ChatRequestError) {
-    return reason.code ? `${reason.message} (${reason.code})` : reason.message;
+    return reason.message || fallback;
   }
   return fallback;
 }
@@ -359,7 +359,7 @@ export function CharacterSpeechPanel({
         {profile && <span className="speech-version">v{profile.version}</span>}
       </h3>
       <p className="provider-meta">
-        음색(음성 Provider·음성 ID)과 분리된 모델 독립 표현 프로파일입니다. 감정 엔진의 상태와 검증된 템플릿만 사용하며 원문 문장은 바꾸지 않습니다.
+        음성과 별도로 말투와 감정 표현 강도를 설정합니다.
       </p>
       {loading && !draft && <p role="status">표현 프로파일을 불러오는 중…</p>}
       {error && <p role="alert">{error}</p>}
@@ -763,7 +763,7 @@ export function CharacterSpeechPanel({
                     checked={draft.disabled_vocalizations.includes(event)}
                     onChange={(e) => toggleVocalization(event, e.target.checked)}
                   />
-                  {VOCALIZATION_LABELS[event]} ({event})
+                  {VOCALIZATION_LABELS[event]}
                 </label>
               ))}
             </div>
@@ -810,7 +810,7 @@ export function CharacterSpeechPanel({
                 return (
                   <li key={index} className="speech-override-row">
                     <label htmlFor={`speech-fallback-provider-${index}`}>
-                      Provider
+                      음성 소스
                       <select
                         id={`speech-fallback-provider-${index}`}
                         disabled={disabled || saving}
@@ -943,7 +943,7 @@ export function CharacterSpeechPanel({
                 return (
                   <li key={key} className="speech-override-row">
                     <strong>
-                      {CANONICAL_EMOTION_LABELS[key]} ({key})
+                      {CANONICAL_EMOTION_LABELS[key]}
                     </strong>
                     <label htmlFor={`speech-override-intensity-${key}`}>
                       강도 배율
@@ -1017,7 +1017,7 @@ export function CharacterSpeechPanel({
                   >
                     {availableEmotions.map((key) => (
                       <option key={key} value={key}>
-                        {CANONICAL_EMOTION_LABELS[key]} ({key})
+                        {CANONICAL_EMOTION_LABELS[key]}
                       </option>
                     ))}
                   </select>

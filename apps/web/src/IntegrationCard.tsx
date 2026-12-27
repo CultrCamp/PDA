@@ -106,7 +106,7 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       );
       window.location.assign(result.authorization_url);
     } catch (failure) {
-      setOAuthError(failureMessage(failure, "OAuth2 인증을 시작할 수 없습니다."));
+      setOAuthError(failureMessage(failure, "인증을 시작할 수 없습니다."));
       setOAuthBusy(false);
     }
   }
@@ -143,13 +143,13 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       )}
       {item.kind === "mcp_http" && <p className="provider-meta">인증: {authSummary(item)}</p>}
       {item.kind === "mcp_http" && item.auth_type === "oauth2" && item.oauth2_token_url && (
-        <p className="provider-meta">OAuth2 토큰 URL: {item.oauth2_token_url}</p>
+        <p className="provider-meta">토큰 URL: {item.oauth2_token_url}</p>
       )}
       {oauthAuthorizationCode && item.oauth2_authorization_url && (
-        <p className="provider-meta">OAuth2 인증 URL: {item.oauth2_authorization_url}</p>
+        <p className="provider-meta">인증 URL: {item.oauth2_authorization_url}</p>
       )}
       <p className="provider-meta">
-        비밀값: {item.has_secret ? "저장됨 (write-only)" : "미설정"}
+        비밀값: {item.has_secret ? "저장됨" : "미설정"}
       </p>
       {tools !== null && !toolsResource.error && (
         <p className="provider-meta">권한: {summarizeToolEffects(tools)}</p>
@@ -174,7 +174,7 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
         {!bundled && (
           <label
             className="integration-toggle"
-            title={!item.enabled ? "MCP를 활성화한 뒤 위젯 capability를 변경할 수 있습니다." : undefined}
+            title={!item.enabled ? "MCP를 활성화한 뒤 위젯 사용을 변경할 수 있습니다." : undefined}
           >
             <input
               type="checkbox"
@@ -182,12 +182,12 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
               disabled={busy || !item.enabled}
               onChange={(event) => void toggleWidgetEnabled(event.target.checked)}
             />
-            위젯 capability
+            위젯 사용
           </label>
         )}
         {!bundled && oauthAuthorizationCode && (
           <Button type="button" size="sm" disabled={busy || oauthBusy} onClick={() => void startOAuth()}>
-            {oauthBusy ? "인증 시작 중" : "OAuth2 인증 시작"}
+            {oauthBusy ? "인증 시작 중" : "인증 시작"}
           </Button>
         )}
         <Button type="button" size="sm" disabled={busy} onClick={toolsResource.toggle}>
@@ -218,17 +218,17 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       {toolsResource.open && (
         <ResourcePanel
           label={`${item.label} 도구 목록`}
-          title="발견된 도구"
+          title="사용 가능한 도구"
           statusText="도구 목록을 불러오는 중입니다."
           loading={toolsResource.loading}
           error={toolsResource.error}
         >
           {!tools || tools.length === 0 ? (
             <p className="provider-meta">
-              발견된 도구가 없습니다.{" "}
+              사용 가능한 도구가 없습니다.{" "}
               {item.enabled
-                ? "서버 연결과 allowlist를 확인해 주세요."
-                : "활성화하면 도구를 발견합니다."}
+                ? "서버 연결과 설정을 확인해 주세요."
+                : "활성화하면 도구를 사용할 수 있습니다."}
             </p>
           ) : (
             <ul className="integration-list">
@@ -248,21 +248,21 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       {widgetsResource.open && (
         <ResourcePanel
           label={`${item.label} 위젯 목록`}
-          title="자동 반영된 위젯 템플릿·가이드라인"
+          title="사용 가능한 위젯"
           statusText="위젯 목록을 불러오는 중입니다."
           loading={widgetsResource.loading}
           error={widgetsResource.error}
         >
           {!item.enabled ? (
             <p className="provider-meta">
-              비활성 상태입니다. 활성화하면 위젯 템플릿·가이드라인을 발견해 반영합니다.
+              비활성 상태입니다. 활성화하면 위젯을 사용할 수 있습니다.
             </p>
           ) : !item.widget_enabled ? (
             <p className="provider-meta">
-              위젯 capability가 꺼져 있습니다. 켜면 템플릿·가이드라인을 자동으로 발견해 반영합니다.
+              위젯 사용이 꺼져 있습니다. 켜면 위젯을 사용할 수 있습니다.
             </p>
           ) : !widgets || widgets.length === 0 ? (
-            <p className="provider-meta">발견된 위젯이 없습니다.</p>
+            <p className="provider-meta">사용 가능한 위젯이 없습니다.</p>
           ) : (
             <ul className="integration-list">
               {widgets.map((widget) => (
@@ -276,15 +276,6 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
                   </span>
                   <span className="badge">v{widget.version}</span>
                   {!widget.enabled && <span className="badge">비활성</span>}
-                  {widget.template && <pre className="integration-code">{widget.template}</pre>}
-                  {widget.guideline && (
-                    <pre className="integration-code">{widget.guideline}</pre>
-                  )}
-                  {Object.keys(widget.params_schema).length > 0 && (
-                    <pre className="integration-code">
-                      {JSON.stringify(widget.params_schema, null, 2)}
-                    </pre>
-                  )}
                 </li>
               ))}
             </ul>

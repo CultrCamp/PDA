@@ -73,17 +73,6 @@ export function describeDegradedDiagnostics(
   return { key: categories.join("|"), message: messages.join("; ") };
 }
 
-/** Gateway slot summary (`Gateway healthy/total`), omitted when diagnostics lack slots. */
-export function gatewayLabelFromSlots(
-  slots: ReadonlyArray<{ lifecycle_state: string }> | undefined,
-): string | null {
-  if (!slots || slots.length === 0) return null;
-  const healthy = slots.filter(
-    (slot) => slot.lifecycle_state === "idle" || slot.lifecycle_state === "active",
-  ).length;
-  return `Gateway ${healthy}/${slots.length}`;
-}
-
 export function detectBlockedSlot(diagnostics: OpsDiagnostics): BlockedSlotNotice | null {
   const unknown = (diagnostics.slots ?? []).find((slot) => slot.lifecycle_state === "unknown");
   if (unknown) {

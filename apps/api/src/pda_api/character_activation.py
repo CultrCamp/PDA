@@ -105,13 +105,17 @@ class CharacterActivationValidator:
             )
         tone = target.personality.tone.strip()
         if not 1 <= len(tone) <= 500:
-            raise _invalid("character_bundle_invalid", "성격 말투 범위가 올바르지 않습니다.")
+            raise _invalid(
+                "character_bundle_invalid", "성격 말투 범위가 올바르지 않습니다."
+            )
         if len(target.personality.system_prompt) > 16000:
             raise _invalid(
                 "character_bundle_invalid", "System prompt 길이가 제한을 초과했습니다."
             )
         if not 1 <= len(target.name.strip()) <= 128:
-            raise _invalid("character_bundle_invalid", "캐릭터 이름 범위가 올바르지 않습니다.")
+            raise _invalid(
+                "character_bundle_invalid", "캐릭터 이름 범위가 올바르지 않습니다."
+            )
 
     def _safe_child(self, root: Path, relative: PurePosixPath) -> Path:
         text = relative.as_posix()
@@ -121,21 +125,25 @@ class CharacterActivationValidator:
             or not relative.parts
             or any(part in ("", ".", "..") for part in relative.parts)
         ):
-            raise _invalid("live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다.")
+            raise _invalid(
+                "live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다."
+            )
         resolved_root = root.resolve()
         candidate = root.joinpath(*relative.parts)
         try:
             candidate.resolve(strict=False).relative_to(resolved_root)
         except ValueError:
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D 경로가 모델 디렉터리를 벗어났습니다."
+                "live2d_asset_unavailable",
+                "Live2D 경로가 모델 디렉터리를 벗어났습니다.",
             ) from None
         current = root
         for part in relative.parts:
             current = current / part
             if current.is_symlink():
                 raise _invalid(
-                    "live2d_asset_unavailable", "Live2D 심볼릭 링크는 사용할 수 없습니다."
+                    "live2d_asset_unavailable",
+                    "Live2D 심볼릭 링크는 사용할 수 없습니다.",
                 )
         return candidate
 
@@ -143,10 +151,14 @@ class CharacterActivationValidator:
         assert self._models_path is not None
         rig_path = target.live2d.rig_path
         if not rig_path.startswith("/models/"):
-            raise _invalid("live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다.")
+            raise _invalid(
+                "live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다."
+            )
         relative = PurePosixPath(rig_path[len("/models/") :])
         if len(relative.parts) != 2:
-            raise _invalid("live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다.")
+            raise _invalid(
+                "live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다."
+            )
         rig_file = self._safe_child(self._models_path, relative)
         pack_dir = rig_file.parent
         try:
@@ -161,12 +173,14 @@ class CharacterActivationValidator:
             )
         try:
             rig = json.loads(rig_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except OSError, UnicodeError, json.JSONDecodeError:
             raise _invalid(
                 "live2d_asset_unavailable", "Live2D rig 파일을 읽을 수 없습니다."
             ) from None
         if not isinstance(rig, dict):
-            raise _invalid("live2d_asset_unavailable", "Live2D rig 형식이 올바르지 않습니다.")
+            raise _invalid(
+                "live2d_asset_unavailable", "Live2D rig 형식이 올바르지 않습니다."
+            )
         schema = rig.get("schema")
         model_name = rig.get("modelName")
         parts = rig.get("parts")
@@ -180,7 +194,9 @@ class CharacterActivationValidator:
             or not parts
             or len(parts) > MAX_RIG_PARTS
         ):
-            raise _invalid("live2d_asset_unavailable", "Live2D rig 형식이 올바르지 않습니다.")
+            raise _invalid(
+                "live2d_asset_unavailable", "Live2D rig 형식이 올바르지 않습니다."
+            )
         seen_ids: set[str] = set()
         total_bytes = 0
         for part in parts:
@@ -214,12 +230,14 @@ class CharacterActivationValidator:
                 or part_stat.st_size > MAX_PART_BYTES
             ):
                 raise _invalid(
-                    "live2d_asset_unavailable", "Live2D part 파일 크기가 올바르지 않습니다."
+                    "live2d_asset_unavailable",
+                    "Live2D part 파일 크기가 올바르지 않습니다.",
                 )
             total_bytes += int(part_stat.st_size)
             if total_bytes > MAX_RIG_PARTS_BYTES:
                 raise _invalid(
-                    "live2d_asset_unavailable", "Live2D 묶음 용량이 제한을 초과했습니다."
+                    "live2d_asset_unavailable",
+                    "Live2D 묶음 용량이 제한을 초과했습니다.",
                 )
 
     async def _provider(self, owner_id: UUID, provider_id: UUID):
@@ -249,7 +267,8 @@ class CharacterActivationValidator:
             or not provider.capability_models.get("tts")
         ):
             raise _invalid(
-                "voice_source_unavailable", "활성화된 TTS Provider를 사용할 수 없습니다."
+                "voice_source_unavailable",
+                "활성화된 TTS Provider를 사용할 수 없습니다.",
             )
         voice = target.voice.voice
         if (
@@ -258,7 +277,8 @@ class CharacterActivationValidator:
             and voice not in provider.capability.voices
         ):
             raise _invalid(
-                "voice_source_unavailable", "선택한 음성을 Provider에서 사용할 수 없습니다."
+                "voice_source_unavailable",
+                "선택한 음성을 Provider에서 사용할 수 없습니다.",
             )
 
     async def _validate_speech_profile(
@@ -277,7 +297,8 @@ class CharacterActivationValidator:
             raise CharacterValidationUnavailable() from None
         if profile.character_id != str(target.id):
             raise _invalid(
-                "speech_profile_invalid", "음성 프로파일 소유 캐릭터가 일치하지 않습니다."
+                "speech_profile_invalid",
+                "음성 프로파일 소유 캐릭터가 일치하지 않습니다.",
             )
         for binding in profile.fallback_bindings:
             provider_id = binding.provider_id
@@ -326,7 +347,11 @@ class CharacterActivationService:
                 app = None
             else:
                 app = None
-        if characters is not None and validator is None and hasattr(characters, "validate"):
+        if (
+            characters is not None
+            and validator is None
+            and hasattr(characters, "validate")
+        ):
             validator = characters
             characters = None
         self._app = app
@@ -348,9 +373,7 @@ class CharacterActivationService:
             return self._validator
         if self._app is None:
             raise CharacterValidationUnavailable()
-        configured = getattr(
-            self._app.state, "character_activation_validator", None
-        )
+        configured = getattr(self._app.state, "character_activation_validator", None)
         if configured is not None and hasattr(configured, "validate"):
             return configured
         models_path = getattr(self._app.state, "models_path", None)

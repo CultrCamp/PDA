@@ -14,9 +14,10 @@ from uuid import UUID, uuid4
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 
 from pda_agent_runtime.llm_gateway import LLMGateway
-from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_agent_runtime.provider_router import (
     PolicyLLMRouter,
@@ -38,12 +39,14 @@ from pda_persistence.providers import (
     ProviderAdapterType,
     ProviderQueueSettings,
     ProviderRepository,
+    ProviderUnavailable,
     ProviderView,
     UsagePolicyConfig,
 )
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.capture import ContextCaptureWriter
 from pda_providers.connection import ProviderConnectionConfig
+from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
 from pda_providers.vision import (
     UnsupportedVisionModel,
@@ -341,17 +344,23 @@ async def build_llm_bundle_from_provider_store(
             "No enabled OpenAI-compatible LLM provider with a selected model is configured"
         )
 
-    slot_root.mkdir(parents=True, exist_ok=True)
+    try:
+        slot_root.mkdir(parents=True, exist_ok=True)
+    except (OSError, SQLAlchemyError) as exc:
+        raise LLMSlotUnavailable("The LLM slot root is unavailable") from exc
     routes: list[ProviderRoute] = []
     slot_stores: list[LLMSlotStore] = []
     key_scope_hashes: list[str] = []
     for item in llm_items:
         secret = await provider_store.read_secret(owner_id, item.id)
         slot_dir = slot_root / str(item.id)
-        if not slot_dir.exists() and initialize_missing_slots:
-            slot_store = LLMSlotStore.initialize(slot_dir, subscription_id=item.id)
-        else:
-            slot_store = LLMSlotStore(slot_dir, subscription_id=item.id)
+        try:
+            if not slot_dir.exists() and initialize_missing_slots:
+                slot_store = LLMSlotStore.initialize(slot_dir, subscription_id=item.id)
+            else:
+                slot_store = LLMSlotStore(slot_dir, subscription_id=item.id)
+        except (OSError, SQLAlchemyError) as exc:
+            raise LLMSlotUnavailable("The LLM slot could not be initialized") from exc
         slot_stores.append(slot_store)
         provider = get_adapter(item.adapter_type).create_llm(
             AdapterContext(
@@ -563,6 +572,20 @@ class DynamicProviderChatWorker:
                     claim.turn.id,
                 )
                 return True
+        except (
+            LLMSlotUnavailable,
+            LLMEndpointBlocked,
+            ProviderUnavailable,
+            OSError,
+            SQLAlchemyError,
+        ):
+            logging.getLogger(__name__).warning(
+                "chat_worker_bundle_unavailable", exc_info=True
+            )
+            return False
+        except Exception:
+            logging.getLogger(__name__).exception("chat_worker_bundle_failed")
+            return False
         vision = await build_vision_from_provider_store(
             self._provider_store,
             owner_id,
@@ -705,14 +728,15 @@ class DynamicAgentWorker:
         except Exception:
             logging.getLogger(__name__).exception("proactive_rule_schedule_failed")
 
-    async def _tick_proactive_deliveries(self, owner_id: UUID) -> None:
+    async def _tick_proactive_deliveries(self, owner_id: UUID) -> bool:
         runtime = self._proactive_runtime
         if runtime is None:
-            return
+            return False
         try:
-            await runtime.tick_deliveries(owner_id)
+            return await runtime.tick_deliveries(owner_id)
         except Exception:
             logging.getLogger(__name__).exception("proactive_delivery_tick_failed")
+            return False
 
     async def _run_proactive_without_llm(self, owner_id: UUID) -> bool:
         runtime = self._proactive_runtime
@@ -740,6 +764,24 @@ class DynamicAgentWorker:
             processed = await self._run_proactive_without_llm(owner_id)
             failed = await self._fail_unconfigured(owner_id)
             return processed or failed
+        except (
+            LLMSlotUnavailable,
+            LLMEndpointBlocked,
+            ProviderUnavailable,
+            OSError,
+            SQLAlchemyError,
+        ):
+            logging.getLogger(__name__).warning(
+                "agent_worker_bundle_unavailable", exc_info=True
+            )
+            processed = await self._run_proactive_without_llm(owner_id)
+            delivered = await self._tick_proactive_deliveries(owner_id)
+            return processed or delivered
+        except Exception:
+            logging.getLogger(__name__).exception("agent_worker_bundle_failed")
+            processed = await self._run_proactive_without_llm(owner_id)
+            delivered = await self._tick_proactive_deliveries(owner_id)
+            return processed or delivered
 
         if self._scheduler is not None:
             try:
@@ -812,6 +854,7 @@ class DynamicAgentWorker:
                 kinds=(
                     SPECIALIST_ROLES if self._proactive_runtime is not None else None
                 ),
+                slot_stores=bundle.slot_stores,
             )
             holder[0] = specialist_worker
 

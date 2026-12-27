@@ -48,6 +48,17 @@ class MemoryStore(Protocol):
         content: str,
     ) -> MemoryRecord | None: ...
 
+    async def find_deleted_duplicate(
+        self,
+        owner_id: UUID,
+        *,
+        scope_kind: str,
+        character_id: UUID | None,
+        area: str,
+        type: str,
+        content: str,
+    ) -> MemoryRecord | None: ...
+
     async def create(
         self,
         owner_id: UUID,
@@ -234,6 +245,34 @@ class InMemoryMemoryStore:
             for record in self._memories.values()
             if record.owner_id == owner_id
             and record.status == "active"
+            and record.scope_kind == scope_kind
+            and record.character_id == character_id
+            and record.area == area
+            and record.type == type
+            and normalize_content(record.content) == target
+        ]
+        return (
+            min(candidates, key=lambda item: (item.created_at, str(item.id)))
+            if candidates
+            else None
+        )
+
+    async def find_deleted_duplicate(
+        self,
+        owner_id: UUID,
+        *,
+        scope_kind: str,
+        character_id: UUID | None,
+        area: str,
+        type: str,
+        content: str,
+    ) -> MemoryRecord | None:
+        target = normalize_content(content)
+        candidates = [
+            record
+            for record in self._memories.values()
+            if record.owner_id == owner_id
+            and record.status == "deleted"
             and record.scope_kind == scope_kind
             and record.character_id == character_id
             and record.area == area

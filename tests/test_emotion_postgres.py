@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import insert, text
 
 from pda_emotion import EmotionDelta, EmotionEngine, EmotionProposal
 from pda_persistence.alembic_runner import apply_migrations
@@ -191,6 +191,10 @@ async def exercise(dsn: str) -> None:
         assert await store.get_expression_intensity(owner_id) == 0.7
         assert await store.set_expression_intensity(owner_id, 0.4) == 0.4
         assert await store.get_expression_intensity(owner_id) == 0.4
+        for bad in (math.nan, math.inf, -math.inf):
+            with pytest.raises(ValueError, match="finite"):
+                await store.set_expression_intensity(owner_id, bad)
+        assert await store.get_expression_intensity(owner_id) == 0.4
 
         snapshot = await store.snapshot_for_owner(owner_id)
         assert snapshot.persona_id == persona_id
@@ -208,5 +212,15 @@ async def exercise(dsn: str) -> None:
         restored = await restarted.snapshot_for_owner(owner_id)
         assert restored.emotion.valence == pytest.approx(expected_valence)
         assert await restarted.get_expression_intensity(owner_id) == 0.4
+        for raw_value in ("1e400", "-1e400"):
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    text(
+                        "UPDATE settings SET value = CAST(:raw AS jsonb) "
+                        "WHERE scope = 'owner' AND key = 'expression_intensity'"
+                    ),
+                    {"raw": f'{{"value": {raw_value}}}'},
+                )
+            assert await restarted.get_expression_intensity(owner_id) == 0.7
     finally:
         await engine.dispose()

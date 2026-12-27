@@ -46,7 +46,7 @@ const test = base.extend<Record<string, never>, { harness: Harness }>({
 async function openApp(harness: Harness): Promise<Page> {
   const page = await harness.context.newPage();
   await page.goto(`${harness.origin}/app`);
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 30_000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 30_000 });
   await expect(page.getByRole("textbox", { name: "메시지" })).toBeEnabled({
     timeout: 20_000,
   });
@@ -146,7 +146,7 @@ test("owner inspects captured conversation context and exports raw and redacted 
       }),
   );
   await page.reload();
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 30_000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 30_000 });
   await expect
     .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null), {
       timeout: 15_000,

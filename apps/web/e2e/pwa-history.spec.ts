@@ -35,7 +35,7 @@ async function registerOwnerIfNeeded(page: Page, context: BrowserContext) {
       await loginBtn.click();
     }
   }
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 15000 });
 }
 
 test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/reopen, and revoked reconnect rejection", async ({
@@ -66,7 +66,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
     await navigator.serviceWorker.ready;
   });
   await page.reload();
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 15000 });
 
   const cachedUrls = await page.evaluate(async () => {
     const names = await caches.keys();
@@ -94,7 +94,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   const dialog = page.getByRole("dialog", { name: "앱 설치 및 연결 상태" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("설치 미지원 안내");
-  await expect(dialog).toContainText("WebSocket (/api/v1/events/ws)");
+  await expect(dialog).toContainText("실시간 연결");
   await expect(page.getByRole("button", { name: "앱 상태 패널 닫기" })).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(page.getByRole("button", { name: "지금 재동기화" })).toBeFocused();
@@ -120,16 +120,16 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
 
   // Reconnect online: cursor replay & REST catch-up must keep reply intact without duplication.
   await context.setOffline(false);
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 15000 });
   await expect(
     page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
   ).toHaveCount(1);
 
   // Switch transport to optional text SSE and verify streaming + cancellation state.
   await page.getByRole("button", { name: "앱·연결" }).click();
-  await page.getByRole("button", { name: "SSE (텍스트)" }).click();
+  await page.getByRole("button", { name: "텍스트 연결" }).click();
   await page.getByRole("button", { name: "앱 상태 패널 닫기" }).click();
-  await expect(page.getByRole("status")).toHaveText("정상 · SSE", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 15000 });
 
   await page.getByLabel("메시지", { exact: true }).fill("/slow");
   await page.getByRole("button", { name: "전송", exact: true }).click();
@@ -149,7 +149,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(sendButton).toBeEnabled();
   await expect(page.locator(".app-header")).toHaveCount(0);
   await expect(page.locator(".reply-state-pill")).toHaveCount(0);
-  await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toHaveText("정상 · SSE");
+  await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toHaveText("정상");
 
   // 4. Responsive Navigation to History, search, date filter, empty state, and persistent conversation reopen.
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "대화 이력" }).click();
@@ -208,7 +208,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: "test-results/pwa-history-mobile.png", fullPage: true });
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "대화" }).click();
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 15000 });
   await page.screenshot({ path: "test-results/pwa-companion-mobile.png", fullPage: true });
 
   // Offline navigation reload: static shell loads offline from SW cache without cached API data.
@@ -218,7 +218,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(page.getByRole("alert")).toContainText("오프라인");
   await context.setOffline(false);
   await page.getByRole("button", { name: "다시 연결" }).click();
-  await expect(page.getByRole("status")).toHaveText("정상 · WS", { timeout: 15000 });
+  await expect(page.getByRole("status")).toHaveText("정상", { timeout: 15000 });
 
   // 6. Async degraded & error states, plus keyboard skip-link focus.
   await page.route("**/api/v1/ops/diagnostics", (route) =>

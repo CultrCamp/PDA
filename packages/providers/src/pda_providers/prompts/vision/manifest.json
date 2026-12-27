@@ -1,0 +1,10 @@
+{
+  "role": "vision",
+  "prompt_version": 1,
+  "prompt_file": "prompt.md",
+  "prompt_sha256": "a5905d06f4c303e630db6278655ddfd850613216865701c87b307911ab2dddbc",
+  "input_schema": "VisionRequest",
+  "output_schema": "VisionResult",
+  "allowed_tool_classes": [],
+  "execution_mode": "llm"
+}

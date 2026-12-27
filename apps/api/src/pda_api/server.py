@@ -132,7 +132,7 @@ from pda_persistence.providers import (
     ProviderUnavailable,
 )
 from pda_persistence.resources import Wakeup
-from pda_persistence.retention import PostgresRetentionStore
+from pda_persistence.retention import PostgresRetentionStore, RetentionService
 from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import owner
 from pda_persistence.server_timezone import (
@@ -622,7 +622,9 @@ def create_server_app(
             app.state.auth.store = auth_store
             app.state.chat = chat_store
             app.state.context_capture = context_capture_store
-            app.state.retention = PostgresRetentionStore(sessions)
+            app.state.retention = RetentionService(
+                PostgresRetentionStore(sessions), chat_store
+            )
             app.state.characters = PostgresCharacters(chat_store)
             app.state.speech_profiles = PostgresSpeechProfiles(sessions)
             app.state.character_activation_validator = CharacterActivationValidator(

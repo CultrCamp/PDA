@@ -138,6 +138,10 @@ export class RealtimeEventTracker {
   }
 }
 
+function isTerminalTurnState(state: TurnState): boolean {
+  return state === "succeeded" || state === "cancelled" || state === "failed";
+}
+
 export function mergeMessages(existing: Message[], incoming: Message[]): Message[] {
   const byId = new Map<string, Message>();
   for (const message of existing) {
@@ -145,11 +149,91 @@ export function mergeMessages(existing: Message[], incoming: Message[]): Message
   }
   for (const message of incoming) {
     const previous = byId.get(message.id);
-    if (!previous || (message.version ?? 0) >= (previous.version ?? 0)) {
+    if (!previous) {
       byId.set(message.id, message);
+      continue;
     }
+    const incomingVersion = message.version ?? 0;
+    const previousVersion = previous.version ?? 0;
+    if (incomingVersion < previousVersion) continue;
+    if (
+      incomingVersion === previousVersion &&
+      isTerminalTurnState(previous.state) &&
+      !isTerminalTurnState(message.state)
+    ) {
+      // Same-version REST updates (expired, content, error_code) are accepted,
+      // but a stale non-terminal snapshot must not regress terminal state.
+      continue;
+    }
+    byId.set(message.id, message);
   }
   return Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
+}
+
+/**
+ * Tail cursor for REST message catch-up. Pending turn states are resolved from
+ * lifecycle events locally, so they must not force a full history refetch.
+ */
+export function messageCatchUpCursor(
+  messages: ReadonlyArray<{ readonly sequence: number }>,
+  fullSync: boolean,
+): number {
+  if (fullSync || messages.length === 0) return 0;
+  return messages[messages.length - 1]?.sequence ?? 0;
+}
+
+/** Initial conversation load failures schedule reconnect whenever online. */
+export function shouldScheduleReconnectAfterLoadFailure(
+  online: boolean,
+  _attempt?: number,
+): boolean {
+  return online;
+}
+
+/** Maps turn lifecycle chat events to the local message state they imply. */
+export function turnStateForLifecycleEvent(type: string): TurnState | null {
+  switch (type) {
+    case "chat.queued":
+      return "queued";
+    case "chat.started":
+      return "running";
+    case "chat.completed":
+      return "succeeded";
+    case "chat.cancelled":
+      return "cancelled";
+    case "chat.failed":
+      return "failed";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Applies a turn lifecycle transition to matching local messages without
+ * changing their version, so later REST updates at the same version still
+ * apply. mergeMessages rejects stale non-terminal payloads over terminal state.
+ */
+export function applyTurnLifecycle(
+  messages: Message[],
+  streamId: string,
+  state: TurnState,
+): Message[] {
+  let changed = false;
+  const next = messages.map((message) => {
+    if (message.turn_id !== streamId || message.state === state) return message;
+    changed = true;
+    return { ...message, state };
+  });
+  return changed ? next : messages;
+}
+
+/**
+ * Speech playback is finalized independently via speech.completed, which the
+ * server emits after chat.completed. Only abnormal terminal chat events may
+ * close the active speech generation early.
+ */
+export function chatEventFinalizesSpeech(type: string): boolean {
+  return type === "chat.cancelled" || type === "chat.failed";
 }
 
 export function buildRealtimeUrl(
