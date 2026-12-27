@@ -215,129 +215,131 @@ export function AgenticTasksView({
         </div>
       )}
 
-      {!blocked || hasData ? (
-        denied ? (
-          <div className="state-box state-box-denied" role="alert">
-            <p>로그인이 필요합니다.</p>
-            <Button size="sm" onClick={() => navigateTo("/login")}>
-              로그인
-            </Button>
-          </div>
-        ) : error ? (
-          <div className="state-box state-box-error" role="alert">
-            <p>작업을 불러오지 못했습니다.</p>
-            <Button size="sm" onClick={reload}>
-              다시 시도
-            </Button>
-          </div>
-        ) : loading ? (
-          <div className="state-box" role="status">
-            <p>작업을 불러오는 중입니다.</p>
-          </div>
-        ) : taskId ? (
-          notFound || !job ? (
+      <div className="jobs-body">
+        {!blocked || hasData ? (
+          denied ? (
+            <div className="state-box state-box-denied" role="alert">
+              <p>로그인이 필요합니다.</p>
+              <Button size="sm" onClick={() => navigateTo("/login")}>
+                로그인
+              </Button>
+            </div>
+          ) : error ? (
+            <div className="state-box state-box-error" role="alert">
+              <p>작업을 불러오지 못했습니다.</p>
+              <Button size="sm" onClick={reload}>
+                다시 시도
+              </Button>
+            </div>
+          ) : loading ? (
             <div className="state-box" role="status">
-              <p>작업을 찾을 수 없습니다.</p>
+              <p>작업을 불러오는 중입니다.</p>
+            </div>
+          ) : taskId ? (
+            notFound || !job ? (
+              <div className="state-box" role="status">
+                <p>작업을 찾을 수 없습니다.</p>
+              </div>
+            ) : (
+              <div className="ui-card job-detail">
+                <div className="job-item-head">
+                  <Badge tone={stateTone(job.state)}>{jobStateLabel(job.state)}</Badge>
+                  <span className="job-kind">{job.kind}</span>
+                </div>
+                <dl className="job-detail-grid">
+                  <dt>종류</dt>
+                  <dd>{job.kind}</dd>
+                  <dt>상태</dt>
+                  <dd>{jobStateLabel(job.state)}</dd>
+                  <dt>우선순위</dt>
+                  <dd>{jobPriorityLabel(job.priority)}</dd>
+                  <dt>시도</dt>
+                  <dd>{job.attempts}</dd>
+                  <dt>생성</dt>
+                  <dd>
+                    <time dateTime={job.created_at}>
+                      {formatDateTimeInZone(job.created_at, timeZone)}
+                    </time>
+                  </dd>
+                  <dt>갱신</dt>
+                  <dd>
+                    <time dateTime={job.updated_at}>
+                      {formatDateTimeInZone(job.updated_at, timeZone)}
+                    </time>
+                  </dd>
+                  {job.next_attempt_at && (
+                    <>
+                      <dt>다음 시도</dt>
+                      <dd>
+                        <time dateTime={job.next_attempt_at}>
+                          {formatDateTimeInZone(job.next_attempt_at, timeZone)}
+                        </time>
+                      </dd>
+                    </>
+                  )}
+                  {job.paused_reason && (
+                    <>
+                      <dt>일시정지 사유</dt>
+                      <dd>{job.paused_reason}</dd>
+                    </>
+                  )}
+                  {job.cancel_reason && (
+                    <>
+                      <dt>취소 사유</dt>
+                      <dd>{job.cancel_reason}</dd>
+                    </>
+                  )}
+                  {job.last_error_code && (
+                    <>
+                      <dt>마지막 오류</dt>
+                      <dd>실행 중 오류가 발생했습니다.</dd>
+                    </>
+                  )}
+                  <dt>사용량</dt>
+                  <dd>{usageText(job)}</dd>
+                  {budget && (
+                    <>
+                      <dt>예산</dt>
+                      <dd>{budget}</dd>
+                    </>
+                  )}
+                </dl>
+              </div>
+            )
+          ) : items.length === 0 ? (
+            <div className="state-box" role="status">
+              <p>작업이 없습니다.</p>
             </div>
           ) : (
-            <div className="ui-card job-detail">
-              <div className="job-item-head">
-                <Badge tone={stateTone(job.state)}>{jobStateLabel(job.state)}</Badge>
-                <span className="job-kind">{job.kind}</span>
-              </div>
-              <dl className="job-detail-grid">
-                <dt>종류</dt>
-                <dd>{job.kind}</dd>
-                <dt>상태</dt>
-                <dd>{jobStateLabel(job.state)}</dd>
-                <dt>우선순위</dt>
-                <dd>{jobPriorityLabel(job.priority)}</dd>
-                <dt>시도</dt>
-                <dd>{job.attempts}</dd>
-                <dt>생성</dt>
-                <dd>
-                  <time dateTime={job.created_at}>
-                    {formatDateTimeInZone(job.created_at, timeZone)}
-                  </time>
-                </dd>
-                <dt>갱신</dt>
-                <dd>
-                  <time dateTime={job.updated_at}>
-                    {formatDateTimeInZone(job.updated_at, timeZone)}
-                  </time>
-                </dd>
-                {job.next_attempt_at && (
-                  <>
-                    <dt>다음 시도</dt>
-                    <dd>
-                      <time dateTime={job.next_attempt_at}>
-                        {formatDateTimeInZone(job.next_attempt_at, timeZone)}
-                      </time>
-                    </dd>
-                  </>
-                )}
-                {job.paused_reason && (
-                  <>
-                    <dt>일시정지 사유</dt>
-                    <dd>{job.paused_reason}</dd>
-                  </>
-                )}
-                {job.cancel_reason && (
-                  <>
-                    <dt>취소 사유</dt>
-                    <dd>{job.cancel_reason}</dd>
-                  </>
-                )}
-                {job.last_error_code && (
-                  <>
-                    <dt>마지막 오류</dt>
-                    <dd>실행 중 오류가 발생했습니다.</dd>
-                  </>
-                )}
-                <dt>사용량</dt>
-                <dd>{usageText(job)}</dd>
-                {budget && (
-                  <>
-                    <dt>예산</dt>
-                    <dd>{budget}</dd>
-                  </>
-                )}
-              </dl>
-            </div>
+            <ul className="jobs-list">
+              {items.map((item) => {
+                const href = `/app/agentic-tasks/${encodeURIComponent(item.id)}`;
+                return (
+                  <li key={item.id} className="job-item">
+                    <a
+                      className="job-item-link"
+                      href={href}
+                      onClick={linkClickHandler(href, navigateTo)}
+                    >
+                      <span className="job-item-head">
+                        <Badge tone={stateTone(item.state)}>{jobStateLabel(item.state)}</Badge>
+                        <span className="job-kind">{item.kind}</span>
+                      </span>
+                      <span className="job-meta">
+                        <span>우선순위 {jobPriorityLabel(item.priority)}</span>
+                        <span>시도 {item.attempts}</span>
+                        <time dateTime={item.updated_at}>
+                          {formatDateTimeInZone(item.updated_at, timeZone)}
+                        </time>
+                      </span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
           )
-        ) : items.length === 0 ? (
-          <div className="state-box" role="status">
-            <p>작업이 없습니다.</p>
-          </div>
-        ) : (
-          <ul className="jobs-list">
-            {items.map((item) => {
-              const href = `/app/agentic-tasks/${encodeURIComponent(item.id)}`;
-              return (
-                <li key={item.id} className="job-item">
-                  <a
-                    className="job-item-link"
-                    href={href}
-                    onClick={linkClickHandler(href, navigateTo)}
-                  >
-                    <span className="job-item-head">
-                      <Badge tone={stateTone(item.state)}>{jobStateLabel(item.state)}</Badge>
-                      <span className="job-kind">{item.kind}</span>
-                    </span>
-                    <span className="job-meta">
-                      <span>우선순위 {jobPriorityLabel(item.priority)}</span>
-                      <span>시도 {item.attempts}</span>
-                      <time dateTime={item.updated_at}>
-                        {formatDateTimeInZone(item.updated_at, timeZone)}
-                      </time>
-                    </span>
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-        )
-      ) : null}
+        ) : null}
+      </div>
     </section>
   );
 }

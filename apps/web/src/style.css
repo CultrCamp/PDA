@@ -999,9 +999,11 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   padding: 0 20px; border-bottom: 1px solid var(--color-border); background: var(--color-bg);
 }
 .jobs-toolbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 12px 20px; border-bottom: 1px solid var(--color-border);
 }
+.jobs-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; }
+.jobs-body > .state-box { margin: 0; }
 .jobs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .job-item {
   display: flex; flex-direction: column; gap: 6px; padding: 12px; min-width: 0;
@@ -1133,9 +1135,9 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .appearance-layout-section, .appearance-skin-section { grid-column: auto; grid-row: auto; }
   .provider-list, .integration-list { grid-template-columns: minmax(0, 1fr); }
   .notification-settings-channel-grid { grid-template-columns: minmax(0, 1fr); }
-  .history-body { grid-template-columns: minmax(0, 276px) 32px minmax(0, 1fr); gap: 0; }
+  .history-body { grid-template-columns: minmax(0, 276px) minmax(0, 1fr); gap: 0 32px; }
   .history-detail-panel { display: none; }
-  .inbox-body { grid-template-columns: minmax(0, 276px) 32px minmax(0, 1fr); gap: 0; }
+  .inbox-body { grid-template-columns: minmax(0, 276px) minmax(0, 1fr); gap: 0 32px; }
   .inbox-view[data-view="list"] .inbox-detail { display: none; }
   .inbox-view[data-view="detail"] .inbox-body { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 16px; }
   .inbox-view[data-view="detail"] .inbox-detail-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1231,6 +1233,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .settings-detail-canvas { overflow: visible; }
   .memory-view, .knowledge-view { padding: 16px; }
   .jobs-toolbar, .infra-toolbar { padding-left: 16px; padding-right: 16px; }
+  .jobs-body { padding: 12px 16px; }
   .job-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .provider-modal { width: 100%; max-height: 92dvh; }
   .pwa-drawer { width: 100%; }
