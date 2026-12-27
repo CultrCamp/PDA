@@ -17,6 +17,7 @@
 | [US-11](US-11.md) | ADR-015 개정: 현재 구현 기준 대화 응답·위젯 계약 | [대화 응답 포맷 스펙](../reply-format-spec.md) | [FR-06](../srs/FR-06.md), [FR-11](../srs/FR-11.md), [ADR-015](../adrs/ADR-015.md) |
 | [US-12](US-12.md) | 채팅 화면 디자인 스펙 정합화 | [채팅 화면 디자인 스펙 정합화 스펙](../chat-design-spec-sync.md) | [FR-06](../srs/FR-06.md), [FR-13](../srs/FR-13.md), [ADR-015](../adrs/ADR-015.md), [ADR-019](../adrs/ADR-019.md), [ADR-027](../adrs/ADR-027.md) |
 | [US-13](US-13.md) | 로깅·감사 보완 | [로깅·감사 작업지시서](../logging-audit-work-order.md) | [FR-23](../srs/FR-23.md), [ADR-003](../adrs/ADR-003.md), NFR-10 |
+| [US-14](US-14.md) | 메일 MCP 설정·추가와 다중 활성화 | [메일 MCP 설정·추가 UI와 다중 활성화 설계](../design/specs/mail-mcp-settings.md) · 2026-12-27 사용자 요청 | [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-016](../adrs/ADR-016.md), [ADR-021](../adrs/ADR-021.md), [ADR-025](../adrs/ADR-025.md), [ADR-030](../adrs/ADR-030.md) |
 
 ## 작성 규칙
 
