@@ -544,7 +544,18 @@ test("web screens render server timezone timestamps on a browser with a differen
         }
       }
       syncInstant = Date.now();
-      await route.fulfill({ response });
+      try {
+        await route.fulfill({ response });
+      } catch (error) {
+        // A navigation can abort an in-flight intercepted request.
+        if (
+          error instanceof Error &&
+          error.message.includes("Route is already handled")
+        ) {
+          return;
+        }
+        throw error;
+      }
     });
 
     await pageB.goto(`${meta.origin}/app/inbox`);
@@ -710,9 +721,11 @@ test("web screens render server timezone timestamps on a browser with a differen
     );
     await pageB.goto(`${meta.origin}/app/inbox`);
     await failedTimezone;
-    await pageB.evaluate(
-      () => new Promise<void>((resolve) => setTimeout(resolve, 150)),
-    );
+    await expect(
+      pageB
+        .getByRole("alert")
+        .filter({ hasText: "서버 시간대를 불러올 수 없습니다." }),
+    ).toBeVisible({ timeout: 10_000 });
     const fallbackItem = pageB
       .locator(".inbox-item")
       .filter({ hasText: notificationSummary });
@@ -931,6 +944,9 @@ test("history date groups, period presets, date/keyword/character filters, and T
       "ready",
       { timeout: 30_000 },
     );
+    // Let the initial diagnostics fetch settle backendMode; it changes the
+    // history load key and reloads once before user-driven filters begin.
+    await pageB.waitForLoadState("networkidle");
 
     const conversationSection = pageB.locator(
       'section.history-section[aria-label="영속 대화 목록"]',
@@ -1001,6 +1017,7 @@ test("history date groups, period presets, date/keyword/character filters, and T
     await presetGroup.getByRole("button", { name: "7일", exact: true }).click();
     const response7d = await response7dPromise;
     expect(response7d.status()).toBe(200);
+    await response7d.finished();
     const request7dUrl = new URL(response7d.url());
     expect(request7dUrl.searchParams.get("from_date")).toBe(expected7dFrom);
     expect(request7dUrl.searchParams.get("to_date")).toBe(todayFor7d);
@@ -1029,6 +1046,7 @@ test("history date groups, period presets, date/keyword/character filters, and T
       .click();
     const response30d = await response30dPromise;
     expect(response30d.status()).toBe(200);
+    await response30d.finished();
     const request30dUrl = new URL(response30d.url());
     expect(request30dUrl.searchParams.get("from_date")).toBe(expected30dFrom);
     expect(request30dUrl.searchParams.get("to_date")).toBe(todayFor30d);
@@ -1057,6 +1075,7 @@ test("history date groups, period presets, date/keyword/character filters, and T
     await searchButton.click();
     const yesterdayResponse = await yesterdayResponsePromise;
     expect(yesterdayResponse.status()).toBe(200);
+    await yesterdayResponse.finished();
     await expect(pageB.locator(".history-page")).toHaveAttribute(
       "data-async-state",
       "empty",
@@ -1073,6 +1092,7 @@ test("history date groups, period presets, date/keyword/character filters, and T
     await searchButton.click();
     const todayResponse = await todayResponsePromise;
     expect(todayResponse.status()).toBe(200);
+    await todayResponse.finished();
     await expect(pageB.locator(".history-page")).toHaveAttribute(
       "data-async-state",
       "ready",
@@ -1097,6 +1117,7 @@ test("history date groups, period presets, date/keyword/character filters, and T
     await searchButton.click();
     const matchingResponse = await matchingResponsePromise;
     expect(matchingResponse.status()).toBe(200);
+    await matchingResponse.finished();
     const matchingUrl = new URL(matchingResponse.url());
     expect(matchingUrl.searchParams.get("q")).toBe(uniqueKeyword);
     expect(matchingUrl.searchParams.get("from_date")).toBe(todayForFilter);
@@ -1118,6 +1139,7 @@ test("history date groups, period presets, date/keyword/character filters, and T
     await searchButton.click();
     const nonMatchingResponse = await nonMatchingResponsePromise;
     expect(nonMatchingResponse.status()).toBe(200);
+    await nonMatchingResponse.finished();
     await expect(pageB.locator(".history-page")).toHaveAttribute(
       "data-async-state",
       "empty",

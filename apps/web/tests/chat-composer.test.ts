@@ -68,3 +68,53 @@ test("ChatComposer attaches files without a separate consent checkbox", async ()
   assert.ok(attachButton, "첨부 button should render");
   assert.ok(!/\sdisabled=""/.test(attachButton), "첨부 button should be enabled");
 });
+
+test("uploadAttachment sends file and explicit consent FormData fields", async () => {
+  const { uploadAttachment } = await vite.ssrLoadModule("/src/chat.ts");
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previousFetch = globals.fetch;
+  const previousDocument = globals.document;
+  let capturedUrl = "";
+  let capturedInit: RequestInit | undefined;
+  globals.document = { cookie: "__Host-pda-csrf=csrf-token" };
+  globals.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    capturedUrl = typeof input === "string" ? input : input.toString();
+    capturedInit = init;
+    return new Response(
+      JSON.stringify({
+        id: "att-1",
+        filename: "note.txt",
+        kind: "text",
+        mime: "text/plain",
+        size: 5,
+        content_hash: "a".repeat(64),
+        consent: true,
+        persistence: true,
+        status: "uploaded",
+        created_at: "2026-12-29T00:00:00Z",
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  try {
+    const file = new File(["hello"], "note.txt", { type: "text/plain" });
+    await uploadAttachment(file);
+    assert.equal(capturedUrl, "/api/v1/attachments");
+    assert.equal(capturedInit?.method, "POST");
+    const body = capturedInit?.body;
+    assert.ok(body instanceof FormData, "upload body must be FormData");
+    assert.equal(body.get("consent"), "true");
+    const uploaded = body.get("file");
+    assert.ok(uploaded instanceof File, "file field must contain the selected File");
+    assert.equal(uploaded.name, "note.txt");
+    assert.equal(await uploaded.text(), "hello");
+    const headers = capturedInit?.headers;
+    assert.ok(headers instanceof Headers);
+    assert.equal(headers.get("X-CSRF-Token"), "csrf-token");
+  } finally {
+    if (previousFetch === undefined) delete globals.fetch;
+    else globals.fetch = previousFetch;
+    if (previousDocument === undefined) delete globals.document;
+    else globals.document = previousDocument;
+  }
+});

@@ -1,5 +1,23 @@
+import type { ChildProcess } from 'node:child_process';
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import {
+  prepareOwnerAndProvider,
+  startRealServerHarness,
+  startScriptedProvider,
+  stopRealServerHarness,
+} from './real-server';
+import type { RealServerMeta, ScriptedProvider } from './real-server';
+
+let scriptedProvider: ScriptedProvider | undefined;
+
+test.beforeAll(async () => {
+  scriptedProvider = await startScriptedProvider();
+});
+
+test.afterAll(() => {
+  scriptedProvider?.stop();
+});
 
 type AudioStats = {
   started: number;
@@ -43,7 +61,22 @@ function matchingPlanAndChunk(events: SpeechEventRecord[]): {
   return { plan, chunk: chunk! };
 }
 
-test('floating PTT auto-submits with stable composer on desktop and mobile', async ({ page, context }) => {
+test('floating PTT auto-submits with stable composer on desktop and mobile', async ({ page }) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+  const harness = await startRealServerHarness();
+  child = harness.child;
+  meta = harness.meta;
+  await prepareOwnerAndProvider(page, meta, {
+    endpoint: scriptedProvider!.endpoint,
+    capabilities: ['llm', 'stt', 'tts'],
+    capabilityModels: {
+      llm: 'synthetic-chat',
+      stt: 'synthetic-stt',
+      tts: 'synthetic-tts',
+    },
+  });
   const speechEventTypes: string[] = [];
   const textSpeechEvents: SpeechEventRecord[] = [];
   const voiceSpeechEvents: SpeechEventRecord[] = [];
@@ -68,16 +101,6 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
       }
     });
   });
-  const cdp = await context.newCDPSession(page);
-  await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
-    protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
-    hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
-  } });
-  await page.goto('/setup');
-  await page.getByLabel('Setup Token', { exact: true }).fill('synthetic-browser-setup-token-not-a-real-secret-123456');
-  await page.getByRole('button', { name: '소유자 Passkey 등록' }).click();
-  await expect(page.getByRole('heading', { name: '초기 설정' })).toBeVisible();
   await page.addInitScript(() => {
     const stats = { started: 0, connectedToDestination: 0, ended: 0, active: 0, stopped: 0 };
     (window as unknown as { __voiceAudio: typeof stats }).__voiceAudio = stats;
@@ -115,7 +138,7 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
       return source;
     };
   });
-  await page.goto('/app');
+  await page.goto(`${meta.origin}/app`);
   const start = page.getByRole('button', { name: '음성 녹음 시작', exact: true });
   const composer = page.getByLabel('메시지', { exact: true });
   await expect(start).toBeEnabled();
@@ -202,11 +225,39 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   expect(textPhrase.plan.payload.plan).toBeTruthy();
   expect(textPhrase.chunk.payload.audio).toBeTruthy();
 
-  // Turning the toggle off stops playback, changes the label, and skips server TTS.
+  // Turning the toggle off stops active playback, changes the label, and skips server TTS.
+  const terminalSpeechEventsBeforeTurn = speechEventTypes.filter(
+    type => type === 'speech.completed' || type === 'speech.stopped',
+  ).length;
+  await page.evaluate(() => {
+    (window as unknown as { __voiceSlowPlayback?: boolean }).__voiceSlowPlayback = true;
+  });
+  await send(page, '보이스 중지 확인');
+  await expect(page.getByRole('region', { name: '내 발화' })).toContainText('보이스 중지 확인');
+  await page.waitForFunction(() => {
+    const stats = (window as unknown as { __voiceAudio?: AudioStats }).__voiceAudio;
+    return stats !== undefined && stats.active >= 1;
+  });
+  const statsBeforeToggleOff: AudioStats = await page.evaluate(
+    () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
+  );
   await page.getByRole('button', { name: '보이스 재생', exact: true }).click();
   await expect(page.getByRole('button', { name: '보이스 생성하지 않음', exact: true }))
     .toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 중지됨');
+  await page.waitForFunction(previous => {
+    const stats = (window as unknown as { __voiceAudio?: AudioStats }).__voiceAudio;
+    return stats !== undefined && stats.stopped > previous.stopped && stats.active === 0;
+  }, statsBeforeToggleOff);
+  await expect.poll(
+    () => speechEventTypes.filter(
+      type => type === 'speech.completed' || type === 'speech.stopped',
+    ).length,
+  ).toBeGreaterThan(terminalSpeechEventsBeforeTurn);
+  await expect(page.locator('main')).toHaveAttribute('data-reply-state', 'final');
+  await page.evaluate(() => {
+    (window as unknown as { __voiceSlowPlayback?: boolean }).__voiceSlowPlayback = false;
+  });
   const speechEventsBeforeOff = speechEventTypes.length;
   const statsBeforeOff: AudioStats = await page.evaluate(
     () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
@@ -316,16 +367,40 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   }, normalStatsBefore);
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 완료');
 
+  // Turning speech output off stops active playback and skips server TTS.
+  const normalOffTurnBaseline = textSpeechEvents.length;
+  await page.evaluate(() => {
+    (window as unknown as { __voiceSlowPlayback?: boolean }).__voiceSlowPlayback = true;
+  });
+  await send(page, 'Normal 복귀 중지 확인');
+  await expect(page.getByRole('region', { name: '내 발화' })).toContainText('Normal 복귀 중지 확인');
+  await page.waitForFunction(() => {
+    const stats = (window as unknown as { __voiceAudio?: AudioStats }).__voiceAudio;
+    return stats !== undefined && stats.active >= 1;
+  });
+  const normalOffStats: AudioStats = await page.evaluate(
+    () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
+  );
   await page.getByRole('button', { name: '보이스 재생', exact: true }).click();
   await expect(page.getByRole('button', { name: '보이스 생성하지 않음', exact: true }))
     .toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 중지됨');
+  await page.waitForFunction(previous => {
+    const stats = (window as unknown as { __voiceAudio?: AudioStats }).__voiceAudio;
+    return stats !== undefined && stats.stopped > previous.stopped && stats.active === 0;
+  }, normalOffStats);
+  await expect.poll(() =>
+    textSpeechEvents.slice(normalOffTurnBaseline).some(
+      event => event.type === 'speech.completed' || event.type === 'speech.stopped',
+    ),
+  ).toBe(true);
+  await expect(page.locator('main')).toHaveAttribute('data-reply-state', 'final');
+  await page.evaluate(() => {
+    (window as unknown as { __voiceSlowPlayback?: boolean }).__voiceSlowPlayback = false;
+  });
   const normalOffBaseline = textSpeechEvents.length;
-  const normalOffStats: AudioStats = await page.evaluate(
-    () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
-  );
-  await send(page, 'Normal 복귀 중지 확인');
-  await expect(page.getByRole('region', { name: '내 발화' })).toContainText('Normal 복귀 중지 확인');
+  await send(page, 'Normal 복귀 끄고 텍스트만');
+  await expect(page.getByRole('region', { name: '내 발화' })).toContainText('Normal 복귀 끄고 텍스트만');
   await expect(page.locator('main')).toHaveAttribute('data-reply-state', 'final');
   await page.waitForTimeout(500);
   expect(textSpeechEvents.length).toBe(normalOffBaseline);
@@ -333,6 +408,11 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
     () => (window as unknown as { __voiceAudio: AudioStats }).__voiceAudio,
   );
   expect(normalOffAfter.started).toBe(normalOffStats.started);
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
 });
 
 async function send(page: Page, text: string) {

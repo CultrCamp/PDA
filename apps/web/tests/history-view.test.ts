@@ -10,12 +10,20 @@ test("history load key stays stable when result count changes but changes on fil
     online: true,
   };
   const beforeFetch = historyLoadKey(base);
-  // Fetching messages changes result count only; the loader identity must not change.
-  const afterFetch = historyLoadKey({
+
+  // Render-only result counts are not loader inputs and must not change identity.
+  const withResultCounts = {
     ...base,
-    appliedFilters: { ...base.appliedFilters },
-  });
-  assert.equal(afterFetch, beforeFetch);
+    resultCount: 12,
+    messageCount: 34,
+  } as typeof base & { resultCount: number; messageCount: number };
+  assert.equal(historyLoadKey(withResultCounts), beforeFetch);
+
+  // Missing conversation id normalizes to the same key as an empty id.
+  assert.equal(
+    historyLoadKey({ ...base, conversationId: undefined }),
+    historyLoadKey({ ...base, conversationId: "" }),
+  );
 
   assert.notEqual(
     historyLoadKey({ ...base, appliedFilters: { q: "검색", from_date: "", to_date: "" } }),

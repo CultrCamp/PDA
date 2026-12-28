@@ -25,10 +25,94 @@ export type RealServerMeta = {
 export const REAL_LLM_MODEL = "synthetic-chat";
 export const REAL_VISION_MODEL = "synthetic-vision";
 
+export type ScriptedProvider = {
+  readonly endpoint: string;
+  readonly stop: () => void;
+};
+
 function redactLogs(lines: string[]): string {
   return lines
     .join("\n")
     .replace(/setup_token=\S+/g, "setup_token=<redacted>");
+}
+
+function stopChild(child: ChildProcess): void {
+  if (child.pid === undefined) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+      stdio: "ignore",
+    });
+  } else {
+    child.kill("SIGTERM");
+  }
+}
+
+/**
+ * Starts the loopback scripted OpenAI-compatible provider from
+ * `tests/chat_fixture.py` for specs that need deterministic scenario replies.
+ */
+export async function startScriptedProvider(): Promise<ScriptedProvider> {
+  const child = spawn(
+    "uv",
+    ["run", "--locked", "python", "tests/chat_fixture.py", "provider"],
+    {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        UV_CACHE_DIR: path.join(REPO_ROOT, ".uv-cache"),
+        PYTHONUNBUFFERED: "1",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const logs: string[] = [];
+  let buffer = "";
+  let settled = false;
+  const endpoint = await new Promise<string>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      stopChild(child);
+      reject(new Error(`scripted provider timed out:\n${logs.join("\n")}`));
+    }, 60_000);
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      stopChild(child);
+      reject(new Error(`${message}\n${logs.join("\n")}`));
+    };
+    const onData = (chunk: string) => {
+      buffer += chunk;
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, "");
+        buffer = buffer.slice(newline + 1);
+        logs.push(line);
+        if (line.startsWith("chat_fixture_provider=") && !settled) {
+          settled = true;
+          clearTimeout(timeout);
+          resolve(line.slice("chat_fixture_provider=".length));
+        }
+        newline = buffer.indexOf("\n");
+      }
+    };
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", onData);
+    child.stderr?.on("data", onData);
+    child.once("error", (error) =>
+      fail(`scripted provider failed to spawn: ${error.message}`),
+    );
+    child.once("exit", (code, signal) => {
+      if (!settled) {
+        fail(
+          `scripted provider exited before ready (code=${code}, signal=${signal})`,
+        );
+      }
+    });
+  });
+  return { endpoint, stop: () => stopChild(child) };
 }
 
 export async function startRealServerHarness(): Promise<{
@@ -184,9 +268,55 @@ export async function addVirtualAuthenticator(page: Page): Promise<void> {
   });
 }
 
+export type ProviderSetupOptions = {
+  readonly providerKey?: string;
+  readonly endpoint?: string;
+  readonly capabilities?: readonly string[];
+  readonly capabilityModels?: Readonly<Record<string, string>>;
+  readonly apiKey?: string | null;
+  readonly timeoutSeconds?: number;
+  readonly isDefault?: boolean;
+  readonly speechOptions?: Record<string, unknown>;
+};
+
+export async function createProvider(
+  page: Page,
+  meta: RealServerMeta,
+  options: ProviderSetupOptions = {},
+): Promise<string> {
+  const response = await apiRequest<{ id: string }>(page, "/api/v1/providers", {
+    method: "POST",
+    body: {
+      provider_key: options.providerKey ?? "issue32-e2e",
+      adapter_type: "openai_compatible",
+      endpoint: options.endpoint ?? meta.providerEndpoint,
+      capabilities: options.capabilities ?? ["llm", "vision"],
+      capability_models: options.capabilityModels ?? {
+        llm: REAL_LLM_MODEL,
+        vision: REAL_VISION_MODEL,
+      },
+      api_key:
+        options.apiKey === undefined
+          ? "synthetic-provider-key-not-a-real-secret"
+          : options.apiKey,
+      timeout_seconds: options.timeoutSeconds ?? 10,
+      is_default: options.isDefault ?? true,
+      enabled: true,
+      ...(options.speechOptions ? { speech_options: options.speechOptions } : {}),
+    },
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(
+      `provider create failed: ${response.status} ${JSON.stringify(response.body)}`,
+    );
+  }
+  return response.body.id;
+}
+
 export async function prepareOwnerAndProvider(
   page: Page,
   meta: RealServerMeta,
+  options: ProviderSetupOptions = {},
 ): Promise<string> {
   await page.goto(`${meta.origin}/setup`);
   await expect(
@@ -200,29 +330,31 @@ export async function prepareOwnerAndProvider(
   await expect(page.getByRole("heading", { name: "초기 설정" })).toBeVisible({
     timeout: 30_000,
   });
-  const response = await apiRequest<{ id: string }>(page, "/api/v1/providers", {
-    method: "POST",
-    body: {
-      provider_key: "issue32-e2e",
-      adapter_type: "openai_compatible",
-      endpoint: meta.providerEndpoint,
-      capabilities: ["llm", "vision"],
-      capability_models: {
-        llm: REAL_LLM_MODEL,
-        vision: REAL_VISION_MODEL,
-      },
-      api_key: "synthetic-provider-key-not-a-real-secret",
-      timeout_seconds: 10,
-      is_default: true,
-      enabled: true,
-    },
-  });
-  if (response.status < 200 || response.status >= 300) {
+  return createProvider(page, meta, options);
+}
+
+export async function completeRealSetup(
+  page: Page,
+  providerId: string,
+): Promise<void> {
+  const tested = await apiRequest<{ status?: string }>(
+    page,
+    `/api/v1/providers/${encodeURIComponent(providerId)}/test`,
+    { method: "POST" },
+  );
+  if (tested.status !== 200 || tested.body.status !== "ok") {
     throw new Error(
-      `provider create failed: ${response.status} ${JSON.stringify(response.body)}`,
+      `provider test failed: ${tested.status} ${JSON.stringify(tested.body)}`,
     );
   }
-  return response.body.id;
+  const completed = await apiRequest(page, "/api/v1/setup/complete", {
+    method: "POST",
+  });
+  if (completed.status !== 200) {
+    throw new Error(
+      `setup complete failed: ${completed.status} ${JSON.stringify(completed.body)}`,
+    );
+  }
 }
 
 export async function apiRequest<T = unknown>(

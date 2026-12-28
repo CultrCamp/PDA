@@ -9,6 +9,7 @@ import { SpeechPerformance } from "../src/speechPerformance.ts";
 import {
   RealtimeEventTracker,
   chatEventFinalizesSpeech,
+  connectRealtimeStream,
   parseRealtimeEvent,
   streamErrorFinalizesSpeech,
 } from "../src/realtime.ts";
@@ -713,38 +714,88 @@ test("SpeechPerformance keeps speech_disabled suppression across beginTurn and b
   assert.equal(player.isStopped, false);
 });
 
-test("streamErrorFinalizesSpeech only closes speech on policy closure", () => {
-  assert.equal(streamErrorFinalizesSpeech(false), false);
-  assert.equal(streamErrorFinalizesSpeech(true), true);
-});
+test("connectRealtimeStream reports transient WS drops as non-policy errors and 1008 as policy closure", () => {
+  const sockets: FakeWebSocket[] = [];
+  class FakeWebSocket {
+    static readonly OPEN = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: ((event: { code: number }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    readyState = 0;
+    url: string;
+    constructor(url: string) {
+      this.url = url;
+      sockets.push(this);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    send() {}
+  }
+  const globals = globalThis as Record<string, unknown>;
+  const previousWebSocket = globals.WebSocket;
+  const previousWindow = globals.window;
+  globals.WebSocket = FakeWebSocket;
+  globals.window = { location: { protocol: "https:", host: "testserver" } };
+  try {
+    const transientErrors: Array<{
+      transport: string;
+      policyClosed: boolean;
+      closed?: boolean;
+    }> = [];
+    const handle = connectRealtimeStream({
+      preference: "ws",
+      getAfterSeq: () => 0,
+      onOpen: () => {},
+      onEvent: () => {},
+      onError: (detail) => transientErrors.push(detail),
+    });
+    const first = sockets[0];
+    assert.ok(first);
+    assert.equal(first.url, "wss://testserver/api/v1/events/ws?after=0");
+    first.readyState = 1;
+    first.onopen?.();
+    first.readyState = 3;
+    first.onclose?.({ code: 1006 });
+    assert.deepEqual(transientErrors.at(-1), {
+      transport: "ws",
+      policyClosed: false,
+      closed: true,
+    });
+    assert.equal(streamErrorFinalizesSpeech(transientErrors.at(-1)!.policyClosed), false);
+    handle.close();
 
-test("transient stream drop preserves active speech generation while policy closure finalizes it", () => {
-  const { player, performance } = createPerformance();
-  performance.beginGeneration("gen-1");
-  performance.handleEvent({ type: "voice.plan", payload: planPayload() });
-  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
-  assert.equal(player.plays.length, 1);
-
-  // Transient drop (policyClosed === false): onError does not call
-  // completeGeneration(), so the active generation stays open.
-  if (streamErrorFinalizesSpeech(false)) performance.completeGeneration();
-  assert.equal(player.completes, 0);
-  // Reconnect delivers the remaining chunk for the same generation.
-  performance.handleEvent({
-    type: "speech.chunk",
-    payload: chunkPayload({ segment_index: 1 }),
-  });
-  assert.equal(player.plays.length, 2);
-
-  // Policy closure (policyClosed === true) finalizes the generation.
-  if (streamErrorFinalizesSpeech(true)) performance.completeGeneration();
-  assert.equal(player.completes, 1);
-  // Late chunks from the finalized generation are discarded.
-  performance.handleEvent({
-    type: "speech.chunk",
-    payload: chunkPayload({ segment_index: 2 }),
-  });
-  assert.equal(player.plays.length, 2);
+    const policyErrors: Array<{
+      transport: string;
+      policyClosed: boolean;
+      closed?: boolean;
+    }> = [];
+    const policyHandle = connectRealtimeStream({
+      preference: "ws",
+      getAfterSeq: () => 0,
+      onOpen: () => {},
+      onEvent: () => {},
+      onError: (detail) => policyErrors.push(detail),
+    });
+    const second = sockets[1];
+    assert.ok(second);
+    second.readyState = 1;
+    second.onopen?.();
+    second.onclose?.({ code: 1008 });
+    assert.deepEqual(policyErrors.at(-1), {
+      transport: "ws",
+      policyClosed: true,
+      closed: true,
+    });
+    assert.equal(streamErrorFinalizesSpeech(policyErrors.at(-1)!.policyClosed), true);
+    policyHandle.close();
+  } finally {
+    if (previousWebSocket === undefined) delete globals.WebSocket;
+    else globals.WebSocket = previousWebSocket;
+    if (previousWindow === undefined) delete globals.window;
+    else globals.window = previousWindow;
+  }
 });
 
 test("SpeechPerformance completeGeneration finalizes when speech.completed is missed", () => {
