@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -195,6 +195,7 @@ def build_chat_worker(
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
     capture_writer: ContextCaptureWriter | None = None,
+    result_allowlists: Mapping[str, Collection[str]] | None = None,
 ) -> ChatWorker:
     router = build_worker_router(
         config,
@@ -218,6 +219,7 @@ def build_chat_worker(
         frame_context=frame_context,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
+        result_allowlists=result_allowlists,
     )
 
 
@@ -471,6 +473,7 @@ async def build_worker_from_provider_store(
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
     capture_writer: ContextCaptureWriter | None = None,
+    result_allowlists: Mapping[str, Collection[str]] | None = None,
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -495,6 +498,7 @@ async def build_worker_from_provider_store(
         frame_context=frame_context,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
+        result_allowlists=result_allowlists,
     )
 
 
@@ -520,6 +524,7 @@ class DynamicProviderChatWorker:
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
         capture_writer: ContextCaptureWriter | None = None,
+        result_allowlists: Mapping[str, Collection[str]] | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -537,6 +542,7 @@ class DynamicProviderChatWorker:
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
         self._capture_writer = capture_writer
+        self._result_allowlists = result_allowlists
 
     async def tick_owner(self, owner_id: UUID) -> bool:
         import logging
@@ -607,6 +613,7 @@ class DynamicProviderChatWorker:
             frame_context=self._frame_context,
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
+            result_allowlists=self._result_allowlists,
         )
         return await worker.tick()
 
@@ -639,6 +646,8 @@ class DynamicAgentWorker:
         agent_runs: AgentRunRecorder | None = None,
         specialist_worker_id: str | None = None,
         proactive_runtime: ProactiveRuntime | None = None,
+        tool_classes: Mapping[str, str] | None = None,
+        result_allowlists: Mapping[str, Collection[str]] | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -662,6 +671,8 @@ class DynamicAgentWorker:
         self._agent_runs = agent_runs
         self._specialist_worker_id = specialist_worker_id or f"specialist-{uuid4()}"
         self._proactive_runtime = proactive_runtime
+        self._tool_classes = dict(tool_classes or {})
+        self._result_allowlists = result_allowlists
         self._bundle: LLMBundle | None = None
         if proactive_runtime is not None and scheduler is not None:
             proactive_runtime.set_scheduler(scheduler)
@@ -751,6 +762,10 @@ class DynamicAgentWorker:
             runs=self._agent_runs,
             clock=scheduler.clock,
             kinds={AgentRole.PROACTIVE.value},
+            tool_service=self._tool_service,
+            principal_mode=self._principal_mode,
+            tool_classes=self._tool_classes,
+            result_allowlists=self._result_allowlists,
         )
         processed = await worker.tick()
         await self._tick_proactive_deliveries(owner_id)
@@ -812,6 +827,7 @@ class DynamicAgentWorker:
             frame_context=self._frame_context,
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
+            result_allowlists=self._result_allowlists,
         )
         specialist_worker: SpecialistWorker | None = None
         if self._scheduler is not None:
@@ -855,6 +871,10 @@ class DynamicAgentWorker:
                     SPECIALIST_ROLES if self._proactive_runtime is not None else None
                 ),
                 slot_stores=bundle.slot_stores,
+                tool_service=self._tool_service,
+                principal_mode=self._principal_mode,
+                tool_classes=self._tool_classes,
+                result_allowlists=self._result_allowlists,
             )
             holder[0] = specialist_worker
 

@@ -116,6 +116,8 @@ class ToolService:
             code=code,
             at=time.time(),
             namespace=namespace,
+            role=principal.role,
+            source=principal.source,
         )
 
     async def prepare(

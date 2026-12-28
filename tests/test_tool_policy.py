@@ -798,6 +798,8 @@ def test_legacy_v1_audit_events_are_accepted_for_reads():
     audit = ToolAudit.model_validate(base)
     assert audit.schema_version == 1
     assert audit.event == "proposed"
+    assert audit.role == "owner"
+    assert audit.source == "user"
     assert (
         ToolAudit.model_validate(
             {**base, "schema_version": 2, "event": "denied"}

@@ -8,9 +8,16 @@ from uuid import uuid4
 import pytest
 from pydantic import JsonValue
 
+from pda_persistence.tools import MemoryToolStore
 from pda_security import agent_principal, redact_allowlisted, redact_tool_result
 from pda_security.roles import AGENT_ROLE_NAMES
-from pda_security.tools import Principal
+from pda_security.service import ToolService
+from pda_security.tools import (
+    Principal,
+    ToolAudit,
+    ToolRegistry,
+    Trace,
+)
 
 
 def test_agent_principal_sets_agent_source_and_role() -> None:
@@ -108,3 +115,69 @@ def test_redact_allowlisted_empty_allowlist_returns_empty_mapping() -> None:
 
     assert redact_allowlisted(value, set()) == {}
     assert redact_tool_result({"a": 1}, ()) == {}
+
+
+def test_tool_audit_defaults_role_and_source_for_legacy_records() -> None:
+    base = {
+        "schema_version": 1,
+        "event_id": str(uuid4()),
+        "call_id": None,
+        "trace": {
+            "correlation_id": str(uuid4()),
+            "request_id": str(uuid4()),
+            "job_id": str(uuid4()),
+        },
+        "owner_id": str(uuid4()),
+        "actor_id": None,
+        "session_id": None,
+        "mode": "disabled",
+        "tool_id": "fixture",
+        "resource_hash": None,
+        "arguments_hash": None,
+        "policy_version": 1,
+        "event": "denied",
+        "code": "tool_scope_denied",
+        "at": 1.0,
+    }
+    legacy = ToolAudit.model_validate(base)
+    assert legacy.schema_version == 1
+    assert legacy.role == "owner"
+    assert legacy.source == "user"
+
+    current = ToolAudit.model_validate({**base, "schema_version": 2})
+    assert current.schema_version == 2
+    assert current.role == "owner"
+    assert current.source == "user"
+
+
+def test_tool_service_audit_records_principal_role_and_source() -> None:
+    owner = uuid4()
+    service = ToolService(MemoryToolStore(), ToolRegistry())
+    principal = agent_principal(owner, role="secretary", mode="enforce")
+    trace = Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4())
+
+    audit = service.audit(
+        principal,
+        trace,
+        "cal.read",
+        "denied",
+        "effect_policy_denied",
+    )
+
+    assert audit.role == "secretary"
+    assert audit.source == "agent"
+    assert audit.actor_id == owner
+
+    disabled = agent_principal(
+        owner, role="research", mode="disabled", authenticated=False
+    )
+    disabled_audit = service.audit(
+        disabled,
+        trace,
+        "web.search",
+        "denied",
+        "effect_policy_denied",
+    )
+    assert disabled_audit.role == "research"
+    assert disabled_audit.source == "agent"
+    assert disabled_audit.actor_id is None

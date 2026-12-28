@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
@@ -18,6 +18,7 @@ from pda_agent_runtime.specialist.executor import (
     RoleExecutionStatus,
     SpecialistRequest,
 )
+from pda_agent_runtime.specialist.tools import RoleToolBridge
 from pda_agent_runtime.specialist.types import IntakeMetadata
 from pda_agents import (
     INPUT_MODELS,
@@ -40,6 +41,7 @@ from pda_scheduler import (
     PriorityJobScheduler,
     effective_priority,
 )
+from pda_security.service import ToolService
 from pda_worker.reconciler import SlotInspector
 
 logger = logging.getLogger(__name__)
@@ -114,6 +116,7 @@ class SpecialistExecutor(Protocol):
         *,
         should_yield: Callable[[], Awaitable[bool]] | None = None,
         on_provider_request: Callable[[str], Awaitable[None]] | None = None,
+        tools: Any = None,
     ) -> RoleExecutionResult: ...
 
 
@@ -172,10 +175,18 @@ class SpecialistWorker:
         lease_renew_interval_seconds: float | None = None,
         kinds: Collection[str | AgentRole] | None = None,
         slot_stores: Iterable[SlotInspector] = (),
+        tool_service: ToolService | None = None,
+        principal_mode: Literal["enforce", "disabled"] = "enforce",
+        tool_classes: Mapping[str, str] | None = None,
+        result_allowlists: Mapping[str, Collection[str]] | None = None,
     ) -> None:
         self._scheduler = scheduler
         self._owner_id = owner_id
         self._executor = executor
+        self._tool_service = tool_service
+        self._principal_mode = principal_mode
+        self._tool_classes = dict(tool_classes or {})
+        self._result_allowlists = result_allowlists
         self._worker_id = worker_id or f"specialist-{uuid4()}"
         self._runs = runs if runs is not None else _discover_runs(scheduler.repository)
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -523,22 +534,59 @@ class SpecialistWorker:
                     exc_info=True,
                 )
 
+    def _build_tool_bridge(
+        self,
+        manifest: AgentManifest,
+        request: SpecialistRequest,
+    ) -> RoleToolBridge | None:
+        if self._tool_service is None:
+            return None
+        return RoleToolBridge(
+            self._tool_service,
+            manifest,
+            request.intake,
+            tool_classes=self._tool_classes,
+            result_allowlists=self._result_allowlists,
+            mode=self._principal_mode,
+        )
+
     async def _execute_with_renewal(
         self,
         request: SpecialistRequest,
         lease: JobLease,
         run_id: str | None,
+        *,
+        manifest: AgentManifest,
     ) -> tuple[RoleExecutionResult, bool]:
-        stop = asyncio.Event()
-        lost = asyncio.Event()
-        renewal = asyncio.create_task(self._renew_loop(lease, stop, lost))
-
         async def on_provider_request(real_request_id: str) -> None:
             await self._record_real_provider_request(run_id, lease, real_request_id)
 
         kwargs: dict[str, Any] = {"on_provider_request": on_provider_request}
         if self._should_yield is not None:
             kwargs["should_yield"] = self._should_yield
+        try:
+            tools = self._build_tool_bridge(manifest, request)
+        except Exception:
+            logger.exception(
+                "specialist_tool_bridge_failed job_id=%s role=%s",
+                request.intake.job_id,
+                request.intake.role.value,
+            )
+            return (
+                RoleExecutionResult(
+                    status=RoleExecutionStatus.FAILED,
+                    role=request.intake.role,
+                    error_code="tool_bridge_failed",
+                    usage=request.usage,
+                    checkpoint_ref=request.checkpoint_ref,
+                ),
+                False,
+            )
+        if tools is not None:
+            kwargs["tools"] = tools
+        stop = asyncio.Event()
+        lost = asyncio.Event()
+        renewal = asyncio.create_task(self._renew_loop(lease, stop, lost))
         execute_task = asyncio.create_task(self._execute_role(request, kwargs))
         lost_task = asyncio.create_task(lost.wait())
         try:
@@ -594,7 +642,7 @@ class SpecialistWorker:
         else:
             request = self._build_request(job, role)
             result, lease_lost = await self._execute_with_renewal(
-                request, lease, run_id
+                request, lease, run_id, manifest=manifest
             )
         if lease_lost:
             await self._finish_run(run_id, result)

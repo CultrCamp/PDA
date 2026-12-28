@@ -367,6 +367,9 @@ class ToolAudit(Model):
     at: float
     # ADR-016: widget audit uses its own namespace; existing records default to tool.
     namespace: Literal["tool", "widget"] = "tool"
+    # Backward-compatible principal attribution; legacy records default to owner/user.
+    role: str = "owner"
+    source: Literal["user", "agent"] = "user"
 
     @model_validator(mode="after")
     def _approved_only_in_legacy(self) -> ToolAudit:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import AsyncGenerator, Mapping
@@ -57,6 +58,7 @@ from pda_worker.chat import ChatWorker
 from pda_worker.chat_tools import (
     MAX_TOOL_DESCRIPTION_CHARS,
     UNTRUSTED_DESCRIPTION_PREFIX,
+    UNTRUSTED_RESULT_PREFIX,
     build_chat_tool_session,
     tool_alias,
 )
@@ -841,6 +843,156 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
         )
         assert isinstance(widget_properties, dict)
         assert "resource_id" not in widget_properties
+
+    asyncio.run(exercise())
+
+
+def test_chat_tool_session_applies_result_allowlist_and_fails_closed() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[bool] = []
+
+        async def invoke(
+            arguments: ToolArguments, trace: Trace
+        ) -> dict[str, JsonValue]:
+            del arguments, trace
+            calls.append(True)
+            return {
+                "state": "ok",
+                "note": "drop-me",
+                "secret": "top-secret",
+                "token": "tool-token",
+                "nested": {"keep": "v", "api_key": "k"},
+            }
+
+        tool = RegisteredTool(
+            ToolDefinition(
+                tool_id="fixture",
+                effect=Effect.TASK_READ,
+                argument_type=_ValueArguments,
+                roles=frozenset({"owner"}),
+                resources=frozenset({"tasks"}),
+            ),
+            invoke,
+        )
+        service = ToolService(MemoryToolStore(), ToolRegistry([tool]))
+        principal = Principal(
+            owner_id=owner,
+            session_id=None,
+            mode="enforce",
+            authenticated=True,
+            role="owner",
+            source="agent",
+        )
+        call = LLMToolCall(
+            id="call-1", name=tool_alias("fixture"), arguments='{"value":"x"}'
+        )
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            result_allowlists={
+                "fixture": {"state", "nested", "keep", "secret", "token"}
+            },
+        )
+        assert session is not None
+        content = await session.execute(call, request_id=uuid4())
+        payload = json.loads(content[len(UNTRUSTED_RESULT_PREFIX) :])
+        assert payload["result"] == {"state": "ok", "nested": {"keep": "v"}}
+
+        # An active allowlist map fails closed for tools without an entry.
+        session2 = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            result_allowlists={},
+        )
+        assert session2 is not None
+        content2 = await session2.execute(call, request_id=uuid4())
+        payload2 = json.loads(content2[len(UNTRUSTED_RESULT_PREFIX) :])
+        assert payload2["result"] == {}
+        assert len(calls) == 2
+
+    asyncio.run(exercise())
+
+
+def test_main_chat_default_tool_result_redacts_secret_keys_before_model(
+    tmp_path,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        integrations = InMemoryIntegrationStore()
+        transport = MockMCPTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={
+                "status": {
+                    "state": "ok",
+                    "token": "tool-token-secret",
+                    "nested": {"password": "tool-password", "keep": "visible"},
+                    "items": [{"secret": "tool-secret", "ok": 1}],
+                }
+            },
+        )
+        manager = MCPManager(
+            integrations,
+            http_allowlist=frozenset({"mcp.example.test"}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"status": "server_read"}},
+            ),
+        )
+        service = ToolService(MemoryToolStore(), ToolRegistry())
+        alias = tool_alias("monitoring.status")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1", name=alias, arguments='{"payload":{}}'
+                        ),
+                    )
+                },
+                {"deltas": ("완료했습니다.",)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(_gateway(tmp_path, owner, provider), MODEL),
+            owner,
+            tool_service=service,
+            mcp_manager=manager,
+        )
+
+        assert await worker.tick() is True
+        tool_messages = [
+            message
+            for message in provider.requests[1].messages
+            if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        text = tool_messages[0].text
+        assert '"state":"ok"' in text
+        assert '"keep":"visible"' in text
+        assert '"ok":1' in text
+        assert "tool-token-secret" not in text
+        assert "tool-password" not in text
+        assert "tool-secret" not in text
+        assert '"token"' not in text
+        assert '"password"' not in text
+        assert '"secret"' not in text
+        assert store.finished == [("chat.completed", "완료했습니다.", None)]
 
     asyncio.run(exercise())
 

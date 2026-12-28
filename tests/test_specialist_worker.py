@@ -30,6 +30,7 @@ from pda_agent_runtime.specialist.executor import (
     RoleExecutor,
     SpecialistRequest,
 )
+from pda_agent_runtime.specialist.tools import RoleToolBridge, role_tool_alias
 from pda_agents import AgentManifestRegistry, AgentRole
 from pda_notifications.proactive import BriefingPolicy, ProactivePolicy
 from pda_notifications.proactive_store import (
@@ -43,6 +44,7 @@ from pda_notifications.store import InMemoryNotificationStore
 from pda_persistence.chat import EventType, Turn
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.providers import ProviderRepository
+from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
@@ -65,6 +67,15 @@ from pda_scheduler import (
     PriorityJobScheduler,
     RetryPolicy,
     SchedulerPolicy,
+)
+from pda_security.service import ToolService
+from pda_security.tools import (
+    Effect,
+    RegisteredTool,
+    ToolArguments,
+    ToolDefinition,
+    ToolRegistry,
+    Trace,
 )
 from pda_worker.proactive import ProactiveRuntime
 from pda_worker.reconciler import SlotReconciler
@@ -1679,5 +1690,210 @@ def test_dynamic_provider_chat_worker_isolates_slot_failure_without_failing_chat
 
         assert await worker.tick_owner(uuid4()) is False
         assert chat_store.finished == []
+
+    asyncio.run(exercise())
+
+
+class _ToolValueArguments(ToolArguments):
+    value: str = ""
+
+
+def _registered_role_tool(
+    tool_id: str,
+    effect: Effect,
+    *,
+    roles: frozenset[str],
+) -> RegisteredTool:
+    async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, object]:
+        del arguments, trace
+        return {"content": "visible", "secret": "hidden"}
+
+    return RegisteredTool(
+        ToolDefinition(
+            tool_id=tool_id,
+            effect=effect,
+            argument_type=_ToolValueArguments,
+            roles=roles,
+            resources=frozenset({"res-1"}),
+        ),
+        invoke,
+    )
+
+
+class _ToolCapturingExecutor:
+    def __init__(self) -> None:
+        self.registry = AgentManifestRegistry.load_default()
+        self.tools: list[object] = []
+
+    async def execute(
+        self,
+        request: SpecialistRequest,
+        *,
+        should_yield: Any = None,
+        on_provider_request: Any = None,
+        tools: Any = None,
+    ) -> RoleExecutionResult:
+        del should_yield, on_provider_request
+        self.tools.append(tools)
+        return _result(
+            request,
+            RoleExecutionStatus.SUCCEEDED,
+            sanitized_result={"answer_summary": "ok"},
+        )
+
+
+def test_specialist_worker_wires_role_tool_bridge_with_effect_policy() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry(
+                [
+                    _registered_role_tool(
+                        "web.search",
+                        Effect.WEB_SEARCH,
+                        roles=frozenset({"research"}),
+                    ),
+                    _registered_role_tool(
+                        "cal.write",
+                        Effect.CALENDAR_WRITE,
+                        roles=frozenset({"research"}),
+                    ),
+                ]
+            ),
+        )
+        executor = _ToolCapturingExecutor()
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            cast(Any, executor),
+            worker_id="specialist-tools",
+            runs=_Runs(),
+            tool_service=service,
+            tool_classes={
+                "web.search": "research_read",
+                "cal.write": "research_read",
+            },
+            result_allowlists={"web.search": {"content"}},
+        )
+        _research_job(scheduler, "wired-tools")
+
+        assert await worker.tick() is True
+        assert len(executor.tools) == 1
+        bridge = executor.tools[0]
+        assert isinstance(bridge, RoleToolBridge)
+        assert bridge.principal.role == "research"
+        assert bridge.principal.source == "agent"
+        assert bridge.principal.authenticated is True
+        names = {definition.name for definition in bridge.definitions}
+        assert role_tool_alias("web.search") in names
+        # research uses proposal_only: write effects are denied fail-closed.
+        assert role_tool_alias("cal.write") not in names
+        assert (
+            bridge.denied[role_tool_alias("cal.write")].code == "effect_policy_denied"
+        )
+        assert bridge.result_allowlists["web.search"] == frozenset({"content"})
+
+    asyncio.run(exercise())
+
+
+def test_specialist_worker_disabled_mode_marks_bridge_unauthenticated() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry(
+                [
+                    _registered_role_tool(
+                        "web.search",
+                        Effect.WEB_SEARCH,
+                        roles=frozenset({"research"}),
+                    )
+                ]
+            ),
+        )
+        executor = _ToolCapturingExecutor()
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            cast(Any, executor),
+            worker_id="specialist-disabled",
+            runs=_Runs(),
+            tool_service=service,
+            principal_mode="disabled",
+            tool_classes={"web.search": "research_read"},
+        )
+        _research_job(scheduler, "wired-disabled")
+
+        assert await worker.tick() is True
+        bridge = executor.tools[0]
+        assert isinstance(bridge, RoleToolBridge)
+        assert bridge.principal.mode == "disabled"
+        assert bridge.principal.authenticated is False
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_wires_tools_to_specialist_worker() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock)
+        owner = uuid4()
+        service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry(
+                [
+                    _registered_role_tool(
+                        "web.search",
+                        Effect.WEB_SEARCH,
+                        roles=frozenset({"research"}),
+                    )
+                ]
+            ),
+        )
+        executor = _ToolCapturingExecutor()
+        chat_store = _ChatStore([])
+        router = _FakeRouter()
+
+        async def build_bundle(
+            _provider_store: ProviderRepository,
+            _owner_id: UUID,
+            **_kwargs: object,
+        ) -> LLMBundle:
+            return LLMBundle(
+                router=cast(PolicyLLMRouter, router),
+                slot_stores=(),
+                model="mock-model",
+                signature="sig-tools",
+            )
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            scheduler=scheduler,
+            bundle_builder=build_bundle,
+            specialist_factory=lambda _bundle: cast(Any, executor),
+            tool_service=service,
+            tool_classes={"web.search": "research_read"},
+            result_allowlists={"web.search": {"content"}},
+        )
+        _research_job(
+            scheduler,
+            "dynamic-wired",
+            budget=JobBudget(max_tokens=100000),
+        )
+
+        assert await worker.tick_owner(owner) is True
+        assert len(executor.tools) == 1
+        bridge = executor.tools[0]
+        assert isinstance(bridge, RoleToolBridge)
+        assert role_tool_alias("web.search") in {
+            definition.name for definition in bridge.definitions
+        }
+        assert bridge.result_allowlists["web.search"] == frozenset({"content"})
+        await worker.aclose()
 
     asyncio.run(exercise())
