@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,7 +38,7 @@ from pda_persistence.capture_limits import (
     MIN_CAPTURE_MAX_BYTES,
     prepare_capture_payload,
 )
-from pda_persistence.db import affected_rows, session_scope
+from pda_persistence.db import session_scope
 from pda_persistence.schema import (
     auth_audit,
     context_capture,
@@ -262,6 +262,43 @@ class CaptureDeleteResultView(BaseModel):
     deleted_count: int
 
 
+async def _write_capture_tombstones(
+    session: AsyncSession,
+    rows: Iterable[Mapping[str, object]],
+    deleted_at: datetime,
+) -> None:
+    row_list = list(rows)
+    for start in range(0, len(row_list), RETENTION_BATCH_SIZE):
+        chunk = row_list[start : start + RETENTION_BATCH_SIZE]
+        statement = pg_insert(deletion_tombstone).values(
+            [
+                {
+                    "entity_type": "context_capture",
+                    "entity_id": row["id"],
+                    "deleted_at": deleted_at,
+                    "scope_kind": (
+                        "character"
+                        if row["character_id"] is not None
+                        else "owner_shared"
+                    ),
+                    "version": 1,
+                    "propagation_state": "propagated",
+                }
+                for row in chunk
+            ]
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["entity_type", "entity_id"],
+            set_={
+                "deleted_at": statement.excluded.deleted_at,
+                "scope_kind": statement.excluded.scope_kind,
+                "version": statement.excluded.version,
+                "propagation_state": "propagated",
+            },
+        )
+        await session.execute(statement)
+
+
 async def _soft_delete_captures(
     session: AsyncSession,
     *,
@@ -287,35 +324,7 @@ async def _soft_delete_captures(
     )
     if not deleted:
         return 0
-    for start in range(0, len(deleted), RETENTION_BATCH_SIZE):
-        chunk = deleted[start : start + RETENTION_BATCH_SIZE]
-        statement = pg_insert(deletion_tombstone).values(
-            [
-                {
-                    "entity_type": "context_capture",
-                    "entity_id": row["id"],
-                    "deleted_at": now,
-                    "scope_kind": (
-                        "character"
-                        if row["character_id"] is not None
-                        else "owner_shared"
-                    ),
-                    "version": 1,
-                    "propagation_state": "propagated",
-                }
-                for row in chunk
-            ]
-        )
-        statement = statement.on_conflict_do_update(
-            index_elements=["entity_type", "entity_id"],
-            set_={
-                "deleted_at": statement.excluded.deleted_at,
-                "scope_kind": statement.excluded.scope_kind,
-                "version": statement.excluded.version,
-                "propagation_state": "propagated",
-            },
-        )
-        await session.execute(statement)
+    await _write_capture_tombstones(session, deleted, now)
     return len(deleted)
 
 
@@ -637,19 +646,27 @@ class PostgresContextCapture:
         resolved_trace_id = _resolve_trace_id(trace_id)
         timestamp = now or datetime.now(UTC)
         async with self._connection() as session, session.begin():
-            result = await session.execute(
-                update(context_capture)
-                .where(
-                    context_capture.c.owner_id == owner_id,
-                    context_capture.c.deleted_at.is_(None),
+            rows = (
+                (
+                    await session.execute(
+                        update(context_capture)
+                        .where(
+                            context_capture.c.owner_id == owner_id,
+                            context_capture.c.deleted_at.is_(None),
+                        )
+                        .values(
+                            deleted_at=timestamp,
+                            components_cipher=b"",
+                            recalled_memory_ids=[],
+                        )
+                        .returning(context_capture.c.id, context_capture.c.character_id)
+                    )
                 )
-                .values(
-                    deleted_at=timestamp,
-                    components_cipher=b"",
-                    recalled_memory_ids=[],
-                )
+                .mappings()
+                .all()
             )
-            deleted_count = affected_rows(result)
+            deleted_count = len(rows)
+            await _write_capture_tombstones(session, rows, timestamp)
             await session.execute(
                 auth_audit.insert().values(
                     event="diagnostics.captures_deleted_all",
@@ -667,20 +684,28 @@ class PostgresContextCapture:
         current = await self.get_settings(owner_id)
         cutoff = now - timedelta(days=current.retention_days)
         async with self._connection() as session, session.begin():
-            result = await session.execute(
-                update(context_capture)
-                .where(
-                    context_capture.c.owner_id == owner_id,
-                    context_capture.c.deleted_at.is_(None),
-                    context_capture.c.started_at <= cutoff,
+            rows = (
+                (
+                    await session.execute(
+                        update(context_capture)
+                        .where(
+                            context_capture.c.owner_id == owner_id,
+                            context_capture.c.deleted_at.is_(None),
+                            context_capture.c.started_at <= cutoff,
+                        )
+                        .values(
+                            deleted_at=now,
+                            components_cipher=b"",
+                            recalled_memory_ids=[],
+                        )
+                        .returning(context_capture.c.id, context_capture.c.character_id)
+                    )
                 )
-                .values(
-                    deleted_at=now,
-                    components_cipher=b"",
-                    recalled_memory_ids=[],
-                )
+                .mappings()
+                .all()
             )
-            return affected_rows(result)
+            await _write_capture_tombstones(session, rows, now)
+            return len(rows)
 
     @staticmethod
     def _base_step_values(step: CaptureStepRecord) -> dict[str, object]:
@@ -772,11 +797,22 @@ class PostgresContextCapture:
                     if freed >= excess:
                         break
                 if evict_ids:
-                    await session.execute(
-                        delete(context_capture).where(
-                            context_capture.c.id.in_(evict_ids)
+                    deleted_at = datetime.now(UTC)
+                    evicted = (
+                        (
+                            await session.execute(
+                                delete(context_capture)
+                                .where(context_capture.c.id.in_(evict_ids))
+                                .returning(
+                                    context_capture.c.id,
+                                    context_capture.c.character_id,
+                                )
+                            )
                         )
+                        .mappings()
+                        .all()
                     )
+                    await _write_capture_tombstones(session, evicted, deleted_at)
 
     async def record_missing(
         self,
