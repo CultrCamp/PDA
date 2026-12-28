@@ -622,6 +622,7 @@ class RoleExecutor:
 
             steps += 1
             attempts += 1
+            prior_usage = usage
             usage = next_usage(usage, calls=1)
             request_id = uuid4()
             if on_provider_request is not None:
@@ -661,7 +662,7 @@ class RoleExecutor:
                 return self._failed(
                     role,
                     "provider_busy",
-                    usage=next_usage(usage),
+                    usage=next_usage(prior_usage),
                     attempts=attempts,
                     steps=steps,
                     tool_calls=tool_calls,

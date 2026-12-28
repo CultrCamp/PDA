@@ -219,7 +219,8 @@ class SpecialistWorker:
         if self._slot_stores:
             for store in self._slot_stores:
                 try:
-                    state = store.inspect()
+                    reader = getattr(store, "state", None)
+                    state = reader() if callable(reader) else store.inspect()
                 except LLMSlotUnavailable:
                     logger.warning("specialist_slot_inspect_unavailable")
                     return True
@@ -280,7 +281,7 @@ class SpecialistWorker:
         return best
 
     async def tick(self) -> bool:
-        claimable, kinds = self._claimable_kinds()
+        claimable, kinds = await run_sync(self._claimable_kinds)
         if not claimable:
             return False
         claimed = await run_sync(self._scheduler.claim, self._worker_id, kinds=kinds)

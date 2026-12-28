@@ -753,7 +753,6 @@ class DynamicAgentWorker:
             kinds={AgentRole.PROACTIVE.value},
         )
         processed = await worker.tick()
-        await self._tick_proactive_deliveries(owner_id)
         return processed
 
     async def tick_owner(self, owner_id: UUID) -> bool:
@@ -763,7 +762,8 @@ class DynamicAgentWorker:
         except ValueError:
             processed = await self._run_proactive_without_llm(owner_id)
             failed = await self._fail_unconfigured(owner_id)
-            return processed or failed
+            delivered = await self._tick_proactive_deliveries(owner_id)
+            return processed or failed or delivered
         except (
             LLMSlotUnavailable,
             LLMEndpointBlocked,

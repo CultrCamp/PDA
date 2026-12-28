@@ -945,7 +945,52 @@ def test_gateway_busy_maps_to_provider_busy_without_llm_failure_flags() -> None:
         assert result.error_code == "provider_busy"
         assert result.llm_called is False
         assert result.llm_failed is False
+        assert result.usage.calls == 0
         assert len(gateway.requests) == 1
+
+    asyncio.run(exercise())
+
+
+def test_gateway_busy_preserves_prior_usage_calls() -> None:
+    async def exercise() -> None:
+        gateway = _FakeGateway([{"raise": "busy"}])
+        executor = RoleExecutor(gateway, MODEL, registry=_registry())
+        result = await executor.execute(
+            _request(
+                AgentRole.SECRETARY,
+                {"request": "add", "timezone": "UTC", "resources": []},
+                usage=JobUsage(calls=2, tokens=7),
+            )
+        )
+
+        assert result.status is RoleExecutionStatus.FAILED
+        assert result.error_code == "provider_busy"
+        assert result.usage.calls == 2
+        assert result.usage.tokens == 7
+
+    asyncio.run(exercise())
+
+
+def test_gateway_busy_after_completed_step_preserves_earlier_call_usage() -> None:
+    async def exercise() -> None:
+        gateway = _FakeGateway([{"deltas": ("not-json",)}, {"raise": "busy"}])
+        executor = RoleExecutor(
+            gateway,
+            MODEL,
+            registry=_registry(),
+            max_output_retries=1,
+        )
+        result = await executor.execute(
+            _request(
+                AgentRole.SECRETARY,
+                {"request": "add", "timezone": "UTC", "resources": []},
+            )
+        )
+
+        assert result.status is RoleExecutionStatus.FAILED
+        assert result.error_code == "provider_busy"
+        assert result.usage.calls == 1
+        assert len(gateway.requests) == 2
 
     asyncio.run(exercise())
 
