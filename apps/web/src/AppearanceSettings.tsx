@@ -42,6 +42,28 @@ function brightnessLabel(brightness: ColorSkin["brightness"]): string {
   return brightness === "dark" ? "Dark" : "Light";
 }
 
+export function isCustomSkinFormDirty(
+  form: CustomSkinInput,
+  baseline: CustomSkinInput,
+): boolean {
+  if (
+    form.scheme !== baseline.scheme ||
+    form.palette !== baseline.palette ||
+    form.brightness !== baseline.brightness
+  ) {
+    return true;
+  }
+  for (const key of PALETTE_COLOR_KEYS) {
+    if ((form.colors[key] ?? "") !== (baseline.colors[key] ?? "")) return true;
+  }
+  return false;
+}
+
+/** Backdrop clicks and Escape must not discard unsaved custom skin edits. */
+export function shouldCloseCustomSkinModal(dirty: boolean): boolean {
+  return !dirty;
+}
+
 function SkinOptionContent({ skin }: { skin: ColorSkin }) {
   return (
     <>
@@ -123,6 +145,24 @@ export function AppearanceSettings() {
     setFeedback("");
   }
 
+  const baselineForm = useMemo<CustomSkinInput>(() => {
+    if (editingId) {
+      const skin = customSkins.find((item) => item.id === editingId);
+      if (skin) {
+        return {
+          scheme: skin.scheme,
+          palette: skin.palette,
+          brightness: skin.brightness,
+          colors: { ...skin.colors },
+        };
+      }
+    }
+    return EMPTY_FORM;
+  }, [customSkins, editingId]);
+  const dirty = isCustomSkinFormDirty(form, baselineForm);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+
   const closeForm = useCallback(() => {
     setFormOpen(false);
     setEditingId(null);
@@ -130,7 +170,11 @@ export function AppearanceSettings() {
     setErrors({});
   }, []);
 
-  useModalFocusTrap(formOpen, dialogRef, closeButtonRef, closeForm);
+  const dismissIfClean = useCallback(() => {
+    if (shouldCloseCustomSkinModal(dirtyRef.current)) closeForm();
+  }, [closeForm]);
+
+  useModalFocusTrap(formOpen, dialogRef, closeButtonRef, dismissIfClean);
 
   function openCreate() {
     setEditingId(null);
@@ -306,7 +350,7 @@ export function AppearanceSettings() {
           className="provider-modal-backdrop"
           role="presentation"
           onClick={(event) => {
-            if (event.target === event.currentTarget) closeForm();
+            if (event.target === event.currentTarget) dismissIfClean();
           }}
         >
           <section

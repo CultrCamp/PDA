@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import React from "react";
@@ -54,6 +55,8 @@ const formatModule = await vite.ssrLoadModule("/src/serverTimezoneFormat.ts");
 const contextModule = await vite.ssrLoadModule("/src/ServerTimezoneContext.tsx");
 const chatMessagesModule = await vite.ssrLoadModule("/src/ChatMessages.tsx");
 const attachmentChipModule = await vite.ssrLoadModule("/src/ui/AttachmentChip.tsx");
+const historyViewModule = await vite.ssrLoadModule("/src/HistoryView.tsx");
+const inboxViewModule = await vite.ssrLoadModule("/src/InboxView.tsx");
 
 const { formatTimeInZone } = formatModule as {
   formatTimeInZone: (
@@ -62,11 +65,30 @@ const { formatTimeInZone } = formatModule as {
   ) => string;
 };
 
-const { ServerTimezoneProvider } = contextModule as {
+const { ServerTimezoneProvider, TimezoneUnconfirmedNotice } = contextModule as {
   ServerTimezoneProvider: React.ComponentType<{
     mode: "authenticated" | "unavailable";
     children: React.ReactNode;
     initialState?: ServerTimezoneState;
+  }>;
+  TimezoneUnconfirmedNotice: React.ComponentType<{
+    state: ServerTimezoneState;
+    onRetry: () => void;
+  }>;
+};
+
+const { HistoryView } = historyViewModule as {
+  HistoryView: React.ComponentType<{
+    online: boolean;
+    backendMode: "normal" | "degraded" | "unknown";
+    onReturnToActive: () => void;
+  }>;
+};
+
+const { InboxView } = inboxViewModule as {
+  InboxView: React.ComponentType<{
+    online?: boolean;
+    backendMode?: "normal" | "degraded" | "unknown";
   }>;
 };
 
@@ -199,6 +221,151 @@ test("ChatMessages shows a placeholder instead of browser-local time when the se
       `status ${state.status} must not fall back to browser-local time`,
     );
   }
+});
+
+function renderWithTimezone(
+  Component: React.ComponentType<Record<string, unknown>>,
+  props: Record<string, unknown>,
+  initialState: ServerTimezoneState,
+): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      ServerTimezoneProvider,
+      { mode: "authenticated", initialState },
+      React.createElement(Component, props),
+    ),
+  );
+}
+
+test("HistoryView and InboxView show an explicit timezone loading state instead of 날짜 없음", () => {
+  const loadingState: ServerTimezoneState = {
+    status: "loading",
+    timezone: null,
+    version: null,
+    error: null,
+  };
+  const historyHtml = renderWithTimezone(
+    HistoryView,
+    { online: true, backendMode: "normal", onReturnToActive: () => {} },
+    loadingState,
+  );
+  assert.match(historyHtml, /서버 시간대를 확인하는 중입니다\./);
+  assert.match(historyHtml, /role="status"/);
+  assert.doesNotMatch(historyHtml, /날짜 없음/);
+
+  const inboxHtml = renderWithTimezone(
+    InboxView,
+    { online: true, backendMode: "normal" },
+    loadingState,
+  );
+  assert.match(inboxHtml, /서버 시간대를 확인하는 중입니다\./);
+  assert.doesNotMatch(inboxHtml, /날짜 없음/);
+});
+
+test("HistoryView and InboxView show timezone error and retry UI when lookup fails", () => {
+  const errorState: ServerTimezoneState = {
+    status: "error",
+    timezone: null,
+    version: null,
+    error: "서버 시간대를 불러올 수 없습니다.",
+  };
+  for (const [name, Component, props] of [
+    ["HistoryView", HistoryView, { online: true, backendMode: "normal", onReturnToActive: () => {} }],
+    ["InboxView", InboxView, { online: true, backendMode: "normal" }],
+  ] as const) {
+    const html = renderWithTimezone(
+      Component as React.ComponentType<Record<string, unknown>>,
+      props,
+      errorState,
+    );
+    assert.ok(html.includes("서버 시간대를 불러올 수 없습니다."), `${name}: ${html.slice(0, 500)}`);
+    assert.match(html, /시간대 다시 불러오기/);
+    assert.match(html, /role="alert"/);
+    assert.doesNotMatch(html, /날짜 없음/, name);
+  }
+});
+
+test("HistoryView and InboxView wire the timezone retry control to useServerTimezone().refresh()", () => {
+  for (const file of ["HistoryView.tsx", "InboxView.tsx"]) {
+    const source = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../src", file),
+      "utf8",
+    );
+    assert.match(
+      source,
+      /const \{ state: timezoneState, refresh: refreshTimezone \} = useServerTimezone\(\)/,
+      file,
+    );
+    assert.match(
+      source,
+      /<TimezoneUnconfirmedNotice[\s\S]*?state=\{timezoneState\}[\s\S]*?onRetry=\{\(\) => void refreshTimezone\(\)\}/,
+      file,
+    );
+    assert.doesNotMatch(source, /useDisplayTimezone\(\)/, file);
+  }
+});
+
+test("timezone unconfirmed notice renders retry only for the error state and calls onRetry", () => {
+  const loadingHtml = renderToStaticMarkup(
+    React.createElement(TimezoneUnconfirmedNotice, {
+      state: { status: "loading", timezone: null, version: null, error: null },
+      onRetry: () => {},
+    }),
+  );
+  assert.match(loadingHtml, /서버 시간대를 확인하는 중입니다\./);
+  assert.doesNotMatch(loadingHtml, /다시 불러오기/);
+
+  const readyHtml = renderToStaticMarkup(
+    React.createElement(TimezoneUnconfirmedNotice, {
+      state: { status: "ready", timezone: "Asia/Seoul", version: 1, error: null },
+      onRetry: () => {},
+    }),
+  );
+  assert.equal(readyHtml, "");
+
+  const errorState: ServerTimezoneState = {
+    status: "error",
+    timezone: null,
+    version: null,
+    error: "서버 시간대를 불러올 수 없습니다.",
+  };
+  const errorHtml = renderToStaticMarkup(
+    React.createElement(TimezoneUnconfirmedNotice, {
+      state: errorState,
+      onRetry: () => {},
+    }),
+  );
+  assert.match(errorHtml, /서버 시간대를 불러올 수 없습니다\./);
+  assert.match(errorHtml, /시간대 다시 불러오기/);
+
+  let retries = 0;
+  const element = TimezoneUnconfirmedNotice({
+    state: errorState,
+    onRetry: () => {
+      retries += 1;
+    },
+  }) as React.ReactElement | null;
+  assert.ok(element);
+  function findRetry(node: unknown): { props: { onClick?: () => void } } | null {
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = findRetry(child);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (!node || typeof node !== "object" || !("props" in node)) return null;
+    const props = (node as { props?: Record<string, unknown> }).props;
+    if (!props) return null;
+    if (typeof props.onClick === "function" && props.children === "시간대 다시 불러오기") {
+      return node as { props: { onClick?: () => void } };
+    }
+    return findRetry(props.children);
+  }
+  const retryButton = findRetry(element);
+  assert.ok(retryButton, "retry button must be rendered");
+  retryButton.props.onClick?.();
+  assert.equal(retries, 1);
 });
 
 test("AttachmentChip renders the expiry date in the server timezone", () => {

@@ -83,11 +83,13 @@ import { usePwaPanel } from "./usePwaPanel";
 import {
   applyTurnLifecycle,
   chatEventFinalizesSpeech,
+  completedTurnSnapshot,
   connectRealtimeStream,
   eventsCatchUpFailureNeedsFullSync,
   eventsCatchUpNeedsFullSync,
   mergeMessages,
   messageCatchUpCursor,
+  MessageCatchUpCoordinator,
   RealtimeEventTracker,
   shouldRetryAfterOnline,
   shouldScheduleReconnectAfterLoadFailure,
@@ -168,6 +170,7 @@ export function App() {
   const [partials, setPartials] = useState<Record<string, string>>({});
   const [partialWidgets, setPartialWidgets] = useState<Record<string, WidgetPart[]>>({});
   const [connection, setConnection] = useState("연결 중");
+  const [reconnecting, setReconnecting] = useState(false);
   const [activeTransport, setActiveTransport] = useState<RealtimeTransport | null>(null);
   const [transportPreference, setTransportPreference] = useState<TransportPreference>("auto");
   const [lastEventSeq, setLastEventSeq] = useState(0);
@@ -238,12 +241,14 @@ export function App() {
       retryDelay.current = 1000;
       setNotice("");
       setLoadError(false);
+      setReconnecting(false);
       setConnection("연결 중");
       setSynced(false);
       setAttempt((previous) => previous + 1);
     },
     onOffline: () => {
       setActiveTransport(null);
+      setReconnecting(false);
       setConnection("오프라인");
       setSynced(false);
     },
@@ -428,8 +433,7 @@ export function App() {
     let refreshTimer: ReturnType<typeof setTimeout>;
     let reconnectTimer: ReturnType<typeof setTimeout>;
     let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let pendingFullSync = false;
+    const catchUp = new MessageCatchUpCoordinator();
 
     const handleUnauthorized = (message: string) => {
       streamHandle?.close();
@@ -455,6 +459,7 @@ export function App() {
       setActiveTransport(null);
       setLoadError(true);
       setAuthDenied(true);
+      setReconnecting(false);
       setConnection("인증 필요");
       conversationEpochRef.current += 1;
       setAwaitingTurnId(null);
@@ -465,6 +470,7 @@ export function App() {
 
     const scheduleReconnect = () => {
       if (!navigator.onLine) {
+        setReconnecting(false);
         setConnection("오프라인");
         setSynced(false);
         return;
@@ -539,15 +545,14 @@ export function App() {
 
     const catchUpMessages = (fullSync: boolean): void => {
       clearTimeout(refreshTimer);
-      pendingFullSync = pendingFullSync || fullSync;
-      const current = ++generation;
+      catchUp.request(fullSync);
       refreshTimer = setTimeout(() => {
-        const runFullSync = pendingFullSync;
-        pendingFullSync = false;
-        const lastMessageSeq = messageCatchUpCursor(messagesRef.current, runFullSync);
+        const run = catchUp.begin();
+        const lastMessageSeq = messageCatchUpCursor(messagesRef.current, run.fullSync);
         void readMessages(controller.signal, lastMessageSeq).then(
           (incoming) => {
-            if (controller.signal.aborted || current !== generation) return;
+            if (controller.signal.aborted) return;
+            if (!catchUp.succeed(run.generation)) return;
             setMessages((previous) =>
               lastMessageSeq === 0 ? incoming : mergeMessages(previous, incoming),
             );
@@ -556,10 +561,12 @@ export function App() {
           },
           (error: unknown) => {
             if (controller.signal.aborted) return;
+            const isCurrent = catchUp.fail(run.generation, run.fullSync);
             if (error instanceof ChatRequestError && error.status === 401) {
               handleUnauthorized(error.message);
               return;
             }
+            if (!isCurrent) return;
             setNotice("대화 이력을 불러올 수 없습니다.");
           },
         );
@@ -690,11 +697,11 @@ export function App() {
         if (staleStreamIdsRef.current.has(chatEvent.stream_id)) return;
         const completedSnapshot =
           chatEvent.type === "chat.completed"
-            ? {
-                turnId: chatEvent.stream_id,
-                text: trackerRef.current.partials[chatEvent.stream_id] ?? "",
-                widgetParts: trackerRef.current.parts[chatEvent.stream_id] ?? [],
-              }
+            ? completedTurnSnapshot(
+                chatEvent.stream_id,
+                trackerRef.current.partials[chatEvent.stream_id] ?? "",
+                trackerRef.current.parts[chatEvent.stream_id] ?? [],
+              )
             : null;
         const result = trackerRef.current.apply(chatEvent);
         if (!result.applied) return;
@@ -789,11 +796,11 @@ export function App() {
           if (staleStreamIdsRef.current.has(event.stream_id)) continue;
           const completedSnapshot =
             event.type === "chat.completed"
-              ? {
-                  turnId: event.stream_id,
-                  text: trackerRef.current.partials[event.stream_id] ?? "",
-                  widgetParts: trackerRef.current.parts[event.stream_id] ?? [],
-                }
+              ? completedTurnSnapshot(
+                  event.stream_id,
+                  trackerRef.current.partials[event.stream_id] ?? "",
+                  trackerRef.current.parts[event.stream_id] ?? [],
+                )
               : null;
           const result = trackerRef.current.apply(event);
           if (!result.applied) continue;
@@ -994,6 +1001,7 @@ export function App() {
             if (controller.signal.aborted) return;
             retryDelay.current = 1000;
             setActiveTransport(transport);
+            setReconnecting(false);
             setConnection("연결됨");
             setSynced(false);
             setInboxSyncRevision((value) => value + 1);
@@ -1014,7 +1022,7 @@ export function App() {
           onOwnerEvent: (event) => {
             applyRealtimeEvent({ kind: "owner", event });
           },
-          onError: ({ transport, policyClosed }) => {
+          onError: ({ transport, policyClosed, closed = false }) => {
             if (controller.signal.aborted) return;
             // Only a permanent policy closure ends the active speech generation.
             // Transient drops keep it open so reconnect can deliver remaining
@@ -1025,9 +1033,11 @@ export function App() {
             setActiveTransport(null);
             setSynced(false);
             if (!navigator.onLine) {
+              setReconnecting(false);
               setConnection("오프라인");
               return;
             }
+            setReconnecting(true);
             setConnection("다시 연결 중");
             if (policyClosed) {
               // Verify whether the session was revoked before attempting reconnect.
@@ -1039,7 +1049,10 @@ export function App() {
                 },
                 (error: unknown) => {
                   if (controller.signal.aborted) return;
-                  if (error instanceof ChatRequestError && error.status === 401) {
+                  if (
+                    error instanceof ChatRequestError &&
+                    (error.status === 401 || error.status === 403)
+                  ) {
                     handleUnauthorized(error.message);
                     return;
                   }
@@ -1047,8 +1060,9 @@ export function App() {
                   scheduleReconnect();
                 },
               );
-            } else if (transport === "ws") {
-              // Unlike EventSource, WebSocket does not auto-reconnect after transient drops (e.g. 1006).
+            } else if (transport === "ws" || closed) {
+              // WebSocket does not auto-reconnect after transient drops (e.g. 1006),
+              // and EventSource stays closed after HTTP 5xx errors.
               scheduleReconnect();
             }
           },
@@ -1065,6 +1079,7 @@ export function App() {
         setActiveTransport(null);
         setLoadError(true);
         setSynced(false);
+        setReconnecting(false);
         setConnection(!navigator.onLine ? "오프라인" : "연결 끊김");
         setNotice(
           !navigator.onLine
@@ -1102,6 +1117,7 @@ export function App() {
     setNotice("");
     setLoadError(false);
     setAuthDenied(false);
+    setReconnecting(false);
     setConnection("연결 중");
     setSynced(false);
     setAttempt((previous) => previous + 1);
@@ -1400,8 +1416,11 @@ export function App() {
   const partialWidgetList =
     latestTurn && inProgress ? partialWidgets[latestTurn.turn_id] : undefined;
   const activeCompletedTurn = activeCompletedTurnSnapshot(completedTurn, messages);
+  const hasCompletedReplyContent =
+    activeCompletedTurn !== null &&
+    (activeCompletedTurn.text.trim().length > 0 || activeCompletedTurn.widgetParts.length > 0);
   const completedReply: Message | undefined =
-    activeCompletedTurn && latestTurn?.turn_id === activeCompletedTurn.turnId
+    activeCompletedTurn && hasCompletedReplyContent && latestTurn?.turn_id === activeCompletedTurn.turnId
       ? {
           id: `completed-${activeCompletedTurn.turnId}`,
           conversation_id: conversation?.id,
@@ -1459,6 +1478,11 @@ export function App() {
   const connected = connection === "연결됨";
   const connectionLabel = connected ? "정상" : connection;
   const connectionInfo = { label: connectionLabel, connected };
+  const offlineCapabilities = {
+    secureContext: typeof window !== "undefined" && window.isSecureContext,
+    serviceWorkerSupported:
+      typeof navigator !== "undefined" && "serviceWorker" in navigator,
+  };
   const replyStateTag: ReplyStateTag = !connected && connection !== "연결 중"
     ? "disconnected"
     : partial
@@ -1758,6 +1782,8 @@ export function App() {
         online={online}
         connected={connected}
         synced={synced}
+        reconnecting={reconnecting}
+        capabilities={offlineCapabilities}
         connectionLabel={connection}
         activeTransport={activeTransport}
         transportPreference={transportPreference}

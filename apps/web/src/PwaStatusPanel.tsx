@@ -4,6 +4,22 @@ import type { InstallSupportInfo } from "./pwa";
 import type { RealtimeTransport, TransportPreference } from "./realtime";
 import { PushSubscriptionsSection } from "./PushSubscriptionsSection";
 
+export interface PwaCapabilities {
+  readonly secureContext: boolean;
+  readonly serviceWorkerSupported: boolean;
+}
+
+export function pwaOfflineStatusLabel(
+  swRegistered: boolean,
+  capabilities: PwaCapabilities,
+): string {
+  if (swRegistered) return "오프라인 사용 가능";
+  if (!capabilities.secureContext || !capabilities.serviceWorkerSupported) {
+    return "오프라인 사용 불가";
+  }
+  return "오프라인 사용 준비 중";
+}
+
 export interface PwaStatusPanelProps {
   readonly open: boolean;
   readonly onClose: () => void;
@@ -17,6 +33,8 @@ export interface PwaStatusPanelProps {
   readonly online: boolean;
   readonly connected: boolean;
   readonly synced: boolean;
+  readonly reconnecting: boolean;
+  readonly capabilities: PwaCapabilities;
   readonly connectionLabel: string;
   readonly activeTransport: RealtimeTransport | null;
   readonly transportPreference: TransportPreference;
@@ -39,6 +57,8 @@ export function PwaStatusPanel({
   online,
   connected,
   synced,
+  reconnecting,
+  capabilities,
   connectionLabel,
   activeTransport,
   transportPreference,
@@ -123,7 +143,7 @@ export function PwaStatusPanel({
           <p className="pwa-badge-row">
             <span className="badge badge-primary">{installInfo.label}</span>
             <span className="badge">
-              {swRegistered ? "오프라인 사용 가능" : "오프라인 사용 준비 중"}
+              {pwaOfflineStatusLabel(swRegistered, capabilities)}
             </span>
           </p>
           <p className="pwa-guidance">{installInfo.guidance}</p>
@@ -172,7 +192,7 @@ export function PwaStatusPanel({
                 online,
                 connected,
                 synced,
-                reconnecting: connectionLabel === "다시 연결 중",
+                reconnecting,
               })}
             </dd>
             <dt>서버 상태</dt>

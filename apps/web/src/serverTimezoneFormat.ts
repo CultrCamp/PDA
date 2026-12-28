@@ -14,6 +14,15 @@ export function resolveDisplayTimezone(
   return normalizeTimezoneCandidate(state.timezone);
 }
 
+/** True while an authenticated screen has no confirmed server timezone yet. */
+export function isTimezoneUnconfirmed(state: {
+  status: ServerTimezoneStatus;
+  timezone: string | null;
+}): boolean {
+  if (state.status === "unavailable") return false;
+  return normalizeTimezoneCandidate(state.timezone) === null;
+}
+
 function parseInstant(iso: string | null | undefined): Date | null {
   if (!iso) return null;
   const date = new Date(iso);
