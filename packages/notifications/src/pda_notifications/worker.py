@@ -72,6 +72,8 @@ class TickResult(BaseModel):
     claimed: int = 0
     sent: int = 0
     retried: int = 0
+    deferred: int = 0
+    skipped: int = 0
     failed: int = 0
     unknown: int = 0
     fallback_enqueued: int = 0
@@ -152,7 +154,7 @@ class NotifyWorker:
         due_task_ids = await self._store.list_due_task_ids(start_now, limit=limit)
         await self._store.record_heartbeat(self._worker_id, start_now, status="ready")
 
-        sent = retried = failed = unknown = 0
+        sent = retried = deferred = skipped = failed = unknown = 0
         fallback_enqueued = lease_lost = claimed_count = 0
         for task_id in due_task_ids:
             claim_now = self._now()
@@ -175,6 +177,10 @@ class NotifyWorker:
                 sent += 1
             elif state == "retry_wait":
                 retried += 1
+            elif state == "deferred":
+                deferred += 1
+            elif state == "skipped":
+                skipped += 1
             elif state == "unknown":
                 unknown += 1
             else:
@@ -188,6 +194,8 @@ class NotifyWorker:
             claimed=claimed_count,
             sent=sent,
             retried=retried,
+            deferred=deferred,
+            skipped=skipped,
             failed=failed,
             unknown=unknown,
             fallback_enqueued=fallback_enqueued,
@@ -305,6 +313,45 @@ class NotifyWorker:
         if task.channel == "push":
             raise ValueError("push task routed to channel handler")
         kind: ChannelKind = task.channel
+        # Revalidate inbox state and quiet-hours policy right before delivery:
+        # a delayed task may have been read/acked or become deferred again.
+        if notification.status == "acked" or notification.ack_at is not None:
+            await self._store.complete_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                state="failed",
+                now=now,
+                error_code="notification_acked",
+            )
+            return "skipped", 0
+        if notification.status == "read" or notification.read_at is not None:
+            await self._store.complete_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                state="failed",
+                now=now,
+                error_code="notification_read",
+            )
+            return "skipped", 0
+        new_end = self._orchestrator.quiet_deferral_until(notification.severity, now)
+        if new_end is not None:
+            routing = await self._store.get_routing(task.owner_id)
+            new_expires_at = max(
+                task.expires_at,
+                new_end + timedelta(seconds=routing.expires_after_seconds),
+            )
+            await self._store.defer_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                next_attempt_at=new_end,
+                expires_at=new_expires_at,
+                now=now,
+                error_code="quiet_hours_deferred",
+            )
+            return "deferred", 0
         routing = await self._store.get_routing(task.owner_id)
         await self._renew_task_lease(task, routing)
         try:

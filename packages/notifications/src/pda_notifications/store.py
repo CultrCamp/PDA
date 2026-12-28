@@ -674,6 +674,42 @@ class InMemoryNotificationStore:
             self._tasks[task_id] = updated
             return updated
 
+    async def defer_task(
+        self,
+        task_id: UUID,
+        *,
+        lease_owner: str,
+        lease_epoch: int,
+        next_attempt_at: datetime,
+        expires_at: datetime,
+        now: datetime,
+        error_code: str | None = None,
+    ) -> DeliveryTask:
+        async with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise NotificationMissing
+            if (
+                task.state != "leased"
+                or task.lease_owner != lease_owner
+                or task.lease_epoch != lease_epoch
+            ):
+                raise NotificationLeaseLost("notification_delivery_lease_lost")
+            updated = task.model_copy(
+                update={
+                    "state": "pending",
+                    "lease_owner": None,
+                    "lease_until": None,
+                    "next_attempt_at": next_attempt_at,
+                    "expires_at": expires_at,
+                    "last_error_code": error_code,
+                    "updated_at": now,
+                    "attempt_count": max(0, task.attempt_count - 1),
+                }
+            )
+            self._tasks[task_id] = updated
+            return updated
+
     def _complete_task_locked(
         self,
         task_id: UUID,

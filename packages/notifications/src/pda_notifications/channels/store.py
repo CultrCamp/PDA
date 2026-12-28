@@ -117,6 +117,18 @@ class NotificationDeliveryStore(NotificationStore, Protocol):
         now: datetime,
     ) -> DeliveryTask: ...
 
+    async def defer_task(
+        self,
+        task_id: UUID,
+        *,
+        lease_owner: str,
+        lease_epoch: int,
+        next_attempt_at: datetime,
+        expires_at: datetime,
+        now: datetime,
+        error_code: str | None = None,
+    ) -> DeliveryTask: ...
+
     async def complete_task(
         self,
         task_id: UUID,

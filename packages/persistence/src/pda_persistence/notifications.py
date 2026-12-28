@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5, uuid7
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
-from sqlalchemy import delete, exists, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1642,6 +1642,59 @@ class PostgresNotificationStore:
                             notification_delivery_task.c.lease_epoch == lease_epoch,
                         )
                         .values(lease_until=lease_until, updated_at=now)
+                        .returning(notification_delivery_task)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if updated is None:
+                exists_row = (
+                    await session.execute(
+                        select(notification_delivery_task.c.id).where(
+                            notification_delivery_task.c.id == task_id
+                        )
+                    )
+                ).first()
+                if exists_row is None:
+                    raise NotificationMissing
+                raise NotificationLeaseLost("notification_delivery_lease_lost")
+        return self._task_from_row(updated)
+
+    async def defer_task(
+        self,
+        task_id: UUID,
+        *,
+        lease_owner: str,
+        lease_epoch: int,
+        next_attempt_at: datetime,
+        expires_at: datetime,
+        now: datetime,
+        error_code: str | None = None,
+    ) -> DeliveryTask:
+        async with self._connection() as session, session.begin():
+            updated = (
+                (
+                    await session.execute(
+                        update(notification_delivery_task)
+                        .where(
+                            notification_delivery_task.c.id == task_id,
+                            notification_delivery_task.c.state == "leased",
+                            notification_delivery_task.c.lease_owner == lease_owner,
+                            notification_delivery_task.c.lease_epoch == lease_epoch,
+                        )
+                        .values(
+                            state="pending",
+                            lease_owner=None,
+                            lease_until=None,
+                            next_attempt_at=next_attempt_at,
+                            expires_at=expires_at,
+                            last_error_code=error_code,
+                            updated_at=now,
+                            attempt_count=func.greatest(
+                                notification_delivery_task.c.attempt_count - 1, 0
+                            ),
+                        )
                         .returning(notification_delivery_task)
                     )
                 )

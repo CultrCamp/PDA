@@ -1,4 +1,10 @@
-"""Notification delivery planning, backoff, and channel orchestration (FR-18, #21)."""
+"""Notification delivery planning, backoff, and channel orchestration (FR-18, #21).
+
+External delivery task expiry is measured from the moment the task becomes
+eligible (``next_attempt_at``), not from notification creation. A task deferred
+by quiet hours therefore expires ``quiet_hours_end + expires_after_seconds``
+later, covering the full delivery window after deferral ends.
+"""
 
 from __future__ import annotations
 
@@ -86,6 +92,25 @@ def _usable_channels(
     return usable
 
 
+def quiet_deferral_until(
+    severity: Severity,
+    policy: NotificationPolicy,
+    now: datetime,
+    *,
+    timezone: TimezoneSource = None,
+) -> datetime | None:
+    """Return the instant quiet-hours deferral ends, or None when not deferred.
+
+    A severity is deferred only when the routing decision marks it as
+    quiet-deferred (push-eligible and currently inside the quiet window).
+    Exempt, non-push, and disabled-quiet-hours policies return None.
+    """
+    decision = decide_routing(severity, policy, now=now, timezone=timezone)
+    if not decision.deferred_by_quiet_hours:
+        return None
+    return quiet_hours_end(now, policy.quiet_hours, timezone=timezone)
+
+
 def plan_delivery(
     severity: Severity,
     policy: NotificationPolicy,
@@ -105,11 +130,7 @@ def plan_delivery(
         for kind in routing.fallback.get(severity, ())
         if kind in usable and kind not in direct
     )
-    deferred_until = (
-        quiet_hours_end(now, policy.quiet_hours, timezone=timezone)
-        if decision.deferred_by_quiet_hours
-        else None
-    )
+    deferred_until = quiet_deferral_until(severity, policy, now, timezone=timezone)
     return DeliveryPlan(
         direct=direct,
         fallback=fallback,
@@ -207,6 +228,17 @@ class NotificationDeliveryOrchestrator:
             return self._timezone
         return self._service.timezone
 
+    def quiet_deferral_until(
+        self, severity: Severity, now: datetime
+    ) -> datetime | None:
+        """Quiet-hours deferral end using the current policy and timezone."""
+        return quiet_deferral_until(
+            severity,
+            self._current_policy(),
+            now,
+            timezone=self._plan_timezone(),
+        )
+
     def _kinds_after_push(
         self, plan: DeliveryPlan, push_sent: int
     ) -> tuple[ChannelKind, ...]:
@@ -229,6 +261,8 @@ class NotificationDeliveryOrchestrator:
         *,
         next_attempt_at: datetime | None = None,
     ) -> list[DeliveryTaskSpec]:
+        # Expiry is relative to when the task becomes eligible, not creation:
+        # a quiet-hours deferred task gets the full window after quiet end.
         start_at = next_attempt_at or now
         expires_at = start_at + timedelta(seconds=routing.expires_after_seconds)
         specs: list[DeliveryTaskSpec] = []
@@ -522,5 +556,6 @@ __all__ = [
     "channel_destination_ref",
     "compute_backoff",
     "plan_delivery",
+    "quiet_deferral_until",
     "smtp_destination_ref",
 ]
