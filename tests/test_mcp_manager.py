@@ -771,3 +771,128 @@ def test_bundled_source_preserves_effects_and_defaults_missing_to_deny() -> None
         }
 
     asyncio.run(exercise())
+
+
+def _bundled_status_manager() -> tuple[
+    MCPManager, _TrackingTransport, IntegrationCreate
+]:
+    transport = _TrackingTransport(
+        tools=[
+            {
+                "name": "status",
+                "description": "Read status",
+                "schema_hash": "hash-1",
+                "effect": "server_read",
+            }
+        ],
+        results={"status": {"ok": True}},
+    )
+    manager = MCPManager(
+        InMemoryIntegrationStore(),
+        http_allowlist=frozenset({HTTP_HOST}),
+        transport_factory=lambda _, _secret: transport,
+    )
+    return manager, transport, _http("monitoring")
+
+
+def _mutated_tools(original: IntegrationTool, mutation: str) -> list[IntegrationTool]:
+    if mutation == "disable":
+        return [original.model_copy(update={"enabled": False})]
+    if mutation == "delete":
+        return []
+    if mutation == "schema_hash":
+        return [original.model_copy(update={"schema_hash": "hash-2"})]
+    if mutation == "description":
+        return [original.model_copy(update={"description": "Changed description"})]
+    if mutation == "effect":
+        return [original.model_copy(update={"effect": Effect.SERVER_WRITE})]
+    raise AssertionError(f"unknown mutation: {mutation}")
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_code"),
+    [
+        ("disable", "tool_disabled"),
+        ("delete", "tool_disabled"),
+        ("schema_hash", "tool_definition_changed"),
+        ("description", "tool_definition_changed"),
+        ("effect", "tool_definition_changed"),
+    ],
+)
+def test_catalog_revalidation_rejects_tool_mutation_before_execution(
+    mutation: str, expected_code: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, transport, data = _bundled_status_manager()
+        integration = await manager.register(
+            owner, data, source=IntegrationSource.BUNDLED
+        )
+        registered = await build_owner_tools(manager, owner)
+        assert [tool.definition.tool_id for tool in registered] == ["monitoring.status"]
+        service = ToolService(MemoryToolStore(), ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        original = (await manager.repository.list_tools(owner, integration.id))[0]
+        await manager.repository.replace_tools(
+            owner, integration.id, _mutated_tools(original, mutation)
+        )
+        result = await session.execute(
+            LLMToolCall(
+                id="call-1",
+                name=tool_alias("monitoring.status"),
+                arguments='{"payload":{}}',
+            ),
+            request_id=uuid4(),
+        )
+        assert f'"code":"{expected_code}"' in result
+        assert transport.calls == []
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_code"),
+    [
+        ("disable", "tool_disabled"),
+        ("delete", "tool_disabled"),
+        ("schema_hash", "tool_definition_changed"),
+        ("description", "tool_definition_changed"),
+        ("effect", "tool_definition_changed"),
+    ],
+)
+def test_manager_call_tool_rechecks_tool_snapshot_before_transport(
+    mutation: str, expected_code: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, transport, data = _bundled_status_manager()
+        integration = await manager.register(
+            owner, data, source=IntegrationSource.BUNDLED
+        )
+        original = (await manager.repository.list_tools(owner, integration.id))[0]
+        await manager.repository.replace_tools(
+            owner, integration.id, _mutated_tools(original, mutation)
+        )
+        with pytest.raises(ToolError) as excinfo:
+            await manager.call_tool(
+                owner,
+                integration.id,
+                "status",
+                {},
+                expected_integration=integration,
+                expected_tool=original,
+                expected_effect=Effect.SERVER_READ,
+            )
+        assert isinstance(excinfo.value, MCPServerUnavailable)
+        assert excinfo.value.code == expected_code
+        assert transport.calls == []
+
+    asyncio.run(exercise())

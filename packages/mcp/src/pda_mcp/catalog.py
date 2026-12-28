@@ -10,13 +10,19 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from pda_mcp.manager import MCPManager, classify_tool_effect
-from pda_mcp.model import Integration, IntegrationKind, IntegrationTool
+from pda_mcp.model import (
+    Integration,
+    IntegrationKind,
+    IntegrationMissing,
+    IntegrationTool,
+)
 from pda_mcp.registry import MCPToolArguments
 from pda_security.tools import (
     Effect,
     RegisteredTool,
     ToolArguments,
     ToolDefinition,
+    ToolError,
     Trace,
     valid_identifier,
 )
@@ -45,7 +51,8 @@ def _invoke(
     manager: MCPManager,
     owner_id: UUID,
     integration: Integration,
-    name: str,
+    item: IntegrationTool,
+    effective_effect: Effect,
 ) -> _Invoke:
     async def call(arguments: ToolArguments, trace: Trace) -> dict[str, Any]:
         del trace
@@ -53,13 +60,49 @@ def _invoke(
         result = await manager.call_tool(
             owner_id,
             integration.id,
-            name,
+            item.name,
             payload,
             expected_integration=integration,
+            expected_tool=item,
+            expected_effect=effective_effect,
         )
         return dict(result)
 
     return call
+
+
+def _revalidate(
+    manager: MCPManager,
+    owner_id: UUID,
+    integration: Integration,
+    item: IntegrationTool,
+    effective_effect: Effect,
+) -> Callable[[], Awaitable[None]]:
+    async def check() -> None:
+        try:
+            current_integration = await manager.get(owner_id, integration.id)
+        except IntegrationMissing:
+            raise ToolError("tool_disabled", 403) from None
+        if not current_integration.enabled:
+            raise ToolError("tool_disabled", 403)
+        if current_integration != integration:
+            raise ToolError("tool_definition_changed", 409)
+        tools = await manager.list_tools(owner_id, integration.id)
+        current = next((tool for tool in tools if tool.name == item.name), None)
+        if current is None or not current.enabled:
+            raise ToolError("tool_disabled", 403)
+        if (
+            current.integration_id != item.integration_id
+            or current.name != item.name
+            or current.schema_hash != item.schema_hash
+            or current.description != item.description
+            or current.effect != item.effect
+            or classify_tool_effect(current_integration, current.name, current.effect)
+            != effective_effect
+        ):
+            raise ToolError("tool_definition_changed", 409)
+
+    return check
 
 
 async def build_owner_tools(
@@ -98,6 +141,7 @@ async def build_owner_tools(
                     resources=frozenset({resource_id}),
                     enabled=True,
                     transport="mcp",
+                    schema_hash=item.schema_hash,
                 )
             except ValidationError:
                 # Never expose an ID that cannot be represented as a server tool.
@@ -105,8 +149,13 @@ async def build_owner_tools(
             registered.append(
                 RegisteredTool(
                     definition=definition,
-                    invoke=_invoke(manager, owner_id, integration, item.name),
+                    invoke=_invoke(
+                        manager, owner_id, integration, item, effective_effect
+                    ),
                     description=item.description,
+                    revalidate=_revalidate(
+                        manager, owner_id, integration, item, effective_effect
+                    ),
                 )
             )
     return registered

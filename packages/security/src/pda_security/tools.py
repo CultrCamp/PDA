@@ -83,22 +83,25 @@ class ToolDefinition(Model):
     mail_read_state_preserved: bool = False
     # ADR-016: widget policy/audit may use its own namespace while sharing the manager.
     audit_namespace: Literal["tool", "widget"] = "tool"
+    # MCP tool schema fingerprint; omitted for definitions without external schema.
+    schema_hash: str | None = None
 
     def fingerprint(self) -> str:
-        return content_hash(
-            {
-                "id": self.tool_id,
-                "effect": self.effect,
-                "revision": self.revision,
-                "roles": sorted(self.roles),
-                "resources": sorted(self.resources),
-                "enabled": self.enabled,
-                "transport": self.transport,
-                "mail_read_state_preserved": self.mail_read_state_preserved,
-                "audit_namespace": self.audit_namespace,
-                "schema": self.argument_type.model_json_schema(),
-            }
-        )
+        material: dict[str, object] = {
+            "id": self.tool_id,
+            "effect": self.effect,
+            "revision": self.revision,
+            "roles": sorted(self.roles),
+            "resources": sorted(self.resources),
+            "enabled": self.enabled,
+            "transport": self.transport,
+            "mail_read_state_preserved": self.mail_read_state_preserved,
+            "audit_namespace": self.audit_namespace,
+            "schema": self.argument_type.model_json_schema(),
+        }
+        if self.schema_hash is not None:
+            material["schema_hash"] = self.schema_hash
+        return content_hash(material)
 
 
 class Principal(Model):
@@ -122,6 +125,7 @@ class RegisteredTool:
     invoke: Callable[[ToolArguments, Trace], Awaitable[dict[str, JsonValue]]]
     # Model-facing description. MCP descriptions are untrusted external data.
     description: str = ""
+    revalidate: Callable[[], Awaitable[None]] | None = None
 
 
 class ToolRegistry:

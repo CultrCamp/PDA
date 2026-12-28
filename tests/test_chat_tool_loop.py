@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -146,6 +146,32 @@ class _ScriptedProvider:
     async def cancel(self, request_id: UUID) -> CancelResult:
         del request_id
         return CancelResult.UNCONFIRMED
+
+
+class _MutatingProvider(_ScriptedProvider):
+    def __init__(self, scripts: list[dict[str, Any]], mutate) -> None:
+        super().__init__(scripts)
+        self._mutate = mutate
+        self.mutated = False
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        if not self.mutated:
+            self.mutated = True
+            await self._mutate()
+        async for event in super().stream(request):
+            yield event
+
+
+class _CountingTransport(MockMCPTransport):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.calls: list[str] = []
+
+    async def call_tool(
+        self, name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, object]:
+        self.calls.append(name)
+        return await super().call_tool(name, arguments)
 
 
 def _claim(owner: UUID) -> Claim:
@@ -815,5 +841,100 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
         )
         assert isinstance(widget_properties, dict)
         assert "resource_id" not in widget_properties
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_code"),
+    [
+        ("disable", "tool_disabled"),
+        ("schema_hash", "tool_definition_changed"),
+    ],
+)
+def test_mcp_tool_mutation_after_catalog_returns_bounded_error_to_model(
+    tmp_path, mutation: str, expected_code: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        integrations = InMemoryIntegrationStore()
+        transport = _CountingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                }
+            ],
+            results={"status": {"state": "ok"}},
+        )
+        manager = MCPManager(
+            integrations,
+            http_allowlist=frozenset({"mcp.example.test"}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"status": "server_read"}},
+            ),
+        )
+        original = (await integrations.list_tools(owner, integration.id))[0]
+
+        async def mutate() -> None:
+            if mutation == "disable":
+                replacements = [original.model_copy(update={"enabled": False})]
+            else:
+                replacements = [original.model_copy(update={"schema_hash": "hash-2"})]
+            await integrations.replace_tools(owner, integration.id, replacements)
+
+        widget_engine = WidgetEngine(integrations)
+        tool_store = MemoryToolStore()
+        service = ToolService(
+            tool_store,
+            ToolRegistry([build_widget_render_tool(widget_engine, owner)]),
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태 알려줘")])
+        alias = tool_alias("monitoring.status")
+        provider = _MutatingProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1",
+                            name=alias,
+                            arguments='{"payload":{}}',
+                        ),
+                    )
+                },
+                {"deltas": ("변경되었습니다.",)},
+            ],
+            mutate,
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(_gateway(tmp_path, owner, provider), MODEL),
+            owner,
+            widget_engine=widget_engine,
+            tool_service=service,
+            mcp_manager=manager,
+        )
+
+        assert await worker.tick() is True
+        assert len(provider.requests) == 2
+        tool_messages = [
+            message
+            for message in provider.requests[1].messages
+            if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        assert f'"code":"{expected_code}"' in tool_messages[0].text
+        assert transport.calls == []
+        assert tool_store.calls == {}
+        assert store.finished == [("chat.completed", "변경되었습니다.", None)]
 
     asyncio.run(exercise())

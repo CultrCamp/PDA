@@ -42,7 +42,7 @@ from pda_mcp.oauth import (
 )
 from pda_mcp.templates import validate_widget_spec
 from pda_mcp.transports import MCPTransport, TransportUnavailable
-from pda_security.tools import Effect
+from pda_security.tools import Effect, ToolError
 
 type ToolDiscovery = Callable[[Integration, object], Awaitable[list[dict[str, object]]]]
 type WidgetDiscovery = Callable[
@@ -95,6 +95,20 @@ def classify_tool_effect(
                 return Effect.SERVER_WRITE
         return Effect.SERVER_WRITE
     return Effect.SERVER_WRITE
+
+
+class ToolDisabled(MCPServerUnavailable, ToolError):
+    """The MCP tool was deleted or disabled before dispatch."""
+
+    def __init__(self) -> None:
+        ToolError.__init__(self, "tool_disabled", 403)
+
+
+class ToolDefinitionChanged(MCPServerUnavailable, ToolError):
+    """The MCP tool definition changed after the catalog snapshot."""
+
+    def __init__(self) -> None:
+        ToolError.__init__(self, "tool_definition_changed", 409)
 
 
 class MCPManager:
@@ -208,6 +222,8 @@ class MCPManager:
         arguments: dict[str, object],
         *,
         expected_integration: Integration | None = None,
+        expected_tool: IntegrationTool | None = None,
+        expected_effect: Effect | None = None,
     ) -> dict[str, object]:
         """Invoke one tool on an active integration; fail closed when disabled."""
         integration = await self.repository.get_integration(owner_id, integration_id)
@@ -215,6 +231,10 @@ class MCPManager:
             raise MCPServerUnavailable("integration_disabled")
         if expected_integration is not None and integration != expected_integration:
             raise MCPServerUnavailable("integration_changed")
+        if expected_tool is not None and (
+            expected_tool.integration_id != integration_id or expected_tool.name != name
+        ):
+            raise ToolDefinitionChanged()
         slots = self._slots.get(integration_id)
         if slots is None:
             stdio = integration.kind is IntegrationKind.MCP_STDIO
@@ -228,6 +248,14 @@ class MCPManager:
                     raise MCPServerUnavailable("integration_disabled")
                 if current != integration:
                     raise MCPServerUnavailable("integration_changed")
+                integration = current
+            await self._check_tool_snapshot(
+                owner_id,
+                integration,
+                name,
+                expected_tool=expected_tool,
+                expected_effect=expected_effect,
+            )
             transport = await self._transport(integration)
             if transport is None:
                 raise MCPServerUnavailable("transport_unavailable")
@@ -235,6 +263,46 @@ class MCPManager:
                 return await transport.call_tool(name, arguments)
             except TransportUnavailable as exc:
                 raise MCPServerUnavailable(str(exc)) from exc
+
+    async def _check_tool_snapshot(
+        self,
+        owner_id: UUID,
+        integration: Integration,
+        name: str,
+        *,
+        expected_tool: IntegrationTool | None,
+        expected_effect: Effect | None,
+    ) -> None:
+        """Re-check stored tool state immediately before the transport call."""
+        tools = await self.repository.list_tools(owner_id, integration.id)
+        current = next((item for item in tools if item.name == name), None)
+        if current is None:
+            # Legacy direct transport calls with no stored tool metadata remain
+            # unchanged; catalog callers always pass expected_tool.
+            if expected_tool is not None or expected_effect is not None or tools:
+                raise ToolDisabled()
+            return
+        if not current.enabled:
+            raise ToolDisabled()
+        if expected_tool is not None and (
+            current.integration_id != expected_tool.integration_id
+            or current.name != expected_tool.name
+            or current.schema_hash != expected_tool.schema_hash
+            or current.description != expected_tool.description
+            or current.effect != expected_tool.effect
+        ):
+            raise ToolDefinitionChanged()
+        if expected_tool is not None or expected_effect is not None:
+            current_effect = classify_tool_effect(
+                integration, current.name, current.effect
+            )
+            snapshot_effect = expected_effect
+            if snapshot_effect is None and expected_tool is not None:
+                snapshot_effect = classify_tool_effect(
+                    integration, expected_tool.name, expected_tool.effect
+                )
+            if current_effect != snapshot_effect:
+                raise ToolDefinitionChanged()
 
     async def connector(self, integration: Integration) -> None:
         """Default connection hook; transport adapters override this."""
