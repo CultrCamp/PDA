@@ -110,12 +110,13 @@ persona/avatar_binding/speech_configuration은 캐릭터별 논리적 정의를 
 | 테이블 | 필드 |
 |---|---|
 | conversation | owner_id, character_id, title, status, created_at, last_activity, retention_policy_id; persistent only, 생성 캐릭터 귀속 불변 |
-| chat_submission | owner_id(UUID, FK owner.id, NOT NULL), idempotency_key(UUID, NOT NULL), conversation_id(UUID, nullable), turn_id(UUID, nullable), request_hash(bytea, NOT NULL), created_at(timestamptz, NOT NULL, default now()); PK(owner_id, idempotency_key); owner 범위 제출 멱등 영수증. 대화 삭제 시 tombstone으로 정리(conversation_id·turn_id=NULL, request_hash=빈 bytea), 보존 TTL 만료(created_at <= cutoff) 시 삭제 |
+| chat_submission | owner_id(UUID, FK owner.id, NOT NULL), idempotency_key(UUID, NOT NULL), conversation_id(UUID, nullable), turn_id(UUID, nullable), request_hash(bytea, NOT NULL), created_at(timestamptz, NOT NULL, default now()); PK(owner_id, idempotency_key); owner 범위 제출 멱등 영수증. 0036·0042 마이그레이션은 기존 chat_job을 빈 request_hash 센티널로 백필하며(기존 영수증·tombstone 보존), 대화 삭제 시 기존 영수증과 레거시 chat_job 모두 tombstone으로 정리(conversation_id·turn_id=NULL, request_hash=빈 bytea), 보존 TTL 만료(created_at <= cutoff) 시 삭제 |
+| chat_outbox | event_id, conversation_id, stream_id, seq, schema_version, type, occurred_at, trace_id, content_cipher(nullable), key_version(nullable), error_code(nullable); unique(conversation_id, seq), index(stream_id, seq)(0039), type별 payload·content_cipher/key_version 쌍 제약 |
 | message | conversation_id, seq unique per conversation, role, content_cipher, status, created_at, expires_at, trace_id; optional provenance |
 | message_attachment | message_id, ref, content_hash, mime, size, ttl, consent/persistence flag |
 | retention_policy | scope, retention_days, archive_rule, version |
-| memory | owner_id, scope_kind(owner_shared/character), character_id(nullable), area, type, current_revision_id, importance, confidence, pinned, status, last_accessed, expires_at(nullable), version |
-| memory_revision | memory_id, parent_id, content_cipher, fact_kind(explicit/inferred/verified_external), confidence, valid_from/to, reason, created_at, actor |
+| memory | owner_id, scope_kind(owner_shared/character), character_id(nullable), area, type, layer, current_revision_id, importance, confidence, pinned, status, content_cipher(bytea, nullable), key_version(integer, nullable), normalized_content_hash(text, length 64), last_accessed, expires_at(nullable), version; (content_cipher IS NULL) = (key_version IS NULL), (status = 'deleted') = (content_cipher IS NULL), key_version IS NULL OR key_version > 0. 삭제 시 content_cipher·key_version을 NULL로 scrub하고 normalized_content_hash tombstone만 유지한다 |
+| memory_revision | memory_id, parent_id, content_cipher(bytea, NOT NULL), key_version(integer, NOT NULL, > 0), fact_kind(explicit/inferred/verified_external), confidence, valid_from/to, reason, created_at, actor; 기억 삭제 시 revision 제거 |
 | memory_source | memory_revision_id, source_kind, source_character_id(nullable), optional message/document/event pointer, source_time, citation_label, source_deleted; source text minimized, source ACL 유지 |
 | memory_link | from_memory_id,to_memory_id, kind(contradicts/merges/supersedes/related) |
 | knowledge_document | owner_id, area, connector_id, external_id, uri, title, content_hash, version, last_seen, expires_at, access_scope, status |
@@ -141,6 +142,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | 테이블 | 필드 |
 |---|---|
 | integration | kind(mcp_stdio/mcp_http/native), source(bundled/user), cwd, auth_type(none/bearer/oauth2/header/query), auth_header, auth_query_param, oauth2_flow(client_credentials/authorization_code), oauth2_authorization_url, oauth2_token_url, oauth2_client_id, oauth2_scope, enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 비밀값·OAuth2 토큰은 secret_ref 테이블에 write-only 암호화 저장(ADR-030). 데이터소스별 독립 MCP, 단일 MCP 관리자. 번들 MCP(시계·달력·일정)는 source=bundled로 기본 등록 |
+| integration_tool | integration_id, name, description, schema_hash, effect(default server_write), enabled; effect DB 기본값은 IntegrationTool 모델 기본값 server_write와 일치(0041). 기존 저장 행(레거시 server_read 포함)은 재작성하지 않으며, USER 통합 권한 판정은 classify_tool_effect가 저장값을 무시하고 server_write로 fail closed, BUNDLED 통합은 서버 소유 reported/config_schema 값을 사용 |
 | mail_account | owner_id, label, mode(smtp_imap/smtp/imap), enabled, access_read, access_write, smtp/imap host·port·tls, username_cipher, password_cipher, created_at/updated_at |
 | mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |

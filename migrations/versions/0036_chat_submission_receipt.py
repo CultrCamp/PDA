@@ -42,6 +42,22 @@ def upgrade() -> None:
             "owner_id", "idempotency_key", name="chat_submission_pkey"
         ),
     )
+    # Backfill pre-existing turns so deletion tombstones cover legacy jobs too.
+    # Empty request_hash marks a legacy receipt verified through its stored turn.
+    op.execute(
+        sa.text(
+            "INSERT INTO chat_submission "
+            "(owner_id, idempotency_key, conversation_id, turn_id, "
+            "request_hash, created_at) "
+            "SELECT DISTINCT ON (c.owner_id, j.idempotency_key) "
+            "c.owner_id, j.idempotency_key, j.conversation_id, j.id, "
+            "''::bytea, j.created_at "
+            "FROM chat_job j "
+            "JOIN conversation c ON c.id = j.conversation_id "
+            "ORDER BY c.owner_id, j.idempotency_key, j.created_at, j.id "
+            "ON CONFLICT (owner_id, idempotency_key) DO NOTHING"
+        )
+    )
 
 
 def downgrade() -> None:

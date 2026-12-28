@@ -16,9 +16,11 @@ from sqlalchemy import (
     Float,
     Integer,
     and_,
+    cast,
     delete,
     func,
     literal,
+    null,
     or_,
     select,
     update,
@@ -123,6 +125,10 @@ class Claim:
 
 
 RETENTION_BATCH_SIZE = 1000
+
+# Legacy chat_submission receipts backfilled from pre-0036 chat_job rows cannot
+# derive the request hash; an empty hash is the sentinel for legacy verification.
+LEGACY_SUBMISSION_HASH = b""
 
 
 def make_interval(*, days: int | None = None, secs: int | None = None):
@@ -1170,7 +1176,57 @@ class PostgresChat:
                     # The receipt is a scrubbed tombstone for a deleted
                     # conversation; the idempotency key must never resurrect it.
                     raise ChatConflict
-                if bytes(receipt["request_hash"]) != request_hash:
+                receipt_hash = bytes(receipt["request_hash"])
+                if receipt_hash == LEGACY_SUBMISSION_HASH:
+                    # Backfilled pre-0036 receipts cannot derive the request
+                    # hash; verify the stored turn content instead and still
+                    # reject once the conversation/turn is gone.
+                    prior = (
+                        (
+                            await session.execute(
+                                select(
+                                    chat_job,
+                                    message.c.id.label("message_id"),
+                                    message.c.content_cipher,
+                                    message.c.key_version,
+                                )
+                                .join(
+                                    conversation,
+                                    conversation.c.id == chat_job.c.conversation_id,
+                                )
+                                .join(
+                                    message,
+                                    and_(
+                                        message.c.turn_id == chat_job.c.id,
+                                        message.c.role == "user",
+                                    ),
+                                )
+                                .where(
+                                    conversation.c.owner_id == owner_id,
+                                    chat_job.c.id == receipt["turn_id"],
+                                    chat_job.c.conversation_id
+                                    == receipt["conversation_id"],
+                                )
+                            )
+                        )
+                        .mappings()
+                        .first()
+                    )
+                    if prior is None:
+                        raise ChatConflict
+                    if prior["content_cipher"] is None or prior["key_version"] is None:
+                        raise ChatConflict
+                    if self._read_text(prior, prior["message_id"]) != text:
+                        raise ChatConflict
+                    prior_attachments = await message_attachment_ids(
+                        session, prior["message_id"]
+                    )
+                    if set(prior_attachments) != set(attachment_ids):
+                        raise ChatConflict
+                    return Turn.model_validate(dict(prior)).model_copy(
+                        update={"character_generation_id": generation_id}
+                    )
+                if receipt_hash != request_hash:
                     raise ChatConflict
                 prior = (
                     (
@@ -1984,6 +2040,32 @@ class PostgresChat:
                 delete(chat_outbox).where(
                     chat_outbox.c.conversation_id == conversation_id
                 )
+            )
+            # Legacy chat_job rows may not have a receipt (pre-0036); record a
+            # scrubbed tombstone for their idempotency keys before deleting.
+            await session.execute(
+                insert(chat_submission)
+                .from_select(
+                    [
+                        "owner_id",
+                        "idempotency_key",
+                        "conversation_id",
+                        "turn_id",
+                        "request_hash",
+                        "created_at",
+                    ],
+                    select(
+                        literal(owner_id, type_=chat_submission.c.owner_id.type),
+                        chat_job.c.idempotency_key,
+                        cast(null(), chat_submission.c.conversation_id.type),
+                        cast(null(), chat_submission.c.turn_id.type),
+                        cast(literal(b""), chat_submission.c.request_hash.type),
+                        chat_job.c.created_at,
+                    )
+                    .where(chat_job.c.conversation_id == conversation_id)
+                    .order_by(chat_job.c.created_at, chat_job.c.id),
+                )
+                .on_conflict_do_nothing(index_elements=["owner_id", "idempotency_key"])
             )
             # Scrub the derived plaintext hash and references while keeping the
             # (owner_id, idempotency_key) tombstone row so retries stay conflicts.
