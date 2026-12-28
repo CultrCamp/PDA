@@ -32,7 +32,11 @@ from pda_notifications.model import NotificationCreate
 from pda_notifications.policy import NotificationPolicy, QuietHours, Severity
 from pda_notifications.push import PushOutcome
 from pda_notifications.service import NotificationService
-from pda_notifications.store import InMemoryNotificationStore, NotificationLeaseLost
+from pda_notifications.store import (
+    InMemoryNotificationStore,
+    NotificationLeaseLost,
+    NotificationMissing,
+)
 from pda_notifications.worker import NotifyWorker
 
 _NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
@@ -750,12 +754,14 @@ def test_store_lease_epoch_guards_completion() -> None:
         assert created_again is False
         assert again.id == task.id
 
-        claimed = await store.claim_due_tasks(
-            now, lease_owner="w1", lease_seconds=10, limit=10
+        due_ids = await store.list_due_task_ids(now, limit=10)
+        assert due_ids == [task.id]
+        claimed_task = await store.claim_due_task_by_id(
+            due_ids[0], now, lease_owner="w1", lease_seconds=10
         )
-        assert len(claimed) == 1
-        assert claimed[0].lease_epoch == 1
-        assert claimed[0].attempt_count == 1
+        assert claimed_task is not None
+        assert claimed_task.lease_epoch == 1
+        assert claimed_task.attempt_count == 1
 
         with pytest.raises(NotificationLeaseLost):
             await store.complete_task(
@@ -784,6 +790,170 @@ def test_store_lease_epoch_guards_completion() -> None:
         assert completed.state == "sent"
         assert completed.lease_owner is None
         assert completed.sent_at == now
+
+    asyncio.run(run())
+
+
+def test_store_list_and_claim_due_task_by_id() -> None:
+    store = InMemoryNotificationStore()
+    owner = uuid4()
+    now = _NOW
+
+    async def run() -> None:
+        due_spec = DeliveryTaskSpec(
+            notification_id=uuid4(),
+            owner_id=owner,
+            channel="webhook",
+            destination_ref="webhook:due",
+            max_attempts=2,
+            next_attempt_at=now,
+            expires_at=now + timedelta(seconds=60),
+        )
+        later_spec = DeliveryTaskSpec(
+            notification_id=uuid4(),
+            owner_id=owner,
+            channel="mqtt",
+            destination_ref="mqtt:later",
+            max_attempts=2,
+            next_attempt_at=now + timedelta(seconds=30),
+            expires_at=now + timedelta(seconds=60),
+        )
+        expired_spec = DeliveryTaskSpec(
+            notification_id=uuid4(),
+            owner_id=owner,
+            channel="smtp",
+            destination_ref="smtp:allowlist",
+            max_attempts=2,
+            next_attempt_at=now,
+            expires_at=now,
+        )
+        due_task, _ = await store.enqueue_task(due_spec, now)
+        later_task, _ = await store.enqueue_task(later_spec, now)
+        expired_task, _ = await store.enqueue_task(expired_spec, now)
+
+        assert await store.list_due_task_ids(now) == [due_task.id]
+        assert await store.list_due_task_ids(now, limit=0) == []
+        assert await store.list_due_task_ids(now, limit=1) == [due_task.id]
+
+        assert (
+            await store.claim_due_task_by_id(
+                uuid4(), now, lease_owner="w1", lease_seconds=10
+            )
+            is None
+        )
+        assert (
+            await store.claim_due_task_by_id(
+                later_task.id, now, lease_owner="w1", lease_seconds=10
+            )
+            is None
+        )
+        assert (
+            await store.claim_due_task_by_id(
+                expired_task.id, now, lease_owner="w1", lease_seconds=10
+            )
+            is None
+        )
+
+        claimed = await store.claim_due_task_by_id(
+            due_task.id, now, lease_owner="w1", lease_seconds=10
+        )
+        assert claimed is not None
+        assert claimed.state == "leased"
+        assert claimed.lease_owner == "w1"
+        assert claimed.lease_epoch == 1
+        assert claimed.attempt_count == 1
+        assert claimed.lease_until == now + timedelta(seconds=10)
+
+        # A second worker racing for the same task gets nothing.
+        assert (
+            await store.claim_due_task_by_id(
+                due_task.id, now, lease_owner="w2", lease_seconds=10
+            )
+            is None
+        )
+        assert await store.list_due_task_ids(now) == []
+        assert await store.list_due_task_ids(now + timedelta(seconds=30)) == [
+            later_task.id
+        ]
+
+    asyncio.run(run())
+
+
+def test_store_renew_task_lease_fences_owner_epoch_and_missing_task() -> None:
+    store = InMemoryNotificationStore()
+    owner = uuid4()
+    now = _NOW
+
+    async def run() -> None:
+        spec = DeliveryTaskSpec(
+            notification_id=uuid4(),
+            owner_id=owner,
+            channel="webhook",
+            destination_ref="webhook:renew",
+            max_attempts=2,
+            next_attempt_at=now,
+            expires_at=now + timedelta(seconds=60),
+        )
+        task, _ = await store.enqueue_task(spec, now)
+        claimed = await store.claim_due_task_by_id(
+            task.id, now, lease_owner="w1", lease_seconds=10
+        )
+        assert claimed is not None
+
+        renew_at = now + timedelta(seconds=5)
+        renewed = await store.renew_task_lease(
+            task.id,
+            lease_owner="w1",
+            lease_epoch=claimed.lease_epoch,
+            lease_seconds=30,
+            now=renew_at,
+        )
+        assert renewed.lease_owner == "w1"
+        assert renewed.lease_epoch == claimed.lease_epoch
+        assert renewed.lease_until == renew_at + timedelta(seconds=30)
+        assert renewed.updated_at == renew_at
+
+        with pytest.raises(NotificationLeaseLost):
+            await store.renew_task_lease(
+                task.id,
+                lease_owner="w2",
+                lease_epoch=claimed.lease_epoch,
+                lease_seconds=30,
+                now=renew_at,
+            )
+        with pytest.raises(NotificationLeaseLost):
+            await store.renew_task_lease(
+                task.id,
+                lease_owner="w1",
+                lease_epoch=claimed.lease_epoch + 1,
+                lease_seconds=30,
+                now=renew_at,
+            )
+        with pytest.raises(NotificationMissing):
+            await store.renew_task_lease(
+                uuid4(),
+                lease_owner="w1",
+                lease_epoch=1,
+                lease_seconds=30,
+                now=renew_at,
+            )
+
+        await store.complete_task(
+            task.id,
+            lease_owner="w1",
+            lease_epoch=claimed.lease_epoch,
+            state="sent",
+            now=renew_at,
+            sent_at=renew_at,
+        )
+        with pytest.raises(NotificationLeaseLost):
+            await store.renew_task_lease(
+                task.id,
+                lease_owner="w1",
+                lease_epoch=claimed.lease_epoch,
+                lease_seconds=30,
+                now=renew_at,
+            )
 
     asyncio.run(run())
 
@@ -1122,10 +1292,12 @@ def test_worker_recovers_expired_leases_as_unknown_without_resend() -> None:
             owner, _notification("LOW", "incident:lease")
         )
         task = (await store.list_tasks(owner, notification_id=notification.id))[0]
-        claimed = await store.claim_due_tasks(
-            clock.now, lease_owner="dead-worker", lease_seconds=10, limit=10
+        due_ids = await store.list_due_task_ids(clock.now, limit=10)
+        assert due_ids == [task.id]
+        claimed = await store.claim_due_task_by_id(
+            due_ids[0], clock.now, lease_owner="dead-worker", lease_seconds=10
         )
-        assert len(claimed) == 1
+        assert claimed is not None
         clock.advance(11)
         result = await worker.tick()
         assert result.recovered_leases == 1

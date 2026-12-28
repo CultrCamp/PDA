@@ -94,14 +94,28 @@ class NotificationDeliveryStore(NotificationStore, Protocol):
         self, owner_id: UUID, *, notification_id: UUID | None = None
     ) -> list[DeliveryTask]: ...
 
-    async def claim_due_tasks(
+    async def list_due_task_ids(
+        self, now: datetime, *, limit: int | None = None
+    ) -> list[UUID]: ...
+
+    async def claim_due_task_by_id(
         self,
+        task_id: UUID,
         now: datetime,
         *,
         lease_owner: str,
         lease_seconds: float,
-        limit: int | None = None,
-    ) -> list[DeliveryTask]: ...
+    ) -> DeliveryTask | None: ...
+
+    async def renew_task_lease(
+        self,
+        task_id: UUID,
+        *,
+        lease_owner: str,
+        lease_epoch: int,
+        lease_seconds: float,
+        now: datetime,
+    ) -> DeliveryTask: ...
 
     async def complete_task(
         self,
