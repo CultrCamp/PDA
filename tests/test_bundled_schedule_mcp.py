@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -516,6 +518,50 @@ def test_schedule_persists_to_configured_local_store_and_isolates_resources(
             ).call_tool("schedule.list", {"resource": "broken"})
 
     asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_json_schedule_store_creates_owner_only_files_and_directory(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "schedule"
+    store = JsonScheduleStore(directory)
+    store.save("personal", [])
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    file_path = directory / "personal.json"
+    assert stat.S_IMODE(file_path.stat().st_mode) == 0o600
+    assert [entry.name for entry in directory.iterdir()] == ["personal.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_json_schedule_store_tightens_existing_permissions(tmp_path: Path) -> None:
+    directory = tmp_path / "schedule"
+    directory.mkdir(mode=0o755)
+    os.chmod(directory, 0o755)
+    file_path = directory / "personal.json"
+    file_path.write_text("{}", encoding="utf-8")
+    os.chmod(file_path, 0o644)
+    store = JsonScheduleStore(directory)
+    store.save("personal", [])
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(file_path.stat().st_mode) == 0o600
+    assert [entry.name for entry in directory.iterdir()] == ["personal.json"]
+
+
+def test_json_schedule_store_removes_temp_file_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "schedule"
+    store = JsonScheduleStore(directory)
+
+    def fail_replace(source: object, destination: object) -> None:
+        del source, destination
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(TransportUnavailable, match="storage_unavailable"):
+        store.save("personal", [])
+    assert list(directory.iterdir()) == []
 
 
 def test_schedule_widget_capability_renders_escaped_items() -> None:
