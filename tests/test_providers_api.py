@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.provider_router import UsageRecord
+from pda_api.decision_runtime import DecisionProviderRuntime
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
@@ -27,8 +28,17 @@ from pda_persistence.providers import (
 from pda_persistence.settings import ChatCipher
 from pda_providers.llm import LLMMessage, LLMRequest, LLMTimeout
 from pda_providers.mock_llm import MockLLMProvider
+from pda_security.safe_destination import SafeDestinationValidator
 
 ORIGIN = "https://companion.example.test"
+
+
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
 
 
 def test_adapter_registry_drives_discovery_and_worker(
@@ -216,6 +226,7 @@ def _make_app(
     *,
     owner_id: UUID,
     transport: httpx2.AsyncBaseTransport | None = None,
+    validator: SafeDestinationValidator | None = None,
 ) -> tuple[FastAPI, InMemoryProviderStore, Path]:
     async def authorize(request) -> UUID:
         if request.headers.get("x-test-auth") != "owner":
@@ -236,6 +247,10 @@ def _make_app(
         settings=ProviderAPISettings(slot_root=slot_root),
         transport=transport,
     )
+    if validator is not None:
+        app.state.decision_runtime = DecisionProviderRuntime(
+            transport=transport, validator=validator
+        )
     return app, store, slot_root
 
 
@@ -981,7 +996,10 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
     async def run() -> None:
         owner = uuid4()
         app, store, _ = _make_app(
-            tmp_path, owner_id=owner, transport=httpx2.MockTransport(upstream)
+            tmp_path,
+            owner_id=owner,
+            transport=httpx2.MockTransport(upstream),
+            validator=_public_validator(),
         )
         headers = {"x-test-auth": "owner", "origin": ORIGIN}
         async with httpx2.AsyncClient(
@@ -1174,7 +1192,7 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
 def test_decision_provider_defaults_use_adapter_path(tmp_path: Path) -> None:
     async def run() -> None:
         owner = uuid4()
-        app, _, _ = _make_app(tmp_path, owner_id=owner)
+        app, _, _ = _make_app(tmp_path, owner_id=owner, validator=_public_validator())
         headers = {"x-test-auth": "owner", "origin": ORIGIN}
         async with httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
@@ -1206,5 +1224,130 @@ def test_decision_provider_defaults_use_adapter_path(tmp_path: Path) -> None:
             assert (
                 systemone.json()["decision_options"]["path"] == "/typesafe/v1/systemone"
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://127.0.0.1",
+        "https://10.0.0.1",
+        "https://192.168.1.10",
+        "https://[::1]",
+        "https://localhost",
+    ],
+)
+def test_decision_provider_rejects_private_endpoints_on_create(
+    tmp_path: Path, endpoint: str
+) -> None:
+    async def run() -> None:
+        owner = uuid4()
+        app, store, _ = _make_app(tmp_path, owner_id=owner)
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-unsafe",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": endpoint,
+                },
+            )
+            assert created.status_code == 422, created.text
+            assert created.json()["code"] == "endpoint_blocked"
+            assert await store.list_providers(owner) == []
+
+    asyncio.run(run())
+
+
+def test_decision_provider_rejects_private_endpoint_on_update(tmp_path: Path) -> None:
+    async def run() -> None:
+        owner = uuid4()
+        app, store, _ = _make_app(
+            tmp_path, owner_id=owner, validator=_public_validator()
+        )
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-update",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://decisions.example.test",
+                },
+            )
+            assert created.status_code == 201, created.text
+            provider_id = created.json()["id"]
+            updated = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={"endpoint": "https://10.0.0.1"},
+            )
+            assert updated.status_code == 422, updated.text
+            assert updated.json()["code"] == "endpoint_blocked"
+            stored = await store.get_provider(owner, UUID(provider_id))
+            assert stored.endpoint == "https://decisions.example.test"
+
+    asyncio.run(run())
+
+
+def test_decision_provider_test_rejects_persisted_private_endpoint(
+    tmp_path: Path,
+) -> None:
+    from pda_persistence.providers import (
+        DecisionProviderOptions,
+        ProviderCreateRecord,
+        UsagePolicyConfig,
+    )
+
+    async def run() -> None:
+        owner = uuid4()
+        calls: list[httpx2.Request] = []
+
+        async def upstream(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            return httpx2.Response(200, json={"status": "ok"})
+
+        app, store, _ = _make_app(
+            tmp_path,
+            owner_id=owner,
+            transport=httpx2.MockTransport(upstream),
+        )
+        record = ProviderCreateRecord(
+            provider_key="decision-private",
+            adapter_type="rest_decisions_v1",
+            endpoint="https://10.0.0.1",
+            capabilities=["decision"],
+            capability_models={},
+            api_key="decision-token",
+            key_scope_hash=None,
+            timeout_seconds=2.0,
+            is_default=False,
+            enabled=True,
+            allow_fallback=False,
+            fallback_order=0,
+            usage_policy=UsagePolicyConfig(),
+            decision_options=DecisionProviderOptions(path="/v1/decisions"),
+        )
+        created = await store.create_provider(owner, record)
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            tested = await client.post(
+                f"/api/v1/providers/{created.id}/test", headers=headers
+            )
+            assert tested.status_code == 200, tested.text
+            result = tested.json()
+            assert result["status"] == "error"
+            assert result["error_code"] == "endpoint_blocked"
+            assert calls == []
 
     asyncio.run(run())

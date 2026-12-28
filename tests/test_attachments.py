@@ -1,8 +1,11 @@
 """Attachment validation, extraction and untrusted context tests (FR-17, #33)."""
 
 import asyncio
+import base64
 import io
 import struct
+import sys
+import types
 import zipfile
 import zlib
 from collections.abc import Mapping
@@ -18,6 +21,7 @@ from pda_attachments import (
     build_attachment_context,
     parse_attachment,
     parse_in_sandbox,
+    worker,
 )
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -472,3 +476,129 @@ def test_parser_runs_in_isolated_subprocess_and_enforces_timeout() -> None:
         assert caught.value.code in {"parse_timeout", "parse_failed"}
 
     asyncio.run(run())
+
+
+def test_attachment_limits_validate_parser_memory_bound() -> None:
+    assert AttachmentLimits().max_parser_memory_bytes == 256 * 1024 * 1024
+    for value in (0, -1, True):
+        with pytest.raises(ValueError, match="max_parser_memory_bytes"):
+            AttachmentLimits(max_parser_memory_bytes=value)
+
+
+def _fake_resource_module(
+    *,
+    calls: list[tuple[int, tuple[int, int]]],
+    hard_as: int | None = None,
+) -> types.SimpleNamespace:
+    def getrlimit(limit: int) -> tuple[int, int]:
+        if limit == 2 and hard_as is not None:
+            return (hard_as, hard_as)
+        return (-1, -1)
+
+    def setrlimit(limit: int, value: tuple[int, int]) -> None:
+        calls.append((limit, value))
+
+    return types.SimpleNamespace(
+        RLIMIT_CPU=1,
+        RLIMIT_AS=2,
+        RLIM_INFINITY=-1,
+        getrlimit=getrlimit,
+        setrlimit=setrlimit,
+    )
+
+
+def test_worker_applies_cpu_and_memory_resource_limits(monkeypatch) -> None:
+    calls: list[tuple[int, tuple[int, int]]] = []
+    fake = _fake_resource_module(calls=calls)
+    monkeypatch.setitem(sys.modules, "resource", fake)
+    limits = AttachmentLimits(
+        parse_timeout_seconds=2.5, max_parser_memory_bytes=123_456
+    )
+    worker._apply_resource_limits(limits)
+    assert calls == [(1, (3, 3)), (2, (123_456, 123_456))]
+
+
+def test_worker_caps_parser_memory_by_existing_hard_limit(monkeypatch) -> None:
+    calls: list[tuple[int, tuple[int, int]]] = []
+    fake = _fake_resource_module(calls=calls, hard_as=4_096)
+    monkeypatch.setitem(sys.modules, "resource", fake)
+    worker._apply_resource_limits(AttachmentLimits(max_parser_memory_bytes=8_192))
+    assert calls[-1] == (2, (4_096, 4_096))
+
+    calls.clear()
+    fake = _fake_resource_module(calls=calls, hard_as=65_536)
+    monkeypatch.setitem(sys.modules, "resource", fake)
+    worker._apply_resource_limits(AttachmentLimits(max_parser_memory_bytes=8_192))
+    assert calls[-1] == (2, (8_192, 8_192))
+
+
+def test_worker_maps_memory_error_to_parse_failed(monkeypatch) -> None:
+    monkeypatch.setattr(worker, "_apply_resource_limits", lambda limits: None)
+
+    def fail_parse(*args, **kwargs):
+        del args, kwargs
+        raise MemoryError
+
+    monkeypatch.setattr(worker, "parse_attachment", fail_parse)
+    response = worker.handle(
+        {
+            "filename": "notes.txt",
+            "declared_mime": "text/plain",
+            "data": base64.b64encode(b"hello").decode("ascii"),
+        }
+    )
+    assert response == {"ok": False, "error": {"code": "parse_failed", "status": 422}}
+
+
+def test_pdf_memory_error_is_reported_as_parse_failed(monkeypatch) -> None:
+    import pypdf
+
+    def fail_reader(*args, **kwargs):
+        del args, kwargs
+        raise MemoryError
+
+    monkeypatch.setattr(pypdf, "PdfReader", fail_reader)
+    _error("parse_failed", parse_attachment, make_pdf(), "doc.pdf", "application/pdf")
+
+
+def test_pdf_excessive_cmap_entries_fail_safely() -> None:
+    pairs = " ".join(
+        f"<{index % 256:02X}{index // 256:02X}> <0041>" for index in range(100_001)
+    )
+    cmap = (
+        "/CIDInit /ProcSet findresource begin\n"
+        "12 dict begin\nbegincmap\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"1 beginbfchar\n{pairs}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    ).encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+        ),
+        (
+            b"<< /Length 44 >>\nstream\n"
+            b"BT /F1 12 Tf 10 100 Td (hello pdf) Tj ET\nendstream"
+        ),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+        f"<< /Length {len(cmap)} >>\nstream\n".encode() + cmap + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{index} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref}\n%%EOF\n"
+    ).encode()
+    _error("parse_failed", parse_attachment, bytes(out), "cmap.pdf", "application/pdf")

@@ -42,6 +42,7 @@ from pda_mcp.oauth import (
 )
 from pda_mcp.templates import validate_widget_spec
 from pda_mcp.transports import MCPTransport, TransportUnavailable
+from pda_security.safe_destination import SafeDestinationValidator
 from pda_security.tools import Effect, ToolError
 
 type ToolDiscovery = Callable[[Integration, object], Awaitable[list[dict[str, object]]]]
@@ -125,6 +126,8 @@ class MCPManager:
         max_concurrency: int = 4,
         oauth_http_transport: httpx2.AsyncBaseTransport | None = None,
         oauth_timeout_seconds: float = 10.0,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool = False,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be positive")
@@ -139,6 +142,8 @@ class MCPManager:
         self.transport_factory = transport_factory
         self._oauth_http_transport = oauth_http_transport
         self._oauth_timeout_seconds = oauth_timeout_seconds
+        self._validator = validator or SafeDestinationValidator()
+        self._allow_private_network = allow_private_network
         self._oauth_states = PendingOAuthStore()
 
     async def _transport(self, integration: Integration) -> MCPTransport | None:
@@ -180,6 +185,8 @@ class MCPManager:
                 client_secret=client_secret_from_blob(blob),
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise MCPServerUnavailable("oauth_token_refresh_failed") from exc
@@ -613,6 +620,8 @@ class MCPManager:
                 client_secret=client_secret_from_blob(blob),
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise IntegrationTransportDenied("oauth_exchange_failed") from exc

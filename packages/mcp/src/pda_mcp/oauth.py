@@ -19,6 +19,11 @@ from pda_mcp.transports import (
     TransportTimeout,
     TransportUnavailable,
 )
+from pda_security.safe_destination import (
+    PinnedTransport,
+    SafeDestinationValidator,
+    UnsafeDestinationError,
+)
 
 
 @dataclass(frozen=True)
@@ -170,14 +175,32 @@ async def _token_request(
     transport: httpx2.AsyncBaseTransport | None,
     timeout: float,
     max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
+    validator: SafeDestinationValidator | None = None,
+    allow_private_network: bool = False,
 ) -> dict[str, object]:
     if max_response_bytes < 1:
         raise ValueError("invalid_response_limit")
+    active_validator = validator or SafeDestinationValidator()
+    try:
+        destination = await active_validator.validate_url(
+            url, allow_private_network=allow_private_network
+        )
+    except UnsafeDestinationError as exc:
+        raise TransportUnavailable("endpoint_not_allowed") from exc
+    active_transport = transport
+    if active_transport is None:
+        active_transport = PinnedTransport(
+            pinned_ip=destination.pinned_ip,
+            host=destination.host,
+            port=destination.port,
+        )
     try:
         async with (
             httpx2.AsyncClient(
-                transport=transport,
+                transport=active_transport,
                 timeout=httpx2.Timeout(timeout=timeout),
+                follow_redirects=False,
+                trust_env=False,
             ) as client,
             client.stream(
                 "POST", url, data=data, headers={"Accept": "application/json"}
@@ -227,6 +250,8 @@ async def exchange_authorization_code(
     transport: httpx2.AsyncBaseTransport | None = None,
     timeout: float = 10.0,
     max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
+    validator: SafeDestinationValidator | None = None,
+    allow_private_network: bool = False,
 ) -> dict[str, object]:
     if not integration.oauth2_token_url or not integration.oauth2_client_id:
         raise TransportUnavailable("oauth_not_configured")
@@ -245,6 +270,8 @@ async def exchange_authorization_code(
         transport=transport,
         timeout=timeout,
         max_response_bytes=max_response_bytes,
+        validator=validator,
+        allow_private_network=allow_private_network,
     )
 
 
@@ -256,6 +283,8 @@ async def refresh_authorization_code_token(
     transport: httpx2.AsyncBaseTransport | None = None,
     timeout: float = 10.0,
     max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
+    validator: SafeDestinationValidator | None = None,
+    allow_private_network: bool = False,
 ) -> dict[str, object]:
     if not integration.oauth2_token_url or not integration.oauth2_client_id:
         raise TransportUnavailable("oauth_not_configured")
@@ -274,6 +303,8 @@ async def refresh_authorization_code_token(
         transport=transport,
         timeout=timeout,
         max_response_bytes=max_response_bytes,
+        validator=validator,
+        allow_private_network=allow_private_network,
     )
 
 

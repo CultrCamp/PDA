@@ -36,6 +36,7 @@ from pda_mcp.transports import (
     build_transport,
 )
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_persistence.tools import MemoryToolStore
 from pda_security.service import ToolService
 from pda_security.tools import (
@@ -47,6 +48,14 @@ from pda_security.tools import (
 
 NOW = datetime(2026, 12, 26, 1, 30, tzinfo=UTC)
 HTTP_HOST = "bundle.test"
+
+
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
 
 
 def _fixed_now() -> datetime:
@@ -313,6 +322,7 @@ def test_clock_http_transport_exposes_schemas_and_blocks_disabled_tools() -> Non
                 secret=secret,
                 timeout=5.0,
                 http_transport=httpx2.ASGITransport(app=app),
+                validator=_public_validator(),
             ),
         )
         owner = uuid4()
@@ -373,6 +383,7 @@ def test_clock_transport_timeout_is_enforced_by_the_manager() -> None:
             transport_factory=lambda item, secret: StreamableHttpTransport(
                 item,
                 transport=httpx2.MockTransport(slow),
+                validator=_public_validator(),
                 timeout=0.02,
             ),
         )

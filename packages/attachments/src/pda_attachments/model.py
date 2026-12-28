@@ -52,6 +52,7 @@ class AttachmentLimits:
     max_xml_bytes: int = 8 * 1024 * 1024
     max_image_pixels: int = 40_000_000
     max_image_dimension: int = 16_384
+    max_parser_memory_bytes: int = 256 * 1024 * 1024
     parse_timeout_seconds: float = 15.0
     upload_ttl_seconds: int = 3_600
 
@@ -67,6 +68,7 @@ class AttachmentLimits:
             "max_xml_bytes",
             "max_image_pixels",
             "max_image_dimension",
+            "max_parser_memory_bytes",
             "parse_timeout_seconds",
             "upload_ttl_seconds",
         )

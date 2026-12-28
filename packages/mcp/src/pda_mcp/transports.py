@@ -28,6 +28,12 @@ from pda_mcp.model import (
     MCPServerAuthType,
     OAuth2Flow,
 )
+from pda_security.safe_destination import (
+    PinnedTransport,
+    SafeDestinationValidator,
+    UnsafeDestinationError,
+    ValidatedDestination,
+)
 
 MAX_MCP_RESPONSE_BYTES = 1_048_576
 _STDIO_CHUNK_SIZE = 65536
@@ -141,6 +147,8 @@ class StreamableHttpTransport:
         *,
         secret: str | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool = False,
         timeout: float = 10.0,
         max_concurrency: int = 4,
         max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
@@ -163,9 +171,30 @@ class StreamableHttpTransport:
         self._oauth2_client_id = integration.oauth2_client_id
         self._oauth2_scope = integration.oauth2_scope
         self._transport = transport
+        self._validator = validator or SafeDestinationValidator()
+        self._allow_private_network = allow_private_network
         self._timeout = timeout
         self._max_response_bytes = max_response_bytes
         self._semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def _validated_destination(self, url: str) -> ValidatedDestination:
+        try:
+            return await self._validator.validate_url(
+                url, allow_private_network=self._allow_private_network
+            )
+        except UnsafeDestinationError as exc:
+            raise TransportUnavailable("endpoint_not_allowed") from exc
+
+    def _http_transport(
+        self, destination: ValidatedDestination
+    ) -> httpx2.AsyncBaseTransport:
+        if self._transport is not None:
+            return self._transport
+        return PinnedTransport(
+            pinned_ip=destination.pinned_ip,
+            host=destination.host,
+            port=destination.port,
+        )
 
     def _oauth2_cache_key(self) -> tuple[str, str, str, str]:
         secret_hash = hashlib.sha256((self._secret or "").encode()).hexdigest()
@@ -191,12 +220,15 @@ class StreamableHttpTransport:
             return token
         if not self._secret:
             raise TransportUnavailable("secret_missing")
-        if not self._oauth2_token_url or not self._oauth2_client_id:
+        token_url = self._oauth2_token_url
+        if not token_url or not self._oauth2_client_id:
             raise TransportUnavailable("oauth2_config_invalid")
         cache_key = self._oauth2_cache_key()
         cached = _OAUTH2_TOKEN_CACHE.get(cache_key)
         if cached is not None and cached[1] > time.monotonic():
             return cached[0]
+        destination = await self._validated_destination(token_url)
+        transport = self._http_transport(destination)
         data = {
             "grant_type": "client_credentials",
             "client_id": self._oauth2_client_id,
@@ -207,12 +239,14 @@ class StreamableHttpTransport:
         try:
             async with (
                 httpx2.AsyncClient(
-                    transport=self._transport,
+                    transport=transport,
                     timeout=httpx2.Timeout(timeout=self._timeout),
+                    follow_redirects=False,
+                    trust_env=False,
                 ) as client,
                 client.stream(
                     "POST",
-                    self._oauth2_token_url,
+                    token_url,
                     data=data,
                     headers={"Accept": "application/json"},
                 ) as response,
@@ -265,11 +299,15 @@ class StreamableHttpTransport:
     async def _send(
         self, url: str, headers: dict[str, str], payload: dict[str, object]
     ) -> tuple[int, bytes]:
+        destination = await self._validated_destination(self.endpoint)
+        transport = self._http_transport(destination)
         try:
             async with (
                 httpx2.AsyncClient(
-                    transport=self._transport,
+                    transport=transport,
                     timeout=httpx2.Timeout(timeout=self._timeout),
+                    follow_redirects=False,
+                    trust_env=False,
                 ) as client,
                 client.stream("POST", url, json=payload, headers=headers) as response,
             ):
@@ -522,6 +560,8 @@ def build_transport(
     max_concurrency: int = 4,
     max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
     http_transport: httpx2.AsyncBaseTransport | None = None,
+    validator: SafeDestinationValidator | None = None,
+    allow_private_network: bool = False,
 ) -> MCPTransport:
     """Build the transport adapter for an already-allowlisted integration."""
     if integration.kind is IntegrationKind.MCP_HTTP:
@@ -529,6 +569,8 @@ def build_transport(
             integration,
             secret=secret,
             transport=http_transport,
+            validator=validator,
+            allow_private_network=allow_private_network,
             timeout=timeout,
             max_concurrency=max_concurrency,
             max_response_bytes=max_response_bytes,

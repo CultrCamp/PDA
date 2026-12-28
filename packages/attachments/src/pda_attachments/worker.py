@@ -22,14 +22,32 @@ def _apply_resource_limits(limits: AttachmentLimits) -> None:
     ):  # Windows has no resource module; the parent enforces a timeout.
         return
     setrlimit = getattr(resource, "setrlimit", None)
-    limit_cpu = getattr(resource, "RLIMIT_CPU", None)
-    if setrlimit is None or limit_cpu is None:
+    if setrlimit is None:
         return
-    try:
-        cpu_seconds = max(1, int(limits.parse_timeout_seconds) + 1)
-        setrlimit(limit_cpu, (cpu_seconds, cpu_seconds))
-    except OSError, ValueError:
-        return
+
+    def apply(resource_limit: object, desired: int) -> None:
+        if resource_limit is None:
+            return
+        getrlimit = getattr(resource, "getrlimit", None)
+        if getrlimit is not None:
+            try:
+                _soft, hard = getrlimit(resource_limit)
+            except OSError, ValueError:
+                hard = None
+            infinity = getattr(resource, "RLIM_INFINITY", None)
+            if isinstance(hard, int) and hard >= 0 and hard != infinity:
+                desired = min(desired, hard)
+        try:
+            setrlimit(resource_limit, (desired, desired))
+        except OSError, ValueError:
+            return
+
+    cpu_seconds = max(1, int(limits.parse_timeout_seconds) + 1)
+    apply(getattr(resource, "RLIMIT_CPU", None), cpu_seconds)
+    apply(
+        getattr(resource, "RLIMIT_AS", None),
+        limits.max_parser_memory_bytes,
+    )
 
 
 def handle(payload: dict[str, object]) -> dict[str, object]:

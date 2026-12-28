@@ -30,6 +30,7 @@ from pda_persistence.providers import (
     default_decision_options,
     is_decision_adapter_type,
 )
+from pda_security.safe_destination import SafeDestinationValidator
 
 logger = logging.getLogger(__name__)
 
@@ -96,14 +97,24 @@ def create_decision_adapter(
     *,
     metrics: DecisionMetrics | None = None,
     transport: httpx2.AsyncBaseTransport | None = None,
+    validator: SafeDestinationValidator | None = None,
+    allow_private_network: bool = False,
 ) -> RestDecisionProvider | TypesafeSystemOneProvider:
     selected_metrics = metrics if metrics is not None else DecisionMetrics()
     if isinstance(config, RestDecisionProviderConfig):
         return RestDecisionProvider(
-            config, metrics=selected_metrics, transport=transport
+            config,
+            metrics=selected_metrics,
+            transport=transport,
+            validator=validator,
+            allow_private_network=allow_private_network,
         )
     return TypesafeSystemOneProvider(
-        config, metrics=selected_metrics, transport=transport
+        config,
+        metrics=selected_metrics,
+        transport=transport,
+        validator=validator,
+        allow_private_network=allow_private_network,
     )
 
 
@@ -115,15 +126,29 @@ class DecisionProviderRuntime:
         *,
         transport: httpx2.AsyncBaseTransport | None = None,
         metrics: DecisionMetrics | None = None,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool = False,
     ) -> None:
+        self._validator = validator or SafeDestinationValidator()
+        self._allow_private_network = allow_private_network
         self._client = DecisionClient(
             metrics=metrics if metrics is not None else process_decision_metrics,
             transport=transport,
+            validator=self._validator,
+            allow_private_network=allow_private_network,
         )
 
     @property
     def client(self) -> DecisionClient:
         return self._client
+
+    @property
+    def validator(self) -> SafeDestinationValidator:
+        return self._validator
+
+    @property
+    def allow_private_network(self) -> bool:
+        return self._allow_private_network
 
     def remove_provider(self, provider_key: str) -> None:
         self._client.remove_provider(provider_key)

@@ -34,6 +34,11 @@ from pda_decision_providers.model import (
     CanonicalDecisionResponse,
     ProviderHealthStatus,
 )
+from pda_security.safe_destination import (
+    PinnedTransport,
+    SafeDestinationValidator,
+    UnsafeDestinationError,
+)
 
 _ALLOWED_SEGMENTS = frozenset(
     {
@@ -125,6 +130,8 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
         *,
         metrics: DecisionMetrics,
         transport: httpx2.AsyncBaseTransport | None = None,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool = False,
     ) -> None:
         super().__init__(
             provider_id=config.provider_id,
@@ -141,6 +148,8 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
         )
         self._config = config
         self._transport = transport
+        self._validator = validator or SafeDestinationValidator()
+        self._allow_private_network = allow_private_network
         self._tls = build_tls_context(config.auth)
 
     def update_config(self, config: TypesafeSystemOneProviderConfig) -> None:
@@ -171,12 +180,34 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
         headers.update(auth_headers(self._auth))
         return headers
 
-    def _client(self, socket_timeout: float) -> httpx2.AsyncClient:
+    async def _validated_transport(self, url: str) -> httpx2.AsyncBaseTransport | None:
+        try:
+            destination = await self._validator.validate_url(
+                url, allow_private_network=self._allow_private_network
+            )
+        except UnsafeDestinationError as exc:
+            raise DecisionProviderUnavailable(
+                "Decision provider endpoint is not allowed"
+            ) from exc
+        if self._transport is not None:
+            return self._transport
+        return PinnedTransport(
+            pinned_ip=destination.pinned_ip,
+            host=destination.host,
+            port=destination.port,
+            ssl_context=self._tls,
+        )
+
+    def _client(
+        self,
+        socket_timeout: float,
+        transport: httpx2.AsyncBaseTransport | None,
+    ) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(
             timeout=httpx2.Timeout(timeout=socket_timeout, connect=socket_timeout),
             follow_redirects=False,
             trust_env=False,
-            transport=self._transport,
+            transport=transport,
             verify=self._tls if self._tls is not None else True,
         )
 
@@ -186,9 +217,11 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
         body: dict[str, Any],
         socket_timeout: float,
     ) -> httpx2.Response:
+        url = self._url()
+        transport = await self._validated_transport(url)
         try:
-            async with self._client(socket_timeout) as client:
-                return await client.post(self._url(), headers=headers, json=body)
+            async with self._client(socket_timeout, transport) as client:
+                return await client.post(url, headers=headers, json=body)
         except httpx2.TimeoutException as exc:
             raise DecisionTimeout("Decision provider request timed out") from exc
         except httpx2.HTTPError as exc:
@@ -243,12 +276,12 @@ class TypesafeSystemOneProvider(BaseDecisionProvider):
         headers = {"Accept": "application/json"}
         headers.update(auth_headers(self._auth))
         timeout = min(self._config.timeout_ms / 1000, 10.0)
+        url = self._config.base_url.rstrip("/")
+        transport = await self._validated_transport(url)
         try:
             async with asyncio.timeout(timeout):
-                async with self._client(timeout) as client:
-                    response = await client.get(
-                        self._config.base_url.rstrip("/"), headers=headers
-                    )
+                async with self._client(timeout, transport) as client:
+                    response = await client.get(url, headers=headers)
         except (TimeoutError, httpx2.TimeoutException) as exc:
             raise DecisionTimeout("Decision provider health check timed out") from exc
         except httpx2.HTTPError as exc:
