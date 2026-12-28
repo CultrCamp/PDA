@@ -1077,11 +1077,15 @@ name = "pda-memory"
 version = "0.3.0"
 source = { editable = "packages/memory" }
 dependencies = [
+    { name = "pda-agents" },
     { name = "pydantic" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+requires-dist = [
+    { name = "pda-agents", editable = "packages/agents" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+]
 
 [[package]]
 name = "pda-notifications"
@@ -1163,12 +1167,14 @@ version = "0.3.0"
 source = { editable = "packages/providers" }
 dependencies = [
     { name = "httpx2" },
+    { name = "pda-agents" },
     { name = "pda-request-queue" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "httpx2", specifier = ">=2,<3" },
+    { name = "pda-agents", editable = "packages/agents" },
     { name = "pda-request-queue", editable = "packages/request-queue" },
 ]
 

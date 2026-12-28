@@ -6,6 +6,7 @@ from pda_agents.manifest import (
     ManifestInvalid,
     load_manifest,
 )
+from pda_agents.prompt_bundle import PromptBundle, load_prompt_bundle
 from pda_agents.registry import AgentManifestRegistry
 from pda_agents.roles import (
     AGENT_ROLES,
@@ -76,6 +77,7 @@ __all__ = [
     "MemoryScopeSpec",
     "ProactiveInput",
     "ProactiveOutput",
+    "PromptBundle",
     "ResearchInput",
     "ResearchOutput",
     "RetryRules",
@@ -87,5 +89,6 @@ __all__ = [
     "UnknownAgentRole",
     "coerce_role",
     "load_manifest",
+    "load_prompt_bundle",
     "validate_role_output",
 ]
