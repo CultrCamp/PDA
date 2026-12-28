@@ -88,7 +88,7 @@ def create_bootstrap_setup_app(
     token_hash: str | None = hash_setup_token(raw_token)
     announce_setup_token(raw_token)
     del raw_token
-    expires_at = time.time() + token_ttl_seconds
+    expires_at = time.monotonic() + token_ttl_seconds
     consumed = False
     in_flight = False
     token_lock = threading.Lock()
@@ -131,7 +131,7 @@ def create_bootstrap_setup_app(
 
     def require_setup_token(request: Request) -> None:
         provided = request.headers.get("x-setup-token", "")
-        now = time.time()
+        now = time.monotonic()
         with token_lock:
             if (
                 consumed
@@ -159,8 +159,8 @@ def create_bootstrap_setup_app(
             if in_flight:
                 raise SetupError(
                     409,
-                    "setup_already_configured",
-                    "서버 설정이 이미 저장되어 있습니다.",
+                    "setup_in_progress",
+                    "서버 설정을 저장하는 중입니다.",
                 )
             in_flight = True
 

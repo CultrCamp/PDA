@@ -229,7 +229,7 @@ def test_bootstrap_complete_is_atomic_one_time(
 
     assert sorted(response.status_code for response in responses) == [200, 409]
     conflict = next(response for response in responses if response.status_code == 409)
-    assert conflict.json()["code"] == "setup_already_configured"
+    assert conflict.json()["code"] == "setup_in_progress"
     assert len(validate_calls) == 1
     assert write_calls == [config_path]
     assert saved == [True]

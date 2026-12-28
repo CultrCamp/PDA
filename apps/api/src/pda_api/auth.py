@@ -40,6 +40,7 @@ COOKIE = "__Host-pda-session"
 FLOW = "__Host-pda-ceremony"
 CSRF = "__Host-pda-csrf"
 RECOVERY_KDF_ITERATIONS = 100_000
+MAX_RECOVERY_KDF_ITERATIONS = 1_000_000
 logger = logging.getLogger(__name__)
 
 
@@ -67,7 +68,7 @@ def verify_recovery_code(entry: Recovery, code: str) -> bool:
             expected = bytes.fromhex(parts[2])
         except ValueError:
             return False
-        if iterations <= 0 or not expected:
+        if iterations <= 0 or iterations > MAX_RECOVERY_KDF_ITERATIONS or not expected:
             return False
         actual = hashlib.pbkdf2_hmac("sha256", code.encode("utf-8"), salt, iterations)
         return secrets.compare_digest(actual, expected)
@@ -724,6 +725,7 @@ def dispatch(
                 and verify_recovery_code(entry, code)
             ):
                 selected = entry
+                break
         if selected is None:
             raise HTTPException(401)
         selected.used = True

@@ -20,7 +20,12 @@ from fido2.webauthn import (
 )
 from starlette.websockets import WebSocketDisconnect
 
-from pda_api.auth import AuthSettings, digest, install_auth
+from pda_api.auth import (
+    MAX_RECOVERY_KDF_ITERATIONS,
+    AuthSettings,
+    digest,
+    install_auth,
+)
 from pda_api.main import create_app
 from pda_persistence.auth import Challenge, MemoryAuthStore, Recovery
 from pda_persistence.tools import MemoryToolStore
@@ -695,6 +700,21 @@ def test_up_only_login_keeps_session_but_is_not_uv_fresh():
         assert len(active) == 1
         assert active[0].verified == 0
         assert post(client, "recovery-codes").status_code == 401
+        assert post(client, "revoke-credential", {"id": ""}).status_code == 401
+        assert post(client, "revoke-all").status_code == 401
+        assert post(client, "revoke-session", {"id": ""}).status_code == 401
+        assert post(client, "register-options").status_code == 401
+        reauth_options = post(client, "reauth-options")
+        assert reauth_options.status_code == 200
+        assert (
+            complete(
+                client,
+                reauth_options.json(),
+                device,
+                flags=AuthenticatorData.FLAG.UP,
+            ).status_code
+            == 401
+        )
 
 
 def test_rotation_preserves_uv_freshness():
@@ -907,3 +927,25 @@ def test_recovery_codes_use_pbkdf2_and_legacy_hashes_still_recover():
         ]
         assert post(client, "recover", {"code": code}).status_code == 200
         assert post(client, "recover", {"code": code}).status_code == 401
+
+
+def test_recovery_rejects_pbkdf2_iterations_above_bound_without_hashing(monkeypatch):
+    app, store, token = fixture(attempt_limit=100)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        salt = secrets.token_hex(16)
+        store.state.recovery = [
+            Recovery(
+                salt=salt,
+                digest=(
+                    f"pbkdf2_sha256${MAX_RECOVERY_KDF_ITERATIONS + 1}$" + "00" * 32
+                ),
+                expires=time.time() + 600,
+            )
+        ]
+
+        def unexpected_pbkdf2(*_args, **_kwargs):
+            raise AssertionError("PBKDF2 must not run above the iteration bound")
+
+        monkeypatch.setattr(hashlib, "pbkdf2_hmac", unexpected_pbkdf2)
+        assert post(client, "recover", {"code": "candidate"}).status_code == 401
