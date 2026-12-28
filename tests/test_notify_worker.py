@@ -1760,6 +1760,319 @@ def test_worker_channel_disabled_after_scheduling_fails_closed() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("action", "expected_code"),
+    [
+        ("read", "notification_read"),
+        ("ack", "notification_acked"),
+    ],
+)
+def test_worker_push_skips_read_or_acked_notification_before_sending(
+    action: str, expected_code: str
+) -> None:
+    async def run() -> None:
+        push = _FakePush(PushOutcome(sent=1, failed=0, deactivated=0))
+        owner, store, _clock, service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"HIGH": ("webhook",)},
+                fallback={"HIGH": ("mqtt",)},
+                max_attempts=2,
+            ),
+            push=push,
+        )
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("HIGH", f"incident:push-{action}")
+        )
+        if action == "read":
+            await service.mark_read(owner, notification.id)
+        else:
+            await service.ack(owner, notification.id)
+
+        result = await worker.tick()
+        assert result.claimed == 1
+        assert result.skipped == 1
+        assert result.sent == 0
+        assert result.failed == 0
+        assert push.calls == []
+        assert await service.list_deliveries(owner, notification.id) == []
+        tasks = await store.list_tasks(owner, notification_id=notification.id)
+        assert len(tasks) == 1
+        assert tasks[0].state == "failed"
+        assert tasks[0].last_error_code == expected_code
+        assert tasks[0].lease_owner is None
+
+    asyncio.run(run())
+
+
+def test_worker_push_defers_while_quiet_hours_apply_before_sending() -> None:
+    async def run() -> None:
+        push = _FakePush(PushOutcome(sent=1, failed=0, deactivated=0))
+        clock = _Clock(_NOW)
+        owner, store, clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"NORMAL": ("webhook",)},
+                fallback={},
+                max_attempts=2,
+                expires_after_seconds=86400,
+            ),
+            policy=NotificationPolicy(
+                quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+            ),
+            push=push,
+            clock=clock,
+        )
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:push-quiet")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        assert task.channel == "push"
+
+        clock.now = _QUIET_NOW
+        result = await worker.tick()
+        assert result.claimed == 1
+        assert result.deferred == 1
+        assert result.sent == 0
+        assert result.failed == 0
+        assert push.calls == []
+        after = await store.get_task(task.id)
+        assert after.state == "pending"
+        assert after.next_attempt_at == _QUIET_END
+        assert after.last_error_code == "quiet_hours_deferred"
+        assert after.attempt_count == 0
+        assert after.lease_owner is None
+
+    asyncio.run(run())
+
+
+def test_worker_retries_transient_push_failure_with_backoff() -> None:
+    async def run() -> None:
+        push = _FakePush(PushOutcome(sent=0, failed=1, deactivated=0, transient=1))
+        webhook_provider = MockNotificationProvider("webhook")
+        owner, store, clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"HIGH": ("webhook",)},
+                fallback={"HIGH": ("mqtt",)},
+                max_attempts=2,
+                base_delay_seconds=5,
+                max_delay_seconds=60,
+                jitter_ratio=0.0,
+            ),
+            push=push,
+            providers={"webhook": webhook_provider},
+        )
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("HIGH", "incident:push-transient")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+
+        first = await worker.tick()
+        assert first.claimed == 1
+        assert first.retried == 1
+        assert first.failed == 0
+        assert first.fallback_enqueued == 0
+        after_first = await store.get_task(task.id)
+        assert after_first.state == "retry_wait"
+        assert after_first.last_error_code == "dns_resolution_failed"
+        assert after_first.next_attempt_at == clock.now + timedelta(seconds=5)
+        assert [
+            t.channel
+            for t in await store.list_tasks(owner, notification_id=notification.id)
+        ] == ["push"]
+
+        push.outcome = PushOutcome(sent=1, failed=0, deactivated=0)
+        clock.advance(5)
+        second = await worker.tick()
+        assert second.claimed == 1
+        assert second.sent == 1
+        after_second = await store.get_task(task.id)
+        assert after_second.state == "sent"
+
+    asyncio.run(run())
+
+
+def test_worker_delivers_quiet_deferred_task_early_when_policy_cleared() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("webhook")
+        clock = _Clock(_QUIET_NOW)
+        owner, store, clock, service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"NORMAL": ("webhook",)},
+                fallback={},
+                expires_after_seconds=60,
+            ),
+            policy=NotificationPolicy(
+                quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+            ),
+            providers={"webhook": provider},
+            clock=clock,
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:early-clear")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        assert task.next_attempt_at == _QUIET_END
+
+        service.set_policy(NotificationPolicy())
+        result = await worker.tick()
+        assert result.claimed == 1
+        assert result.sent == 1
+        assert result.deferred == 0
+        assert len(provider.events) == 1
+        assert (await store.get_task(task.id)).state == "sent"
+
+    asyncio.run(run())
+
+
+def test_worker_delivers_quiet_deferred_task_early_when_timezone_exits_quiet() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("webhook")
+        moment = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+        clock = _Clock(moment)
+        zone = ["Asia/Seoul"]
+
+        def timezone() -> str:
+            return zone[0]
+
+        owner, store, _clock, _service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"NORMAL": ("webhook",)},
+                fallback={},
+                expires_after_seconds=60,
+            ),
+            policy=NotificationPolicy(
+                quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+            ),
+            providers={"webhook": provider},
+            clock=clock,
+            timezone=timezone,
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:early-tz")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        assert task.next_attempt_at == datetime(2026, 12, 23, 22, 0, tzinfo=UTC)
+
+        zone[0] = "America/New_York"
+        result = await worker.tick()
+        assert result.claimed == 1
+        assert result.sent == 1
+        assert result.deferred == 0
+        assert len(provider.events) == 1
+        assert (await store.get_task(task.id)).state == "sent"
+
+    asyncio.run(run())
+
+
+def test_new_worker_wakes_deferred_task_after_policy_cleared() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("webhook")
+        clock = _Clock(_QUIET_NOW)
+        owner, store, clock, service, orchestrator, _worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"NORMAL": ("webhook",)},
+                fallback={},
+                expires_after_seconds=60,
+            ),
+            policy=NotificationPolicy(
+                quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+            ),
+            providers={"webhook": provider},
+            clock=clock,
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:early-restart")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        assert task.next_attempt_at == _QUIET_END
+
+        service.set_policy(NotificationPolicy())
+        restarted = NotifyWorker(
+            store,
+            orchestrator=orchestrator,
+            service=service,
+            now=clock,
+            worker_id="worker-restarted",
+        )
+        result = await restarted.tick()
+        assert result.claimed == 1
+        assert result.sent == 1
+        assert len(provider.events) == 1
+        assert (await store.get_task(task.id)).state == "sent"
+
+    asyncio.run(run())
+
+
+def test_worker_reschedules_quiet_deferred_task_early_when_window_shortened() -> None:
+    async def run() -> None:
+        provider = MockNotificationProvider("webhook")
+        clock = _Clock(_QUIET_NOW)
+        owner, store, clock, service, orchestrator, worker = await _worker_setup(
+            routing=NotificationRouting(
+                direct={"NORMAL": ("webhook",)},
+                fallback={},
+                expires_after_seconds=60,
+            ),
+            policy=NotificationPolicy(
+                quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+            ),
+            providers={"webhook": provider},
+            clock=clock,
+        )
+        await store.save_channel(owner, "webhook", _webhook_config(), clock.now)
+        notification = await orchestrator.create_and_schedule(
+            owner, _notification("NORMAL", "incident:early-shorten")
+        )
+        task = (await store.list_tasks(owner, notification_id=notification.id))[0]
+        assert task.next_attempt_at == _QUIET_END
+
+        shortened_end = datetime(2026, 12, 26, 23, 30, tzinfo=UTC)
+        service.set_policy(
+            NotificationPolicy(
+                quiet_hours=QuietHours(
+                    enabled=True, start=time(22, 0), end=time(23, 30)
+                )
+            )
+        )
+        result = await worker.tick()
+        assert result.claimed == 1
+        assert result.deferred == 1
+        assert result.sent == 0
+        assert provider.events == []
+        after = await store.get_task(task.id)
+        assert after.state == "pending"
+        assert after.next_attempt_at == shortened_end
+        assert after.last_error_code == "quiet_hours_deferred"
+
+    asyncio.run(run())
+
+
+def test_store_list_due_task_ids_matches_enqueue_order_for_tied_times() -> None:
+    store = InMemoryNotificationStore()
+    owner = uuid4()
+    now = _NOW
+
+    async def run() -> None:
+        specs = [
+            DeliveryTaskSpec(
+                notification_id=uuid4(),
+                owner_id=owner,
+                channel="webhook",
+                destination_ref=f"webhook:{index}",
+                max_attempts=2,
+                next_attempt_at=now,
+                expires_at=now + timedelta(seconds=60),
+            )
+            for index in range(8)
+        ]
+        tasks = [(await store.enqueue_task(spec, now))[0] for spec in specs]
+        assert await store.list_due_task_ids(now) == [task.id for task in tasks]
+
+    asyncio.run(run())
+
+
 def test_worker_module_has_no_llm_agent_or_tool_imports() -> None:
     worker_path = (
         Path(__file__).resolve().parents[1]

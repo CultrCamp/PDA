@@ -515,7 +515,8 @@ def test_notify_worker_reload_policy_revalidates_delayed_task(
                 assert stored.last_error_code == "quiet_hours_deferred"
 
                 # Policy change before the next due time: disabling quiet hours
-                # makes a due task deliver immediately without a restart.
+                # makes both the due task and the previously deferred task
+                # deliver immediately without waiting for the old wake time.
                 await policy_store.set(
                     owner_id,
                     NotificationPolicy(),
@@ -525,27 +526,27 @@ def test_notify_worker_reload_policy_revalidates_delayed_task(
                 await runtime.reload_policy()
                 policy_notification, policy_task = await enqueue_task("incident:policy")
                 delivered = await runtime.worker.tick()
-                assert delivered.claimed == 1
-                assert delivered.sent == 1
+                assert delivered.claimed == 2
+                assert delivered.sent == 2
                 assert delivered.deferred == 0
-                assert len(provider.events) == 1
+                assert len(provider.events) == 2
                 stored_policy_task = await runtime.store.get_task(policy_task)
                 assert stored_policy_task.state == "sent"
                 assert (
                     await runtime.store.get(owner_id, policy_notification)
                 ).delivered_at is not None
-
-                # The previously deferred task delivers at its new quiet end.
-                clock[0] = quiet_end
-                resumed = await runtime.worker.tick()
-                assert resumed.claimed == 1
-                assert resumed.sent == 1
-                assert len(provider.events) == 2
                 stored_timezone_task = await runtime.store.get_task(timezone_task)
                 assert stored_timezone_task.state == "sent"
                 assert (
                     await runtime.store.get(owner_id, timezone_task_notification)
                 ).delivered_at is not None
+
+                # Advancing to the old quiet end must not duplicate delivery.
+                clock[0] = quiet_end
+                resumed = await runtime.worker.tick()
+                assert resumed.claimed == 0
+                assert resumed.sent == 0
+                assert len(provider.events) == 2
             finally:
                 await engine.dispose()
         finally:

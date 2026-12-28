@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5, uuid7
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
-from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1576,6 +1576,74 @@ class PostgresNotificationStore:
         async with self._connection() as session:
             rows = (await session.execute(query)).scalars().all()
         return [row for row in rows]
+
+    async def list_quiet_deferred_tasks(self, now: datetime) -> list[DeliveryTask]:
+        """List pending tasks waiting on a future quiet-hours wake time."""
+        async with self._connection() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(notification_delivery_task)
+                        .where(
+                            notification_delivery_task.c.state == "pending",
+                            notification_delivery_task.c.next_attempt_at > now,
+                            notification_delivery_task.c.expires_at > now,
+                            notification_delivery_task.c.attempt_count
+                            < notification_delivery_task.c.max_attempts,
+                            or_(
+                                notification_delivery_task.c.last_error_code.is_(None),
+                                notification_delivery_task.c.last_error_code
+                                == "quiet_hours_deferred",
+                            ),
+                        )
+                        .order_by(
+                            notification_delivery_task.c.next_attempt_at,
+                            notification_delivery_task.c.created_at,
+                            notification_delivery_task.c.id,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [self._task_from_row(row) for row in rows]
+
+    async def wake_quiet_deferred_tasks(
+        self,
+        now: datetime,
+        *,
+        task_ids: set[UUID] | None = None,
+    ) -> list[DeliveryTask]:
+        """Make waiting quiet-hours tasks due now for early policy re-evaluation."""
+        if task_ids is not None and not task_ids:
+            return []
+        conditions = [
+            notification_delivery_task.c.state == "pending",
+            notification_delivery_task.c.next_attempt_at > now,
+            notification_delivery_task.c.expires_at > now,
+            notification_delivery_task.c.attempt_count
+            < notification_delivery_task.c.max_attempts,
+            or_(
+                notification_delivery_task.c.last_error_code.is_(None),
+                notification_delivery_task.c.last_error_code == "quiet_hours_deferred",
+            ),
+        ]
+        if task_ids is not None:
+            conditions.append(notification_delivery_task.c.id.in_(task_ids))
+        async with self._connection() as session, session.begin():
+            rows = (
+                (
+                    await session.execute(
+                        update(notification_delivery_task)
+                        .where(*conditions)
+                        .values(next_attempt_at=now, updated_at=now)
+                        .returning(notification_delivery_task)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [self._task_from_row(row) for row in rows]
 
     async def claim_due_task_by_id(
         self,

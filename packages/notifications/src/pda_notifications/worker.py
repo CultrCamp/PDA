@@ -37,7 +37,7 @@ from pda_notifications.model import (
     Notification,
     NotificationCreate,
 )
-from pda_notifications.policy import TimezoneSource, _resolve_tz
+from pda_notifications.policy import NotificationPolicy, TimezoneSource, _resolve_tz
 from pda_notifications.proactive import (
     ProactiveResolution,
     ProactiveResolutionCode,
@@ -119,6 +119,7 @@ class NotifyWorker:
             float(lease_seconds) if lease_seconds is not None else DEFAULT_LEASE_SECONDS
         )
         self._random_fn = random_fn
+        self._quiet_signature: tuple[NotificationPolicy, str | None] | None = None
 
     @property
     def worker_id(self) -> str:
@@ -147,10 +148,38 @@ class NotifyWorker:
             now=self._now(),
         )
 
+    async def _reevaluate_quiet_deferred_tasks(self, now: datetime) -> None:
+        list_deferred = getattr(self._store, "list_quiet_deferred_tasks", None)
+        wake = getattr(self._store, "wake_quiet_deferred_tasks", None)
+        if list_deferred is None or wake is None:
+            return
+        waiting = await list_deferred(now)
+        if not waiting:
+            return
+        due_ids: set[UUID] = set()
+        for task in waiting:
+            try:
+                notification = await self._service.get(
+                    task.owner_id, task.notification_id
+                )
+            except NotificationMissing:
+                continue
+            new_end = self._orchestrator.quiet_deferral_until(
+                notification.severity, now
+            )
+            if new_end is None or new_end < task.next_attempt_at:
+                due_ids.add(task.id)
+        if due_ids:
+            await wake(now, task_ids=due_ids)
+
     async def tick(self, limit: int | None = None) -> TickResult:
         start_now = self._now()
         recovered = await self._store.recover_expired_leases(start_now)
         expired = await self._store.expire_tasks(start_now)
+        signature = self._orchestrator.quiet_hours_signature()
+        if signature != self._quiet_signature:
+            self._quiet_signature = signature
+            await self._reevaluate_quiet_deferred_tasks(start_now)
         due_task_ids = await self._store.list_due_task_ids(start_now, limit=limit)
         await self._store.record_heartbeat(self._worker_id, start_now, status="ready")
 
@@ -225,10 +254,49 @@ class NotifyWorker:
         notification: Notification,
         now: datetime,
     ) -> tuple[str, int]:
+        # Revalidate inbox state and quiet-hours policy right before delivery:
+        # a delayed or recovered push task may have been read/acked or deferred.
+        if notification.status == "acked" or notification.ack_at is not None:
+            await self._store.complete_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                state="failed",
+                now=now,
+                error_code="notification_acked",
+            )
+            return "skipped", 0
+        if notification.status == "read" or notification.read_at is not None:
+            await self._store.complete_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                state="failed",
+                now=now,
+                error_code="notification_read",
+            )
+            return "skipped", 0
+        new_end = self._orchestrator.quiet_deferral_until(notification.severity, now)
         routing = await self._store.get_routing(task.owner_id)
+        if new_end is not None:
+            new_expires_at = max(
+                task.expires_at,
+                new_end + timedelta(seconds=routing.expires_after_seconds),
+            )
+            await self._store.defer_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                next_attempt_at=new_end,
+                expires_at=new_expires_at,
+                now=now,
+                error_code="quiet_hours_deferred",
+            )
+            return "deferred", 0
         await self._renew_task_lease(task, routing)
         push_sent = 0
         error_code: str | None = None
+        transient_failed = 0
         if self._push is None:
             error_code = "push_not_configured"
         else:
@@ -238,12 +306,54 @@ class NotifyWorker:
                         task.owner_id, task.notification_id
                     )
                 push_sent = int(outcome.sent)
+                transient_failed = int(getattr(outcome, "transient", 0))
                 if push_sent <= 0:
-                    error_code = "push_not_sent"
+                    error_code = (
+                        "dns_resolution_failed"
+                        if transient_failed > 0
+                        else "push_not_sent"
+                    )
             except TimeoutError:
                 error_code = "push_timeout"
             except Exception:  # noqa: BLE001 - never leak push transport errors
                 error_code = "push_failed"
+        if (
+            push_sent <= 0
+            and transient_failed > 0
+            and task.attempt_count < task.max_attempts
+        ):
+            delay = compute_backoff(
+                task.attempt_count,
+                base_delay_seconds=routing.base_delay_seconds,
+                max_delay_seconds=routing.max_delay_seconds,
+                jitter_ratio=routing.jitter_ratio,
+                random_fn=self._random_fn,
+            )
+            next_attempt_at = now + timedelta(seconds=delay)
+            retry_delivery = DeliveryRecord(
+                id=uuid4(),
+                notification_id=task.notification_id,
+                owner_id=task.owner_id,
+                channel="push",
+                destination_ref=task.destination_ref,
+                attempt=task.attempt_count,
+                status="failed",
+                provider_id="push",
+                sent_at=None,
+                retry_at=next_attempt_at,
+                error_redacted=error_code,
+            )
+            await self._store.complete_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                state="retry_wait",
+                now=now,
+                error_code=error_code,
+                next_attempt_at=next_attempt_at,
+                delivery=retry_delivery,
+            )
+            return "retry_wait", 0
 
         specs, _kinds = await self._orchestrator.prepare_after_push_specs(
             task.owner_id,
