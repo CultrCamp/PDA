@@ -16,6 +16,7 @@ import {
   detectInstallSupport,
   isCacheableShellPath,
   shouldCacheResponse,
+  syncStatusLabel,
 } from "../src/pwa.ts";
 import { renderServiceWorker } from "../sw-plugin.ts";
 import { describeDegradedDiagnostics, detectBlockedSlot } from "../src/slotDiagnostics.ts";
@@ -475,6 +476,20 @@ test("PWA cache policy caches static shell only and blocks API and no-store resp
     ),
     false,
   );
+});
+
+test("syncStatusLabel reflects connectivity and sync completion independent of event count", () => {
+  // Offline wins even if the client was previously connected and synced.
+  assert.equal(syncStatusLabel({ online: false, connected: true, synced: true }), "오프라인");
+  assert.equal(syncStatusLabel({ online: false, connected: false, synced: false }), "오프라인");
+  assert.equal(syncStatusLabel({ online: true, connected: false, synced: true }), "연결 끊김");
+  assert.equal(
+    syncStatusLabel({ online: true, connected: false, synced: false, reconnecting: true }),
+    "다시 연결 중",
+  );
+  assert.equal(syncStatusLabel({ online: true, connected: true, synced: false }), "확인 중");
+  // A brand-new account with zero events is up to date once connected and synced.
+  assert.equal(syncStatusLabel({ online: true, connected: true, synced: true }), "최신");
 });
 
 test("detectInstallSupport classifies installed, prompt-ready, iOS manual, and unsupported environments", () => {

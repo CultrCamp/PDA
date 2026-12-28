@@ -60,12 +60,47 @@ export function widgetParts(parts: readonly MessagePart[] | undefined): WidgetPa
   return (parts ?? []).filter((part): part is WidgetPart => part.type === "widget");
 }
 
+export interface CompletedTurnSnapshot {
+  readonly turnId: string;
+  readonly text: string;
+  readonly widgetParts: readonly WidgetPart[];
+}
+
+export type WidgetRailMessage = Pick<Message, "role" | "state" | "parts"> &
+  Partial<Pick<Message, "turn_id">>;
+
+export function hasSucceededAssistantReply(
+  messages: readonly (Pick<Message, "role" | "state"> & Partial<Pick<Message, "turn_id">>)[],
+  turnId: string,
+): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.state === "succeeded" &&
+      message.turn_id === turnId,
+  );
+}
+
+/** Keeps a completed turn snapshot active until its REST assistant row is merged. */
+export function activeCompletedTurnSnapshot(
+  snapshot: CompletedTurnSnapshot | null | undefined,
+  messages: readonly Pick<Message, "role" | "state" | "turn_id">[],
+): CompletedTurnSnapshot | null {
+  if (!snapshot) return null;
+  return hasSucceededAssistantReply(messages, snapshot.turnId) ? null : snapshot;
+}
+
 export function resolveWidgetRailParts(
-  messages: readonly Pick<Message, "role" | "state" | "parts">[],
+  messages: readonly WidgetRailMessage[],
   partialWidgetList?: readonly WidgetPart[],
+  completedTurn?: CompletedTurnSnapshot | null,
 ): WidgetPart[] {
   const partial = widgetParts(partialWidgetList);
   if (partial.length > 0) return partial;
+  if (completedTurn && !hasSucceededAssistantReply(messages, completedTurn.turnId)) {
+    const snapshotWidgets = widgetParts(completedTurn.widgetParts);
+    if (snapshotWidgets.length > 0) return snapshotWidgets;
+  }
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message.role !== "assistant" || message.state !== "succeeded") continue;

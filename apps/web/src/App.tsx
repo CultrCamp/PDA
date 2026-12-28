@@ -31,7 +31,12 @@ import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
 import { previousAssistantReply, turnOutcome } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
-import { resolveWidgetRailParts } from "./widgets";
+import {
+  activeCompletedTurnSnapshot,
+  hasSucceededAssistantReply,
+  resolveWidgetRailParts,
+} from "./widgets";
+import type { CompletedTurnSnapshot } from "./widgets";
 import {
   describeDegradedDiagnostics,
   detectBlockedSlot,
@@ -122,10 +127,6 @@ import { ChevronRightIcon } from "./ui/icons";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
 
-function sameWidgetParts(a: readonly WidgetPart[], b: readonly WidgetPart[]): boolean {
-  return a.length === b.length && a.every((part, index) => part === b[index]);
-}
-
 function detectBrowserCaptureCapabilities(): CaptureCapabilities {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
     return {
@@ -197,9 +198,9 @@ export function App() {
   const [voiceAvailable, setVoiceAvailable] = useState(true);
   const [ephemeral, setEphemeral] = useState<EphemeralStatus | null>(null);
   const [ephemeralBusy, setEphemeralBusy] = useState(false);
-  const [widgetRailSuppressedParts, setWidgetRailSuppressedParts] = useState<
-    WidgetPart[] | null
-  >(null);
+  const [widgetRailHidden, setWidgetRailHidden] = useState(false);
+  const [completedTurn, setCompletedTurn] = useState<CompletedTurnSnapshot | null>(null);
+  const [synced, setSynced] = useState(false);
   const { intensity: expressionIntensity } = useExpressionIntensity();
   const { reducedMotion } = useAvatarPreferences();
   const [captureCapabilities] = useState<CaptureCapabilities>(detectBrowserCaptureCapabilities);
@@ -238,18 +239,19 @@ export function App() {
       setNotice("");
       setLoadError(false);
       setConnection("연결 중");
+      setSynced(false);
       setAttempt((previous) => previous + 1);
     },
     onOffline: () => {
       setActiveTransport(null);
       setConnection("오프라인");
+      setSynced(false);
     },
   });
 
   const trackerRef = useRef(new RealtimeEventTracker());
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
-  const partialWidgetListRef = useRef<WidgetPart[] | undefined>(undefined);
   const chatModeRef = useRef<ChatMode>(chatMode);
   chatModeRef.current = chatMode;
   const speechOutputRef = useRef(true);
@@ -446,6 +448,9 @@ export function App() {
       setMessages([]);
       setPartials({});
       setPartialWidgets({});
+      setWidgetRailHidden(false);
+      setCompletedTurn(null);
+      setSynced(false);
       setEmotion(null);
       setActiveTransport(null);
       setLoadError(true);
@@ -461,6 +466,7 @@ export function App() {
     const scheduleReconnect = () => {
       if (!navigator.onLine) {
         setConnection("오프라인");
+        setSynced(false);
         return;
       }
       clearTimeout(reconnectTimer);
@@ -545,6 +551,8 @@ export function App() {
             setMessages((previous) =>
               lastMessageSeq === 0 ? incoming : mergeMessages(previous, incoming),
             );
+            setWidgetRailHidden(false);
+            setSynced(true);
           },
           (error: unknown) => {
             if (controller.signal.aborted) return;
@@ -577,7 +585,9 @@ export function App() {
       setMessages([]);
       setPartials({});
       setPartialWidgets({});
-      setWidgetRailSuppressedParts(null);
+      setWidgetRailHidden(true);
+      setCompletedTurn(null);
+      setSynced(false);
       setAttachments([]);
       setAwaitingTurnId(null);
       setCancelling([]);
@@ -643,9 +653,9 @@ export function App() {
       setLastEventSeq(trackerRef.current.lastSeq);
       setPartials({});
       setPartialWidgets({});
-      setWidgetRailSuppressedParts(
-        resolveWidgetRailParts(messagesRef.current, partialWidgetListRef.current),
-      );
+      setWidgetRailHidden(true);
+      setCompletedTurn(null);
+      setSynced(false);
       setEmotion(null);
       setAwaitingTurnId(null);
       setCancelling([]);
@@ -678,8 +688,23 @@ export function App() {
       if (event.kind === "chat") {
         const chatEvent = event.event;
         if (staleStreamIdsRef.current.has(chatEvent.stream_id)) return;
+        const completedSnapshot =
+          chatEvent.type === "chat.completed"
+            ? {
+                turnId: chatEvent.stream_id,
+                text: trackerRef.current.partials[chatEvent.stream_id] ?? "",
+                widgetParts: trackerRef.current.parts[chatEvent.stream_id] ?? [],
+              }
+            : null;
         const result = trackerRef.current.apply(chatEvent);
         if (!result.applied) return;
+        if (completedSnapshot) {
+          setCompletedTurn(completedSnapshot);
+        } else if (chatEvent.type === "chat.failed" || chatEvent.type === "chat.cancelled") {
+          setCompletedTurn((previous) =>
+            previous && previous.turnId === result.streamId ? null : previous,
+          );
+        }
         setLastEventSeq(trackerRef.current.lastSeq);
         setPartials(trackerRef.current.partials);
         setPartialWidgets(trackerRef.current.parts);
@@ -741,6 +766,9 @@ export function App() {
         setLastEventSeq(trackerRef.current.lastSeq);
         setPartials(trackerRef.current.partials);
         setPartialWidgets(trackerRef.current.parts);
+        setWidgetRailHidden(true);
+        setCompletedTurn(null);
+        setSynced(false);
         void refreshActiveConversation();
       }
     };
@@ -759,8 +787,23 @@ export function App() {
         let sawLifecycle = false;
         for (const event of missed.chat) {
           if (staleStreamIdsRef.current.has(event.stream_id)) continue;
+          const completedSnapshot =
+            event.type === "chat.completed"
+              ? {
+                  turnId: event.stream_id,
+                  text: trackerRef.current.partials[event.stream_id] ?? "",
+                  widgetParts: trackerRef.current.parts[event.stream_id] ?? [],
+                }
+              : null;
           const result = trackerRef.current.apply(event);
           if (!result.applied) continue;
+          if (completedSnapshot) {
+            setCompletedTurn(completedSnapshot);
+          } else if (event.type === "chat.failed" || event.type === "chat.cancelled") {
+            setCompletedTurn((previous) =>
+              previous && previous.turnId === result.streamId ? null : previous,
+            );
+          }
           const lifecycleState = turnStateForLifecycleEvent(event.type);
           if (lifecycleState) {
             const errorCode = event.type === "chat.failed" ? event.payload.code : undefined;
@@ -952,6 +995,7 @@ export function App() {
             retryDelay.current = 1000;
             setActiveTransport(transport);
             setConnection("연결됨");
+            setSynced(false);
             setInboxSyncRevision((value) => value + 1);
             void checkCharacterGeneration();
             void refreshActiveConversation();
@@ -979,6 +1023,7 @@ export function App() {
               textPerformanceRef.current?.completeGeneration();
             }
             setActiveTransport(null);
+            setSynced(false);
             if (!navigator.onLine) {
               setConnection("오프라인");
               return;
@@ -1019,6 +1064,7 @@ export function App() {
         setConversation(undefined);
         setActiveTransport(null);
         setLoadError(true);
+        setSynced(false);
         setConnection(!navigator.onLine ? "오프라인" : "연결 끊김");
         setNotice(
           !navigator.onLine
@@ -1057,6 +1103,7 @@ export function App() {
     setLoadError(false);
     setAuthDenied(false);
     setConnection("연결 중");
+    setSynced(false);
     setAttempt((previous) => previous + 1);
   }, []);
 
@@ -1107,7 +1154,9 @@ export function App() {
     setMessages([]);
     setPartials({});
     setPartialWidgets({});
-    setWidgetRailSuppressedParts(null);
+    setWidgetRailHidden(true);
+    setCompletedTurn(null);
+    setSynced(false);
     setAttachments([]);
     setAwaitingTurnId(null);
     diagnosticsIssueRef.current = null;
@@ -1216,6 +1265,7 @@ export function App() {
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending || awaitingTurnId || attaching || !conversation) return;
+    setCompletedTurn(null);
     setVoiceCancel(value => value + 1);
     const performance = textPerformance();
     const player = textPlayer();
@@ -1349,9 +1399,31 @@ export function App() {
   const partial = latestTurn && inProgress ? partials[latestTurn.turn_id] : undefined;
   const partialWidgetList =
     latestTurn && inProgress ? partialWidgets[latestTurn.turn_id] : undefined;
-  partialWidgetListRef.current = partialWidgetList;
+  const activeCompletedTurn = activeCompletedTurnSnapshot(completedTurn, messages);
+  const completedReply: Message | undefined =
+    activeCompletedTurn && latestTurn?.turn_id === activeCompletedTurn.turnId
+      ? {
+          id: `completed-${activeCompletedTurn.turnId}`,
+          conversation_id: conversation?.id,
+          turn_id: activeCompletedTurn.turnId,
+          sequence: latestTurn.sequence,
+          role: "assistant",
+          text: activeCompletedTurn.text,
+          state: "succeeded",
+          error_code: null,
+          created_at: latestTurn.created_at,
+          parts: [
+            ...(activeCompletedTurn.text
+              ? [{ type: "text" as const, text: activeCompletedTurn.text }]
+              : []),
+            ...activeCompletedTurn.widgetParts,
+          ],
+        }
+      : undefined;
   // Keep the previous reply visible until the new turn's partial or final reply arrives.
+  // After chat.completed the streaming snapshot stays visible until the REST assistant row merges.
   const displayedReply =
+    completedReply ??
     reply ??
     (inProgress && !partial
       ? previousAssistantReply(messages, latestTurn?.turn_id)
@@ -1360,14 +1432,10 @@ export function App() {
   // Sticky widget rail: stream partial widgets, otherwise keep the latest succeeded reply's
   // widgets until a new widget set arrives. Cancelled/failed turns never populate the rail.
   const resolvedWidgetRailParts = useMemo(
-    () => resolveWidgetRailParts(messages, partialWidgetList),
-    [messages, partialWidgetList],
+    () => resolveWidgetRailParts(messages, partialWidgetList, activeCompletedTurn),
+    [messages, partialWidgetList, activeCompletedTurn],
   );
-  const widgetRailParts =
-    widgetRailSuppressedParts !== null &&
-    sameWidgetParts(widgetRailSuppressedParts, resolvedWidgetRailParts)
-      ? []
-      : resolvedWidgetRailParts;
+  const widgetRailParts = widgetRailHidden ? [] : resolvedWidgetRailParts;
 
   const baseAvatarMotion: AvatarMotionState =
     Object.keys(partials).length > 0 || turns.some((turn) => turn.state === "running")
@@ -1381,6 +1449,12 @@ export function App() {
     baseAvatarMotion === "idle" && emotion
       ? idleMotionFromPlan(emotion.expression)
       : baseAvatarMotion;
+
+  useEffect(() => {
+    setCompletedTurn((previous) =>
+      previous && hasSucceededAssistantReply(messages, previous.turnId) ? null : previous,
+    );
+  }, [messages]);
 
   const connected = connection === "연결됨";
   const connectionLabel = connected ? "정상" : connection;
@@ -1682,14 +1756,16 @@ export function App() {
         swUpdateAvailable={swUpdateAvailable}
         onApplySwUpdate={handleApplySwUpdate}
         online={online}
+        connected={connected}
+        synced={synced}
         connectionLabel={connection}
         activeTransport={activeTransport}
         transportPreference={transportPreference}
         onTransportChange={(next) => {
           setTransportPreference(next);
+          setSynced(false);
           setAttempt((previous) => previous + 1);
         }}
-        lastEventSeq={lastEventSeq}
         backendMode={backendMode}
         onResync={reconnect}
       />

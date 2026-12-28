@@ -1,5 +1,26 @@
 export const PWA_CACHE_PREFIX = "pda-shell-";
 
+export type SyncStatusLabel = "오프라인" | "연결 끊김" | "다시 연결 중" | "확인 중" | "최신";
+
+export interface SyncStatusInput {
+  readonly online: boolean;
+  readonly connected: boolean;
+  readonly synced: boolean;
+  readonly reconnecting?: boolean;
+}
+
+export function syncStatusLabel({
+  online,
+  connected,
+  synced,
+  reconnecting = false,
+}: SyncStatusInput): SyncStatusLabel {
+  if (!online) return "오프라인";
+  if (!connected) return reconnecting ? "다시 연결 중" : "연결 끊김";
+  if (!synced) return "확인 중";
+  return "최신";
+}
+
 export type InstallSupportStatus =
   | "installed"
   | "prompt-ready"
