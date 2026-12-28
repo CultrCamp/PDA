@@ -40,6 +40,15 @@ _MAX_TEMPLATE_BYTES = 65536
 _MAX_GUIDELINE_BYTES = 16384
 _MAX_SCHEMA_BYTES = 32768
 
+MAX_TOOL_DESCRIPTION_CHARS = 2048
+MAX_TOOL_SCHEMA_HASH_CHARS = 128
+
+
+def _validate_schema_hash(value: str) -> str:
+    if any(ord(char) < 0x21 or ord(char) > 0x7E for char in value):
+        raise ValueError("schema_hash_invalid_characters")
+    return value
+
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -251,17 +260,27 @@ _TRANSPORTS = {
 
 class ToolSpec(Model):
     name: Identifier
-    description: str = Field(default="", max_length=2048)
-    schema_hash: str = ""
+    description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_CHARS)
+    schema_hash: str = Field(default="", max_length=MAX_TOOL_SCHEMA_HASH_CHARS)
+
+    @field_validator("schema_hash")
+    @classmethod
+    def _check_schema_hash(cls, value: str) -> str:
+        return _validate_schema_hash(value)
 
 
 class IntegrationTool(Model):
     integration_id: UUID
     name: Identifier
-    description: str = ""
-    schema_hash: str = ""
+    description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_CHARS)
+    schema_hash: str = Field(default="", max_length=MAX_TOOL_SCHEMA_HASH_CHARS)
     effect: Effect = Effect.SERVER_WRITE
     enabled: bool = True
+
+    @field_validator("schema_hash")
+    @classmethod
+    def _check_schema_hash(cls, value: str) -> str:
+        return _validate_schema_hash(value)
 
 
 class WidgetSpec(Model):
@@ -389,6 +408,8 @@ def _utc_now() -> datetime:
 
 
 __all__ = [
+    "MAX_TOOL_DESCRIPTION_CHARS",
+    "MAX_TOOL_SCHEMA_HASH_CHARS",
     "Identifier",
     "Integration",
     "IntegrationCreate",

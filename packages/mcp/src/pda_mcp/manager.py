@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
@@ -13,6 +14,8 @@ from weakref import WeakValueDictionary
 import httpx2
 
 from pda_mcp.model import (
+    MAX_TOOL_DESCRIPTION_CHARS,
+    MAX_TOOL_SCHEMA_HASH_CHARS,
     Integration,
     IntegrationCreate,
     IntegrationKind,
@@ -56,8 +59,21 @@ type TransportFactory = (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _parse_schema_hash(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if len(value) > MAX_TOOL_SCHEMA_HASH_CHARS:
+        return None
+    if any(ord(char) < 0x21 or ord(char) > 0x7E for char in value):
+        return None
+    return value
 
 
 def _host(endpoint: str) -> str:
@@ -670,18 +686,32 @@ class MCPManager:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
             raise MCPServerUnavailable("discovery_failed") from exc
-        tools = [
-            IntegrationTool(
-                integration_id=integration.id,
-                name=str(item["name"]),
-                description=str(item.get("description", "")),
-                schema_hash=str(item.get("schema_hash", "")),
-                effect=classify_tool_effect(
-                    integration, str(item["name"]), item.get("effect")
-                ),
+        tools: list[IntegrationTool] = []
+        for item in raw_tools:
+            name = str(item["name"])
+            schema_hash = _parse_schema_hash(item.get("schema_hash", ""))
+            if schema_hash is None:
+                logger.warning(
+                    "mcp_tool_schema_hash_rejected integration_id=%s tool=%s",
+                    integration.id,
+                    name[:128],
+                )
+                continue
+            raw_description = item.get("description", "")
+            description = (
+                raw_description[:MAX_TOOL_DESCRIPTION_CHARS]
+                if isinstance(raw_description, str)
+                else ""
             )
-            for item in raw_tools
-        ]
+            tools.append(
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name=name,
+                    description=description,
+                    schema_hash=schema_hash,
+                    effect=classify_tool_effect(integration, name, item.get("effect")),
+                )
+            )
         await self.repository.replace_tools(integration.owner_id, integration.id, tools)
         if not integration.widget_enabled:
             await self.repository.replace_widgets(

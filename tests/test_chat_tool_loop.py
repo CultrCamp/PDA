@@ -714,7 +714,7 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
                 IntegrationTool(
                     integration_id=enabled.id,
                     name="status",
-                    description="Read " + "x" * 5000,
+                    description="Read " + "x" * 1500,
                 ),
                 IntegrationTool(
                     integration_id=enabled.id,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -11,11 +12,13 @@ from uuid import uuid4
 
 import httpx2
 import pytest
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
+    MAX_TOOL_DESCRIPTION_CHARS,
+    MAX_TOOL_SCHEMA_HASH_CHARS,
     IntegrationCreate,
     IntegrationKind,
     IntegrationMissing,
@@ -24,6 +27,7 @@ from pda_mcp.model import (
     IntegrationTransportDenied,
     IntegrationUpdate,
     MCPServerUnavailable,
+    ToolSpec,
     TransportKind,
 )
 from pda_mcp.oauth import pkce_challenge
@@ -90,6 +94,101 @@ def _stdio(label: str = "local", **overrides: object) -> IntegrationCreate:
     }
     data.update(overrides)
     return IntegrationCreate.model_validate(data)
+
+
+def test_tool_models_reject_oversized_and_malformed_metadata() -> None:
+    integration_id = uuid4()
+    oversized_description = "x" * (MAX_TOOL_DESCRIPTION_CHARS + 1)
+    oversized_hash = "a" * (MAX_TOOL_SCHEMA_HASH_CHARS + 1)
+
+    with pytest.raises(ValidationError):
+        IntegrationTool(
+            integration_id=integration_id,
+            name="status",
+            description=oversized_description,
+        )
+    with pytest.raises(ValidationError):
+        ToolSpec(name="status", description=oversized_description)
+    with pytest.raises(ValidationError):
+        IntegrationTool(
+            integration_id=integration_id,
+            name="status",
+            schema_hash=oversized_hash,
+        )
+    with pytest.raises(ValidationError):
+        ToolSpec(name="status", schema_hash=oversized_hash)
+    for bad_hash in ("hash 1", "hash\t1", "hash\n1", "hash\x001", "해시"):
+        with pytest.raises(ValidationError):
+            IntegrationTool(
+                integration_id=integration_id,
+                name="status",
+                schema_hash=bad_hash,
+            )
+        with pytest.raises(ValidationError):
+            ToolSpec(name="status", schema_hash=bad_hash)
+
+    boundary = IntegrationTool(
+        integration_id=integration_id,
+        name="status",
+        description="x" * MAX_TOOL_DESCRIPTION_CHARS,
+        schema_hash="a" * MAX_TOOL_SCHEMA_HASH_CHARS,
+    )
+    assert len(boundary.description) == MAX_TOOL_DESCRIPTION_CHARS
+    assert len(boundary.schema_hash) == MAX_TOOL_SCHEMA_HASH_CHARS
+
+
+def test_refresh_clamps_tool_description_and_skips_invalid_schema_hash(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        manager = _manager()
+        owner = uuid4()
+
+        async def discover(integration, config):
+            return [
+                {
+                    "name": "ok",
+                    "description": "d" * 20000,
+                    "schema_hash": "a" * 64,
+                },
+                {
+                    "name": "oversized_hash",
+                    "description": "x",
+                    "schema_hash": "a" * 500,
+                },
+                {
+                    "name": "bad_chars_hash",
+                    "description": "x",
+                    "schema_hash": "hash 1",
+                },
+                {
+                    "name": "nonstr_hash",
+                    "description": "x",
+                    "schema_hash": 123,
+                },
+                {"name": "missing_hash", "description": 42},
+            ]
+
+        manager.discover = discover
+        with caplog.at_level(logging.WARNING):
+            created = await manager.register(owner, _http())
+        stored = {
+            tool.name: tool for tool in await manager.list_tools(owner, created.id)
+        }
+        assert set(stored) == {"ok", "missing_hash"}
+        assert len(stored["ok"].description) == MAX_TOOL_DESCRIPTION_CHARS
+        assert stored["ok"].schema_hash == "a" * 64
+        assert stored["missing_hash"].description == ""
+        assert stored["missing_hash"].schema_hash == ""
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if "schema_hash" in record.getMessage()
+        ]
+        assert len(warnings) == 3
+        assert all(len(message) < 200 for message in warnings)
+
+    asyncio.run(exercise())
 
 
 def test_register_discovers_tools_and_separates_data_sources_by_owner() -> None:
