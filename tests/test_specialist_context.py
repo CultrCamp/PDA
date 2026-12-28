@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID, uuid4
 
+from pda_agent_runtime.specialist.adapters import EmotionEngineContextSource
 from pda_agent_runtime.specialist.context import (
     UNTRUSTED_CONTEXT_PREFIX,
     ContextAssembler,
@@ -20,6 +21,7 @@ from pda_agent_runtime.specialist.types import (
     MemorySearchScope,
 )
 from pda_agents import AgentManifestRegistry, AgentRole
+from pda_emotion import EmotionEngine, EmotionSnapshot, InMemoryEmotionStore
 
 
 class _FakeMemorySource:
@@ -386,6 +388,7 @@ def test_temporary_mode_has_no_storage_calls_and_marks_all_external_sections_unt
 ):
     async def exercise() -> None:
         character = uuid4()
+        persona = uuid4()
         source = _FakeMemorySource(
             [
                 _memory(
@@ -398,6 +401,7 @@ def test_temporary_mode_has_no_storage_calls_and_marks_all_external_sections_unt
         emotion_source = _FakeEmotionSource(
             EmotionContextItem(
                 character_id=character,
+                persona_id=persona,
                 version=2,
                 emotion={"valence": 0.1},
                 expression="neutral",
@@ -413,6 +417,7 @@ def test_temporary_mode_has_no_storage_calls_and_marks_all_external_sections_unt
             role=AgentRole.MEMORY,
             temporary=True,
             origin_character_id=character,
+            persona_id=persona,
         )
 
         context = await assembler.assemble(metadata)
@@ -432,5 +437,145 @@ def test_temporary_mode_has_no_storage_calls_and_marks_all_external_sections_unt
             "2026-12-26" in context.emotion.render()
             or "observed_at" in context.emotion.render()
         )
+
+    asyncio.run(exercise())
+
+
+def test_emotion_engine_context_source_never_falls_back_to_owner_active_persona() -> (
+    None
+):
+    async def exercise() -> None:
+        owner = uuid4()
+        character = uuid4()
+        active_persona = uuid4()
+        requested_persona = uuid4()
+
+        store = InMemoryEmotionStore(persona_id=active_persona)
+        store.set_persona(owner, active_persona)
+        engine = EmotionEngine(store)
+        adapter = EmotionEngineContextSource(engine)
+
+        # Without a persona scope the adapter fails closed even though the owner
+        # has an active persona in the emotion store.
+        without_persona = await adapter.snapshot(
+            EmotionContextScope(
+                owner_id=owner,
+                role=AgentRole.EMOTION,
+                character_id=character,
+                persona_id=None,
+            )
+        )
+        assert without_persona is None
+
+        # A snapshot for a different persona is rejected.
+        class _WrongPersonaEngine:
+            def __init__(self) -> None:
+                self.calls: list[UUID] = []
+                self.owner_calls = 0
+
+            async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:
+                self.calls.append(persona_id)
+                return await engine.snapshot(active_persona)
+
+            async def snapshot_for_owner(self, owner_id: UUID) -> EmotionSnapshot:
+                del owner_id
+                self.owner_calls += 1
+                raise AssertionError("must not fall back to owner active persona")
+
+        wrong = _WrongPersonaEngine()
+        wrong_adapter = EmotionEngineContextSource(cast("EmotionEngine", wrong))
+        mismatched = await wrong_adapter.snapshot(
+            EmotionContextScope(
+                owner_id=owner,
+                role=AgentRole.EMOTION,
+                character_id=character,
+                persona_id=requested_persona,
+            )
+        )
+        assert mismatched is None
+        assert wrong.calls == [requested_persona]
+        assert wrong.owner_calls == 0
+
+        # A matching persona snapshot maps the scope character and snapshot persona.
+        matched = await adapter.snapshot(
+            EmotionContextScope(
+                owner_id=owner,
+                role=AgentRole.EMOTION,
+                character_id=character,
+                persona_id=active_persona,
+            )
+        )
+        assert matched is not None
+        assert matched.character_id == character
+        assert matched.persona_id == active_persona
+
+    asyncio.run(exercise())
+
+
+def test_specialist_context_does_not_inject_owner_active_persona() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        character = uuid4()
+        active_persona = uuid4()
+
+        store = InMemoryEmotionStore(persona_id=active_persona)
+        store.set_persona(owner, active_persona)
+        assembler = ContextAssembler(
+            registry=AgentManifestRegistry.load_default(),
+            memory_source=_FakeMemorySource([]),
+            emotion_source=EmotionEngineContextSource(EmotionEngine(store)),
+        )
+
+        context = await assembler.assemble(
+            _metadata(
+                role=AgentRole.EMOTION,
+                origin_character_id=character,
+                persona_id=None,
+            )
+        )
+
+        assert context.emotion.items == ()
+        assert context.render() == ""
+
+    asyncio.run(exercise())
+
+
+def test_context_assembler_does_not_query_emotion_without_expected_persona() -> None:
+    async def exercise() -> None:
+        character = uuid4()
+        persona = uuid4()
+        source = _FakeEmotionSource(
+            EmotionContextItem(
+                character_id=character,
+                persona_id=persona,
+                version=1,
+                emotion={"valence": 0.5},
+            )
+        )
+        assembler = ContextAssembler(
+            registry=AgentManifestRegistry.load_default(),
+            memory_source=_FakeMemorySource([]),
+            emotion_source=source,
+        )
+
+        context = await assembler.assemble(
+            _metadata(role=AgentRole.EMOTION, origin_character_id=character)
+        )
+
+        assert source.scopes == []
+        assert context.emotion.items == ()
+
+        # An assembler-level expected persona still queries that exact persona.
+        expected_assembler = ContextAssembler(
+            registry=AgentManifestRegistry.load_default(),
+            memory_source=_FakeMemorySource([]),
+            emotion_source=source,
+            expected_persona_id=persona,
+        )
+        expected_context = await expected_assembler.assemble(
+            _metadata(role=AgentRole.EMOTION, origin_character_id=character)
+        )
+        assert [scope.persona_id for scope in source.scopes] == [persona]
+        assert len(expected_context.emotion.items) == 1
 
     asyncio.run(exercise())

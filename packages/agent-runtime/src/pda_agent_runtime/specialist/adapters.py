@@ -297,10 +297,11 @@ class EmotionEngineContextSource:
         self.engine = engine
 
     async def snapshot(self, scope: EmotionContextScope) -> EmotionContextItem | None:
-        if scope.persona_id is not None:
-            snapshot = await self.engine.snapshot(scope.persona_id)
-        else:
-            snapshot = await self.engine.snapshot_for_owner(scope.owner_id)
+        if scope.persona_id is None:
+            return None
+        snapshot = await self.engine.snapshot(scope.persona_id)
+        if snapshot is None or snapshot.persona_id != scope.persona_id:
+            return None
         return EmotionContextItem(
             character_id=scope.character_id,
             persona_id=snapshot.persona_id,

@@ -673,6 +673,7 @@ def test_emotion_snapshot_context_is_character_scoped() -> None:
     async def exercise() -> None:
         character = uuid4()
         other = uuid4()
+        persona = uuid4()
 
         class _Source:
             def __init__(self, item: EmotionContextItem) -> None:
@@ -686,11 +687,18 @@ def test_emotion_snapshot_context_is_character_scoped() -> None:
             emotion_source=_Source(
                 EmotionContextItem(
                     character_id=character,
+                    persona_id=persona,
                     emotion={"valence": 0.3},
                     expression="happy",
                 )
             ),
-        ).assemble(_intake(AgentRole.EMOTION, origin_character_id=character))
+        ).assemble(
+            _intake(
+                AgentRole.EMOTION,
+                origin_character_id=character,
+                persona_id=persona,
+            )
+        )
         assert len(good.emotion.items) == 1
         assert good.emotion.items[0].untrusted is True
 
@@ -699,11 +707,18 @@ def test_emotion_snapshot_context_is_character_scoped() -> None:
             emotion_source=_Source(
                 EmotionContextItem(
                     character_id=other,
+                    persona_id=persona,
                     emotion={"valence": 0.3},
                     expression="happy",
                 )
             ),
-        ).assemble(_intake(AgentRole.EMOTION, origin_character_id=character))
+        ).assemble(
+            _intake(
+                AgentRole.EMOTION,
+                origin_character_id=character,
+                persona_id=persona,
+            )
+        )
         assert bad.emotion.items == ()
 
     asyncio.run(exercise())
