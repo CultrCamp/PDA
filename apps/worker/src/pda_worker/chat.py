@@ -264,8 +264,14 @@ class ChatWorker:
                 await self._apply_emotion(claim, history, reply)
                 await self._apply_memory(claim, history, reply)
                 await self._apply_personality(claim, history, reply)
-        except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
-            code = _reply_failure_code(exc)
+        except (
+            LLMProviderError,
+            LLMGatewayBusy,
+            ValueError,
+            ToolLoopError,
+            ToolError,
+        ) as exc:
+            code = exc.code if isinstance(exc, ToolError) else _reply_failure_code(exc)
             logging.getLogger(__name__).warning(
                 "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
                 code,

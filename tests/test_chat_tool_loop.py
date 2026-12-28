@@ -847,6 +847,38 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
     asyncio.run(exercise())
 
 
+def test_chat_worker_finishes_failed_turn_when_tool_error_escapes(tmp_path) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+
+        class _EscapingToolErrorProvider:
+            async def capabilities(self) -> LLMCapabilities:
+                return LLMCapabilities(frozenset({MODEL}))
+
+            async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+                del request
+                if False:
+                    yield LLMCompleted(uuid4())
+                raise ToolError("tool_unavailable", 503)
+
+            async def cancel(self, request_id: UUID) -> CancelResult:
+                del request_id
+                return CancelResult.UNCONFIRMED
+
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(_gateway(tmp_path, owner, _EscapingToolErrorProvider()), MODEL),
+            owner,
+        )
+
+        assert await worker.tick() is True
+        assert store.finished == [("chat.failed", None, "tool_unavailable")]
+
+    asyncio.run(exercise())
+
+
 def test_chat_tool_session_applies_result_allowlist_and_fails_closed() -> None:
     async def exercise() -> None:
         owner = uuid4()

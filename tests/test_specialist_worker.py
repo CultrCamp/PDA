@@ -42,6 +42,7 @@ from pda_notifications.proactive_store import (
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore
 from pda_persistence.chat import EventType, Turn
+from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
 from pda_persistence.providers import ProviderRepository
 from pda_persistence.tools import MemoryToolStore
@@ -74,6 +75,7 @@ from pda_security.tools import (
     RegisteredTool,
     ToolArguments,
     ToolDefinition,
+    ToolError,
     ToolRegistry,
     Trace,
 )
@@ -318,6 +320,40 @@ def test_specialist_worker_maps_retryable_nonretryable_and_dead_letter() -> None
         assert failed.state is JobState.FAILED
         assert failed.last_error_code == "invalid_input"
         assert failed.attempts == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_code"),
+    [
+        (ToolError("tool_unavailable", 503), "tool_unavailable"),
+        (ToolError("integration_unavailable", 503), "integration_unavailable"),
+        (IntegrationUnavailable(), "integration_unavailable"),
+    ],
+)
+def test_specialist_worker_retries_transient_tool_and_integration_errors(
+    failure: Exception, expected_code: str
+) -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock, max_attempts=2)
+
+        def outcome(request: SpecialistRequest) -> RoleExecutionResult:
+            del request
+            raise failure
+
+        executor = _FakeExecutor(outcome)
+        worker = SpecialistWorker(
+            scheduler, uuid4(), executor, worker_id="specialist-1", runs=_Runs()
+        )
+        job_id = _research_job(scheduler, f"transient-{expected_code}")
+
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.RETRY_WAIT
+        assert job.last_error_code == expected_code
+        assert job.attempts == 1
 
     asyncio.run(exercise())
 

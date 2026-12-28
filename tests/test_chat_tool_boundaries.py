@@ -23,6 +23,7 @@ from pda_mcp.transports import MockMCPTransport
 from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
 from pda_persistence.chat import ActiveSnapshot
 from pda_persistence.ephemeral import EphemeralConversationStore
+from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import (
@@ -1155,5 +1156,78 @@ def test_mcp_discovery_effect_uses_server_config_override() -> None:
             job_id=uuid4(),
         )
         assert session is None
+
+    asyncio.run(exercise())
+
+
+def test_chat_turn_returns_bounded_tool_error_when_store_unavailable(
+    tmp_path,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _CountingTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={"status": {"state": "ok"}},
+        )
+
+        class _UnavailableStore(InMemoryIntegrationStore):
+            def __init__(self) -> None:
+                super().__init__()
+                self.list_tool_calls = 0
+
+            async def list_tools(self, owner_id, integration_id):
+                self.list_tool_calls += 1
+                if self.list_tool_calls >= 2:
+                    raise IntegrationUnavailable()
+                return await super().list_tools(owner_id, integration_id)
+
+        store = _UnavailableStore()
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({"mcp.example.test"}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"status": "server_read"}},
+            ),
+        )
+        service, tool_store = _service(owner)
+        alias = tool_alias("monitoring.status")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1", name=alias, arguments='{"payload":{}}'
+                        ),
+                    )
+                },
+                {"deltas": ("도구를 사용할 수 없습니다.",)},
+            ]
+        )
+        claim = _claim(owner)
+        chat_store = _FakeStore(claim=claim, history=[("user", "상태")])
+        worker = _worker(tmp_path, owner, claim, chat_store, provider, service, manager)
+
+        assert await worker.tick() is True
+        second = provider.requests[1]
+        tool_messages = [
+            message for message in second.messages if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        assert '"status":"error"' in tool_messages[0].text
+        assert '"code":"integration_unavailable"' in tool_messages[0].text
+        assert transport.calls == []
+        assert chat_store.finished == [
+            ("chat.completed", "도구를 사용할 수 없습니다.", None)
+        ]
+        denied = [audit for audit in tool_store.audit if audit.event == "denied"]
+        assert denied
+        assert denied[-1].code == "integration_unavailable"
 
     asyncio.run(exercise())

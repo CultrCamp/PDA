@@ -23,6 +23,7 @@ from pda_agents import (
     EffectPolicySpec,
     EffectSpec,
 )
+from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import LLMToolCall
 from pda_security.service import ToolService
@@ -704,3 +705,48 @@ def test_bridge_principal_authenticated_flag_follows_principal_mode() -> None:
     assert enforce.principal.authenticated is True
     assert disabled.principal.mode == "disabled"
     assert disabled.principal.authenticated is False
+
+
+def test_bridge_returns_bounded_error_when_revalidation_store_unavailable() -> None:
+    async def exercise() -> None:
+        calls: list[bool] = []
+
+        async def invoke(
+            arguments: ToolArguments, trace: Trace
+        ) -> dict[str, object]:
+            del arguments, trace
+            calls.append(True)
+            return {"ok": True}
+
+        async def revalidate() -> None:
+            raise IntegrationUnavailable()
+
+        registered = RegisteredTool(
+            ToolDefinition(
+                tool_id="cal.read",
+                effect=Effect.CALENDAR_READ,
+                argument_type=_ValueArguments,
+                roles=frozenset({"secretary"}),
+                resources=frozenset({"cal-1"}),
+            ),
+            invoke,
+            revalidate=revalidate,
+        )
+        service, store = _service([registered])
+        bridge = RoleToolBridge(
+            service,
+            _manifest(AgentRole.SECRETARY),
+            _intake(AgentRole.SECRETARY),
+            tool_classes={"cal.read": "secretary_read"},
+        )
+
+        content = await bridge.execute(
+            _call(role_tool_alias("cal.read")), request_id=uuid4(), step_index=0
+        )
+
+        assert '"code":"integration_unavailable"' in content
+        assert calls == []
+        denied = [audit for audit in store.audit if audit.event == "denied"]
+        assert any(audit.code == "integration_unavailable" for audit in denied)
+
+    asyncio.run(exercise())

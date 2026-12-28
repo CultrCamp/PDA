@@ -54,26 +54,60 @@ async def _read_bounded(response: httpx2.Response, max_response_bytes: int) -> b
     return bytes(body)
 
 
-def _validate_cwd(cwd: str, cwd_allowlist: frozenset[str]) -> None:
+def _lexically_within(path: str, root: str) -> bool:
+    normalized_path = os.path.normcase(os.path.normpath(path))
+    normalized_root = os.path.normcase(os.path.normpath(root))
+    if normalized_path == normalized_root:
+        return True
+    if not normalized_root.endswith(os.sep):
+        normalized_root += os.sep
+    return normalized_path.startswith(normalized_root)
+
+
+def validate_cwd(
+    cwd: str,
+    cwd_allowlist: frozenset[str],
+    *,
+    strict: bool = True,
+) -> None:
+    """Validate a STDIO working directory against allowlisted roots.
+
+    ``strict=True`` is the call-time check: the directory must exist, resolve
+    without symlinks, and be an absolute real directory inside an allowlisted
+    root. ``strict=False`` is the registration-time check: it enforces the same
+    allowlist root containment lexically so configured platform-agnostic paths
+    (for example ``/srv/mcp`` on Windows) remain registrable; call-time still
+    requires the directory to exist.
+    """
+    if not cwd or "\x00" in cwd:
+        raise ValueError("cwd_not_allowed")
     path = Path(cwd)
-    if not path.is_absolute():
-        raise ValueError("cwd_not_allowed")
-    try:
-        resolved = path.resolve(strict=True)
-    except OSError as exc:
-        raise ValueError("cwd_not_allowed") from exc
-    if not resolved.is_dir():
-        raise ValueError("cwd_not_allowed")
-    absolute = Path(os.path.abspath(cwd))
-    if os.path.normcase(str(resolved)) != os.path.normcase(str(absolute)):
-        raise ValueError("cwd_not_allowed")
+    resolved: Path | None = None
+    if strict:
+        if not path.is_absolute():
+            raise ValueError("cwd_not_allowed")
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError("cwd_not_allowed") from exc
+        if not resolved.is_dir():
+            raise ValueError("cwd_not_allowed")
+        absolute = Path(os.path.abspath(cwd))
+        if os.path.normcase(str(resolved)) != os.path.normcase(str(absolute)):
+            raise ValueError("cwd_not_allowed")
+    else:
+        if not path.is_absolute() and not cwd.startswith(("/", "\\")):
+            raise ValueError("cwd_not_allowed")
     if cwd_allowlist:
         for root in cwd_allowlist:
-            try:
-                allowed = Path(root).resolve(strict=True)
-            except OSError:
-                continue
-            if resolved.is_relative_to(allowed):
+            if strict:
+                try:
+                    allowed = Path(root).resolve(strict=True)
+                except OSError:
+                    continue
+                if resolved is not None and resolved.is_relative_to(allowed):
+                    return
+            elif _lexically_within(cwd, root):
                 return
         raise ValueError("cwd_not_allowed")
 
@@ -398,7 +432,7 @@ class StdioTransport:
         if max_response_bytes < 1:
             raise ValueError("invalid_response_limit")
         if integration.cwd is not None:
-            _validate_cwd(integration.cwd, cwd_allowlist)
+            validate_cwd(integration.cwd, cwd_allowlist)
         self.command = integration.command
         self.args = list(integration.args)
         self.cwd = integration.cwd
@@ -415,19 +449,28 @@ class StdioTransport:
             stdout = b""
             try:
                 env = self._environment(home)
-                kwargs: dict[str, object] = {
-                    "stdin": asyncio.subprocess.PIPE,
-                    "stdout": asyncio.subprocess.PIPE,
-                    "stderr": asyncio.subprocess.DEVNULL,
-                    "cwd": self.cwd,
-                    "env": env,
-                }
-                if os.name != "nt":
-                    kwargs["start_new_session"] = True
                 try:
-                    process = await asyncio.create_subprocess_exec(
-                        self.command, *self.args, **kwargs
-                    )
+                    if os.name != "nt":
+                        process = await asyncio.create_subprocess_exec(
+                            self.command,
+                            *self.args,
+                            stdin=asyncio.subprocess.PIPE,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.DEVNULL,
+                            cwd=self.cwd,
+                            env=env,
+                            start_new_session=True,
+                        )
+                    else:
+                        process = await asyncio.create_subprocess_exec(
+                            self.command,
+                            *self.args,
+                            stdin=asyncio.subprocess.PIPE,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.DEVNULL,
+                            cwd=self.cwd,
+                            env=env,
+                        )
                 except OSError as exc:
                     raise TransportUnavailable("transport_unavailable") from exc
                 try:
@@ -599,4 +642,5 @@ __all__ = [
     "TransportTimeout",
     "TransportUnavailable",
     "build_transport",
+    "validate_cwd",
 ]

@@ -26,6 +26,12 @@ from pda_security.tools import (
 )
 
 
+def _revalidate_tool_error(exc: Exception) -> ToolError:
+    if type(exc).__name__ == "IntegrationUnavailable":
+        return ToolError("integration_unavailable", 503)
+    return ToolError("tool_unavailable", 503)
+
+
 class ToolService:
     def __init__(
         self,
@@ -71,7 +77,12 @@ class ToolService:
     ) -> tuple[RegisteredTool, ToolArguments, Literal["allow"]]:
         tool, validated = self._validate(tool_id, arguments)
         if tool.revalidate is not None:
-            await tool.revalidate()
+            try:
+                await tool.revalidate()
+            except ToolError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - revalidator outage fails closed.
+                raise _revalidate_tool_error(exc) from None
         decision = await self.policy.evaluate_async(
             tool.definition, validated, principal, mail_send=self.mail_send
         )
@@ -293,6 +304,9 @@ class ToolService:
             tool, validated = await self.check_async(call, current, tool_id, arguments)
         except asyncio.CancelledError:
             await self.finish(call, "blocked")
+            raise
+        except ToolError as exc:
+            await self.finish(call, "blocked", code=exc.code)
             raise
         except Exception:
             await self.finish(call, "blocked")

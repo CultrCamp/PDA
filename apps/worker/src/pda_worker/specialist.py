@@ -28,6 +28,8 @@ from pda_agents import (
     UnknownAgentRole,
     coerce_role,
 )
+from pda_mcp.model import MCPServerUnavailable
+from pda_persistence.integrations import IntegrationUnavailable
 from pda_scheduler import (
     AgentRunStart,
     AgentRunStatus,
@@ -42,6 +44,7 @@ from pda_scheduler import (
     effective_priority,
 )
 from pda_security.service import ToolService
+from pda_security.tools import ToolError
 from pda_worker.reconciler import SlotInspector
 
 logger = logging.getLogger(__name__)
@@ -85,6 +88,10 @@ RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
         "llm_unavailable",
         "timeout",
         "rate_limited",
+        "integration_unavailable",
+        "tool_unavailable",
+        "tool_storage_unavailable",
+        "transport_unavailable",
     }
 )
 
@@ -492,6 +499,30 @@ class SpecialistWorker:
                 checkpoint_ref=request.checkpoint_ref,
                 llm_called=False,
                 llm_failed=False,
+            )
+        except ToolError as exc:
+            return RoleExecutionResult(
+                status=RoleExecutionStatus.FAILED,
+                role=request.intake.role,
+                error_code=exc.code,
+                usage=request.usage,
+                checkpoint_ref=request.checkpoint_ref,
+            )
+        except MCPServerUnavailable as exc:
+            return RoleExecutionResult(
+                status=RoleExecutionStatus.FAILED,
+                role=request.intake.role,
+                error_code=exc.code,
+                usage=request.usage,
+                checkpoint_ref=request.checkpoint_ref,
+            )
+        except IntegrationUnavailable:
+            return RoleExecutionResult(
+                status=RoleExecutionStatus.FAILED,
+                role=request.intake.role,
+                error_code="integration_unavailable",
+                usage=request.usage,
+                checkpoint_ref=request.checkpoint_ref,
             )
         except Exception:
             logger.exception(
