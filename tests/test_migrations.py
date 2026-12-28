@@ -1583,13 +1583,16 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                         )
                         == expected_source_text
                     )
-                    assert json.loads(
-                        cipher.decrypt(
-                            message_part_row.data_cipher,
-                            message_part_row.key_version,
-                            part_id.bytes,
+                    assert (
+                        json.loads(
+                            cipher.decrypt(
+                                message_part_row.data_cipher,
+                                message_part_row.key_version,
+                                part_id.bytes,
+                            )
                         )
-                    ) == expected_data
+                        == expected_data
+                    )
                     assert message_part_row.widget_version == expected_version
 
                     widget_row = (
@@ -1622,13 +1625,16 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                         )
                         == expected_source_text
                     )
-                    assert json.loads(
-                        cipher.decrypt(
-                            widget_row.data_cipher,
-                            widget_row.key_version,
-                            part_id.bytes,
+                    assert (
+                        json.loads(
+                            cipher.decrypt(
+                                widget_row.data_cipher,
+                                widget_row.key_version,
+                                part_id.bytes,
+                            )
                         )
-                    ) == expected_data
+                        == expected_data
+                    )
 
             integrations = PostgresIntegrationStore(sessions, cipher)
             registry = await integrations.list_widgets(owner_id, integration_id)
@@ -1722,10 +1728,7 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                     try:
                         with pytest.raises(IntegrityError):
                             await connection.execute(
-                                text(
-                                    f"UPDATE {table_name} "
-                                    "SET placement = 'sidebar'"
-                                )
+                                text(f"UPDATE {table_name} SET placement = 'sidebar'")
                             )
                     finally:
                         await savepoint.rollback()
@@ -1762,9 +1765,7 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                 guideline_html,
             ]
             assert [part.widget_version for part in replayed_widgets] == [2, 3]
-            registry_after = await integrations.list_widgets(
-                owner_id, integration_id
-            )
+            registry_after = await integrations.list_widgets(owner_id, integration_id)
             assert [widget.widget_id for widget in registry_after] == [
                 "card",
                 "guide",

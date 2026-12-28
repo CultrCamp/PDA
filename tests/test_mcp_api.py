@@ -164,9 +164,9 @@ def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() ->
             headers=_headers(client),
         )
         assert patched.status_code == 200
-        items = client.get(
-            f"/api/v1/integrations/{integration_id}/widgets"
-        ).json()["items"]
+        items = client.get(f"/api/v1/integrations/{integration_id}/widgets").json()[
+            "items"
+        ]
         assert [item["widget_id"] for item in items] == [
             "plain-card",
             "legacy-card",
