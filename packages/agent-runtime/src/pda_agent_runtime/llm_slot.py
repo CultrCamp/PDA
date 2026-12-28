@@ -425,14 +425,14 @@ class LLMSlotStore:
         async with engine.begin() as migration:
             await _migrate_v1_to_v2(migration)
 
-    async def _load_state(self) -> SlotState:
+    async def _read_row(self) -> Mapping[str, Any] | None:
         # One connection reads schema version, subscription identity and row.
         # mode=rw allows SQLite to recover a hot journal. It never creates an
         # empty database when existing state is unavailable.
         engine = await self._engine._engine_for_loop()
         async with engine.connect() as connection:
             await self._ensure_schema(connection)
-            row = (
+            return (
                 (
                     await connection.execute(
                         slot_table.select().where(slot_table.c.singleton == 1)
@@ -441,22 +441,19 @@ class LLMSlotStore:
                 .mappings()
                 .first()
             )
-        if row is None or row["subscription_id"] != str(self._subscription_id):
+
+    def _checked_row(self, row: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        if row is None:
+            raise LLMSlotUnavailable("The durable LLM slot record is missing")
+        if row["subscription_id"] != str(self._subscription_id):
             raise LLMSlotUnavailable("The LLM slot subscription does not match")
-        return _state_from_row(row)
+        return row
+
+    async def _load_state(self) -> SlotState:
+        return _state_from_row(self._checked_row(await self._read_row()))
 
     async def _prepare(self) -> None:
-        engine = await self._engine._engine_for_loop()
-        async with engine.connect() as connection:
-            await self._ensure_schema(connection)
-            row = (
-                await connection.execute(
-                    text("SELECT subscription_id FROM slot WHERE singleton = 1")
-                )
-            ).first()
-        identity = row[0] if row is not None else None
-        if identity != str(self._subscription_id):
-            raise LLMSlotUnavailable("The LLM slot subscription does not match")
+        self._checked_row(await self._read_row())
 
     def request_id(self) -> UUID | None:
         return self.state().request_id
@@ -479,9 +476,9 @@ class LLMSlotStore:
             statement = (
                 update(slot_table)
                 .where(
-                    slot_table.c.singleton == 1,
-                    slot_table.c.request_id == str(current.request_id),
-                    slot_table.c.owner_epoch == current.owner_epoch,
+                    *_LockedSlot._owner_conditions(
+                        current.request_id, current.owner_epoch
+                    )
                 )
                 .values(
                     lifecycle_state="unknown",
