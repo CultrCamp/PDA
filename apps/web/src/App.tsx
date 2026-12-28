@@ -86,6 +86,7 @@ import {
   RealtimeEventTracker,
   shouldRetryAfterOnline,
   shouldScheduleReconnectAfterLoadFailure,
+  streamErrorFinalizesSpeech,
   turnStateForLifecycleEvent,
 } from "./realtime";
 import type {
@@ -971,9 +972,12 @@ export function App() {
           },
           onError: ({ transport, policyClosed }) => {
             if (controller.signal.aborted) return;
-            // If the stream dropped, speech.completed may never arrive; let the
-            // player clean up once scheduled audio ends (or immediately if idle).
-            textPerformanceRef.current?.completeGeneration();
+            // Only a permanent policy closure ends the active speech generation.
+            // Transient drops keep it open so reconnect can deliver remaining
+            // speech chunks without a premature "음성 합성 결과가 없습니다." status.
+            if (streamErrorFinalizesSpeech(policyClosed)) {
+              textPerformanceRef.current?.completeGeneration();
+            }
             setActiveTransport(null);
             if (!navigator.onLine) {
               setConnection("오프라인");

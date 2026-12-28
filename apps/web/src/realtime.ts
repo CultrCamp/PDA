@@ -288,6 +288,15 @@ export function chatEventFinalizesSpeech(type: string): boolean {
   return type === "chat.cancelled" || type === "chat.failed";
 }
 
+/**
+ * Only permanent stream closure (policy closure) may end the active speech
+ * generation. Transient drops (SSE reconnect, WS 1006) keep the generation
+ * open so remaining or replayed speech chunks still play after reconnect.
+ */
+export function streamErrorFinalizesSpeech(policyClosed: boolean): boolean {
+  return Boolean(policyClosed);
+}
+
 export function buildRealtimeUrl(
   transport: RealtimeTransport,
   afterSeq: number,
