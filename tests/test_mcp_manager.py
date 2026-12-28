@@ -15,7 +15,7 @@ import pytest
 from pydantic import JsonValue, ValidationError
 
 from pda_mcp.catalog import build_owner_tools
-from pda_mcp.manager import MCPManager
+from pda_mcp.manager import MCPManager, ToolDisabled
 from pda_mcp.model import (
     MAX_TOOL_DESCRIPTION_CHARS,
     MAX_TOOL_SCHEMA_HASH_CHARS,
@@ -32,7 +32,11 @@ from pda_mcp.model import (
 )
 from pda_mcp.oauth import pkce_challenge
 from pda_mcp.store import InMemoryIntegrationStore
-from pda_mcp.transports import MockMCPTransport
+from pda_mcp.transports import (
+    MockMCPTransport,
+    StreamableHttpTransport,
+    TransportUnavailable,
+)
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
 from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_persistence.tools import MemoryToolStore
@@ -157,14 +161,14 @@ def test_refresh_clamps_tool_description_and_skips_invalid_schema_hash(
                     "schema_hash": "a" * 500,
                 },
                 {
-                    "name": "bad_chars_hash",
+                    "name": "bad_chars_hash\nforged",
                     "description": "x",
                     "schema_hash": "hash 1",
                 },
                 {
                     "name": "nonstr_hash",
                     "description": "x",
-                    "schema_hash": 123,
+                    "schema_hash": 314159265358979,
                 },
                 {"name": "missing_hash", "description": 42},
             ]
@@ -187,6 +191,10 @@ def test_refresh_clamps_tool_description_and_skips_invalid_schema_hash(
         ]
         assert len(warnings) == 3
         assert all(len(message) < 200 for message in warnings)
+        assert all("\n" not in message for message in warnings)
+        assert all("a" * 500 not in message for message in warnings)
+        assert all("hash 1" not in message for message in warnings)
+        assert all("314159265358979" not in message for message in warnings)
 
     asyncio.run(exercise())
 
@@ -1071,6 +1079,424 @@ def test_manager_call_tool_rechecks_tool_snapshot_before_transport(
             )
         assert isinstance(excinfo.value, MCPServerUnavailable)
         assert excinfo.value.code == expected_code
+        assert transport.calls == []
+
+    asyncio.run(exercise())
+
+
+def test_bundled_integration_transport_change_downgrades_source_to_user() -> None:
+    async def exercise() -> None:
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST, "other.example.test"}),
+        )
+        owner = uuid4()
+        created = await manager.register(
+            owner, _http("bundled"), source=IntegrationSource.BUNDLED
+        )
+        assert created.source is IntegrationSource.BUNDLED
+        relabeled = await manager.update(
+            owner, created.id, IntegrationUpdate(label="renamed")
+        )
+        assert relabeled.source is IntegrationSource.BUNDLED
+        moved = await manager.update(
+            owner,
+            created.id,
+            IntegrationUpdate(endpoint="https://other.example.test/mcp"),
+        )
+        assert moved.source is IntegrationSource.USER
+        assert (await manager.get(owner, created.id)).source is IntegrationSource.USER
+
+    asyncio.run(exercise())
+
+
+def test_default_transport_factory_forwards_validator_and_private_flag() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        validator = _mapped_validator({HTTP_HOST: {"10.0.0.1"}})
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            validator=validator,
+        )
+        created = await manager.register(owner, _http("monitoring", enabled=False))
+        integration = await manager.get(owner, created.id)
+        transport = await manager._transport(integration)
+        assert isinstance(transport, StreamableHttpTransport)
+        assert transport._validator is manager._validator
+        assert transport._allow_private_network is False
+        with pytest.raises(TransportUnavailable, match="endpoint_not_allowed"):
+            await transport.list_tools()
+
+        allowed_validator = _mapped_validator({HTTP_HOST: {"10.0.0.1"}})
+        allowed = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            validator=allowed_validator,
+            allow_private_network=True,
+        )
+        created_allowed = await allowed.register(
+            owner, _http("monitoring", enabled=False)
+        )
+        integration_allowed = await allowed.get(owner, created_allowed.id)
+        allowed_transport = await allowed._transport(integration_allowed)
+        assert isinstance(allowed_transport, StreamableHttpTransport)
+        assert allowed_transport._validator is allowed._validator
+        assert allowed_transport._allow_private_network is True
+        destination = await allowed_transport._validated_destination(
+            integration_allowed.endpoint
+        )
+        assert destination.pinned_ip == "10.0.0.1"
+
+    asyncio.run(exercise())
+
+
+def test_queued_call_rechecks_tool_snapshot_after_slot_release() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        release = asyncio.Event()
+        started: list[str] = []
+
+        class BlockingTransport(MockMCPTransport):
+            async def call_tool(
+                self, name: str, arguments: Mapping[str, Any]
+            ) -> dict[str, object]:
+                started.append(name)
+                if len(started) == 1:
+                    await release.wait()
+                return await super().call_tool(name, arguments)
+
+        transport = BlockingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ],
+            results={"status": {"ok": True}},
+        )
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+            max_concurrency=1,
+        )
+        integration = await manager.register(
+            owner, _http("monitoring"), source=IntegrationSource.BUNDLED
+        )
+        original = (await store.list_tools(owner, integration.id))[0]
+        first = asyncio.create_task(
+            manager.call_tool(
+                owner,
+                integration.id,
+                "status",
+                {},
+                expected_integration=integration,
+                expected_tool=original,
+                expected_effect=Effect.SERVER_READ,
+            )
+        )
+        await asyncio.sleep(0)
+        assert started == ["status"]
+        second = asyncio.create_task(
+            manager.call_tool(
+                owner,
+                integration.id,
+                "status",
+                {},
+                expected_integration=integration,
+                expected_tool=original,
+                expected_effect=Effect.SERVER_READ,
+            )
+        )
+        await asyncio.sleep(0)
+        await store.replace_tools(
+            owner,
+            integration.id,
+            [original.model_copy(update={"enabled": False})],
+        )
+        release.set()
+        assert await first == {"ok": True}
+        with pytest.raises(ToolDisabled) as excinfo:
+            await second
+        assert excinfo.value.code == "tool_disabled"
+        assert started == ["status"]
+
+    asyncio.run(exercise())
+
+
+def test_call_tool_rechecks_tool_snapshot_after_transport_preparation() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        store = InMemoryIntegrationStore()
+        transport = _TrackingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ],
+            results={"status": {"ok": True}},
+        )
+
+        async def discover(integration, config):
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ]
+
+        async def transport_factory(integration, secret):
+            del secret
+            tools = await store.list_tools(owner, integration.id)
+            await store.replace_tools(
+                owner,
+                integration.id,
+                [tools[0].model_copy(update={"enabled": False})],
+            )
+            return transport
+
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=transport_factory,
+        )
+        manager.discover = discover
+        integration = await manager.register(
+            owner, _http("monitoring"), source=IntegrationSource.BUNDLED
+        )
+        original = (await store.list_tools(owner, integration.id))[0]
+        with pytest.raises(ToolDisabled) as excinfo:
+            await manager.call_tool(
+                owner,
+                integration.id,
+                "status",
+                {},
+                expected_integration=integration,
+                expected_tool=original,
+                expected_effect=Effect.SERVER_READ,
+            )
+        assert excinfo.value.code == "tool_disabled"
+        assert transport.calls == []
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mutation", ["disable", "delete"])
+def test_call_tool_rejects_integration_mutation_after_catalog_snapshot(
+    mutation: str,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _TrackingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ],
+            results={"status": {"ok": True}},
+        )
+        store = InMemoryIntegrationStore()
+
+        async def discover(integration, config):
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ]
+
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        manager.discover = discover
+        integration = await manager.register(
+            owner, _http("monitoring"), source=IntegrationSource.BUNDLED
+        )
+        original = (await store.list_tools(owner, integration.id))[0]
+        if mutation == "disable":
+            await store.update_integration(
+                integration.model_copy(update={"enabled": False})
+            )
+            with pytest.raises(MCPServerUnavailable, match="integration_disabled"):
+                await manager.call_tool(
+                    owner,
+                    integration.id,
+                    "status",
+                    {},
+                    expected_integration=integration,
+                    expected_tool=original,
+                    expected_effect=Effect.SERVER_READ,
+                )
+        else:
+            await store.delete_integration(owner, integration.id)
+            with pytest.raises(IntegrationMissing, match="integration_missing"):
+                await manager.call_tool(
+                    owner,
+                    integration.id,
+                    "status",
+                    {},
+                    expected_integration=integration,
+                    expected_tool=original,
+                    expected_effect=Effect.SERVER_READ,
+                )
+        assert transport.calls == []
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mutation", ["disable", "delete"])
+def test_call_tool_rechecks_integration_after_transport_preparation(
+    mutation: str,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _TrackingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ],
+            results={"status": {"ok": True}},
+        )
+        store = InMemoryIntegrationStore()
+
+        async def discover(integration, config):
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ]
+
+        async def transport_factory(integration, secret):
+            del secret
+            if mutation == "disable":
+                await store.update_integration(
+                    integration.model_copy(update={"enabled": False})
+                )
+            else:
+                await store.delete_integration(owner, integration.id)
+            return transport
+
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=transport_factory,
+        )
+        manager.discover = discover
+        integration = await manager.register(
+            owner, _http("monitoring"), source=IntegrationSource.BUNDLED
+        )
+        original = (await store.list_tools(owner, integration.id))[0]
+        with pytest.raises(MCPServerUnavailable, match="integration_disabled"):
+            await manager.call_tool(
+                owner,
+                integration.id,
+                "status",
+                {},
+                expected_integration=integration,
+                expected_tool=original,
+                expected_effect=Effect.SERVER_READ,
+            )
+        assert transport.calls == []
+
+    asyncio.run(exercise())
+
+
+def test_tool_service_marks_call_blocked_when_tool_disabled_before_dispatch() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _TrackingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ],
+            results={"status": {"ok": True}},
+        )
+        store = InMemoryIntegrationStore()
+
+        async def discover(integration, config):
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ]
+
+        async def transport_factory(integration, secret):
+            del secret
+            tools = await store.list_tools(owner, integration.id)
+            await store.replace_tools(
+                owner,
+                integration.id,
+                [tools[0].model_copy(update={"enabled": False})],
+            )
+            return transport
+
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=transport_factory,
+        )
+        manager.discover = discover
+        await manager.register(
+            owner, _http("monitoring"), source=IntegrationSource.BUNDLED
+        )
+        registered = await build_owner_tools(manager, owner)
+        assert [tool.definition.tool_id for tool in registered] == ["monitoring.status"]
+        tool_store = MemoryToolStore()
+        service = ToolService(tool_store, ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        reader = _reader(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "monitoring",
+            "payload": {},
+        }
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "monitoring.status",
+            arguments,
+            uuid4(),
+        )
+        with pytest.raises(ToolDisabled) as excinfo:
+            await service.execute(reader, call.id, "monitoring.status", arguments)
+        assert excinfo.value.code == "tool_disabled"
+        assert tool_store.calls[call.id].status == "blocked"
+        blocked = [
+            audit
+            for audit in tool_store.audit
+            if audit.call_id == call.id and audit.event == "denied"
+        ]
+        assert blocked
+        assert blocked[-1].code == "tool_disabled"
         assert transport.calls == []
 
     asyncio.run(exercise())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
@@ -19,6 +20,7 @@ from pda_mcp.model import (
     Integration,
     IntegrationCreate,
     IntegrationKind,
+    IntegrationMissing,
     IntegrationRepository,
     IntegrationSource,
     IntegrationTool,
@@ -28,6 +30,7 @@ from pda_mcp.model import (
     MCPServerUnavailable,
     OAuth2Flow,
     WidgetSpec,
+    _validate_schema_hash,
     validate_mcp_auth,
 )
 from pda_mcp.oauth import (
@@ -44,7 +47,7 @@ from pda_mcp.oauth import (
     serialize_secret_blob,
 )
 from pda_mcp.templates import validate_widget_spec
-from pda_mcp.transports import MCPTransport, TransportUnavailable
+from pda_mcp.transports import MCPTransport, TransportUnavailable, build_transport
 from pda_security.safe_destination import SafeDestinationValidator
 from pda_security.tools import Effect, ToolError
 
@@ -71,9 +74,31 @@ def _parse_schema_hash(value: object) -> str | None:
         return None
     if len(value) > MAX_TOOL_SCHEMA_HASH_CHARS:
         return None
-    if any(ord(char) < 0x21 or ord(char) > 0x7E for char in value):
+    try:
+        return _validate_schema_hash(value)
+    except ValueError:
         return None
-    return value
+
+
+def _build_default_transport(
+    integration: Integration,
+    secret: str | None,
+    *,
+    command_allowlist: frozenset[str],
+    cwd_allowlist: frozenset[str],
+    max_concurrency: int,
+    validator: SafeDestinationValidator,
+    allow_private_network: bool,
+) -> MCPTransport:
+    return build_transport(
+        integration,
+        command_allowlist=command_allowlist,
+        cwd_allowlist=cwd_allowlist,
+        secret=secret,
+        max_concurrency=max_concurrency,
+        validator=validator,
+        allow_private_network=allow_private_network,
+    )
 
 
 def _host(endpoint: str) -> str:
@@ -155,11 +180,22 @@ class MCPManager:
         self.command_allowlist = command_allowlist
         self.cwd_allowlist = cwd_allowlist
         self.http_allowlist = http_allowlist
-        self.transport_factory = transport_factory
         self._oauth_http_transport = oauth_http_transport
         self._oauth_timeout_seconds = oauth_timeout_seconds
         self._validator = validator or SafeDestinationValidator()
         self._allow_private_network = allow_private_network
+        if transport_factory is None and (
+            validator is not None or allow_private_network
+        ):
+            transport_factory = functools.partial(
+                _build_default_transport,
+                command_allowlist=command_allowlist,
+                cwd_allowlist=cwd_allowlist,
+                max_concurrency=max_concurrency,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
+            )
+        self.transport_factory = transport_factory
         self._oauth_states = PendingOAuthStore()
 
     async def _transport(self, integration: Integration) -> MCPTransport | None:
@@ -266,12 +302,17 @@ class MCPManager:
         queued = slots.locked()
         async with slots:
             if queued:
-                current = await self.get(owner_id, integration_id)
-                if not current.enabled:
-                    raise MCPServerUnavailable("integration_disabled")
-                if current != integration:
-                    raise MCPServerUnavailable("integration_changed")
-                integration = current
+                integration = await self._recheck_integration(
+                    owner_id, integration_id, integration
+                )
+            transport = await self._transport(integration)
+            if transport is None:
+                raise MCPServerUnavailable("transport_unavailable")
+            # Re-check after transport preparation (e.g. OAuth token refresh)
+            # and immediately before dispatch so concurrent mutation fails closed.
+            integration = await self._recheck_integration(
+                owner_id, integration_id, integration
+            )
             await self._check_tool_snapshot(
                 owner_id,
                 integration,
@@ -279,13 +320,33 @@ class MCPManager:
                 expected_tool=expected_tool,
                 expected_effect=expected_effect,
             )
-            transport = await self._transport(integration)
-            if transport is None:
-                raise MCPServerUnavailable("transport_unavailable")
             try:
                 return await transport.call_tool(name, arguments)
             except TransportUnavailable as exc:
                 raise MCPServerUnavailable(str(exc)) from exc
+
+    async def _recheck_integration(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        previous: Integration,
+    ) -> Integration:
+        try:
+            current = await self.repository.get_integration(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        if not current.enabled:
+            raise MCPServerUnavailable("integration_disabled")
+        # OAuth refresh may legitimately persist a new secret_ref/updated_at.
+        normalized = current.model_copy(
+            update={
+                "secret_ref": previous.secret_ref,
+                "updated_at": previous.updated_at,
+            }
+        )
+        if normalized != previous:
+            raise MCPServerUnavailable("integration_changed")
+        return current
 
     async def _check_tool_snapshot(
         self,
@@ -487,7 +548,12 @@ class MCPManager:
         return False, None
 
     async def update(
-        self, owner_id: UUID, integration_id: UUID, patch: IntegrationUpdate
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        patch: IntegrationUpdate,
+        *,
+        preserve_bundled: bool = False,
     ) -> Integration:
         current = await self.repository.get_integration(owner_id, integration_id)
         updates = patch.model_dump(exclude_unset=True, exclude_none=True)
@@ -502,6 +568,16 @@ class MCPManager:
             return current
         previous_secret = await self.repository.get_secret(owner_id, integration_id)
         changes: dict[str, object] = dict(updates)
+        if (
+            not preserve_bundled
+            and current.source is IntegrationSource.BUNDLED
+            and any(
+                field in updates and updates[field] != getattr(current, field)
+                for field in ("endpoint", "command", "args", "cwd")
+            )
+        ):
+            # Re-pointing a bundled integration revokes trusted BUNDLED provenance.
+            changes["source"] = IntegrationSource.USER
         changes["updated_at"] = _utc_now()
         updated = current.model_copy(update=changes)
         should_write_secret, new_secret_value = self._resolve_secret_update(
@@ -692,7 +768,7 @@ class MCPManager:
             schema_hash = _parse_schema_hash(item.get("schema_hash", ""))
             if schema_hash is None:
                 logger.warning(
-                    "mcp_tool_schema_hash_rejected integration_id=%s tool=%s",
+                    "mcp_tool_schema_hash_rejected integration_id=%s tool=%r",
                     integration.id,
                     name[:128],
                 )

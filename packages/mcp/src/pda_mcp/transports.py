@@ -443,6 +443,9 @@ class StdioTransport:
                     if isinstance(exc, asyncio.CancelledError):
                         raise
                     raise TransportTimeout("transport_timeout") from exc
+                except BaseException:
+                    await self._stop(process)
+                    raise
             finally:
                 shutil.rmtree(home, ignore_errors=True)
         if process is None or process.returncode != 0:

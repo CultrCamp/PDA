@@ -1004,3 +1004,42 @@ def test_oauth_token_request_pins_public_destination_and_disables_redirects_and_
     assert client_options
     assert all(options.get("trust_env") is False for options in client_options)
     assert all(options.get("follow_redirects") is False for options in client_options)
+
+
+def test_stdio_transport_stops_child_on_unexpected_read_error(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class BrokenStdout:
+        async def read(self, _size: int = -1) -> bytes:
+            raise ConnectionResetError("reset")
+
+    process = _FakeProcess([])
+    process.stdout = BrokenStdout()  # type: ignore[assignment]
+    captured: dict[str, object] = {}
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+        captured["kwargs"] = kwargs
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd=str(tmp_path),
+            ),
+            command_allowlist=frozenset({"python"}),
+        )
+        with pytest.raises(ConnectionResetError):
+            await transport.call_tool("status", {})
+
+    asyncio.run(exercise())
+    assert process.killed is True
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert not Path(env["HOME"]).exists()

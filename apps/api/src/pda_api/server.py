@@ -480,15 +480,17 @@ def create_server_app(
                 command_allowlist = command_allowlist | {bundled_command}
             app.state.bundled_mcp_command = bundled_command
             integration_store = PostgresIntegrationStore(sessions, chat_cipher)
+            mcp_cwd_allowlist = frozenset(config.mcp_cwd_allowlist)
             app.state.mcp_manager = MCPManager(
                 integration_store,
                 command_allowlist=command_allowlist,
-                cwd_allowlist=frozenset(config.mcp_cwd_allowlist),
+                cwd_allowlist=mcp_cwd_allowlist,
                 http_allowlist=frozenset(config.mcp_http_allowlist),
                 max_concurrency=config.mcp_max_concurrency,
                 transport_factory=lambda integration, secret: build_transport(
                     integration,
                     command_allowlist=command_allowlist,
+                    cwd_allowlist=mcp_cwd_allowlist,
                     secret=secret,
                     timeout=config.mcp_timeout_seconds,
                     max_concurrency=config.mcp_max_concurrency,

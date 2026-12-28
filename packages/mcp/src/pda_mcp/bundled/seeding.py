@@ -92,6 +92,7 @@ async def ensure_bundled_integrations(
                         owner_id,
                         bundled.id,
                         IntegrationUpdate(command=executable, args=desired),
+                        preserve_bundled=True,
                     )
                 continue
             if any(item.label == spec.label for item in existing):

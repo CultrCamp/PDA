@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_mcp.model import (
+    MAX_TOOL_DESCRIPTION_CHARS,
     Integration,
     IntegrationLabelConflict,
     IntegrationMissing,
@@ -42,6 +44,8 @@ from pda_persistence.schema import (
 )
 from pda_persistence.settings import ChatCipher
 from pda_security.tools import Effect
+
+logger = logging.getLogger(__name__)
 
 
 class IntegrationUnavailable(RuntimeError):
@@ -86,10 +90,13 @@ def _secret_binding(owner_id: UUID, logical_ref: str) -> bytes:
 
 
 def _row_to_tool(row) -> IntegrationTool:
+    description = row["description"]
+    if isinstance(description, str):
+        description = description[:MAX_TOOL_DESCRIPTION_CHARS]
     return IntegrationTool(
         integration_id=row["integration_id"],
         name=row["name"],
-        description=row["description"],
+        description=description,
         schema_hash=row["schema_hash"],
         effect=Effect(row["effect"]),
         enabled=row["enabled"],
@@ -352,7 +359,19 @@ class PostgresIntegrationStore:
                 .mappings()
                 .all()
             )
-        return [_row_to_tool(row) for row in rows]
+        tools: list[IntegrationTool] = []
+        for row in rows:
+            try:
+                tools.append(_row_to_tool(row))
+            except ValueError:
+                # Legacy/malformed rows must not take down the owner's catalog.
+                # Log only a bounded identifier, never raw stored values.
+                logger.warning(
+                    "mcp_tool_row_rejected integration_id=%s tool=%r",
+                    integration_id,
+                    str(row["name"])[:128],
+                )
+        return tools
 
     async def replace_tools(
         self, owner_id: UUID, integration_id: UUID, tools: list[IntegrationTool]
