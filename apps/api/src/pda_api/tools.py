@@ -1,7 +1,7 @@
 """Authenticated tool boundary; effects are provided only by server adapters."""
 
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Header, Request
@@ -53,15 +53,26 @@ def install_tools(
     service = ToolService(store, registry or ToolRegistry(), mail_send=mail_send)
     app.state.tools = service
 
-    async def principal(request: Request, *, revalidate: bool = False) -> Principal:
-        owner_id = await auth.authorize(request, revalidate=revalidate)
+    async def principal(
+        request: Request,
+        *,
+        revalidate: bool = False,
+        operation: Literal["prepare", "execute", "read"],
+    ) -> Principal:
+        owner_id = await auth.authorize(request, revalidate=revalidate, purpose="tool")
         failure = None
         identity = None
         async with auth.transaction() as tx:
             now = time.time()
             try:
                 if not revalidate:
-                    auth.rate(tx.state, "tools", now)
+                    auth.rate(
+                        tx.state,
+                        f"tool:{owner_id}:{operation}",
+                        now,
+                        limit=auth.settings.tool_limit,
+                        window=auth.settings.tool_window,
+                    )
                 session_id = None
                 if auth.settings.mode == "enforce":
                     session = auth.session(tx.state, request, now)
@@ -99,7 +110,7 @@ def install_tools(
     async def resolve_service(request: Request, tool_id: str) -> ToolService:
         if tool_id in service.registry.tools or "." not in tool_id:
             return service
-        owner = await auth.authorize(request)
+        owner = await auth.authorize(request, purpose="tool")
         return await owner_source_service(app, service, owner, tool_id)
 
     @app.post("/api/v1/tools/calls", status_code=201)
@@ -107,7 +118,7 @@ def install_tools(
         request: Request, body: ToolRequest, idempotency_key: Annotated[UUID, Header()]
     ) -> ToolProposal:
         async def reader(*, revalidate: bool = False) -> Principal:
-            return await principal(request, revalidate=revalidate)
+            return await principal(request, revalidate=revalidate, operation="prepare")
 
         bound = await resolve_service(request, body.tool_id)
         call = await bound.prepare(
@@ -133,7 +144,7 @@ def install_tools(
         call_id: UUID, body: ToolRequest, request: Request
     ) -> ExecutionReceipt:
         async def reader(*, revalidate: bool = False) -> Principal:
-            return await principal(request, revalidate=revalidate)
+            return await principal(request, revalidate=revalidate, operation="execute")
 
         bound = await resolve_service(request, body.tool_id)
         return await bound.execute(reader, call_id, body.tool_id, body.arguments)
@@ -141,7 +152,7 @@ def install_tools(
     @app.get("/api/v1/tools/calls/{call_id}")
     async def get(call_id: UUID, request: Request) -> ToolCall:
         async def reader(*, revalidate: bool = False) -> Principal:
-            return await principal(request, revalidate=revalidate)
+            return await principal(request, revalidate=revalidate, operation="read")
 
         return await service.get(reader, call_id)
 

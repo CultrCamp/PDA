@@ -23,8 +23,8 @@ def test_authority_changes_during_auth_revalidation_prevent_dispatch(
         clock = [now]
         monkeypatch.setattr("pda_security.service.time.time", lambda: clock[0])
 
-        async def delayed(request, *, revalidate=False):
-            principal = await original(request, revalidate=revalidate)
+        async def delayed(request, *, revalidate=False, purpose="api"):
+            principal = await original(request, revalidate=revalidate, purpose=purpose)
             if revalidate:
                 if change == "expiry":
                     clock[0] = now + 301

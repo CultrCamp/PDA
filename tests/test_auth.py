@@ -3,6 +3,7 @@ import hashlib
 import json
 import secrets
 import time
+from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives import hashes
@@ -17,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.tools import MemoryToolStore
 
 
 def test_auth_defaults_to_enforce_and_rejects_unsafe_configuration() -> None:
@@ -610,3 +612,118 @@ def test_concurrent_setup_ceremonies_create_only_one_owner():
                 )
             )
         assert sorted(responses) == [200, 401]
+
+
+def test_disabled_general_api_does_not_consume_auth_attempt_budget():
+    app, store, token = fixture(mode="disabled", attempt_limit=2)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        owner_id = store.state.owner_id
+        assert owner_id is not None
+        client.cookies.clear()
+        for _ in range(5):
+            assert client.get("/api/v1/messages").status_code == 503
+        bucket = f"api:disabled:{owner_id}"
+        assert len(store.state.attempts[bucket]) == 5
+        assert store.state.attempts.get("auth", []) == []
+        assert post(client, "recover", {"code": "wrong"}).status_code == 401
+        assert post(client, "recover", {"code": "wrong"}).status_code == 401
+        assert post(client, "recover", {"code": "wrong"}).status_code == 429
+
+
+def test_disabled_api_and_tool_buckets_are_independent():
+    app, store, token = fixture(mode="disabled", api_limit=1, tool_limit=1)
+    app.state.tools.repository = MemoryToolStore()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        owner_id = store.state.owner_id
+        assert owner_id is not None
+        client.cookies.clear()
+        assert client.get("/api/v1/messages").status_code == 503
+        assert client.get("/api/v1/messages").status_code == 429
+        missing = uuid4()
+        assert client.get(f"/api/v1/tools/calls/{missing}").status_code == 404
+        assert client.get(f"/api/v1/tools/calls/{missing}").status_code == 429
+        assert len(store.state.attempts[f"api:disabled:{owner_id}"]) == 1
+        assert len(store.state.attempts[f"tool:{owner_id}:read"]) == 1
+
+
+def test_legacy_attempts_format_still_enforced_and_ignored_for_new_buckets():
+    app, store, token = fixture(
+        mode="disabled", attempt_limit=2, api_limit=5, tool_limit=5
+    )
+    app.state.tools.repository = MemoryToolStore()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        client.cookies.clear()
+        now = time.time()
+        store.state.attempts = {
+            "auth": [now] * 2,
+            "disabled": [now] * 100,
+            "tools": [now] * 100,
+        }
+        for _ in range(5):
+            assert client.get("/api/v1/messages").status_code == 503
+        assert client.get("/api/v1/messages").status_code == 429
+        missing = uuid4()
+        assert client.get(f"/api/v1/tools/calls/{missing}").status_code == 404
+        assert post(client, "recover", {"code": "wrong"}).status_code == 429
+        assert len(store.state.attempts["disabled"]) == 100
+        assert len(store.state.attempts["tools"]) == 100
+
+
+def test_up_only_login_keeps_session_but_is_not_uv_fresh():
+    app, store, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, device).status_code == 200
+        assert post(client, "logout").status_code == 200
+        options = post(client, "login-options").json()
+        assert (
+            complete(
+                client, options, device, flags=AuthenticatorData.FLAG.UP
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/v1/auth/status").json()["authenticated"]
+        active = [item for item in store.state.sessions.values() if not item.revoked]
+        assert len(active) == 1
+        assert active[0].verified == 0
+        assert post(client, "recovery-codes").status_code == 401
+
+
+def test_rotation_preserves_uv_freshness():
+    app, store, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, device).status_code == 200
+        original_verified = next(iter(store.state.sessions.values())).verified
+        assert original_verified > 0
+        assert post(client, "rotate").status_code == 200
+        rotated = [item for item in store.state.sessions.values() if not item.revoked]
+        assert len(rotated) == 1
+        assert rotated[0].verified == original_verified
+        assert post(client, "recovery-codes").status_code == 200
+        stale = time.time() - 301
+        for item in store.state.sessions.values():
+            item.verified = stale
+        assert post(client, "rotate").status_code == 200
+        rotated = [item for item in store.state.sessions.values() if not item.revoked]
+        assert len(rotated) == 1
+        assert rotated[0].verified == stale
+        assert post(client, "recovery-codes").status_code == 401
+
+
+def test_uv_backed_login_is_uv_fresh():
+    app, store, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, device).status_code == 200
+        assert post(client, "logout").status_code == 200
+        options = post(client, "login-options").json()
+        before = time.time()
+        assert complete(client, options, device).status_code == 200
+        active = [item for item in store.state.sessions.values() if not item.revoked]
+        assert len(active) == 1
+        assert before <= active[0].verified <= time.time()
+        assert post(client, "recovery-codes").status_code == 200

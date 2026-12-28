@@ -606,6 +606,23 @@ def test_uncertain_remote_effect_is_not_reexecuted(failure):
         assert len(calls) == 1
 
 
+def test_tool_rate_limit_uses_tool_bucket_not_auth_attempt_limit():
+    app, auth_store, token, _, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        settings = app.state.auth.settings
+        app.state.auth.settings = settings.model_copy(
+            update={"attempt_limit": 1, "tool_limit": 5}
+        )
+        for _ in range(5):
+            assert tool_post(client).status_code == 201
+        assert tool_post(client).status_code == 429
+        owner_id = auth_store.state.owner_id
+        assert len(auth_store.state.attempts[f"tool:{owner_id}:prepare"]) == 5
+        assert auth_store.state.attempts.get("auth", []) == []
+        assert calls == []
+
+
 @pytest.mark.parametrize("mode", ["enforce", "disabled"])
 def test_rate_limit_does_not_release_effects(mode):
     app, _, token, _, _, calls = tool_fixture(Effect.DOCUMENT_WRITE, mode)
@@ -615,7 +632,7 @@ def test_rate_limit_does_not_release_effects(mode):
             client.cookies.clear()
         assert tool_post(client).status_code == 201
         settings = app.state.auth.settings
-        app.state.auth.settings = settings.model_copy(update={"attempt_limit": 1})
+        app.state.auth.settings = settings.model_copy(update={"tool_limit": 1})
         assert tool_post(client).status_code == 429
         assert calls == []
 

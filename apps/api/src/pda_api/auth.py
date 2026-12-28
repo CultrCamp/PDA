@@ -63,6 +63,10 @@ class AuthSettings(BaseModel):
     recovery_seconds: PositiveInt = 2592000
     attempt_limit: PositiveInt = 20
     attempt_window: PositiveInt = 300
+    api_limit: PositiveInt = 600
+    api_window: PositiveInt = 60
+    tool_limit: PositiveInt = 600
+    tool_window: PositiveInt = 60
 
     @model_validator(mode="after")
     def canonical(self):
@@ -218,7 +222,11 @@ class AuthService:
             )
 
     async def authorize(
-        self, request: Request | WebSocket, *, revalidate: bool = False
+        self,
+        request: Request | WebSocket,
+        *,
+        revalidate: bool = False,
+        purpose: Literal["api", "tool"] = "api",
     ) -> UUID:
         mutation = isinstance(request, WebSocket) or request.method not in (
             "GET",
@@ -238,8 +246,14 @@ class AuthService:
                 if tx.state.owner_id is None:
                     raise HTTPException(401)
                 if self.settings.mode == "disabled":
-                    if not revalidate:
-                        self.rate(tx.state, "disabled", now)
+                    if not revalidate and purpose == "api":
+                        self.rate(
+                            tx.state,
+                            f"api:disabled:{tx.state.owner_id}",
+                            now,
+                            limit=self.settings.api_limit,
+                            window=self.settings.api_window,
+                        )
                 else:
                     session = self.session(tx.state, request, now)
                     if session.recovery:
@@ -277,14 +291,21 @@ class AuthService:
             raise AuthFailure(403, "csrf_rejected")
 
     def rate(
-        self, state: AuthState, bucket: str, now: float, *, record: bool = True
+        self,
+        state: AuthState,
+        bucket: str,
+        now: float,
+        *,
+        record: bool = True,
+        limit: int | None = None,
+        window: int | None = None,
     ) -> None:
+        effective_limit = self.settings.attempt_limit if limit is None else limit
+        effective_window = self.settings.attempt_window if window is None else window
         entries = [
-            at
-            for at in state.attempts.get(bucket, [])
-            if at > now - self.settings.attempt_window
+            at for at in state.attempts.get(bucket, []) if at > now - effective_window
         ]
-        if len(entries) >= self.settings.attempt_limit:
+        if len(entries) >= effective_limit:
             raise AuthFailure(429, "rate_limited")
         state.attempts[bucket] = [*entries, now] if record else entries
 
@@ -297,6 +318,7 @@ class AuthService:
         *,
         recovery: bool = False,
         expires: float | None = None,
+        verified: float = 0,
     ) -> None:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         absolute = expires or now + (
@@ -310,7 +332,7 @@ class AuthService:
             issued=now,
             seen=now,
             expires=absolute,
-            verified=now if not recovery else 0,
+            verified=verified,
             recovery=recovery,
         )
         response.set_cookie(
@@ -601,6 +623,7 @@ def dispatch(
             auth_data = service.server.register_complete(
                 challenge.state, credential_response
             )
+            uv = auth_data.is_user_verified()
             data = auth_data.credential_data
             if data is None:
                 raise ValueError("Missing credential")
@@ -621,13 +644,18 @@ def dispatch(
                 state.challenges.clear()
             if session:
                 session.revoked = True
-            service.issue_session(state, response, now, identifier)
+            service.issue_session(
+                state, response, now, identifier, verified=now if uv else 0
+            )
         else:
             credential = service.server.authenticate_complete(
                 challenge.state, credentials, credential_response
             )
             item = state.credentials[websafe_encode(credential.credential_id)]
             assertion = AuthenticationResponse.from_dict(credential_response)
+            uv = assertion.response.authenticator_data.is_user_verified()
+            if purpose == "reauth" and not uv:
+                raise HTTPException(401)
             counter = assertion.response.authenticator_data.counter
             if (item.counter or counter) and counter <= item.counter:
                 raise HTTPException(401)
@@ -646,6 +674,7 @@ def dispatch(
                 now,
                 item.id,
                 expires=session.expires if session else None,
+                verified=now if uv else 0,
             )
         response.delete_cookie(FLOW, secure=True, httponly=True, samesite="strict")
         return {"ok": True}
@@ -665,7 +694,7 @@ def dispatch(
         for session in state.sessions.values():
             session.revoked = True
         state.challenges.clear()
-        service.issue_session(state, response, now, None, recovery=True)
+        service.issue_session(state, response, now, None, recovery=True, verified=0)
         return {"ok": True, "registration_required": True}
     session = service.session(state, request, now)
     service.csrf(session, request)
@@ -712,13 +741,15 @@ def dispatch(
         return {"codes": codes}
     if action == "rotate":
         session.revoked = True
-        service.issue_session(
-            state, response, now, session.credential_id, expires=session.expires
-        )
         # Rotation preserves the previous authentication time.
-        for item in state.sessions.values():
-            if item.issued == now and not item.revoked:
-                item.verified = session.verified
+        service.issue_session(
+            state,
+            response,
+            now,
+            session.credential_id,
+            expires=session.expires,
+            verified=session.verified,
+        )
     elif action == "revoke-credential":
         selected = state.credentials.get(str(body.get("id", "")))
         if selected is None or selected.revoked:
