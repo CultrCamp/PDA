@@ -26,7 +26,11 @@ from pda_memory import (
     build_neutral_prompt,
     parse_calibration_output,
 )
-from pda_memory.calibration import load_neutral_system_prompt
+from pda_memory.calibration import (
+    NEUTRAL_PROMPT_BUNDLE,
+    load_neutral_prompt_bundle,
+    load_neutral_system_prompt,
+)
 from pda_providers.llm import LLMCompleted, LLMRequest, LLMTextDelta
 
 
@@ -573,18 +577,29 @@ def test_neutral_calibration_prompt_manifest_and_hash_are_verified(
     root = files("pda_memory").joinpath("prompts", "neutral_calibration")
     manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
     prompt_bytes = root.joinpath("prompt.md").read_bytes()
-    prompt_text = prompt_bytes.decode("utf-8")
+    normalized = prompt_bytes.replace(b"\r\n", b"\n")
+    prompt_text = normalized.decode("utf-8")
 
     assert manifest["role"] == "neutral_calibration"
     assert manifest["prompt_version"] == 1
     assert manifest["prompt_file"] == "prompt.md"
-    assert manifest["prompt_sha256"] == hashlib.sha256(prompt_bytes).hexdigest()
+    assert manifest["prompt_sha256"] == hashlib.sha256(normalized).hexdigest()
     assert manifest["input_schema"] == "NeutralCalibrationRequest"
     assert manifest["output_schema"] == "NeutralCalibrationProposal"
     assert manifest["allowed_tool_classes"] == []
     assert manifest["execution_mode"] == "llm"
     assert NEUTRAL_SYSTEM_PROMPT == prompt_text
     assert load_neutral_system_prompt() == prompt_text
+    assert NEUTRAL_PROMPT_BUNDLE.role == "neutral_calibration"
+    assert NEUTRAL_PROMPT_BUNDLE.prompt_version == manifest["prompt_version"]
+    assert NEUTRAL_PROMPT_BUNDLE.prompt_file == manifest["prompt_file"]
+    assert NEUTRAL_PROMPT_BUNDLE.prompt_sha256 == manifest["prompt_sha256"]
+    assert NEUTRAL_PROMPT_BUNDLE.input_schema == "NeutralCalibrationRequest"
+    assert NEUTRAL_PROMPT_BUNDLE.output_schema == "NeutralCalibrationProposal"
+    assert NEUTRAL_PROMPT_BUNDLE.allowed_tool_classes == ()
+    assert NEUTRAL_PROMPT_BUNDLE.execution_mode == "llm"
+    assert NEUTRAL_PROMPT_BUNDLE.prompt_text == prompt_text
+    assert load_neutral_prompt_bundle() == NEUTRAL_PROMPT_BUNDLE
 
     def write_case(
         name: str, *, prompt: bytes = prompt_bytes, **changes: object

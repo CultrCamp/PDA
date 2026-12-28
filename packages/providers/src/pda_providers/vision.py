@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
-import json
 import math
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -17,6 +15,7 @@ from uuid import UUID
 
 import httpx2
 
+from pda_agents.prompt_bundle import PromptBundle, load_prompt_bundle
 from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.openai_compatible import (
     IPResolver,
@@ -27,86 +26,29 @@ from pda_providers.openai_compatible import (
 )
 from pda_request_queue import QueueConfig, RequestQueue, RequestQueueFull
 
-_PROMPT_MANIFEST_KEYS = frozenset(
-    {
-        "role",
-        "prompt_version",
-        "prompt_file",
-        "prompt_sha256",
-        "input_schema",
-        "output_schema",
-        "allowed_tool_classes",
-        "execution_mode",
-    }
-)
-_HEX_DIGITS = frozenset("0123456789abcdef")
 
-
-def _load_prompt_bundle(directory: Traversable | Path, *, expected_role: str) -> str:
-    manifest_path = directory.joinpath("manifest.json")
-    try:
-        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"cannot read prompt manifest: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise TypeError("prompt manifest must be a mapping")
-    if set(raw) != _PROMPT_MANIFEST_KEYS:
-        raise ValueError("prompt manifest fields are invalid")
-    if raw["role"] != expected_role:
-        raise ValueError("prompt manifest role mismatch")
-    version = raw["prompt_version"]
-    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        raise ValueError("prompt_version must be a positive integer")
-    prompt_file = raw["prompt_file"]
-    if (
-        not isinstance(prompt_file, str)
-        or not prompt_file
-        or prompt_file != Path(prompt_file).name
-        or "/" in prompt_file
-        or "\\" in prompt_file
-    ):
-        raise ValueError("prompt_file must be a plain file name")
-    digest = raw["prompt_sha256"]
-    if (
-        not isinstance(digest, str)
-        or len(digest) != 64
-        or any(character not in _HEX_DIGITS for character in digest)
-    ):
-        raise ValueError("prompt_sha256 must be a lowercase hex digest")
-    for schema_field in ("input_schema", "output_schema"):
-        value = raw[schema_field]
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{schema_field} must be a non-empty string")
-    tools = raw["allowed_tool_classes"]
-    if not isinstance(tools, list) or any(not isinstance(item, str) for item in tools):
-        raise ValueError("allowed_tool_classes must be a list of strings")
-    if tools:
-        raise ValueError("allowed_tool_classes must be empty")
-    if raw["execution_mode"] != "llm":
-        raise ValueError("execution_mode must be llm")
-    prompt_path = directory.joinpath(prompt_file)
-    try:
-        prompt_bytes = prompt_path.read_bytes()
-        prompt_text = prompt_bytes.decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValueError(f"cannot read prompt: {exc}") from exc
-    if hashlib.sha256(prompt_bytes).hexdigest() != digest:
-        raise ValueError("prompt sha256 does not match manifest")
-    if not prompt_text.strip():
-        raise ValueError("prompt is empty")
-    return prompt_text
-
-
-def load_vision_prompt(resources: Traversable | Path | None = None) -> str:
+def load_vision_prompt_bundle(
+    resources: Traversable | Path | None = None,
+) -> PromptBundle:
     directory = (
         resources
         if resources is not None
         else files("pda_providers").joinpath("prompts", "vision")
     )
-    return _load_prompt_bundle(directory, expected_role="vision")
+    return load_prompt_bundle(
+        directory,
+        expected_role="vision",
+        expected_input_schema="VisionRequest",
+        expected_output_schema="VisionResult",
+    )
 
 
-DEFAULT_VISION_PROMPT = load_vision_prompt()
+def load_vision_prompt(resources: Traversable | Path | None = None) -> str:
+    return load_vision_prompt_bundle(resources).prompt_text
+
+
+VISION_PROMPT_BUNDLE: PromptBundle = load_vision_prompt_bundle()
+DEFAULT_VISION_PROMPT: str = VISION_PROMPT_BUNDLE.prompt_text
 MAX_VISION_IMAGE_BYTES = 10 * 1024 * 1024
 SUPPORTED_VISION_MIMES = frozenset({"image/png", "image/jpeg", "image/webp"})
 

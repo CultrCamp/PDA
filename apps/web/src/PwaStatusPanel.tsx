@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { syncStatusLabel } from "./pwa";
 import type { InstallSupportInfo } from "./pwa";
 import type { RealtimeTransport, TransportPreference } from "./realtime";
 import { PushSubscriptionsSection } from "./PushSubscriptionsSection";
@@ -14,11 +15,12 @@ export interface PwaStatusPanelProps {
   readonly swUpdateAvailable: boolean;
   readonly onApplySwUpdate: () => void;
   readonly online: boolean;
+  readonly connected: boolean;
+  readonly synced: boolean;
   readonly connectionLabel: string;
   readonly activeTransport: RealtimeTransport | null;
   readonly transportPreference: TransportPreference;
   readonly onTransportChange: (next: TransportPreference) => void;
-  readonly lastEventSeq: number;
   readonly backendMode: "normal" | "degraded" | "unknown";
   readonly onResync: () => void;
   readonly swRegistration?: ServiceWorkerRegistration | null;
@@ -35,11 +37,12 @@ export function PwaStatusPanel({
   swUpdateAvailable,
   onApplySwUpdate,
   online,
+  connected,
+  synced,
   connectionLabel,
   activeTransport,
   transportPreference,
   onTransportChange,
-  lastEventSeq,
   backendMode,
   onResync,
   swRegistration = null,
@@ -164,7 +167,14 @@ export function PwaStatusPanel({
                   : "연결 안 됨"}
             </dd>
             <dt>동기화 상태</dt>
-            <dd>{lastEventSeq > 0 ? "최신" : "확인 중"}</dd>
+            <dd>
+              {syncStatusLabel({
+                online,
+                connected,
+                synced,
+                reconnecting: connectionLabel === "다시 연결 중",
+              })}
+            </dd>
             <dt>서버 상태</dt>
             <dd>
               {backendMode === "degraded"

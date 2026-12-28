@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 from typing import Any
 
@@ -14,7 +13,6 @@ from pda_decision_providers.config import EvaluateMode, RestDecisionProviderConf
 from pda_decision_providers.errors import (
     DecisionProviderUnavailable,
     DecisionTimeout,
-    DecisionUnauthorized,
 )
 from pda_decision_providers.headers import (
     build_common_headers,
@@ -320,29 +318,19 @@ class RestDecisionProvider(BaseDecisionProvider):
             raw_metadata=payload.get("metadata", {}) or {},
         )
 
-    async def _health(self) -> ProviderHealthStatus:
-        headers = {"Accept": "application/json"}
-        headers.update(auth_headers(self._auth))
-        timeout = min(self._config.timeout_ms / 1000, 10.0)
-        url = self._config.base_url.rstrip("/")
+    async def _health_client(
+        self, socket_timeout: float, url: str
+    ) -> httpx2.AsyncClient:
         transport = await self._validated_transport(url)
-        try:
-            async with asyncio.timeout(timeout):
-                async with self._client(timeout, transport) as client:
-                    response = await client.get(url, headers=headers)
-        except (TimeoutError, httpx2.TimeoutException) as exc:
-            raise DecisionTimeout("Decision provider health check timed out") from exc
-        except httpx2.HTTPError as exc:
-            raise DecisionProviderUnavailable(
-                "Decision provider health check transport failed"
-            ) from exc
-        if response.status_code in (401, 403):
-            raise DecisionUnauthorized("Decision provider rejected credentials")
-        if response.status_code >= 500:
-            raise DecisionProviderUnavailable(
-                f"Decision provider returned HTTP {response.status_code}"
-            )
-        return ProviderHealthStatus(
-            provider_id=self.provider_id,
-            healthy=200 <= response.status_code < 300,
+        return self._client(socket_timeout, transport)
+
+    async def _health(self) -> ProviderHealthStatus:
+        base = self._config.base_url.rstrip("/")
+        decision_url = f"{base}/{self._config.evaluate_path.strip('/')}"
+        return await self._probe_health(
+            base_url=self._config.base_url,
+            health_path=self._config.health_path,
+            decision_url=decision_url,
+            timeout_ms=self._config.timeout_ms,
+            client_factory=self._health_client,
         )

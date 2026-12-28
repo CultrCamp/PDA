@@ -518,7 +518,7 @@ class EphemeralConversationStore:
             sequences = [
                 event.seq for event in session.events if event.stream_id == turn_id
             ]
-            return min(sequences) if sequences else 0
+            return max(0, min(sequences) - 1) if sequences else 0
 
     async def job_counts(self, owner_id: UUID) -> dict[TurnState, int]:
         async with self._lock:

@@ -1,0 +1,3 @@
+packages/*/src/*/prompts/** text eol=lf
+packages/agents/src/pda_agents/resources/**/prompt.md text eol=lf
+packages/agent-runtime/src/pda_agent_runtime/persona/*.md text eol=lf

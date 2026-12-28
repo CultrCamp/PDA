@@ -9,6 +9,9 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 
+import httpx2
+
+from pda_decision_providers.auth import auth_headers
 from pda_decision_providers.circuit import (
     CircuitBreaker,
     CircuitOpenError,
@@ -29,6 +32,7 @@ from pda_decision_providers.errors import (
     DecisionProviderUnavailable,
     DecisionQueueFull,
     DecisionTimeout,
+    DecisionUnauthorized,
     UnsupportedError,
 )
 from pda_decision_providers.metrics import DecisionMetrics
@@ -151,25 +155,30 @@ class BaseDecisionProvider(ABC):
     ) -> CanonicalDecisionResponse:
         start = time.perf_counter()
         model_id = request.target.model_id
-        probe_admitted = False
+        try:
+            self._breaker.allow()
+        except CircuitOpenError:
+            self._metrics.record_circuit_state(
+                self.provider_id, self._breaker.state.value
+            )
+            return await self._fallback_or_raise(
+                request,
+                DecisionProviderUnavailable("Circuit breaker is open"),
+                reason="circuit_open",
+            )
+
+        probe_admitted = self._breaker.state is CircuitState.HALF_OPEN
         outcome_recorded = False
         try:
-            try:
-                self._breaker.allow()
-            except CircuitOpenError:
-                self._metrics.record_circuit_state(self.provider_id, "open")
-                return await self._fallback_or_raise(
-                    request,
-                    DecisionProviderUnavailable("Circuit breaker is open"),
-                    reason="circuit_open",
-                )
-            probe_admitted = self._breaker.state is CircuitState.HALF_OPEN
-            self._metrics.record_circuit_state(self.provider_id, self._breaker.state)
-
+            self._metrics.record_circuit_state(
+                self.provider_id, self._breaker.state.value
+            )
             response = await self._retry_loop(request)
             self._breaker.record_success()
             outcome_recorded = True
-            self._metrics.record_circuit_state(self.provider_id, self._breaker.state)
+            self._metrics.record_circuit_state(
+                self.provider_id, self._breaker.state.value
+            )
             latency_ms = int((time.perf_counter() - start) * 1000)
             self._metrics.record_request(
                 provider_id=self.provider_id,
@@ -184,7 +193,7 @@ class BaseDecisionProvider(ABC):
                 self._breaker.record_failure()
                 outcome_recorded = True
                 self._metrics.record_circuit_state(
-                    self.provider_id, self._breaker.state
+                    self.provider_id, self._breaker.state.value
                 )
             if exc.code in _RETRYABLE:
                 return await self._fallback_or_raise(request, exc)
@@ -316,6 +325,58 @@ class BaseDecisionProvider(ABC):
                 "error_code": error_code,
             },
         )
+
+    # -- health probing ----------------------------------------------------
+
+    async def _probe_health(
+        self,
+        *,
+        base_url: str,
+        health_path: str | None,
+        decision_url: str,
+        timeout_ms: int,
+        client_factory: Callable[[float, str], Awaitable[httpx2.AsyncClient]],
+    ) -> ProviderHealthStatus:
+        headers = {"Accept": "application/json"}
+        headers.update(auth_headers(self._auth))
+        timeout = min(timeout_ms / 1000, 10.0)
+        root = base_url.rstrip("/")
+        target = f"{root}{health_path}" if health_path else root
+        try:
+            async with asyncio.timeout(timeout):
+                async with await client_factory(timeout, target) as client:
+                    response = await client.get(target, headers=headers)
+                if not health_path and response.status_code in (404, 405):
+                    async with await client_factory(
+                        timeout, decision_url
+                    ) as fallback_client:
+                        response = await fallback_client.get(
+                            decision_url, headers=headers
+                        )
+                    return self._health_status(
+                        response.status_code, allow_method_not_allowed=True
+                    )
+                return self._health_status(response.status_code)
+        except (TimeoutError, httpx2.TimeoutException) as exc:
+            raise DecisionTimeout("Decision provider health check timed out") from exc
+        except httpx2.HTTPError as exc:
+            raise DecisionProviderUnavailable(
+                "Decision provider health check transport failed"
+            ) from exc
+
+    def _health_status(
+        self, status_code: int, *, allow_method_not_allowed: bool = False
+    ) -> ProviderHealthStatus:
+        if status_code in (401, 403):
+            raise DecisionUnauthorized("Decision provider rejected credentials")
+        if status_code >= 500:
+            raise DecisionProviderUnavailable(
+                f"Decision provider returned HTTP {status_code}"
+            )
+        healthy = 200 <= status_code < 300 or (
+            allow_method_not_allowed and status_code == 405
+        )
+        return ProviderHealthStatus(provider_id=self.provider_id, healthy=healthy)
 
     # -- subclass hooks ----------------------------------------------------
 

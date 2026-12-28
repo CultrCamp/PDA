@@ -4,8 +4,11 @@ import {
   RealtimeEventTracker,
   applyTurnLifecycle,
   buildRealtimeUrl,
+  eventsCatchUpFailureNeedsFullSync,
+  eventsCatchUpNeedsFullSync,
   mergeMessages,
   messageCatchUpCursor,
+  shouldRetryAfterOnline,
   shouldScheduleReconnectAfterLoadFailure,
   turnStateForLifecycleEvent,
 } from "../src/realtime.ts";
@@ -13,10 +16,11 @@ import {
   detectInstallSupport,
   isCacheableShellPath,
   shouldCacheResponse,
+  syncStatusLabel,
 } from "../src/pwa.ts";
 import { renderServiceWorker } from "../sw-plugin.ts";
 import { describeDegradedDiagnostics, detectBlockedSlot } from "../src/slotDiagnostics.ts";
-import { isTurnFinished, turnOutcome } from "../src/chatTurn.ts";
+import { isTurnFinished, replyFailureMessage, turnOutcome } from "../src/chatTurn.ts";
 import type { ChatEvent, Message } from "../src/chat.ts";
 import type { OpsDiagnostics } from "../src/slotDiagnostics.ts";
 
@@ -273,6 +277,103 @@ test("initial load failure schedules reconnect when online even at attempt zero"
   assert.equal(shouldScheduleReconnectAfterLoadFailure(true, 3), true);
 });
 
+test("offline initial load failure retries when the browser online event fires", () => {
+  // Offline failures skip the reconnect timer, so the online event is the retry trigger.
+  assert.equal(shouldScheduleReconnectAfterLoadFailure(false, 0), false);
+  assert.equal(shouldRetryAfterOnline(true, true, false), true);
+  // A disconnected stream also reconnects on online.
+  assert.equal(shouldRetryAfterOnline(true, false, false), true);
+  // Already loaded and connected: skip to avoid duplicate attempt bumps.
+  assert.equal(shouldRetryAfterOnline(true, false, true), false);
+  assert.equal(shouldRetryAfterOnline(false, true, false), false);
+});
+
+test("failed turn lifecycle carries error_code to both rows so guidance updates immediately", () => {
+  const codes = ["rate_limited", "provider_busy", "timeout"] as const;
+  const defaultMessage = replyFailureMessage(null);
+  const messages: Message[] = [
+    {
+      id: "m1",
+      conversation_id: "c1",
+      turn_id: "t1",
+      sequence: 1,
+      role: "user",
+      text: "질문",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:00Z",
+      version: 2,
+    },
+    {
+      id: "m2",
+      conversation_id: "c1",
+      turn_id: "t1",
+      sequence: 2,
+      role: "assistant",
+      text: "",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:01Z",
+      version: 2,
+    },
+    {
+      id: "m3",
+      conversation_id: "c1",
+      turn_id: "t2",
+      sequence: 3,
+      role: "user",
+      text: "다른 질문",
+      state: "running",
+      error_code: null,
+      created_at: "2026-12-20T12:00:02Z",
+      version: 1,
+    },
+  ];
+
+  for (const code of codes) {
+    const failed = applyTurnLifecycle(messages, "t1", "failed", code);
+    for (const row of failed.slice(0, 2)) {
+      assert.equal(row.state, "failed");
+      assert.equal(row.error_code, code);
+      assert.equal(row.version, 2);
+      const guidance = replyFailureMessage(row.error_code);
+      assert.notEqual(guidance, defaultMessage);
+      assert.equal(guidance, replyFailureMessage(code));
+    }
+    assert.equal(failed[2], messages[2]);
+  }
+
+  // Leaving a failed state clears the stale failure code.
+  const failed = applyTurnLifecycle(messages, "t1", "failed", "rate_limited");
+  const recovered = applyTurnLifecycle(failed, "t1", "succeeded");
+  assert.equal(recovered[0].state, "succeeded");
+  assert.equal(recovered[0].error_code, null);
+  assert.equal(recovered[1].state, "succeeded");
+  assert.equal(recovered[1].error_code, null);
+
+  // Same-state updates keep a REST error code such as expiry.
+  const expired: Message[] = [
+    { ...messages[0], state: "succeeded", error_code: "expired" },
+  ];
+  assert.equal(applyTurnLifecycle(expired, "t1", "succeeded"), expired);
+});
+
+test("event catch-up detects pruned gaps and recovers non-401 failures with full sync", () => {
+  const events = (...seqs: number[]) => seqs.map((seq) => ({ seq }));
+  assert.equal(eventsCatchUpNeedsFullSync(0, events(5)), false);
+  assert.equal(eventsCatchUpNeedsFullSync(10, []), false);
+  assert.equal(eventsCatchUpNeedsFullSync(10, events(11)), false);
+  assert.equal(eventsCatchUpNeedsFullSync(10, events(12)), true);
+  assert.equal(eventsCatchUpNeedsFullSync(10, events(11, 12)), false);
+  assert.equal(eventsCatchUpNeedsFullSync(10, events(11, 13)), true);
+  assert.equal(eventsCatchUpNeedsFullSync(10, events(11, 12, 14)), true);
+  assert.equal(eventsCatchUpNeedsFullSync(10, events(11, 12, 13)), false);
+
+  assert.equal(eventsCatchUpFailureNeedsFullSync(new Error("network")), true);
+  assert.equal(eventsCatchUpFailureNeedsFullSync({ status: 503 }), true);
+  assert.equal(eventsCatchUpFailureNeedsFullSync({ status: 401 }), false);
+});
+
 test("buildRealtimeUrl constructs WS and SSE URLs with cursor parameter", () => {
   assert.equal(
     buildRealtimeUrl("ws", 12, { protocol: "https:", host: "companion.test" }),
@@ -375,6 +476,20 @@ test("PWA cache policy caches static shell only and blocks API and no-store resp
     ),
     false,
   );
+});
+
+test("syncStatusLabel reflects connectivity and sync completion independent of event count", () => {
+  // Offline wins even if the client was previously connected and synced.
+  assert.equal(syncStatusLabel({ online: false, connected: true, synced: true }), "오프라인");
+  assert.equal(syncStatusLabel({ online: false, connected: false, synced: false }), "오프라인");
+  assert.equal(syncStatusLabel({ online: true, connected: false, synced: true }), "연결 끊김");
+  assert.equal(
+    syncStatusLabel({ online: true, connected: false, synced: false, reconnecting: true }),
+    "다시 연결 중",
+  );
+  assert.equal(syncStatusLabel({ online: true, connected: true, synced: false }), "확인 중");
+  // A brand-new account with zero events is up to date once connected and synced.
+  assert.equal(syncStatusLabel({ online: true, connected: true, synced: true }), "최신");
 });
 
 test("detectInstallSupport classifies installed, prompt-ready, iOS manual, and unsupported environments", () => {

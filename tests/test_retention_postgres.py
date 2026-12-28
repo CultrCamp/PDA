@@ -8,6 +8,7 @@ from sqlalchemy import func, insert, select
 
 from pda_memory import MemoryEngine, MemoryProposal, MemorySource
 from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.chat import ChatConflict
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.memory import PostgresMemoryStore
@@ -16,6 +17,7 @@ from pda_persistence.retention import PostgresRetentionStore
 from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import (
     attachment_blob,
+    chat_job,
     chat_submission,
     conversation,
     deletion_tombstone,
@@ -417,5 +419,95 @@ async def _exercise_retention_rollback(dsn: str, monkeypatch) -> None:
         policy = await store.get(owner_id)
         assert policy.version == 0
         assert policy.retention_days == 30
+    finally:
+        await engine.dispose()
+
+
+def test_postgres_retention_resend_after_receipt_and_message_expiry_conflicts(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_resend_after_expiry(postgres_dsn))
+
+
+async def _exercise_resend_after_expiry(dsn: str) -> None:
+    url = dsn
+    assert await apply_migrations(url, Path("migrations")) != []
+    owner_id, persona_id = uuid4(), uuid4()
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(persona_id=persona_id, tone="concise")
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=uuid4(), owner_id=owner_id, persona_id=persona_id
+                )
+            )
+        chat = PostgresChat(sessions, cipher)
+        key = uuid4()
+        turn = await chat.submit(owner_id, key, "synthetic original", uuid4())
+        claim = await chat.claim(owner_id, uuid4())
+        assert claim is not None
+        await chat.finish(claim, "chat.completed", reply="synthetic reply")
+
+        later = datetime.now(UTC) + timedelta(days=31)
+        result = await chat.cleanup_expired(owner_id, later)
+        assert result.messages_expired == 2
+
+        async with sessions() as session:
+            receipt_count = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(chat_submission)
+                    .where(
+                        chat_submission.c.owner_id == owner_id,
+                        chat_submission.c.idempotency_key == key,
+                    )
+                )
+            ).scalar_one()
+            user_message = (
+                await session.execute(
+                    select(message.c.content_cipher, message.c.key_version).where(
+                        message.c.turn_id == turn.id,
+                        message.c.role == "user",
+                    )
+                )
+            ).one()
+        assert receipt_count == 0
+        assert user_message.content_cipher is None
+        assert user_message.key_version is None
+
+        with pytest.raises(ChatConflict):
+            await chat.submit(owner_id, key, "synthetic original", uuid4())
+
+        async with sessions() as session:
+            jobs = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(chat_job)
+                    .where(chat_job.c.idempotency_key == key)
+                )
+            ).scalar_one()
+            receipts = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(chat_submission)
+                    .where(
+                        chat_submission.c.owner_id == owner_id,
+                        chat_submission.c.idempotency_key == key,
+                    )
+                )
+            ).scalar_one()
+        assert jobs == 1
+        assert receipts == 0
     finally:
         await engine.dispose()

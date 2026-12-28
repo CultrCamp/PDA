@@ -10,6 +10,7 @@ import {
   RealtimeEventTracker,
   chatEventFinalizesSpeech,
   parseRealtimeEvent,
+  streamErrorFinalizesSpeech,
 } from "../src/realtime.ts";
 import { VoiceSession } from "../src/voice.ts";
 
@@ -710,6 +711,40 @@ test("SpeechPerformance keeps speech_disabled suppression across beginTurn and b
   assert.equal(player.plays.length, 2);
   assert.equal(player.plays[1]?.meta?.generationId, "gen-2");
   assert.equal(player.isStopped, false);
+});
+
+test("streamErrorFinalizesSpeech only closes speech on policy closure", () => {
+  assert.equal(streamErrorFinalizesSpeech(false), false);
+  assert.equal(streamErrorFinalizesSpeech(true), true);
+});
+
+test("transient stream drop preserves active speech generation while policy closure finalizes it", () => {
+  const { player, performance } = createPerformance();
+  performance.beginGeneration("gen-1");
+  performance.handleEvent({ type: "voice.plan", payload: planPayload() });
+  performance.handleEvent({ type: "speech.chunk", payload: chunkPayload() });
+  assert.equal(player.plays.length, 1);
+
+  // Transient drop (policyClosed === false): onError does not call
+  // completeGeneration(), so the active generation stays open.
+  if (streamErrorFinalizesSpeech(false)) performance.completeGeneration();
+  assert.equal(player.completes, 0);
+  // Reconnect delivers the remaining chunk for the same generation.
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ segment_index: 1 }),
+  });
+  assert.equal(player.plays.length, 2);
+
+  // Policy closure (policyClosed === true) finalizes the generation.
+  if (streamErrorFinalizesSpeech(true)) performance.completeGeneration();
+  assert.equal(player.completes, 1);
+  // Late chunks from the finalized generation are discarded.
+  performance.handleEvent({
+    type: "speech.chunk",
+    payload: chunkPayload({ segment_index: 2 }),
+  });
+  assert.equal(player.plays.length, 2);
 });
 
 test("SpeechPerformance completeGeneration finalizes when speech.completed is missed", () => {

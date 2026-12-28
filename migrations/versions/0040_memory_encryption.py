@@ -1,7 +1,7 @@
-"""0039_memory_encryption.sql
+"""0040_memory_encryption.sql
 
 Revision ID: c4e8b2a6f1d3
-Revises: f1b6d3e9c4a2
+Revises: d9e3a5f7b2c4
 Create Date: 2026-12-28
 
 """
@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from sqlalchemy.dialects.postgresql import BYTEA
 
 revision = "c4e8b2a6f1d3"
-down_revision = "f1b6d3e9c4a2"
+down_revision = "d9e3a5f7b2c4"
 branch_labels = None
 depends_on = None
 

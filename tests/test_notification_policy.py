@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from pda_notifications.delivery import quiet_deferral_until
 from pda_notifications.policy import (
     NotificationPolicy,
     QuietHours,
@@ -276,6 +277,37 @@ def test_decide_routing_preserves_exemptions_with_service_timezone() -> None:
     )
     assert exempt.push_allowed is True
     assert exempt.deferred_by_quiet_hours is False
+
+
+def test_quiet_deferral_until_returns_quiet_end_only_when_deferred() -> None:
+    quiet = QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    policy = NotificationPolicy(quiet_hours=quiet)
+    inside = datetime(2026, 12, 23, 23, 30, tzinfo=UTC)
+    outside = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
+
+    assert quiet_deferral_until("NORMAL", policy, inside) == datetime(
+        2026, 12, 24, 7, 0, tzinfo=UTC
+    )
+    assert quiet_deferral_until("NORMAL", policy, outside) is None
+    assert quiet_deferral_until("HIGH", policy, inside) is None
+    assert quiet_deferral_until("LOW", policy, inside) is None
+    assert quiet_deferral_until("NORMAL", NotificationPolicy(), inside) is None
+    exempt = NotificationPolicy(quiet_hours=quiet, quiet_exempt={"NORMAL"})
+    assert quiet_deferral_until("NORMAL", exempt, inside) is None
+
+
+def test_quiet_deferral_until_uses_service_timezone() -> None:
+    quiet = QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    policy = NotificationPolicy(quiet_hours=quiet)
+    moment = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+
+    assert quiet_deferral_until(
+        "NORMAL", policy, moment, timezone="Asia/Seoul"
+    ) == datetime(2026, 12, 23, 22, 0, tzinfo=UTC)
+    assert (
+        quiet_deferral_until("NORMAL", policy, moment, timezone="America/New_York")
+        is None
+    )
 
 
 def test_naive_moment_rejected_with_live_timezone_provider() -> None:

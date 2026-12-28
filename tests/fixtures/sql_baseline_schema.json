@@ -4983,6 +4983,10 @@
    "chat_outbox"
   ],
   [
+   "chat_outbox_stream_seq",
+   "chat_outbox"
+  ],
+  [
    "chat_submission_pkey",
    "chat_submission"
   ],
@@ -10971,5 +10975,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "5579f40c5d6bb0005fec40aa8695213bfc8e001aa1deef234674203642b2a023"
+ "definitions_digest": "3df7b94bc7c48557dadbd8b29d88e65ee4b30b9b0d665003be9b383eb0f61b18"
 }

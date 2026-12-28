@@ -766,6 +766,12 @@ chat_outbox = Table(
     ),
 )
 
+Index(
+    "chat_outbox_stream_seq",
+    chat_outbox.c.stream_id,
+    chat_outbox.c.seq,
+)
+
 # ---------------------------------------------------------------------------
 # 0036_chat_submission_receipt
 # ---------------------------------------------------------------------------

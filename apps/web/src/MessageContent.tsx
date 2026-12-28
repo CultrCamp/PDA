@@ -52,7 +52,7 @@ export function WidgetScreen({
   const widgets = widgetParts(parts);
   if (widgets.length === 0) return null;
   return (
-    <section className="widget-screen" aria-label="전용 위젯 화면">
+    <section className="widget-screen" aria-label="위젯 레일">
       {widgets.map((part, index) => (
         <WidgetFrame key={`widget-${index}`} part={part} />
       ))}

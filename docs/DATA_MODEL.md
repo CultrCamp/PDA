@@ -110,6 +110,7 @@ persona/avatar_binding/speech_configuration은 캐릭터별 논리적 정의를 
 | 테이블 | 필드 |
 |---|---|
 | conversation | owner_id, character_id, title, status, created_at, last_activity, retention_policy_id; persistent only, 생성 캐릭터 귀속 불변 |
+| chat_submission | owner_id(UUID, FK owner.id, NOT NULL), idempotency_key(UUID, NOT NULL), conversation_id(UUID, nullable), turn_id(UUID, nullable), request_hash(bytea, NOT NULL), created_at(timestamptz, NOT NULL, default now()); PK(owner_id, idempotency_key); owner 범위 제출 멱등 영수증. 대화 삭제 시 tombstone으로 정리(conversation_id·turn_id=NULL, request_hash=빈 bytea), 보존 TTL 만료(created_at <= cutoff) 시 삭제 |
 | message | conversation_id, seq unique per conversation, role, content_cipher, status, created_at, expires_at, trace_id; optional provenance |
 | message_attachment | message_id, ref, content_hash, mime, size, ttl, consent/persistence flag |
 | retention_policy | scope, retention_days, archive_rule, version |
@@ -143,7 +144,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | mail_account | owner_id, label, mode(smtp_imap/smtp/imap), enabled, access_read, access_write, smtp/imap host·port·tls, username_cipher, password_cipher, created_at/updated_at |
 | mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |
-| widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline_cipher, template_hash, params_schema, enabled |
+| widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline, template_hash, params_schema, enabled |
 | message_part | id, message_id, position, part_type(text/widget), text_or_ref_cipher, key_version, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |
 | widget_instance | message_part_id, widget_id(optional), template_hash, render_mode(template/guideline/generated), sanitized_html_cipher, source_cipher, data_cipher, key_version, created_at |
 | policy_rule | role, tool_id, resource_scope, decision, immutable, version |
@@ -155,7 +156,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | outbox | event_id unique, topic, payload/schema_version, trace_id, created_at, published_at, retry_state |
 | inbox_consumption | consumer, event_id, processed_at; unique(consumer,event_id) |
 | gateway_request | request_id unique, key_scope_hash, lifecycle_state, remote_id, started/ended, owner_epoch, unknown_status |
-MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구분하며 ON이어도 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
+MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구분하며 ON이어도 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). `widget_registry.template_or_guideline`은 평문으로 저장하고, `message_part`·`widget_instance`의 렌더링 payload(정제 HTML·source·data)는 암호화해 저장한다. 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
 
 번들 일정 MCP의 일정·할 일(VTODO)·리마인더는 DB 테이블이 아니라 설치 설정 YAML의 `server.mcp_schedule_data_dir`(기본 `./deploy/.smoke-secrets/schedule`) 아래 리소스별 JSON 파일(`<resource>.json`, `version: 1`)에 저장된다. 파일에는 개인 일정 원문이 애플리케이션 암호화 없이 들어가므로 파일 권한·볼륨 보호·백업 정책을 적용한다. 기존 `schedule` 테이블은 스케줄러 작업용이며 번들 일정 MCP 저장소와 구분한다.
 
