@@ -21,6 +21,7 @@ from pda_mcp.templates import (
     validate_template,
     validate_widget_spec,
 )
+from pda_mcp.widgets import WidgetEngine, WidgetRequest
 
 HTTP_HOST = "mcp.example.test"
 
@@ -180,5 +181,43 @@ def test_invalid_discovered_widget_is_rejected_and_not_cached() -> None:
         manager.discover_widgets = widgets
         with pytest.raises(TemplateValidationError):
             await manager.register(owner, _http())
+
+    asyncio.run(exercise())
+
+
+def test_discovered_template_with_concat_and_full_loop_budget_renders() -> None:
+    async def exercise() -> None:
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(store, http_allowlist=frozenset({HTTP_HOST}))
+        owner = uuid4()
+
+        async def discover(integration, config):
+            return [{"name": "status"}]
+
+        async def widgets(integration, config):
+            return [
+                {
+                    "widget_id": "card",
+                    "mode": "template",
+                    "template": (
+                        "{% for i in range(5000) %}{% endfor %}<p>{{ a ~ b }}</p>"
+                    ),
+                }
+            ]
+
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        created = await manager.register(owner, _http())
+        assert created.id
+        engine = WidgetEngine(store)
+        rendered = await engine.render(
+            owner,
+            WidgetRequest(
+                mode="template",
+                widget_id="card",
+                data={"a": "<b>", "b": "x"},
+            ),
+        )
+        assert rendered.html == "<p>&lt;b&gt;x</p>"
 
     asyncio.run(exercise())

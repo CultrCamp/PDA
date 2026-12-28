@@ -19,16 +19,20 @@ import html as html_lib
 import json
 import math
 import re
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 import nh3
 from jinja2 import StrictUndefined, TemplateError, TemplateSyntaxError, nodes
+from jinja2.filters import make_attrgetter
+from jinja2.runtime import Markup, escape
 from jinja2.sandbox import SandboxedEnvironment, SecurityError
 from jinja2.visitor import NodeTransformer, NodeVisitor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -55,6 +59,8 @@ MAX_INTERMEDIATE_FILTER_BYTES = MAX_DATA_BYTES * 2
 MAX_LOOP_ITERATIONS = 5000
 MAX_DATA_DEPTH = 10
 DEFAULT_RENDER_TIMEOUT_SECONDS = 2.0
+_MIN_CALL_BUDGET = 10_000
+_CANCEL_GRACE_SECONDS = 0.5
 _MAX_TEMPLATE_BYTES = 65536
 
 type RenderMode = Literal["template", "guideline", "generated"]
@@ -145,14 +151,36 @@ class RenderedWidget:
 
 
 class _LoopBudget:
-    __slots__ = ("deadline", "limit", "remaining")
+    __slots__ = (
+        "_cancelled",
+        "call_limit",
+        "call_remaining",
+        "deadline",
+        "limit",
+        "remaining",
+    )
 
-    def __init__(self, limit: int, deadline: float | None = None) -> None:
+    def __init__(
+        self,
+        limit: int,
+        deadline: float | None = None,
+        call_limit: int | None = None,
+    ) -> None:
         self.limit = limit
         self.remaining = limit
+        self.call_limit = (
+            call_limit if call_limit is not None else max(limit, _MIN_CALL_BUDGET)
+        )
+        self.call_remaining = self.call_limit
         self.deadline = deadline
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
 
     def check_deadline(self) -> None:
+        if self._cancelled.is_set():
+            raise WidgetRenderError("render_timeout")
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise WidgetRenderError("render_timeout")
 
@@ -160,6 +188,12 @@ class _LoopBudget:
         self.check_deadline()
         self.remaining -= 1
         if self.remaining < 0:
+            raise WidgetRenderError("render_loop_limit")
+
+    def tick_call(self) -> None:
+        self.check_deadline()
+        self.call_remaining -= 1
+        if self.call_remaining < 0:
             raise WidgetRenderError("render_loop_limit")
 
 
@@ -200,9 +234,11 @@ class _TrackedDict:
         self._budget = budget
 
     def __getitem__(self, key: str) -> object:
+        self._budget.check_deadline()
         return self._data[key]
 
     def get(self, key: str, default: object = None) -> object:
+        self._budget.check_deadline()
         return self._data.get(key, default)
 
     def __len__(self) -> int:
@@ -222,6 +258,8 @@ class _TrackedDict:
 
 
 _BOUNDED_ITER_FILTER = "__pda_bounded_iter__"
+_BOUNDED_CONCAT_FILTER = "__pda_bounded_concat__"
+_INTERNAL_FILTERS = frozenset({_BOUNDED_ITER_FILTER, _BOUNDED_CONCAT_FILTER})
 
 
 def _bounded_iter(value: object, budget: _LoopBudget) -> Iterator[object]:
@@ -234,10 +272,10 @@ def _bounded_iter(value: object, budget: _LoopBudget) -> Iterator[object]:
 
 
 class _ForbiddenFilterChecker(NodeVisitor):
-    """Reject templates that reference the internal bounded-iterator filter."""
+    """Reject templates that reference internal sandbox filters."""
 
     def visit_Filter(self, node: nodes.Filter) -> None:
-        if node.name == _BOUNDED_ITER_FILTER:
+        if node.name in _INTERNAL_FILTERS:
             raise WidgetRenderError("template_unsafe")
         self.generic_visit(node)
 
@@ -247,12 +285,12 @@ class _ForbiddenFilterChecker(NodeVisitor):
         self.generic_visit(node)
 
     def visit_Name(self, node: nodes.Name) -> None:
-        if node.name == _BOUNDED_ITER_FILTER:
+        if node.name in _INTERNAL_FILTERS:
             raise WidgetRenderError("template_unsafe")
         self.generic_visit(node)
 
     def visit_Const(self, node: nodes.Const) -> None:
-        if node.value == _BOUNDED_ITER_FILTER:
+        if node.value in _INTERNAL_FILTERS:
             raise WidgetRenderError("template_unsafe")
         self.generic_visit(node)
 
@@ -270,9 +308,25 @@ class _ForIterTransformer(NodeTransformer):
         )
         return node
 
+    def visit_Concat(self, node: nodes.Concat) -> nodes.Node:
+        self.generic_visit(node)
+        if len(node.nodes) == 1:
+            return node.nodes[0]
+        if not node.nodes:
+            return node
+        first, *rest = node.nodes
+        return nodes.Filter(
+            first,
+            _BOUNDED_CONCAT_FILTER,
+            rest,
+            [],
+            None,
+            None,
+        )
+
 
 _FORMAT_SPEC_RE = re.compile(
-    r"%(?:\([^)]*\))?[-+#0 ]*(\*|\d+)?(?:\.(\*|\d+))?[hlL]?[diouxXeEfFgGcrsa%]"
+    r"%(?:\([^)]*\))?[-+#0 ]*(\*|\d+)?(?:\.(\*|\d+))?[hlL]?[diouxXeEfFgGcrsa%b%]"
 )
 
 
@@ -280,7 +334,12 @@ def _check_format_size(
     value: object,
     format_args: tuple[Any, ...],
 ) -> None:
-    text = value if isinstance(value, str) else str(value)
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, (bytes, bytearray)):
+        text = bytes(value).decode("latin-1")
+    else:
+        text = str(value)
     positional = list(format_args)
     index = 0
     for match in _FORMAT_SPEC_RE.finditer(text):
@@ -313,32 +372,641 @@ def _check_format_size(
         index += 1
 
 
-def _check_intermediate_size(value: str) -> None:
-    if (
-        len(value) > MAX_INTERMEDIATE_FILTER_BYTES
-        or len(value.encode("utf-8")) > MAX_INTERMEDIATE_FILTER_BYTES
-    ):
+def _check_intermediate_size(value: str | bytes | bytearray) -> None:
+    if isinstance(value, str):
+        if (
+            len(value) > MAX_INTERMEDIATE_FILTER_BYTES
+            or len(value.encode("utf-8")) > MAX_INTERMEDIATE_FILTER_BYTES
+        ):
+            raise WidgetRenderError("render_too_large")
+    elif len(value) > MAX_INTERMEDIATE_FILTER_BYTES:
         raise WidgetRenderError("render_too_large")
+
+
+def _raw_iter(value: object) -> Iterator[object]:
+    if isinstance(value, _TrackedList):
+        return list.__iter__(value)
+    if isinstance(value, _TrackedDict):
+        return iter(value._data)
+    if isinstance(value, _TrackedIterator):
+        return cast(Iterator[object], value._iterator)
+    return iter(cast(Iterable[object], value))
+
+
+_REPR_DEPTH_LIMIT = 64
+
+
+def _escaped_length(text: str) -> int:
+    return (
+        len(text)
+        + 4 * text.count("&")
+        + 3 * text.count("<")
+        + 3 * text.count(">")
+        + 4 * text.count("'")
+        + 4 * text.count('"')
+    )
+
+
+def _repr_length_of_str(value: str, budget: _LoopBudget) -> int:
+    quote = "'"
+    if "'" in value and '"' not in value:
+        quote = '"'
+    total = 2
+    for index, char in enumerate(value):
+        if index % 4096 == 0:
+            budget.check_deadline()
+        if char == quote or char == "\\" or char in "\n\r\t":
+            total += 2
+        elif char.isprintable():
+            total += 1
+        else:
+            code = ord(char)
+            if code < 0x100:
+                total += 4
+            elif code < 0x10000:
+                total += 6
+            else:
+                total += 10
+    return total
+
+
+def _bytes_repr_length(value: bytes | bytearray, budget: _LoopBudget) -> int:
+    total = 3 if isinstance(value, bytes) else 14
+    for index, byte in enumerate(value):
+        if index % 4096 == 0:
+            budget.check_deadline()
+        if 0x20 <= byte <= 0x7E:
+            total += 2 if byte in (0x22, 0x27, 0x5C) else 1
+        elif byte in (0x09, 0x0A, 0x0D):
+            total += 2
+        else:
+            total += 4
+    return total
+
+
+class _BoundedLengthEstimator:
+    """Estimate str()/repr() size without allocating the rendered text."""
+
+    __slots__ = ("_budget", "_cache", "_seen")
+
+    def __init__(self, budget: _LoopBudget) -> None:
+        self._budget = budget
+        self._cache: dict[tuple[str, int], int] = {}
+        self._seen: set[int] = set()
+
+    def estimate(self, value: object, *, repr_mode: bool) -> int:
+        return self._estimate(value, repr_mode=repr_mode, depth=0)
+
+    def _estimate(self, value: object, *, repr_mode: bool, depth: int) -> int:
+        self._budget.check_deadline()
+        if depth > _REPR_DEPTH_LIMIT:
+            raise WidgetRenderError("render_too_large")
+        if isinstance(value, str):
+            if not repr_mode:
+                return len(value)
+            if isinstance(value, Markup):
+                key = ("markup", id(value))
+                cached = self._cache.get(key)
+                if cached is not None:
+                    return cached
+                length = 8 + _repr_length_of_str(str(value), self._budget)
+                self._cache[key] = length
+                return length
+            key = ("str", id(value))
+            cached = self._cache.get(key)
+            if cached is not None:
+                return cached
+            length = _repr_length_of_str(value, self._budget)
+            self._cache[key] = length
+            return length
+        if isinstance(value, (bytes, bytearray)):
+            key = ("bytes", id(value))
+            cached = self._cache.get(key)
+            if cached is not None:
+                return cached
+            length = _bytes_repr_length(value, self._budget)
+            self._cache[key] = length
+            return length
+        if isinstance(value, (int, float, bool)) or value is None:
+            return len(str(value))
+        if isinstance(value, _TrackedDict):
+            return self._estimate_mapping(
+                value._data.items(), len(value._data), id(value), depth
+            )
+        if isinstance(value, dict):
+            return self._estimate_mapping(value.items(), len(value), id(value), depth)
+        if isinstance(value, (_TrackedList, list)):
+            raw: Iterable[object] = (
+                list.__iter__(value) if isinstance(value, _TrackedList) else iter(value)
+            )
+            return self._estimate_sequence(
+                raw, len(value), id(value), depth, tuple_mode=False
+            )
+        if isinstance(value, tuple):
+            return self._estimate_sequence(
+                iter(value), len(value), id(value), depth, tuple_mode=True
+            )
+        if isinstance(value, (set, frozenset)):
+            return self._estimate_set(value, depth)
+        key = ("obj", id(value))
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        attrs = getattr(value, "__dict__", None)
+        if isinstance(attrs, dict):
+            total = 32
+            for attr_value in attrs.values():
+                total += self._estimate(attr_value, repr_mode=True, depth=depth + 1)
+                if total > MAX_INTERMEDIATE_FILTER_BYTES:
+                    raise WidgetRenderError("render_too_large")
+            self._cache[key] = total
+            return total
+        return 128
+
+    def _estimate_mapping(
+        self,
+        items: Iterable[tuple[object, object]],
+        count: int,
+        obj_id: int,
+        depth: int,
+    ) -> int:
+        key = ("dict", obj_id)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        if obj_id in self._seen:
+            return 5
+        self._seen.add(obj_id)
+        try:
+            total = 2 + 4 * count
+            for map_key, map_value in items:
+                self._budget.check_deadline()
+                total += self._estimate(map_key, repr_mode=True, depth=depth + 1)
+                total += self._estimate(map_value, repr_mode=True, depth=depth + 1)
+                if total > MAX_INTERMEDIATE_FILTER_BYTES:
+                    raise WidgetRenderError("render_too_large")
+        finally:
+            self._seen.remove(obj_id)
+        self._cache[key] = total
+        return total
+
+    def _estimate_sequence(
+        self,
+        iterator: Iterable[object],
+        count: int,
+        obj_id: int,
+        depth: int,
+        *,
+        tuple_mode: bool,
+    ) -> int:
+        key = ("tuple" if tuple_mode else "list", obj_id)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        if obj_id in self._seen:
+            return 5
+        self._seen.add(obj_id)
+        try:
+            if tuple_mode:
+                if count == 0:
+                    total = 2
+                elif count == 1:
+                    total = 4
+                else:
+                    total = 2 + 2 * (count - 1)
+            else:
+                total = 2 + 2 * max(count - 1, 0)
+            for item in iterator:
+                self._budget.check_deadline()
+                total += self._estimate(item, repr_mode=True, depth=depth + 1)
+                if total > MAX_INTERMEDIATE_FILTER_BYTES:
+                    raise WidgetRenderError("render_too_large")
+        finally:
+            self._seen.remove(obj_id)
+        self._cache[key] = total
+        return total
+
+    def _estimate_set(self, value: set[object] | frozenset[object], depth: int) -> int:
+        obj_id = id(value)
+        key = ("set", obj_id)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        if obj_id in self._seen:
+            return 5
+        self._seen.add(obj_id)
+        try:
+            count = len(value)
+            if isinstance(value, frozenset):
+                total = 16 + 2 * max(count - 1, 0)
+            else:
+                total = 5 if count == 0 else 2 + 2 * max(count - 1, 0)
+            for item in value:
+                self._budget.check_deadline()
+                total += self._estimate(item, repr_mode=True, depth=depth + 1)
+                if total > MAX_INTERMEDIATE_FILTER_BYTES:
+                    raise WidgetRenderError("render_too_large")
+        finally:
+            self._seen.remove(obj_id)
+        self._cache[key] = total
+        return total
+
+
+def _soft_str_bounded(value: object, budget: _LoopBudget) -> str:
+    if isinstance(value, str):
+        if (
+            len(value) > MAX_INTERMEDIATE_FILTER_BYTES
+            or len(value.encode("utf-8")) > MAX_INTERMEDIATE_FILTER_BYTES
+        ):
+            raise WidgetRenderError("render_too_large")
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        if _bytes_repr_length(value, budget) > MAX_INTERMEDIATE_FILTER_BYTES:
+            raise WidgetRenderError("render_too_large")
+        return str(value)
+    estimator = _BoundedLengthEstimator(budget)
+    if estimator.estimate(value, repr_mode=False) > MAX_INTERMEDIATE_FILTER_BYTES:
+        raise WidgetRenderError("render_too_large")
+    return str(value)
+
+
+def _escape_bounded(text: str, budget: _LoopBudget) -> str:
+    if _escaped_length(text) > MAX_INTERMEDIATE_FILTER_BYTES:
+        raise WidgetRenderError("render_too_large")
+    return str(escape(text))
+
+
+def _check_replace_filter_size(
+    value: object,
+    old: object,
+    new: object,
+    count: object,
+    budget: _LoopBudget,
+) -> None:
+    budget.check_deadline()
+    s_has_html = hasattr(value, "__html__")
+    old_has_html = hasattr(old, "__html__")
+    new_has_html = hasattr(new, "__html__")
+    escape_s = old_has_html or (new_has_html and not s_has_html)
+    if isinstance(value, str):
+        if (
+            len(value) > MAX_INTERMEDIATE_FILTER_BYTES
+            or len(value.encode("utf-8")) > MAX_INTERMEDIATE_FILTER_BYTES
+        ):
+            raise WidgetRenderError("render_too_large")
+        s_markup = isinstance(value, Markup) or escape_s
+        subject = (
+            _escape_bounded(str(value), budget)
+            if escape_s and not s_has_html
+            else str(value)
+        )
+    else:
+        raw_text = _soft_str_bounded(value, budget)
+        s_markup = escape_s
+        subject = _escape_bounded(raw_text, budget) if escape_s else raw_text
+    old_text = _soft_str_bounded(old, budget)
+    new_text = _soft_str_bounded(new, budget)
+    if s_markup and not new_has_html:
+        new_text = _escape_bounded(new_text, budget)
+    _check_replace_size(subject, old_text, new_text, count, budget)
+
+
+def _check_replace_size(
+    sequence: object,
+    old: object,
+    new: object,
+    count: object,
+    budget: _LoopBudget,
+) -> None:
+    budget.check_deadline()
+    if count is None:
+        count_value = -1
+    elif isinstance(count, int):
+        count_value = count
+    else:
+        return
+    base = len(sequence) if isinstance(sequence, (str, bytes, bytearray)) else 0
+    if base > MAX_INTERMEDIATE_FILTER_BYTES:
+        raise WidgetRenderError("render_too_large")
+    if isinstance(sequence, str):
+        if not isinstance(old, str) or not isinstance(new, str):
+            return
+        occurrences = base + 1 if len(old) == 0 else sequence.count(old)
+        new_len = len(new)
+    elif isinstance(sequence, (bytes, bytearray)):
+        if not isinstance(old, (bytes, bytearray)) or not isinstance(
+            new, (bytes, bytearray)
+        ):
+            return
+        occurrences = base + 1 if len(old) == 0 else sequence.count(bytes(old))
+        new_len = len(new)
+    else:
+        return
+    if count_value >= 0:
+        occurrences = min(occurrences, count_value)
+    result_len = base + occurrences * (new_len - len(old))
+    if result_len > MAX_INTERMEDIATE_FILTER_BYTES:
+        raise WidgetRenderError("render_too_large")
+
+
+def _resolve_join_attribute(
+    env: _WidgetSandboxEnvironment,
+    attribute: object,
+    iterable: object,
+    budget: _LoopBudget,
+) -> list[object]:
+    getter = make_attrgetter(env, cast(str | int, attribute))
+    resolved: list[object] = []
+    for item in _raw_iter(iterable):
+        budget.check_deadline()
+        resolved.append(getter(item))
+        if len(resolved) > MAX_INTERMEDIATE_FILTER_BYTES:
+            raise WidgetRenderError("render_too_large")
+    return resolved
+
+
+def _check_join_size(
+    separator: object,
+    iterable: object,
+    budget: _LoopBudget,
+    *,
+    stringify: bool = False,
+) -> object:
+    budget.check_deadline()
+    if isinstance(separator, str):
+        text_mode = True
+        separator_text: str | None = separator
+        sep_len = len(separator)
+        sep_has_html = hasattr(separator, "__html__")
+    elif isinstance(separator, (bytes, bytearray)):
+        text_mode = False
+        separator_text = None
+        sep_len = len(separator)
+        sep_has_html = False
+    else:
+        text_mode = True
+        separator_text = _soft_str_bounded(separator, budget)
+        sep_len = len(separator_text)
+        sep_has_html = hasattr(separator_text, "__html__")
+    materialized: list[object] | None = None
+    copy_items = False
+    if isinstance(iterable, _TrackedList):
+        materialized = list(list.__iter__(iterable))
+        iterator: Iterator[object] = iter(materialized)
+    elif isinstance(iterable, _TrackedDict):
+        materialized = list(iterable._data)
+        iterator = iter(materialized)
+    elif isinstance(iterable, (list, tuple, dict)):
+        iterator = iter(cast(Iterable[object], iterable))
+    elif (isinstance(iterable, str) and text_mode) or (
+        isinstance(iterable, (bytes, bytearray)) and not text_mode
+    ):
+        iterator = iter(iterable)
+    else:
+        materialized = []
+        copy_items = True
+        iterator = _raw_iter(iterable)
+    estimator = _BoundedLengthEstimator(budget)
+    item_info: list[tuple[object, int, bool, bool]] = []
+    total_raw = 0
+    count = 0
+    any_html = sep_has_html
+    for item in iterator:
+        budget.check_deadline()
+        if copy_items and materialized is not None:
+            materialized.append(item)
+            if len(materialized) > MAX_INTERMEDIATE_FILTER_BYTES:
+                raise WidgetRenderError("render_too_large")
+        count += 1
+        item_has_html = hasattr(item, "__html__")
+        any_html = any_html or item_has_html
+        if text_mode:
+            is_str = isinstance(item, str)
+            if is_str:
+                raw_len = len(item)
+            elif stringify:
+                raw_len = estimator.estimate(item, repr_mode=False)
+            else:
+                raw_len = 0
+            if raw_len > MAX_INTERMEDIATE_FILTER_BYTES:
+                raise WidgetRenderError("render_too_large")
+            total_raw += raw_len
+            if total_raw + sep_len * max(count - 1, 0) > MAX_INTERMEDIATE_FILTER_BYTES:
+                raise WidgetRenderError("render_too_large")
+            item_info.append((item, raw_len, item_has_html, is_str))
+        elif isinstance(item, (bytes, bytearray)):
+            raw_len = len(item)
+            total_raw += raw_len
+            if total_raw + sep_len * max(count - 1, 0) > MAX_INTERMEDIATE_FILTER_BYTES:
+                raise WidgetRenderError("render_too_large")
+            item_info.append((item, raw_len, False, False))
+        else:
+            item_info.append((item, 0, False, False))
+    if text_mode and any_html:
+        escaped_sep_len = (
+            sep_len if sep_has_html else _escaped_length(cast(str, separator_text))
+        )
+        total_escaped = 0
+        for item, raw_len, item_has_html, is_str in item_info:
+            if item_has_html:
+                item_escaped = len(item) if isinstance(item, str) else raw_len
+            elif is_str:
+                item_escaped = _escaped_length(cast(str, item))
+            elif stringify:
+                item_escaped = _escaped_length(str(item))
+            else:
+                item_escaped = 0
+            total_escaped += item_escaped
+            if (
+                total_escaped + escaped_sep_len * max(count - 1, 0)
+                > MAX_INTERMEDIATE_FILTER_BYTES
+            ):
+                raise WidgetRenderError("render_too_large")
+    return materialized if materialized is not None else iterable
+
+
+def _check_translate_size(
+    owner: str | bytes | bytearray,
+    table: object,
+    budget: _LoopBudget,
+) -> None:
+    budget.check_deadline()
+    if not isinstance(owner, str) or not isinstance(table, Mapping):
+        return
+    max_replacement = 1
+    for replacement in table.values():
+        if isinstance(replacement, str):
+            max_replacement = max(max_replacement, len(replacement))
+        elif isinstance(replacement, int) or replacement is None:
+            continue
+        else:
+            return
+    if len(owner) * max_replacement > MAX_INTERMEDIATE_FILTER_BYTES:
+        raise WidgetRenderError("render_too_large")
+
+
+def _bounded_concat(values: Iterable[object], budget: _LoopBudget) -> str:
+    parts: list[str] = []
+    total_chars = 0
+    total_bytes = 0
+    has_html = False
+    for value in values:
+        budget.check_deadline()
+        part = value if isinstance(value, str) else str(value)
+        if hasattr(part, "__html__"):
+            has_html = True
+        total_chars += len(part)
+        total_bytes += len(part.encode("utf-8"))
+        if total_chars > MAX_RENDER_BYTES or total_bytes > MAX_RENDER_BYTES:
+            raise WidgetRenderError("render_too_large")
+        parts.append(part)
+    budget.check_deadline()
+    if has_html:
+        return Markup("").join(parts)
+    return "".join(parts)
+
+
+def _check_concat_operands(
+    left: object,
+    right: object,
+    budget: _LoopBudget,
+) -> None:
+    if isinstance(left, str) and isinstance(right, str):
+        total_chars = len(left) + len(right)
+        total_bytes = len(left.encode("utf-8")) + len(right.encode("utf-8"))
+        if total_chars > MAX_RENDER_BYTES or total_bytes > MAX_RENDER_BYTES:
+            raise WidgetRenderError("render_too_large")
+    elif isinstance(left, (bytes, bytearray)) and isinstance(right, (bytes, bytearray)):
+        if len(left) + len(right) > MAX_RENDER_BYTES:
+            raise WidgetRenderError("render_too_large")
+    elif (isinstance(left, list) and isinstance(right, list)) or (
+        isinstance(left, tuple) and isinstance(right, tuple)
+    ):
+        total = len(left) + len(right)
+        if total > MAX_RENDER_BYTES or total > budget.limit:
+            raise WidgetRenderError("render_too_large")
 
 
 def _bounded_filter(
     name: str,
     fn: Callable[..., Any],
     budget: _LoopBudget,
+    env: _WidgetSandboxEnvironment,
 ) -> Callable[..., Any]:
+    pass_offset = 1 if hasattr(fn, "jinja_pass_arg") else 0
+    missing = object()
+
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         budget.check_deadline()
         if name in {"center", "indent"}:
             default_width = 80 if name == "center" else 4
-            width = args[1] if len(args) > 1 else kwargs.get("width", default_width)
+            width_index = pass_offset + 1
+            width = (
+                args[width_index]
+                if len(args) > width_index
+                else kwargs.get("width", default_width)
+            )
             if isinstance(width, int) and width > MAX_INTERMEDIATE_FILTER_BYTES:
                 raise WidgetRenderError("render_too_large")
-        elif name == "format" and args:
-            _check_format_size(args[0], args[1:])
+        elif name == "format":
+            value = (
+                args[pass_offset]
+                if len(args) > pass_offset
+                else kwargs.get("value", missing)
+            )
+            if value is not missing:
+                _check_format_size(value, args[pass_offset + 1 :])
+                if kwargs:
+                    estimator = _BoundedLengthEstimator(budget)
+                    total = 0
+                    for key, kw_value in kwargs.items():
+                        budget.check_deadline()
+                        total += len(str(key)) + 4
+                        if isinstance(kw_value, str):
+                            total += len(kw_value)
+                        else:
+                            total += estimator.estimate(kw_value, repr_mode=False)
+                        if total > MAX_INTERMEDIATE_FILTER_BYTES:
+                            raise WidgetRenderError("render_too_large")
+        elif name == "replace":
+            value = (
+                args[pass_offset]
+                if len(args) > pass_offset
+                else kwargs.get("s", missing)
+            )
+            old = (
+                args[pass_offset + 1]
+                if len(args) > pass_offset + 1
+                else kwargs.get("old", missing)
+            )
+            new = (
+                args[pass_offset + 2]
+                if len(args) > pass_offset + 2
+                else kwargs.get("new", missing)
+            )
+            count = (
+                args[pass_offset + 3]
+                if len(args) > pass_offset + 3
+                else kwargs.get("count")
+            )
+            if value is not missing and old is not missing and new is not missing:
+                _check_replace_filter_size(value, old, new, count, budget)
+        elif name == "join":
+            value = (
+                args[pass_offset]
+                if len(args) > pass_offset
+                else kwargs.get("value", missing)
+            )
+            if value is not missing:
+                attribute = (
+                    args[pass_offset + 2]
+                    if len(args) > pass_offset + 2
+                    else kwargs.get("attribute")
+                )
+                separator_raw = (
+                    args[pass_offset + 1]
+                    if len(args) > pass_offset + 1
+                    else kwargs.get("d", "")
+                )
+                if isinstance(separator_raw, str):
+                    separator = separator_raw
+                else:
+                    separator = _soft_str_bounded(separator_raw, budget)
+                if attribute is not None:
+                    resolved = _resolve_join_attribute(env, attribute, value, budget)
+                    checked = _check_join_size(
+                        separator, resolved, budget, stringify=True
+                    )
+                    new_value = checked if checked is not resolved else resolved
+                    if len(args) > pass_offset:
+                        new_args = list(args)
+                        new_args[pass_offset] = new_value
+                        if len(new_args) > pass_offset + 2:
+                            new_args[pass_offset + 2] = None
+                        else:
+                            kwargs = dict(kwargs)
+                            kwargs.pop("attribute", None)
+                        args = tuple(new_args)
+                    else:
+                        kwargs = dict(kwargs)
+                        kwargs["value"] = new_value
+                        kwargs.pop("attribute", None)
+                else:
+                    checked = _check_join_size(separator, value, budget, stringify=True)
+                    if checked is not value:
+                        if len(args) > pass_offset:
+                            args = (
+                                *args[:pass_offset],
+                                checked,
+                                *args[pass_offset + 1 :],
+                            )
+                        else:
+                            kwargs = dict(kwargs)
+                            kwargs["value"] = checked
         result = fn(*args, **kwargs)
         budget.check_deadline()
-        if isinstance(result, str):
+        if isinstance(result, (str, bytes, bytearray)):
             _check_intermediate_size(result)
         elif isinstance(result, (list, tuple)) and len(result) > budget.limit:
             raise WidgetRenderError("render_loop_limit")
@@ -353,19 +1021,50 @@ _UNSAFE_STR_METHODS = frozenset(
 
 
 class _WidgetSandboxEnvironment(SandboxedEnvironment):
-    intercepted_binops = frozenset({"*", "%", "**"})
+    intercepted_binops = frozenset({"*", "%", "**", "+"})
 
     def __init__(self, budget: _LoopBudget, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._budget = budget
         self.filters = {
-            name: _bounded_filter(name, fn, budget)
+            name: _bounded_filter(name, fn, budget, self)
             for name, fn in self.filters.items()
-            if name != _BOUNDED_ITER_FILTER
+            if name not in _INTERNAL_FILTERS
         }
+        # Bound Jinja's output/filter-block concatenation at the intermediate cap
+        # before joining so oversized output fails before allocation.
+        object.__setattr__(self, "concat", self._concat_chunks)
+
+    def _concat_chunks(self, iterable: Iterable[object]) -> str:
+        chunks: list[str] = []
+        total_chars = 0
+        total_bytes = 0
+        for chunk in iterable:
+            self._budget.check_deadline()
+            text = chunk if isinstance(chunk, str) else str(chunk)
+            total_chars += len(text)
+            total_bytes += len(text.encode("utf-8"))
+            if (
+                total_chars > MAX_INTERMEDIATE_FILTER_BYTES
+                or total_bytes > MAX_INTERMEDIATE_FILTER_BYTES
+            ):
+                raise WidgetRenderError("render_too_large")
+            chunks.append(text)
+        self._budget.check_deadline()
+        return "".join(chunks)
+
+    def getattr(self, obj: Any, attribute: str) -> Any:
+        self._budget.check_deadline()
+        return super().getattr(obj, attribute)
+
+    def getitem(self, obj: Any, argument: str | Any) -> Any:
+        self._budget.check_deadline()
+        return super().getitem(obj, argument)
 
     def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
-        if isinstance(obj, str) and attr in _UNSAFE_STR_METHODS:
+        if isinstance(obj, (str, bytes, bytearray)) and attr in _UNSAFE_STR_METHODS:
+            return False
+        if isinstance(obj, int) and attr == "to_bytes":
             return False
         return super().is_safe_attribute(obj, attr, value)
 
@@ -392,37 +1091,77 @@ class _WidgetSandboxEnvironment(SandboxedEnvironment):
             if left.bit_length() + right.bit_length() > 4096:
                 raise WidgetRenderError("render_too_large")
             return
-        if isinstance(left, (str, list, tuple)) and isinstance(right, int):
+        if isinstance(left, (str, bytes, bytearray, list, tuple)) and isinstance(
+            right, int
+        ):
             sequence, count = left, right
-        elif isinstance(right, (str, list, tuple)) and isinstance(left, int):
+        elif isinstance(right, (str, bytes, bytearray, list, tuple)) and isinstance(
+            left, int
+        ):
             sequence, count = right, left
         else:
             return
         length = len(sequence) * max(count, 0)
-        if isinstance(sequence, str):
-            if length > MAX_RENDER_BYTES:
+        if isinstance(sequence, (str, bytes, bytearray)):
+            byte_length = (
+                len(sequence.encode("utf-8"))
+                if isinstance(sequence, str)
+                else len(sequence)
+            ) * max(count, 0)
+            if length > MAX_RENDER_BYTES or byte_length > MAX_RENDER_BYTES:
                 raise WidgetRenderError("render_too_large")
         elif length > self._budget.limit:
             raise WidgetRenderError("render_loop_limit")
 
+    def _prepare_call(self, obj: Any, args: tuple[Any, ...]) -> tuple[Any, ...]:
+        owner = getattr(obj, "__self__", None)
+        name = getattr(obj, "__name__", None)
+        if not isinstance(name, str) or not isinstance(owner, (str, bytes, bytearray)):
+            return args
+        self._budget.check_deadline()
+        if name == "replace" and len(args) >= 2:
+            count = args[2] if len(args) > 2 else -1
+            _check_replace_size(owner, args[0], args[1], count, self._budget)
+        elif name == "join" and args:
+            checked = _check_join_size(
+                owner,
+                args[0],
+                self._budget,
+                stringify=isinstance(owner, Markup),
+            )
+            if checked is not args[0]:
+                return (checked, *args[1:])
+        elif name == "translate" and args:
+            _check_translate_size(owner, args[0], self._budget)
+        return args
+
     def call(self, context: Any, obj: Any, *args: Any, **kwargs: Any) -> Any:
-        self._budget.tick()
-        return super().call(context, obj, *args, **kwargs)
+        self._budget.tick_call()
+        prepared = self._prepare_call(obj, args)
+        result = super().call(context, obj, *prepared, **kwargs)
+        self._budget.check_deadline()
+        if isinstance(result, (str, bytes, bytearray)):
+            _check_intermediate_size(result)
+        elif isinstance(result, (list, tuple)) and len(result) > self._budget.limit:
+            raise WidgetRenderError("render_loop_limit")
+        return result
 
     def call_binop(self, context: Any, operator: str, left: Any, right: Any) -> Any:
         self._budget.check_deadline()
         if operator == "*":
-            if isinstance(left, (str, list, tuple, int)) and isinstance(right, int):
+            if isinstance(
+                left, (str, bytes, bytearray, list, tuple, int)
+            ) and isinstance(right, int):
                 self._check_multiplication(left, right)
-            elif isinstance(right, (str, list, tuple, int)) and isinstance(left, int):
+            elif isinstance(
+                right, (str, bytes, bytearray, list, tuple, int)
+            ) and isinstance(left, int):
                 self._check_multiplication(right, left)
-        elif operator == "%" and isinstance(left, str):
+        elif operator == "+":
+            _check_concat_operands(left, right, self._budget)
+        elif operator == "%" and isinstance(left, (str, bytes, bytearray)):
             format_args = right if isinstance(right, tuple) else (right,)
             _check_format_size(left, format_args)
-            result = super().call_binop(context, operator, left, right)
-            if isinstance(result, str):
-                _check_intermediate_size(result)
-            return result
         elif (
             operator == "**"
             and isinstance(left, (int, float))
@@ -438,22 +1177,33 @@ class _WidgetSandboxEnvironment(SandboxedEnvironment):
                 raise WidgetRenderError("render_too_large")
             if abs(right) > 10_000 and abs(left) not in (0, 1):
                 raise WidgetRenderError("render_too_large")
-        return super().call_binop(context, operator, left, right)
+        result = super().call_binop(context, operator, left, right)
+        self._budget.check_deadline()
+        if isinstance(result, (str, bytes, bytearray)):
+            _check_intermediate_size(result)
+        elif isinstance(result, (list, tuple)) and len(result) > self._budget.limit:
+            raise WidgetRenderError("render_loop_limit")
+        return result
 
 
 def _environment(budget: _LoopBudget) -> SandboxedEnvironment:
     env = _WidgetSandboxEnvironment(budget, autoescape=True, undefined=StrictUndefined)
 
     def bounded_range(*args: int) -> _TrackedList:
+        budget.check_deadline()
         values = range(*args)
         if len(values) > MAX_LOOP_ITERATIONS:
             raise WidgetRenderError("render_loop_limit")
         return _TrackedList(list(values), budget)
 
+    def bounded_concat(*values: object) -> str:
+        return _bounded_concat(values, budget)
+
     globals_map = cast(dict[str, Any], env.globals)
     globals_map["range"] = bounded_range
     globals_map.pop("lipsum", None)
     env.filters[_BOUNDED_ITER_FILTER] = lambda value: _bounded_iter(value, budget)
+    env.filters[_BOUNDED_CONCAT_FILTER] = bounded_concat
     return env
 
 
@@ -534,9 +1284,10 @@ def _render_jinja(
         raise WidgetRenderError("template_too_large")
     _validate_data(data)
     budget = _LoopBudget(loop_limit, time.monotonic() + timeout)
-    context = _wrap(data, budget)
-    if not isinstance(context, _TrackedDict):
+    wrapped = _wrap(data, budget)
+    if not isinstance(wrapped, _TrackedDict):
         raise WidgetRenderError("widget_data_invalid")
+    context = {key: wrapped._data[key] for key in wrapped._data}
     env = _environment(budget)
 
     def work() -> str:
@@ -554,10 +1305,14 @@ def _render_jinja(
 
     executor = ThreadPoolExecutor(max_workers=1)
     future = executor.submit(work)
+    timed_out = False
     try:
         rendered = future.result(timeout=timeout)
     except FutureTimeout as exc:
+        timed_out = True
+        budget.cancel()
         future.cancel()
+        wait_futures([future], timeout=_CANCEL_GRACE_SECONDS)
         raise WidgetRenderError("render_timeout") from exc
     except WidgetRenderError:
         raise
@@ -566,7 +1321,10 @@ def _render_jinja(
     except Exception as exc:
         raise WidgetRenderError("render_failed") from exc
     finally:
-        executor.shutdown(wait=False, cancel_futures=True)
+        if timed_out and not future.done():
+            executor.shutdown(wait=False, cancel_futures=True)
+        else:
+            executor.shutdown(wait=True, cancel_futures=True)
     if not isinstance(rendered, str):
         raise WidgetRenderError("render_failed")
     if len(rendered.encode("utf-8")) > MAX_RENDER_BYTES:
