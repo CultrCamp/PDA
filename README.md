@@ -111,6 +111,7 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | No | Web Push key pair path |
 | `vapid_subject` | `mailto:owner@example.invalid` | No | VAPID contact subject |
 | `debug` | `false` | No | Reload and debug logging |
+| `log_file` | — | No | Log file path; when set, logs are appended to this file |
 | `chat_logging` | `false` | No | Log raw chat request/response text |
 | `llm_timeout_seconds` | `60` | No | LLM request timeout |
 | `llm_connect_timeout_seconds` | `10` | No | LLM connection timeout |

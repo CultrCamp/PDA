@@ -12,7 +12,7 @@ import logging
 import os
 import shutil
 import threading
-from collections.abc import Coroutine, Generator
+from collections.abc import Coroutine, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -68,6 +68,21 @@ def _parse_ts(raw: str | None) -> datetime | None:
     if raw is None:
         return None
     return datetime.fromisoformat(raw)
+
+
+def _state_from_row(row: Mapping[str, Any]) -> SlotState:
+    lifecycle = row["lifecycle_state"]
+    if lifecycle not in ("idle", "active", "unknown"):
+        raise LLMSlotUnavailable("Unsupported LLM slot lifecycle state")
+    return SlotState(
+        subscription_id=UUID(row["subscription_id"]),
+        request_id=(UUID(row["request_id"]) if row["request_id"] is not None else None),
+        owner_epoch=int(row["owner_epoch"]),
+        lifecycle_state=lifecycle,
+        unknown_reason=row["unknown_reason"],
+        started_at=_parse_ts(row["started_at"]),
+        updated_at=_parse_ts(row["updated_at"]),
+    )
 
 
 @contextmanager
@@ -313,20 +328,7 @@ class _LockedSlot:
                 )
             if row is None:
                 raise LLMSlotUnavailable("The durable LLM slot record is missing")
-            lifecycle = row["lifecycle_state"]
-            if lifecycle not in ("idle", "active", "unknown"):
-                raise LLMSlotUnavailable("Unsupported LLM slot lifecycle state")
-            return SlotState(
-                subscription_id=UUID(row["subscription_id"]),
-                request_id=(
-                    UUID(row["request_id"]) if row["request_id"] is not None else None
-                ),
-                owner_epoch=int(row["owner_epoch"]),
-                lifecycle_state=lifecycle,
-                unknown_reason=row["unknown_reason"],
-                started_at=_parse_ts(row["started_at"]),
-                updated_at=_parse_ts(row["updated_at"]),
-            )
+            return _state_from_row(row)
 
         return self._runner.run(run())
 
@@ -410,65 +412,91 @@ class LLMSlotStore:
             raise
         return cls(target, subscription_id=subscription_id)
 
-    @contextmanager
-    def _open(self) -> Generator[_LockedSlot]:
+    async def _ensure_schema(self, connection: AsyncConnection) -> None:
+        version = int(
+            (await connection.execute(text("PRAGMA user_version"))).scalar_one()
+        )
+        if version == _SCHEMA_VERSION:
+            return
+        if version != 1:
+            raise LLMSlotUnavailable("Unsupported LLM slot schema version")
+        await connection.rollback()
+        engine = await self._engine._engine_for_loop()
+        async with engine.begin() as migration:
+            await _migrate_v1_to_v2(migration)
+
+    async def _load_state(self) -> SlotState:
+        # One connection reads schema version, subscription identity and row.
         # mode=rw allows SQLite to recover a hot journal. It never creates an
         # empty database when existing state is unavailable.
-        version = self._engine.run(self._schema_version())
-        if version == 1:
-            self._engine.run(self._migrate_v1())
-        elif version != _SCHEMA_VERSION:
-            raise LLMSlotUnavailable("Unsupported LLM slot schema version")
-        identity = self._engine.run(self._read_identity())
-        if identity != str(self._subscription_id):
-            raise LLMSlotUnavailable("The LLM slot subscription does not match")
-        yield _LockedSlot(self._engine)
-
-    async def _schema_version(self) -> int:
         engine = await self._engine._engine_for_loop()
         async with engine.connect() as connection:
-            return int(
-                (await connection.execute(text("PRAGMA user_version"))).scalar_one()
+            await self._ensure_schema(connection)
+            row = (
+                (
+                    await connection.execute(
+                        slot_table.select().where(slot_table.c.singleton == 1)
+                    )
+                )
+                .mappings()
+                .first()
             )
+        if row is None or row["subscription_id"] != str(self._subscription_id):
+            raise LLMSlotUnavailable("The LLM slot subscription does not match")
+        return _state_from_row(row)
 
-    async def _migrate_v1(self) -> None:
-        engine = await self._engine._engine_for_loop()
-        async with engine.begin() as connection:
-            await _migrate_v1_to_v2(connection)
-
-    async def _read_identity(self) -> str | None:
+    async def _prepare(self) -> None:
         engine = await self._engine._engine_for_loop()
         async with engine.connect() as connection:
+            await self._ensure_schema(connection)
             row = (
                 await connection.execute(
                     text("SELECT subscription_id FROM slot WHERE singleton = 1")
                 )
             ).first()
-            return row[0] if row is not None else None
+        identity = row[0] if row is not None else None
+        if identity != str(self._subscription_id):
+            raise LLMSlotUnavailable("The LLM slot subscription does not match")
 
     def request_id(self) -> UUID | None:
-        with self._open() as slot:
-            return slot.request_id()
+        return self.state().request_id
 
     def state(self) -> SlotState:
-        with self._open() as slot:
-            return slot.state()
+        return self._engine.run(self._load_state())
 
     def inspect(self) -> SlotState:
         """Inspect slot state and reclassify crash-orphaned active slots as unknown."""
-        with self.locked() as slot:
-            if slot is None:
+        with self._lock() as acquired:
+            if not acquired:
                 # A live gateway process currently holds the exclusive OS lock.
                 return self.state()
-            current = slot.state()
-            if current.lifecycle_state == "active" and current.request_id is not None:
-                slot.mark_unknown(
-                    current.request_id,
-                    "owner_process_dead",
-                    expected_epoch=current.owner_epoch,
+            return self._engine.run(self._inspect_locked())
+
+    async def _inspect_locked(self) -> SlotState:
+        current = await self._load_state()
+        if current.lifecycle_state == "active" and current.request_id is not None:
+            engine = await self._engine._engine_for_loop()
+            statement = (
+                update(slot_table)
+                .where(
+                    slot_table.c.singleton == 1,
+                    slot_table.c.request_id == str(current.request_id),
+                    slot_table.c.owner_epoch == current.owner_epoch,
                 )
-                return slot.state()
-            return current
+                .values(
+                    lifecycle_state="unknown",
+                    unknown_reason="owner_process_dead",
+                    updated_at=_utc_now(),
+                )
+            )
+            async with engine.begin() as connection:
+                result = await connection.execute(statement)
+                if int(result.rowcount or 0) != 1:
+                    raise LLMSlotUnavailable(
+                        "The durable LLM slot has a different owner"
+                    )
+            return await self._load_state()
+        return current
 
     def operator_release(
         self,
@@ -488,17 +516,22 @@ class LLMSlotStore:
             )
 
     @contextmanager
-    def locked(self) -> Generator[_LockedSlot | None]:
-        """Hold exclusive access during submission or termination confirmation."""
+    def _lock(self) -> Generator[bool]:
         with (
             self._lock_path.open("r+b", buffering=0) as lock_file,
             _exclusive_lock(lock_file.fileno()) as acquired,
         ):
+            yield acquired
+
+    @contextmanager
+    def locked(self) -> Generator[_LockedSlot | None]:
+        """Hold exclusive access during submission or termination confirmation."""
+        with self._lock() as acquired:
             if not acquired:
                 yield None
                 return
-            with self._open() as slot:
-                yield slot
+            self._engine.run(self._prepare())
+            yield _LockedSlot(self._engine)
 
     def close(self) -> None:
         """Release the private event loop thread (used by tests and shutdown)."""
