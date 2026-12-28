@@ -550,24 +550,31 @@ class InMemoryPersonalityStore:
         self._base_tone = base_tone
         self._base_system_prompt = base_system_prompt
         self._busy = busy
-        self._states: dict[UUID, PersonalityState] = {}
-        self._history: dict[UUID, list[PersonalityVersion]] = {}
-        self._base_current: dict[UUID, tuple[int, str, str]] = {}
-        self._base_history: dict[UUID, list[BasePersonalityVersion]] = {}
-        self._character_version: dict[UUID, int] = {}
+        self._states: dict[tuple[UUID, UUID], PersonalityState] = {}
+        self._history: dict[tuple[UUID, UUID], list[PersonalityVersion]] = {}
+        self._base_current: dict[tuple[UUID, UUID], tuple[int, str, str]] = {}
+        self._base_history: dict[tuple[UUID, UUID], list[BasePersonalityVersion]] = {}
+        self._character_version: dict[tuple[UUID, UUID], int] = {}
         self._calibrations: dict[UUID, NeutralCalibrationRecord] = {}
         self._calibration_keys: dict[tuple[UUID, UUID], tuple[bytes, UUID]] = {}
         self._source_events: set[UUID] = set()
         self._lock = asyncio.Lock()
+
+    @staticmethod
+    def _key(owner_id: UUID, character_id: UUID) -> tuple[UUID, UUID]:
+        return (owner_id, character_id)
 
     def _persona_for(self, character_id: UUID) -> UUID:
         if self._default_persona is not None:
             return self._default_persona
         return character_id
 
-    def _ensure(self, character_id: UUID, now: datetime) -> PersonalityState:
+    def _ensure(
+        self, owner_id: UUID, character_id: UUID, now: datetime
+    ) -> PersonalityState:
+        key = self._key(owner_id, character_id)
         persona_id = self._persona_for(character_id)
-        state = self._states.get(character_id)
+        state = self._states.get(key)
         if state is None:
             state = PersonalityState(
                 persona_id=persona_id,
@@ -575,8 +582,8 @@ class InMemoryPersonalityStore:
                 traits=PersonalityTraits(),
                 updated_at=now,
             )
-            self._states[character_id] = state
-            self._history[character_id] = [
+            self._states[key] = state
+            self._history[key] = [
                 PersonalityVersion(
                     persona_id=persona_id,
                     version=1,
@@ -587,13 +594,13 @@ class InMemoryPersonalityStore:
                     created_at=now,
                 )
             ]
-        if character_id not in self._base_current:
-            self._base_current[character_id] = (
+        if key not in self._base_current:
+            self._base_current[key] = (
                 1,
                 self._base_tone,
                 self._base_system_prompt,
             )
-            self._base_history[character_id] = [
+            self._base_history[key] = [
                 BasePersonalityVersion(
                     persona_id=persona_id,
                     version=1,
@@ -605,30 +612,27 @@ class InMemoryPersonalityStore:
                     created_at=now,
                 )
             ]
-        self._character_version.setdefault(character_id, 1)
+        self._character_version.setdefault(key, 1)
         return state
 
     async def current(self, owner_id: UUID, character_id: UUID) -> PersonalityState:
-        del owner_id
         async with self._lock:
-            return self._ensure(character_id, self._clock())
+            return self._ensure(owner_id, character_id, self._clock())
 
     async def history(
         self, owner_id: UUID, character_id: UUID, limit: int = 50
     ) -> list[PersonalityVersion]:
-        del owner_id
         async with self._lock:
-            self._ensure(character_id, self._clock())
-            items = self._history.get(character_id, [])
+            self._ensure(owner_id, character_id, self._clock())
+            items = self._history.get(self._key(owner_id, character_id), [])
             return list(reversed(items[-max(1, min(limit, 200)) :]))
 
     async def version(
         self, owner_id: UUID, character_id: UUID, version: int
     ) -> PersonalityVersion | None:
-        del owner_id
         async with self._lock:
-            self._ensure(character_id, self._clock())
-            for item in self._history.get(character_id, []):
+            self._ensure(owner_id, character_id, self._clock())
+            for item in self._history.get(self._key(owner_id, character_id), []):
                 if item.version == version:
                     return item
             return None
@@ -644,9 +648,9 @@ class InMemoryPersonalityStore:
         reason: str,
         now: datetime,
     ) -> PersonalityState:
-        del owner_id
         async with self._lock:
-            state = self._ensure(character_id, now)
+            key = self._key(owner_id, character_id)
+            state = self._ensure(owner_id, character_id, now)
             if state.version != expected_version:
                 if state.version == expected_version + 1 and state.traits == traits:
                     return state
@@ -655,8 +659,8 @@ class InMemoryPersonalityStore:
             updated = state.model_copy(
                 update={"version": new_version, "traits": traits, "updated_at": now}
             )
-            self._states[character_id] = updated
-            self._history.setdefault(character_id, []).append(
+            self._states[key] = updated
+            self._history.setdefault(key, []).append(
                 PersonalityVersion(
                     persona_id=state.persona_id,
                     version=new_version,
@@ -682,9 +686,9 @@ class InMemoryPersonalityStore:
         reason: str,
         now: datetime,
     ) -> tuple[PersonalityState, bool]:
-        del owner_id
         async with self._lock:
-            state = self._ensure(character_id, now)
+            key = self._key(owner_id, character_id)
+            state = self._ensure(owner_id, character_id, now)
             if event_id in self._source_events:
                 return state, False
             if state.version != expected_version:
@@ -700,9 +704,9 @@ class InMemoryPersonalityStore:
                     "window_delta": delta,
                 }
             )
-            self._states[character_id] = updated
+            self._states[key] = updated
             self._source_events.add(event_id)
-            self._history.setdefault(character_id, []).append(
+            self._history.setdefault(key, []).append(
                 PersonalityVersion(
                     persona_id=state.persona_id,
                     version=new_version,
@@ -719,10 +723,9 @@ class InMemoryPersonalityStore:
     async def base_history(
         self, owner_id: UUID, character_id: UUID, limit: int = 50
     ) -> list[BasePersonalityVersion]:
-        del owner_id
         async with self._lock:
-            self._ensure(character_id, self._clock())
-            items = self._base_history.get(character_id, [])
+            self._ensure(owner_id, character_id, self._clock())
+            items = self._base_history.get(self._key(owner_id, character_id), [])
             return list(reversed(items[-max(1, min(limit, 200)) :]))
 
     async def apply_base(
@@ -738,17 +741,16 @@ class InMemoryPersonalityStore:
         trace_id: UUID,
         now: datetime,
     ) -> BasePersonalityVersion:
-        del owner_id, trace_id
+        del trace_id
         async with self._lock:
-            state = self._ensure(character_id, now)
+            key = self._key(owner_id, character_id)
+            state = self._ensure(owner_id, character_id, now)
             if self._busy:
                 raise PersonalityConflict("conversation_busy")
-            character_version = self._character_version[character_id]
+            character_version = self._character_version[key]
             if character_version != expected_version:
                 raise PersonalityConflict("character_version_conflict")
-            current_version, current_tone, current_prompt = self._base_current[
-                character_id
-            ]
+            current_version, current_tone, current_prompt = self._base_current[key]
             if (
                 character_version == expected_version
                 and current_tone == tone
@@ -757,9 +759,9 @@ class InMemoryPersonalityStore:
                 # Idempotent apply when a retry reaches the same state.
                 pass
             new_version = current_version + 1
-            self._base_current[character_id] = (new_version, tone, system_prompt)
+            self._base_current[key] = (new_version, tone, system_prompt)
             new_character_version = character_version + 1
-            self._character_version[character_id] = new_character_version
+            self._character_version[key] = new_character_version
             item = BasePersonalityVersion(
                 persona_id=state.persona_id,
                 version=new_version,
@@ -771,7 +773,7 @@ class InMemoryPersonalityStore:
                 character_version=new_character_version,
                 created_at=now,
             )
-            self._base_history.setdefault(character_id, []).append(item)
+            self._base_history.setdefault(key, []).append(item)
             return item
 
     async def restore_base(
@@ -784,33 +786,34 @@ class InMemoryPersonalityStore:
         trace_id: UUID,
         now: datetime,
     ) -> BasePersonalityVersion:
-        del owner_id, trace_id
+        del trace_id
         async with self._lock:
-            self._ensure(character_id, now)
+            key = self._key(owner_id, character_id)
+            self._ensure(owner_id, character_id, now)
             if self._busy:
                 raise PersonalityConflict("conversation_busy")
-            character_version = self._character_version[character_id]
+            character_version = self._character_version[key]
             if character_version != expected_version:
                 raise PersonalityConflict("character_version_conflict")
             target = next(
                 (
                     item
-                    for item in self._base_history.get(character_id, [])
+                    for item in self._base_history.get(key, [])
                     if item.version == target_version
                 ),
                 None,
             )
             if target is None:
                 raise PersonalityConflict("personality_version_missing")
-            current_version, _, _ = self._base_current[character_id]
+            current_version, _, _ = self._base_current[key]
             new_version = current_version + 1
-            self._base_current[character_id] = (
+            self._base_current[key] = (
                 new_version,
                 target.tone,
                 target.system_prompt,
             )
             new_character_version = character_version + 1
-            self._character_version[character_id] = new_character_version
+            self._character_version[key] = new_character_version
             item = BasePersonalityVersion(
                 persona_id=target.persona_id,
                 version=new_version,
@@ -822,7 +825,7 @@ class InMemoryPersonalityStore:
                 character_version=new_character_version,
                 created_at=now,
             )
-            self._base_history.setdefault(character_id, []).append(item)
+            self._base_history.setdefault(key, []).append(item)
             return item
 
     async def begin_calibration(
