@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
+from alembic.util import CommandError
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -101,6 +102,18 @@ def test_migration_chain_has_single_head_and_expected_order() -> None:
     recorded = [doc[revision] for revision in chain]
     for name, docstring in zip(EXPECTED_ORDER, recorded, strict=True):
         assert name in (docstring or ""), (name, docstring)
+
+
+def test_drop_widget_placement_migration_uses_fresh_revision_id() -> None:
+    script = ScriptDirectory.from_config(migration_config())
+    revision = script.get_revision("c7a9e2d4f6b1")
+    assert revision is not None
+    assert revision.revision != "f1b6d3e9c4a2"
+    assert revision.down_revision == "b8e4f1a6c2d9"
+    assert "0038_drop_widget_placement.sql" in (revision.doc or "")
+    assert "c7a9e2d4f6b1" in _revision_chain()
+    with pytest.raises(CommandError):
+        script.get_revision("f1b6d3e9c4a2")
 
 
 def test_apply_migrations_from_empty_reaches_head_and_is_idempotent(
@@ -1222,6 +1235,195 @@ def test_context_capture_limits_migration_downgrade_removes_missing_rows(
                         )
                 finally:
                     await savepoint.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_chat_submission_tombstone_migration_scrubs_orphans_and_restores_not_null(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        persona_id = uuid4()
+        conversation_id = uuid4()
+        turn_id = uuid4()
+        normal_key = uuid4()
+        orphan_key = uuid4()
+        normal_hash = b"normal-request-hash"
+        orphan_hash = b"orphan-request-hash"
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "f9c2e4a7b1d3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("INSERT INTO owner (id) VALUES (:owner)"),
+                    {"owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO persona (id, owner_id, name, core_version) "
+                        "VALUES (:persona, :owner, 'Main', 1)"
+                    ),
+                    {"persona": persona_id, "owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO conversation "
+                        "(id, owner_id, persona_id, active) "
+                        "VALUES (:conversation, :owner, :persona, true)"
+                    ),
+                    {
+                        "conversation": conversation_id,
+                        "owner": owner_id,
+                        "persona": persona_id,
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO chat_job "
+                        "(id, conversation_id, input_sequence, idempotency_key, "
+                        "trace_id, state) "
+                        "VALUES (:turn, :conversation, 1, :idempotency, :trace, "
+                        "'queued')"
+                    ),
+                    {
+                        "turn": turn_id,
+                        "conversation": conversation_id,
+                        "idempotency": normal_key,
+                        "trace": uuid4(),
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO chat_submission "
+                        "(owner_id, idempotency_key, conversation_id, turn_id, "
+                        "request_hash) "
+                        "VALUES (:owner, :key, :conversation, :turn, :hash), "
+                        "(:owner, :orphan_key, :orphan_conversation, "
+                        ":orphan_turn, :orphan_hash)"
+                    ),
+                    {
+                        "owner": owner_id,
+                        "key": normal_key,
+                        "conversation": conversation_id,
+                        "turn": turn_id,
+                        "hash": normal_hash,
+                        "orphan_key": orphan_key,
+                        "orphan_conversation": uuid4(),
+                        "orphan_turn": uuid4(),
+                        "orphan_hash": orphan_hash,
+                    },
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "b8e4f1a6c2d9")
+                )
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                rows = {
+                    row.idempotency_key: row
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT idempotency_key, conversation_id, turn_id, "
+                                "request_hash FROM chat_submission "
+                                "WHERE owner_id = :owner"
+                            ),
+                            {"owner": owner_id},
+                        )
+                    ).all()
+                }
+                nullable = {
+                    row.column_name: row.is_nullable
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name, is_nullable "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'chat_submission' "
+                                "AND column_name IN "
+                                "('conversation_id', 'turn_id')"
+                            )
+                        )
+                    ).all()
+                }
+            assert set(rows) == {normal_key, orphan_key}
+            normal = rows[normal_key]
+            assert bytes(normal.request_hash) == normal_hash
+            assert normal.conversation_id == conversation_id
+            assert normal.turn_id == turn_id
+            orphan = rows[orphan_key]
+            assert bytes(orphan.request_hash) == b""
+            assert orphan.conversation_id is None
+            assert orphan.turn_id is None
+            assert nullable == {"conversation_id": "YES", "turn_id": "YES"}
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "f9c2e4a7b1d3")
+                )
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                rows = {
+                    row.idempotency_key: row
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT idempotency_key, conversation_id, turn_id, "
+                                "request_hash FROM chat_submission "
+                                "WHERE owner_id = :owner"
+                            ),
+                            {"owner": owner_id},
+                        )
+                    ).all()
+                }
+                nullable = {
+                    row.column_name: row.is_nullable
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name, is_nullable "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'chat_submission' "
+                                "AND column_name IN "
+                                "('conversation_id', 'turn_id')"
+                            )
+                        )
+                    ).all()
+                }
+            assert set(rows) == {normal_key}
+            normal = rows[normal_key]
+            assert bytes(normal.request_hash) == normal_hash
+            assert normal.conversation_id == conversation_id
+            assert normal.turn_id == turn_id
+            assert nullable == {"conversation_id": "NO", "turn_id": "NO"}
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+
+            async with engine.begin() as connection:
+                remaining = (
+                    await connection.execute(
+                        text(
+                            "SELECT count(*) FROM chat_submission "
+                            "WHERE owner_id = :owner"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).scalar_one()
+            assert remaining == 1
         finally:
             await engine.dispose()
 

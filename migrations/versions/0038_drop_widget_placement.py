@@ -1,6 +1,6 @@
 """0038_drop_widget_placement.sql
 
-Revision ID: f1b6d3e9c4a2
+Revision ID: c7a9e2d4f6b1
 Revises: b8e4f1a6c2d9
 Create Date: 2026-12-27
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "f1b6d3e9c4a2"
+revision = "c7a9e2d4f6b1"
 down_revision = "b8e4f1a6c2d9"
 branch_labels = None
 depends_on = None

@@ -1235,6 +1235,8 @@ class PostgresChat:
                 .first()
             )
             if prior is not None:
+                if prior["content_cipher"] is None or prior["key_version"] is None:
+                    raise ChatConflict
                 if self._read_text(prior, prior["message_id"]) != text:
                     raise ChatConflict
                 prior_attachments = await message_attachment_ids(
