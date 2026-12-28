@@ -243,7 +243,6 @@ class RoleToolBridge:
         result_allowlists: Mapping[str, Collection[str]] | None = None,
         principal: Principal | None = None,
         mode: Literal["enforce", "disabled"] | None = None,
-        authenticated: bool | None = None,
         revalidate_principal: PrincipalRevalidator | None = None,
         on_receipt: ReceiptCallback | None = None,
         on_checkpoint: CheckpointCallback | None = None,

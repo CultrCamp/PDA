@@ -72,6 +72,20 @@ def _push_ip_literal_is_blocked(host: str) -> bool:
     )
 
 
+def _is_numeric_host_label(label: str) -> bool:
+    if not label:
+        return False
+    if label.startswith("0x"):
+        digits = label[2:]
+        return bool(digits) and all(ch in "0123456789abcdef" for ch in digits)
+    return all(ch in "0123456789" for ch in label)
+
+
+def _is_numeric_ipv4_host(host: str) -> bool:
+    labels = host.split(".")
+    return bool(labels) and all(_is_numeric_host_label(label) for label in labels)
+
+
 def validate_push_endpoint(value: str) -> str:
     """Structurally validate a Web Push endpoint before it is stored or used."""
     if any(
@@ -108,6 +122,8 @@ def validate_push_endpoint(value: str) -> str:
         raise ValueError("push endpoint host is blocked")
     if _push_ip_literal_is_blocked(host):
         raise ValueError("push endpoint IP address is blocked")
+    if _is_numeric_ipv4_host(host):
+        raise ValueError("push endpoint host must not be a numeric IP literal")
     return value
 
 

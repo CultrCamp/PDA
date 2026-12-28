@@ -30,6 +30,23 @@ def _iter_sources():
             yield path
 
 
+def _dynamic_sql_kind(node: ast.expr) -> str | None:
+    if isinstance(node, ast.JoinedStr):
+        return "f-string"
+    if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Add):
+            return "concat"
+        if isinstance(node.op, ast.Mod):
+            return "%"
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+    ):
+        return ".format()"
+    return None
+
+
 def _find_raw_sql(path: Path) -> list[tuple[int, str]]:
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -42,18 +59,26 @@ def _find_raw_sql(path: Path) -> list[tuple[int, str]]:
                 name = func.id
             elif isinstance(func, ast.Attribute):
                 name = func.attr
-            if name == "text" and node.args:
-                findings.append((node.lineno, "text()"))
-            elif name == "literal_column" and node.args:
-                findings.append((node.lineno, "literal_column()"))
+            if name in {"text", "literal_column"} and node.args:
+                dynamic = _dynamic_sql_kind(node.args[0])
+                if dynamic is not None:
+                    findings.append((node.lineno, f"{name}({dynamic})"))
+                else:
+                    findings.append((node.lineno, f"{name}()"))
             elif name == "exec_driver_sql":
-                findings.append((node.lineno, "exec_driver_sql()"))
+                dynamic = _dynamic_sql_kind(node.args[0]) if node.args else None
+                if dynamic is not None:
+                    findings.append((node.lineno, f"exec_driver_sql({dynamic})"))
+                else:
+                    findings.append((node.lineno, "exec_driver_sql()"))
             elif name == "execute" and node.args:
                 first = node.args[0]
                 if isinstance(first, ast.Constant) and isinstance(first.value, str):
                     findings.append((node.lineno, "execute(str)"))
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            pass
+                else:
+                    dynamic = _dynamic_sql_kind(first)
+                    if dynamic is not None:
+                        findings.append((node.lineno, f"execute({dynamic})"))
     return findings
 
 

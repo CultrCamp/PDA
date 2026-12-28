@@ -60,8 +60,12 @@ def _keyword(call: ast.Call, name: str) -> ast.expr | None:
     return None
 
 
-def _is_true(node: ast.expr | None) -> bool:
-    return isinstance(node, ast.Constant) and node.value is True
+def _is_truthy(node: ast.expr | None) -> bool:
+    if isinstance(node, ast.Constant):
+        return bool(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return not _is_truthy(node.operand)
+    return False
 
 
 def _is_safe_yaml_loader(node: ast.expr | None) -> bool:
@@ -72,38 +76,95 @@ def _is_safe_yaml_loader(node: ast.expr | None) -> bool:
     return False
 
 
+_WATCHED_MODULES = frozenset(
+    {"asyncio", "builtins", "marshal", "os", "pickle", "subprocess", "yaml"}
+)
+
+
+def _module_aliases(tree: ast.AST) -> tuple[dict[str, str], dict[str, str]]:
+    module_aliases: dict[str, str] = {}
+    symbol_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _WATCHED_MODULES:
+                    module_aliases[alias.asname or alias.name] = alias.name
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and node.module in _WATCHED_MODULES
+        ):
+            for alias in node.names:
+                if alias.name != "*":
+                    symbol_aliases[alias.asname or alias.name] = (
+                        f"{node.module}.{alias.name}"
+                    )
+    return module_aliases, symbol_aliases
+
+
+def _resolve_call_target(
+    func: ast.expr,
+    module_aliases: dict[str, str],
+    symbol_aliases: dict[str, str],
+) -> str | None:
+    if isinstance(func, ast.Name):
+        return symbol_aliases.get(func.id)
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        module = module_aliases.get(func.value.id, func.value.id)
+        return f"{module}.{func.attr}"
+    return None
+
+
 def _find_unsafe_constructs(path: Path) -> list[tuple[int, str]]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    module_aliases, symbol_aliases = _module_aliases(tree)
     findings: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
+        target = _resolve_call_target(func, module_aliases, symbol_aliases)
         if isinstance(func, ast.Name):
             if func.id in {"eval", "exec"}:
                 findings.append((node.lineno, f"{func.id}()"))
-            elif func.id in {
-                "run",
-                "Popen",
-                "call",
-                "check_call",
-                "check_output",
-            } and _is_true(_keyword(node, "shell")):
+            elif (
+                target is None
+                and func.id
+                in {
+                    "run",
+                    "Popen",
+                    "call",
+                    "check_call",
+                    "check_output",
+                }
+                and _is_truthy(_keyword(node, "shell"))
+            ):
                 findings.append((node.lineno, f"{func.id}(shell=True)"))
-        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            module, attr = func.value.id, func.attr
-            if module == "builtins" and attr in {"eval", "exec"}:
-                findings.append((node.lineno, f"builtins.{attr}()"))
-            elif module == "pickle" and attr in {"load", "loads"}:
-                findings.append((node.lineno, f"pickle.{attr}()"))
-            elif module == "yaml" and attr == "load":
-                loader = _keyword(node, "Loader")
-                if loader is None and len(node.args) > 1:
-                    loader = node.args[1]
-                if not _is_safe_yaml_loader(loader):
-                    findings.append((node.lineno, "yaml.load()"))
-            elif module == "subprocess" and _is_true(_keyword(node, "shell")):
-                findings.append((node.lineno, f"subprocess.{attr}(shell=True)"))
+        if target is None:
+            continue
+        module, _, attr = target.partition(".")
+        if module == "builtins" and attr in {"eval", "exec"}:
+            findings.append((node.lineno, f"builtins.{attr}()"))
+        elif module == "pickle" and attr in {"load", "loads"}:
+            findings.append((node.lineno, f"pickle.{attr}()"))
+        elif module == "yaml" and attr == "load":
+            loader = _keyword(node, "Loader")
+            if loader is None and len(node.args) > 1:
+                loader = node.args[1]
+            if not _is_safe_yaml_loader(loader):
+                findings.append((node.lineno, "yaml.load()"))
+        elif module == "yaml" and attr in {"unsafe_load", "full_load"}:
+            findings.append((node.lineno, f"yaml.{attr}()"))
+        elif module == "os" and attr in {"system", "popen"}:
+            findings.append((node.lineno, f"os.{attr}()"))
+        elif module == "asyncio" and attr == "create_subprocess_shell":
+            findings.append((node.lineno, "asyncio.create_subprocess_shell()"))
+        elif module == "subprocess" and attr == "getoutput":
+            findings.append((node.lineno, "subprocess.getoutput()"))
+        elif module == "marshal" and attr == "loads":
+            findings.append((node.lineno, "marshal.loads()"))
+        elif module == "subprocess" and _is_truthy(_keyword(node, "shell")):
+            findings.append((node.lineno, f"subprocess.{attr}(shell=True)"))
     return findings
 
 
@@ -138,6 +199,24 @@ def test_application_code_has_no_unsafe_constructs() -> None:
         (
             "import subprocess\nsubprocess.Popen('ls', shell=True)\n",
             "subprocess.Popen(shell=True)",
+        ),
+        ("import os\nos.system('id')\n", "os.system()"),
+        ("import os as o\no.popen('id')\n", "os.popen()"),
+        ("import yaml\nyaml.unsafe_load('a: 1')\n", "yaml.unsafe_load()"),
+        ("import yaml as y\ny.full_load('a: 1')\n", "yaml.full_load()"),
+        (
+            "import asyncio\nasyncio.create_subprocess_shell('ls')\n",
+            "asyncio.create_subprocess_shell()",
+        ),
+        ("import subprocess\nsubprocess.getoutput('ls')\n", "subprocess.getoutput()"),
+        ("import marshal\nmarshal.loads(b'')\n", "marshal.loads()"),
+        (
+            "import subprocess as sp\nsp.run(['ls'], shell=1)\n",
+            "subprocess.run(shell=True)",
+        ),
+        (
+            "import builtins as b\nb.eval('1 + 1')\n",
+            "builtins.eval()",
         ),
     ],
 )
@@ -199,6 +278,22 @@ def _load_raw_sql_detector():
             'connection.execute("SELECT 1")\n',
             (1, "execute(str)"),
         ),
+        (
+            'connection.execute(f"SELECT {value}")\n',
+            (1, "execute(f-string)"),
+        ),
+        (
+            'connection.execute("SELECT " + value)\n',
+            (1, "execute(concat)"),
+        ),
+        (
+            'connection.execute("SELECT %s" % value)\n',
+            (1, "execute(%)"),
+        ),
+        (
+            'connection.execute("SELECT {}".format(value))\n',
+            (1, "execute(.format())"),
+        ),
     ],
 )
 def test_raw_sql_guard_detects_all_banned_forms(
@@ -223,7 +318,7 @@ class _Authenticator:
         self.id = secrets.token_bytes(32)
         self.counter = 0
 
-    def respond(self, options, *, register=False, origin=ORIGIN):
+    def respond(self, options, *, register=False, origin=ORIGIN, counter=None):
         public = options["publicKey"]
         client = json.dumps(
             {
@@ -232,7 +327,12 @@ class _Authenticator:
                 "origin": origin,
             }
         ).encode()
-        self.counter += 1
+        if counter is None:
+            self.counter += 1
+            used_counter = self.counter
+        else:
+            used_counter = counter
+            self.counter = max(self.counter, counter)
         flags = AuthenticatorData.FLAG.UP | AuthenticatorData.FLAG.UV
         if register:
             flags |= AuthenticatorData.FLAG.AT
@@ -246,7 +346,7 @@ class _Authenticator:
         data = AuthenticatorData.create(
             hashlib.sha256(b"testserver").digest(),
             AuthenticatorData.FLAG(flags),
-            self.counter,
+            used_counter,
             credential,
         )
         response = {"clientDataJSON": websafe_encode(client)}
@@ -324,39 +424,42 @@ def test_forged_or_tampered_session_cookie_is_rejected() -> None:
 
 
 def test_state_changing_auth_and_api_posts_require_exact_origin() -> None:
-    app, _, token = _fixture()
+    app, store, token = _fixture()
+
+    def assert_origin_rejected(response) -> None:
+        assert response.status_code == 403
+        assert store.audit[-1].error_code == "origin_rejected"
+
     with TestClient(app, base_url=ORIGIN) as client:
         missing_origin = client.post(
             "/api/v1/auth/login-options",
             json={},
             headers={"X-CSRF-Token": client.cookies.get("__Host-pda-csrf", "")},
         )
-        assert missing_origin.status_code == 403
+        assert_origin_rejected(missing_origin)
 
         mismatched_origin = client.post(
             "/api/v1/auth/login-options",
             json={},
             headers={"Origin": "https://evil.test"},
         )
-        assert mismatched_origin.status_code == 403
+        assert_origin_rejected(mismatched_origin)
 
         assert _setup(client, token, _Authenticator()).status_code == 200
         csrf = client.cookies.get("__Host-pda-csrf", "")
-        assert (
+        assert_origin_rejected(
             client.post(
                 "/api/v1/turns",
                 json={"text": "hi"},
                 headers={"X-CSRF-Token": csrf},
-            ).status_code
-            == 403
+            )
         )
-        assert (
+        assert_origin_rejected(
             client.post(
                 "/api/v1/turns",
                 json={"text": "hi"},
                 headers={"Origin": "https://evil.test", "X-CSRF-Token": csrf},
-            ).status_code
-            == 403
+            )
         )
 
 
@@ -423,9 +526,11 @@ def test_consumed_webauthn_challenge_replay_is_rejected() -> None:
         body = {"credential": credential}
         assert _post(client, "complete", body).status_code == 200
 
-        # Replay the consumed ceremony cookie and credential payload.
+        # Re-sign the consumed challenge with a higher signature counter so only
+        # challenge consumption can reject the replay.
+        replay = device.respond(options.json(), counter=device.counter + 1)
         client.cookies.set("__Host-pda-ceremony", flow)
-        assert _post(client, "complete", body).status_code == 401
+        assert _post(client, "complete", {"credential": replay}).status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +544,34 @@ def _zip_bytes(entries: dict[str, bytes | str]) -> bytes:
         for name, data in entries.items():
             archive.writestr(name, data)
     return buffer.getvalue()
+
+
+def _pdf_bytes(*, page_extra: str = "") -> bytes:
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+            + page_extra.encode()
+            + b" /Resources << /Font << /F1 5 0 R >> >> >>"
+        ),
+        b"<< /Length 44 >>\nstream\nBT /F1 12 Tf 10 100 Td (hello pdf) Tj ET\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{index} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ).encode()
+    return bytes(out)
 
 
 def test_attachment_rejects_zip_bomb_traversal_and_magic_mismatch() -> None:
@@ -485,6 +618,43 @@ def test_attachment_rejects_zip_bomb_traversal_and_magic_mismatch() -> None:
     assert caught.value.code == "unsupported_type"
 
 
+def test_attachment_rejects_pdf_active_content_page_limit_and_malformed() -> None:
+    from pypdf import PdfWriter
+
+    launch = _pdf_bytes(
+        page_extra=(
+            "/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 100 100] "
+            "/A << /S /Launch /F (cmd.exe) >> >>]"
+        )
+    )
+    with pytest.raises(AttachmentError) as caught:
+        parse_attachment(launch, "launch.pdf", "application/pdf")
+    assert caught.value.code == "active_content"
+
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=100, height=100)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    with pytest.raises(AttachmentError) as caught:
+        parse_attachment(
+            buffer.getvalue(),
+            "many.pdf",
+            "application/pdf",
+            AttachmentLimits(max_pdf_pages=2),
+        )
+    assert caught.value.code == "too_large"
+    assert caught.value.status == 413
+
+    with pytest.raises(AttachmentError) as caught:
+        parse_attachment(
+            b"%PDF-1.4\nthis is not a valid pdf",
+            "broken.pdf",
+            "application/pdf",
+        )
+    assert caught.value.code == "parse_failed"
+
+
 # ---------------------------------------------------------------------------
 # 5. Widget sandbox negative escape attempts.
 # ---------------------------------------------------------------------------
@@ -497,6 +667,8 @@ def test_attachment_rejects_zip_bomb_traversal_and_magic_mismatch() -> None:
         "{{ joiner.__init__.__globals__.os.popen('echo pwned').read() }}",
         "{{ lipsum.__globals__.os.popen('echo pwned').read() }}",
         "{{ namespace.__init__.__globals__.os.popen('echo pwned').read() }}",
+        "{{ ''|attr('__class__') }}",
+        "{{ ''.__class__.__mro__ }}",
     ],
 )
 def test_widget_sandbox_blocks_globals_escape_probes(probe: str) -> None:

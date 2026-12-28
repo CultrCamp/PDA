@@ -116,7 +116,7 @@ class SpecialistExecutor(Protocol):
         *,
         should_yield: Callable[[], Awaitable[bool]] | None = None,
         on_provider_request: Callable[[str], Awaitable[None]] | None = None,
-        tools: Any = None,
+        tools: RoleToolBridge | None = None,
     ) -> RoleExecutionResult: ...
 
 

@@ -56,6 +56,9 @@ def test_root_license_contains_full_agpl_text() -> None:
 
 
 def test_root_license_matches_vendor_license() -> None:
+    assert VENDOR_LICENSE.is_file(), (
+        "Initialize submodules with: git submodule update --init --recursive"
+    )
     assert _read_normalized(LICENSE) == _read_normalized(VENDOR_LICENSE)
 
 
