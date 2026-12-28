@@ -200,9 +200,7 @@ def _integration_definition_signature(integration: Integration) -> tuple[object,
     )
 
 
-def integration_definition_changed(
-    expected: Integration, current: Integration
-) -> bool:
+def integration_definition_changed(expected: Integration, current: Integration) -> bool:
     return _integration_definition_signature(expected) != (
         _integration_definition_signature(current)
     )
@@ -426,7 +424,7 @@ class MCPManager:
                     expected_tool=expected_tool,
                     expected_effect=expected_effect,
                 )
-            except (ToolError, MCPServerUnavailable, IntegrationMissing):
+            except ToolError, MCPServerUnavailable, IntegrationMissing:
                 raise
             except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
                 raise _pre_dispatch_tool_error(exc) from None
@@ -876,9 +874,7 @@ class MCPManager:
     async def tools_for(self, integration: Integration) -> list[IntegrationTool]:
         if not integration.enabled:
             return []
-        return await self.repository.list_tools(
-            integration.owner_id, integration.id
-        )
+        return await self.repository.list_tools(integration.owner_id, integration.id)
 
     async def list_tools(
         self, owner_id: UUID, integration_id: UUID

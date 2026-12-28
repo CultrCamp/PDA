@@ -1599,9 +1599,7 @@ def test_tool_service_converts_revalidate_exceptions_to_tool_errors(
     async def exercise() -> None:
         owner = uuid4()
 
-        async def invoke(
-            arguments: ToolArguments, trace: Trace
-        ) -> dict[str, object]:
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, object]:
             del arguments, trace
             return {"ok": True}
 
@@ -1640,9 +1638,7 @@ def test_tool_service_records_actual_post_claim_revalidation_code_in_audit() -> 
         attempts = {"count": 0}
         invoked: list[bool] = []
 
-        async def invoke(
-            arguments: ToolArguments, trace: Trace
-        ) -> dict[str, object]:
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, object]:
             del arguments, trace
             invoked.append(True)
             return {"ok": True}
@@ -1713,7 +1709,9 @@ def test_revalidation_and_dispatch_ignore_non_definition_metadata_changes() -> N
         )
         integration = await manager.register(
             owner,
-            _http("monitoring", config_schema={"tool_effects": {"status": "server_read"}}),
+            _http(
+                "monitoring", config_schema={"tool_effects": {"status": "server_read"}}
+            ),
             source=IntegrationSource.BUNDLED,
         )
         original = (await store.list_tools(owner, integration.id))[0]
@@ -1816,7 +1814,9 @@ def test_catalog_revalidation_and_catalog_build_reuse_repository_snapshots() -> 
         )
         integration = await manager.register(
             owner,
-            _http("monitoring", config_schema={"tool_effects": {"status": "server_read"}}),
+            _http(
+                "monitoring", config_schema={"tool_effects": {"status": "server_read"}}
+            ),
         )
         store.calls.clear()
         registered = await build_owner_tools(manager, owner)
@@ -1964,9 +1964,7 @@ def test_post_dispatch_adapter_failure_remains_unknown_outcome() -> None:
             uuid4(),
         )
 
-        receipt = await service.execute(
-            reader, call.id, "monitoring.status", arguments
-        )
+        receipt = await service.execute(reader, call.id, "monitoring.status", arguments)
 
         assert transport.dispatched == ["status"]
         assert receipt.status == "unknown"

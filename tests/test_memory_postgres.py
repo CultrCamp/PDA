@@ -1422,9 +1422,7 @@ async def _exercise_memory_list_corrupt_rows(
         ]
         assert len(warnings) == 2
         assert any(str(corrupt_key_id) in record.getMessage() for record in warnings)
-        assert any(
-            str(corrupt_cipher_id) in record.getMessage() for record in warnings
-        )
+        assert any(str(corrupt_cipher_id) in record.getMessage() for record in warnings)
 
         caplog.clear()
         cipher.decrypt_calls = 0

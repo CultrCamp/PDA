@@ -123,7 +123,7 @@ def scenario_deltas(scenario: str) -> tuple[str, ...]:
             f'{{"type":"text","text":"{slow_text}"}}],',
             '"chat":"',
             *slow_chunks,
-            f'","voice":"{slow_text}"}}'
+            f'","voice":"{slow_text}"}}',
         )
     if scenario == BACKUP_PROMPT:
         return (BACKUP_REPLY,)
@@ -434,7 +434,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             )
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
+        except BrokenPipeError, ConnectionResetError, OSError:
             return
 
 
