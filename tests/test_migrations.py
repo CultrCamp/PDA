@@ -71,6 +71,7 @@ EXPECTED_ORDER = [
     "0036_chat_submission_receipt.sql",
     "0037_chat_submission_tombstone.sql",
     "0038_drop_widget_placement.sql",
+    "0039_chat_outbox_stream_seq.sql",
 ]
 
 
@@ -114,6 +115,69 @@ def test_drop_widget_placement_migration_uses_fresh_revision_id() -> None:
     assert "c7a9e2d4f6b1" in _revision_chain()
     with pytest.raises(CommandError):
         script.get_revision("f1b6d3e9c4a2")
+
+
+def test_chat_outbox_stream_seq_migration_creates_and_drops_index(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "c7a9e2d4f6b1")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                before = (
+                    await connection.execute(
+                        text(
+                            "SELECT indexname FROM pg_indexes "
+                            "WHERE schemaname = 'public' "
+                            "AND tablename = 'chat_outbox' "
+                            "AND indexname = 'chat_outbox_stream_seq'"
+                        )
+                    )
+                ).scalar_one_or_none()
+                assert before is None
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.connect() as connection:
+                definition = (
+                    await connection.execute(
+                        text(
+                            "SELECT indexdef FROM pg_indexes "
+                            "WHERE schemaname = 'public' "
+                            "AND tablename = 'chat_outbox' "
+                            "AND indexname = 'chat_outbox_stream_seq'"
+                        )
+                    )
+                ).scalar_one()
+                assert "(stream_id, seq)" in definition
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "c7a9e2d4f6b1")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                after = (
+                    await connection.execute(
+                        text(
+                            "SELECT indexname FROM pg_indexes "
+                            "WHERE schemaname = 'public' "
+                            "AND tablename = 'chat_outbox' "
+                            "AND indexname = 'chat_outbox_stream_seq'"
+                        )
+                    )
+                ).scalar_one_or_none()
+                assert after is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
 
 
 def test_apply_migrations_from_empty_reaches_head_and_is_idempotent(

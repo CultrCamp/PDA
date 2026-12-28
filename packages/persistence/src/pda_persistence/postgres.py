@@ -801,7 +801,7 @@ class PostgresChat:
                     chat_outbox.c.stream_id == turn_id,
                 )
             )
-            return int(value) if value is not None else 0
+            return max(0, int(value) - 1) if value is not None else 0
 
     async def owner_events(
         self, owner_id: UUID, after: int, limit: int

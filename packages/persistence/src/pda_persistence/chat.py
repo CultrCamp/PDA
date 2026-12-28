@@ -272,7 +272,15 @@ class ChatRepository(Protocol):
         self, owner_id: UUID, after: int, limit: int
     ) -> list[ChatEvent]: ...
 
-    async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int: ...
+    async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int:
+        """Return an exclusive cursor for the turn's first event.
+
+        The cursor is ``max(0, min(seq) - 1)`` for the turn's events, or ``0``
+        when the turn has no events. It can be passed directly to
+        ``events(after=cursor)`` without skipping the turn's first remaining
+        event.
+        """
+        ...
 
 
 class ChatDiagnostics(Protocol):

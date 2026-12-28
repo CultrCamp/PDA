@@ -363,7 +363,7 @@ def test_ephemeral_event_list_is_capped_and_sequence_stays_monotonic(
     asyncio.run(run())
 
 
-def test_ephemeral_turn_start_cursor_returns_min_seq_for_turn() -> None:
+def test_ephemeral_turn_start_cursor_returns_exclusive_min_seq_cursor() -> None:
     owner_id = uuid4()
     store = EphemeralConversationStore()
 
@@ -374,10 +374,44 @@ def test_ephemeral_turn_start_cursor_returns_min_seq_for_turn() -> None:
         second = await store.submit(owner_id, uuid4(), "second", uuid4())
         claim = await store.claim(owner_id, uuid4())
         assert claim is not None and claim.turn.id == first.id
-        assert await store.turn_start_cursor(owner_id, first.id) == 1
-        assert await store.turn_start_cursor(owner_id, second.id) == 2
+        assert await store.turn_start_cursor(owner_id, first.id) == 0
+        assert await store.turn_start_cursor(owner_id, second.id) == 1
         assert await store.turn_start_cursor(owner_id, uuid4()) == 0
         routing = RoutingChat(cast(Any, None), cast(Any, None), store)
-        assert await routing.turn_start_cursor(owner_id, first.id) == 1
+        assert await routing.turn_start_cursor(owner_id, first.id) == 0
+
+    asyncio.run(run())
+
+
+def test_ephemeral_turn_start_cursor_keeps_first_event_after_trim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pda_persistence import ephemeral as ephemeral_module
+
+    monkeypatch.setattr(ephemeral_module, "MAX_EPHEMERAL_EVENTS", 2)
+    owner_id = uuid4()
+    store = EphemeralConversationStore()
+
+    async def run() -> None:
+        await _start(store, owner_id)
+        turn = await store.submit(owner_id, uuid4(), "trimmed", uuid4())
+        claim = await store.claim(owner_id, uuid4())
+        assert claim is not None
+        assert await store.voice(claim, "first") is True
+        assert await store.voice(claim, "second") is True
+
+        events = await store.events(owner_id, 0, 100)
+        assert [event.type for event in events] == ["chat.voice", "chat.voice"]
+        assert [event.seq for event in events] == [3, 4]
+        first_event_seq = events[0].seq
+        assert first_event_seq == 3
+
+        cursor = await store.turn_start_cursor(owner_id, turn.id)
+        assert cursor == first_event_seq - 1
+        assert cursor == 2
+        replay = await store.events(owner_id, cursor, 100)
+        assert [event.seq for event in replay] == [3, 4]
+        assert replay[0].type == "chat.voice"
+        assert replay[0].stream_id == turn.id
 
     asyncio.run(run())
