@@ -39,11 +39,39 @@ from pda_persistence.auth import (
 COOKIE = "__Host-pda-session"
 FLOW = "__Host-pda-ceremony"
 CSRF = "__Host-pda-csrf"
+RECOVERY_KDF_ITERATIONS = 100_000
 logger = logging.getLogger(__name__)
 
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def recovery_digest(
+    salt: str, code: str, iterations: int = RECOVERY_KDF_ITERATIONS
+) -> str:
+    derived = hashlib.pbkdf2_hmac(
+        "sha256", code.encode("utf-8"), bytes.fromhex(salt), iterations
+    )
+    return f"pbkdf2_sha256${iterations}${derived.hex()}"
+
+
+def verify_recovery_code(entry: Recovery, code: str) -> bool:
+    if entry.digest.startswith("pbkdf2_sha256$"):
+        parts = entry.digest.split("$")
+        if len(parts) != 3:
+            return False
+        try:
+            iterations = int(parts[1])
+            salt = bytes.fromhex(entry.salt)
+            expected = bytes.fromhex(parts[2])
+        except ValueError:
+            return False
+        if iterations <= 0 or not expected:
+            return False
+        actual = hashlib.pbkdf2_hmac("sha256", code.encode("utf-8"), salt, iterations)
+        return secrets.compare_digest(actual, expected)
+    return secrets.compare_digest(entry.digest, digest(entry.salt + code))
 
 
 class AuthFailure(HTTPException):
@@ -265,7 +293,9 @@ class AuthService:
                 owner_id = tx.state.owner_id
             except HTTPException as exc:
                 failure = exc
-            if not revalidate or failure:
+            if failure is not None or (
+                not revalidate and self.settings.mode == "disabled"
+            ):
                 tx.audit.append(
                     self.audit_record(
                         tx.state,
@@ -548,6 +578,8 @@ def dispatch(
         elif purpose in ("register", "reauth"):
             session = service.session(state, request, now)
             service.csrf(session, request)
+            if purpose == "reauth" and session.recovery:
+                raise HTTPException(401)
             binding = session.secret_hash
             recovery_registration = purpose == "register" and session.recovery
             if (
@@ -604,6 +636,8 @@ def dispatch(
             session = service.session(state, request, now)
             service.csrf(session, request)
             if session.secret_hash != challenge.binding:
+                raise HTTPException(401)
+            if purpose == "reauth" and session.recovery:
                 raise HTTPException(401)
         credential_response = body["credential"]
         if purpose in ("setup", "register"):
@@ -673,7 +707,9 @@ def dispatch(
                 response,
                 now,
                 item.id,
-                expires=session.expires if session else None,
+                expires=None
+                if session is None or session.recovery
+                else session.expires,
                 verified=now if uv else 0,
             )
         response.delete_cookie(FLOW, secure=True, httponly=True, samesite="strict")
@@ -683,9 +719,9 @@ def dispatch(
         selected = None
         for entry in state.recovery:
             if (
-                secrets.compare_digest(entry.digest, digest(entry.salt + code))
-                and not entry.used
+                not entry.used
                 and entry.expires > now
+                and verify_recovery_code(entry, code)
             ):
                 selected = entry
         if selected is None:
@@ -734,7 +770,7 @@ def dispatch(
             state.recovery.append(
                 Recovery(
                     salt=salt,
-                    digest=digest(salt + code),
+                    digest=recovery_digest(salt, code),
                     expires=now + settings.recovery_seconds,
                 )
             )
@@ -760,6 +796,11 @@ def dispatch(
         for item in state.sessions.values():
             if item.credential_id == selected.id:
                 item.revoked = True
+        if session.revoked:
+            response.delete_cookie(
+                COOKIE, secure=True, httponly=True, samesite="strict"
+            )
+            response.delete_cookie(CSRF, secure=True, samesite="strict")
     elif action in ("revoke-all", "revoke-session", "logout"):
         for item in state.sessions.values():
             if (

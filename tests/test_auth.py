@@ -11,13 +11,18 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from fido2 import cbor
 from fido2.cose import ES256
-from fido2.utils import websafe_encode
-from fido2.webauthn import AttestationObject, AttestedCredentialData, AuthenticatorData
+from fido2.utils import websafe_decode, websafe_encode
+from fido2.webauthn import (
+    AttestationObject,
+    AttestedCredentialData,
+    AuthenticatorData,
+    UserVerificationRequirement,
+)
 from starlette.websockets import WebSocketDisconnect
 
-from pda_api.auth import AuthSettings, install_auth
+from pda_api.auth import AuthSettings, digest, install_auth
 from pda_api.main import create_app
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth import Challenge, MemoryAuthStore, Recovery
 from pda_persistence.tools import MemoryToolStore
 
 
@@ -727,3 +732,178 @@ def test_uv_backed_login_is_uv_fresh():
         assert len(active) == 1
         assert before <= active[0].verified <= time.time()
         assert post(client, "recovery-codes").status_code == 200
+
+
+def test_recovery_session_cannot_request_reauth():
+    app, _, token = fixture(attempt_limit=100)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        code = post(client, "recovery-codes").json()["codes"][0]
+        assert post(client, "recover", {"code": code}).status_code == 200
+        assert post(client, "reauth-options").status_code == 401
+
+
+def test_recovery_complete_rejects_reauth_and_registration_restores_full_lifetime():
+    app, store, token = fixture(attempt_limit=100)
+    device = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, device).status_code == 200
+        code = post(client, "recovery-codes").json()["codes"][0]
+        assert post(client, "recover", {"code": code}).status_code == 200
+        recovery_session = next(
+            item for item in store.state.sessions.values() if not item.revoked
+        )
+        assert recovery_session.recovery
+        credentials = [
+            AttestedCredentialData(websafe_decode(item.data))
+            for item in store.state.credentials.values()
+            if not item.revoked
+        ]
+        options, internal = app.state.auth.server.authenticate_begin(
+            credentials=credentials,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        )
+        flow = secrets.token_urlsafe(32)
+        store.state.challenges[digest(flow)] = Challenge(
+            purpose="reauth",
+            state=internal,
+            expires=time.time() + 120,
+            binding=recovery_session.secret_hash,
+        )
+        client.cookies.set("__Host-pda-ceremony", flow)
+        assert (
+            post(
+                client, "complete", {"credential": device.respond(options)}
+            ).status_code
+            == 401
+        )
+        before = time.time()
+        options = post(client, "register-options")
+        assert options.status_code == 200
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": Authenticator().respond(options.json(), register=True)},
+            ).status_code
+            == 200
+        )
+        active = [item for item in store.state.sessions.values() if not item.revoked]
+        assert len(active) == 1
+        assert not active[0].recovery
+        assert active[0].expires > before + 600
+        assert active[0].expires > before + 86400 - 60
+        assert post(client, "sessions").status_code == 200
+
+
+def test_ordinary_authenticated_api_request_does_not_append_auth_audit():
+    app, store, token = fixture(attempt_limit=100)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        store.audit.clear()
+        response = client.get("/api/v1/messages")
+        assert response.status_code != 401
+        assert store.audit == []
+        with TestClient(app, base_url=ORIGIN) as anonymous:
+            assert anonymous.get("/api/v1/messages").status_code == 401
+        events = [item for item in store.audit if item.event == "session_access"]
+        assert len(events) == 1
+        assert events[0].outcome == "denied"
+        assert events[0].status_code == 401
+        assert events[0].error_code == "session_missing"
+
+
+def test_revoking_current_credential_clears_cookies_and_other_credential_preserves_them():
+    app, _, token = fixture(attempt_limit=100)
+    first = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, first).status_code == 200
+        second = Authenticator()
+        options = post(client, "register-options").json()
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": second.respond(options, register=True)},
+            ).status_code
+            == 200
+        )
+        third = Authenticator()
+        options = post(client, "register-options").json()
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": third.respond(options, register=True)},
+            ).status_code
+            == 200
+        )
+        session_cookie = client.cookies.get("__Host-pda-session")
+        csrf_cookie = client.cookies.get("__Host-pda-csrf")
+        response = post(client, "revoke-credential", {"id": websafe_encode(first.id)})
+        assert response.status_code == 200
+        headers = response.headers.get_list("set-cookie")
+        assert not any(
+            header.startswith("__Host-pda-session=") and "Max-Age=0" in header
+            for header in headers
+        )
+        assert not any(
+            header.startswith("__Host-pda-csrf=") and "Max-Age=0" in header
+            for header in headers
+        )
+        assert client.cookies.get("__Host-pda-session") == session_cookie
+        assert client.cookies.get("__Host-pda-csrf") == csrf_cookie
+        assert client.get("/api/v1/auth/status").json()["authenticated"]
+        response = post(client, "revoke-credential", {"id": websafe_encode(third.id)})
+        assert response.status_code == 200
+        headers = response.headers.get_list("set-cookie")
+        assert any(
+            header.startswith("__Host-pda-session=")
+            and "Max-Age=0" in header
+            and all(
+                flag in header for flag in ("HttpOnly", "Secure", "SameSite=strict")
+            )
+            for header in headers
+        )
+        assert any(
+            header.startswith("__Host-pda-csrf=")
+            and "Max-Age=0" in header
+            and "Secure" in header
+            and "SameSite=strict" in header
+            for header in headers
+        )
+        assert client.cookies.get("__Host-pda-session") is None
+        assert client.cookies.get("__Host-pda-csrf") is None
+        assert not client.get("/api/v1/auth/status").json()["authenticated"]
+
+
+def test_recovery_codes_use_pbkdf2_and_legacy_hashes_still_recover():
+    app, store, token = fixture(attempt_limit=100)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        codes = post(client, "recovery-codes").json()["codes"]
+        assert len(codes) == 8
+        assert len(store.state.recovery) == len(codes)
+        for entry, code in zip(store.state.recovery, codes, strict=True):
+            assert entry.digest.startswith("pbkdf2_sha256$")
+            assert (
+                entry.digest != hashlib.sha256((entry.salt + code).encode()).hexdigest()
+            )
+        assert post(client, "recover", {"code": codes[0]}).status_code == 200
+        assert post(client, "recover", {"code": codes[0]}).status_code == 401
+        assert post(client, "register-options").status_code == 200
+
+    app, store, token = fixture(attempt_limit=100)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        code = secrets.token_urlsafe(24)
+        salt = secrets.token_hex(16)
+        store.state.recovery = [
+            Recovery(
+                salt=salt,
+                digest=hashlib.sha256((salt + code).encode()).hexdigest(),
+                expires=time.time() + 600,
+            )
+        ]
+        assert post(client, "recover", {"code": code}).status_code == 200
+        assert post(client, "recover", {"code": code}).status_code == 401
