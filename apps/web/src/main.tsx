@@ -18,7 +18,13 @@ const bootstrap = document.head.querySelector(
 
 createRoot(container).render(
   <StrictMode>
-    <DebugBuildBanner />
-    {bootstrap ? <BootstrapRoot /> : <AuthGate><App /></AuthGate>}
+    {bootstrap ? (
+      <BootstrapRoot />
+    ) : (
+      <AuthGate>
+        <DebugBuildBanner />
+        <App />
+      </AuthGate>
+    )}
   </StrictMode>,
 );
