@@ -15,6 +15,7 @@ import httpx2
 
 from pda_mcp.model import Integration
 from pda_mcp.transports import (
+    MAX_MCP_RESPONSE_BYTES,
     TransportTimeout,
     TransportUnavailable,
 )
@@ -168,23 +169,34 @@ async def _token_request(
     *,
     transport: httpx2.AsyncBaseTransport | None,
     timeout: float,
+    max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
 ) -> dict[str, object]:
+    if max_response_bytes < 1:
+        raise ValueError("invalid_response_limit")
     try:
-        async with httpx2.AsyncClient(
-            transport=transport,
-            timeout=httpx2.Timeout(timeout=timeout),
-        ) as client:
-            response = await client.post(
-                url, data=data, headers={"Accept": "application/json"}
-            )
+        async with (
+            httpx2.AsyncClient(
+                transport=transport,
+                timeout=httpx2.Timeout(timeout=timeout),
+            ) as client,
+            client.stream(
+                "POST", url, data=data, headers={"Accept": "application/json"}
+            ) as response,
+        ):
+            if response.status_code >= 400:
+                raise TransportUnavailable("oauth_token_rejected")
+            content = bytearray()
+            async for chunk in response.aiter_bytes():
+                content.extend(chunk)
+                if len(content) > max_response_bytes:
+                    raise TransportUnavailable("response_too_large")
+            raw = bytes(content)
     except httpx2.TimeoutException as exc:
         raise TransportTimeout("oauth_token_timeout") from exc
     except httpx2.HTTPError as exc:
         raise TransportUnavailable("oauth_token_unavailable") from exc
-    if response.status_code >= 400:
-        raise TransportUnavailable("oauth_token_rejected")
     try:
-        body = response.json()
+        body = json.loads(raw)
     except ValueError as exc:
         raise TransportUnavailable("oauth_token_invalid_response") from exc
     if not isinstance(body, dict):
@@ -214,6 +226,7 @@ async def exchange_authorization_code(
     client_secret: str | None,
     transport: httpx2.AsyncBaseTransport | None = None,
     timeout: float = 10.0,
+    max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
 ) -> dict[str, object]:
     if not integration.oauth2_token_url or not integration.oauth2_client_id:
         raise TransportUnavailable("oauth_not_configured")
@@ -231,6 +244,7 @@ async def exchange_authorization_code(
         data,
         transport=transport,
         timeout=timeout,
+        max_response_bytes=max_response_bytes,
     )
 
 
@@ -241,6 +255,7 @@ async def refresh_authorization_code_token(
     client_secret: str | None,
     transport: httpx2.AsyncBaseTransport | None = None,
     timeout: float = 10.0,
+    max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
 ) -> dict[str, object]:
     if not integration.oauth2_token_url or not integration.oauth2_client_id:
         raise TransportUnavailable("oauth_not_configured")
@@ -258,6 +273,7 @@ async def refresh_authorization_code_token(
         data,
         transport=transport,
         timeout=timeout,
+        max_response_bytes=max_response_bytes,
     )
 
 

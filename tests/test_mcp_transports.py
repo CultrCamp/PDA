@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 import httpx2
 import pytest
 
 from pda_mcp.model import Integration, IntegrationKind, IntegrationSource
+from pda_mcp.oauth import exchange_authorization_code
 from pda_mcp.transports import (
     MockMCPTransport,
     StdioTransport,
@@ -247,26 +252,63 @@ def test_http_transport_oauth2_authorization_code_uses_stored_access_token() -> 
     asyncio.run(exercise())
 
 
-def test_stdio_transport_uses_configured_working_directory(monkeypatch) -> None:
+class _FakeStdin:
+    def __init__(self) -> None:
+        self.data = bytearray()
+        self.closed = False
+
+    def write(self, data: bytes) -> None:
+        self.data.extend(data)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeStdout:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+
+    async def read(self, _size: int = -1) -> bytes:
+        if not self._chunks:
+            return b""
+        return self._chunks.pop(0)
+
+
+class _FakeProcess:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.returncode: int | None = None
+        self.stdin = _FakeStdin()
+        self.stdout = _FakeStdout(chunks)
+        self.killed = False
+        self.waited = False
+
+    async def communicate(self, data: bytes) -> tuple[bytes, bytes]:
+        del data
+        return b"".join(self.stdout._chunks), b""
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    async def wait(self) -> int:
+        self.waited = True
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+def test_stdio_transport_uses_configured_working_directory(
+    monkeypatch, tmp_path: Path
+) -> None:
     captured: dict[str, object] = {}
 
-    class FakeProcess:
-        returncode = 0
-
-        async def communicate(self, data: bytes) -> tuple[bytes, bytes]:
-            del data
-            return b'{"result": {"ok": true}}', b""
-
-        def kill(self) -> None:
-            return None
-
-        async def wait(self) -> int:
-            return 0
-
-    async def fake_exec(*args: object, **kwargs: object) -> FakeProcess:
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
         captured["args"] = args
         captured["kwargs"] = kwargs
-        return FakeProcess()
+        return _FakeProcess([b'{"result": {"ok": true}}'])
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
@@ -276,7 +318,7 @@ def test_stdio_transport_uses_configured_working_directory(monkeypatch) -> None:
                 kind=IntegrationKind.MCP_STDIO,
                 command="python",
                 endpoint=None,
-                cwd="/srv/mcp",
+                cwd=str(tmp_path),
             ),
             command_allowlist=frozenset({"python"}),
         )
@@ -285,7 +327,352 @@ def test_stdio_transport_uses_configured_working_directory(monkeypatch) -> None:
     asyncio.run(exercise())
     kwargs = captured["kwargs"]
     assert isinstance(kwargs, dict)
-    assert kwargs["cwd"] == "/srv/mcp"
+    assert kwargs["cwd"] == str(tmp_path)
+
+
+def test_mcp_response_limit_default_is_one_mebibyte() -> None:
+    from pda_mcp.transports import MAX_MCP_RESPONSE_BYTES
+
+    assert MAX_MCP_RESPONSE_BYTES == 1_048_576
+
+
+def test_http_transport_rejects_oversized_response_before_json_parsing() -> None:
+    async def exercise() -> None:
+        async def oversized(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, content=b"not-json" + b"x" * 256)
+
+        transport = StreamableHttpTransport(
+            _integration(),
+            transport=httpx2.MockTransport(oversized),
+            timeout=5.0,
+            max_response_bytes=64,
+        )
+        with pytest.raises(TransportUnavailable, match="response_too_large"):
+            await transport.call_tool("status", {})
+
+        consumed: list[int] = []
+
+        class OversizedStream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                consumed.append(1)
+                yield b"x" * 128
+                consumed.append(2)
+                yield b"y"
+
+            async def aclose(self) -> None:
+                return None
+
+        async def streaming(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, stream=OversizedStream())
+
+        streamed = StreamableHttpTransport(
+            _integration(),
+            transport=httpx2.MockTransport(streaming),
+            timeout=5.0,
+            max_response_bytes=64,
+        )
+        with pytest.raises(TransportUnavailable, match="response_too_large"):
+            await streamed.call_tool("status", {})
+        assert consumed == [1]
+
+        payload = json.dumps({"result": {"ok": True}}, separators=(",", ":")).encode()
+
+        async def at_limit(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, content=payload)
+
+        limited = StreamableHttpTransport(
+            _integration(),
+            transport=httpx2.MockTransport(at_limit),
+            timeout=5.0,
+            max_response_bytes=len(payload),
+        )
+        assert await limited.call_tool("status", {}) == {"ok": True}
+
+    asyncio.run(exercise())
+
+
+def test_http_transport_oauth2_token_response_rejects_oversized_body() -> None:
+    async def exercise() -> None:
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200, content=b'{"access_token":"' + b"a" * 512 + b'"}'
+            )
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_token_url="https://auth.example.test/oauth/token",
+            oauth2_client_id="oversized-client",
+            oauth2_scope="mcp.read",
+        )
+        transport = StreamableHttpTransport(
+            integration,
+            secret="oversized-secret",
+            transport=httpx2.MockTransport(handler),
+            timeout=5.0,
+            max_response_bytes=64,
+        )
+        with pytest.raises(TransportUnavailable, match="response_too_large"):
+            await transport.call_tool("status", {})
+
+    asyncio.run(exercise())
+
+
+def test_oauth_token_request_rejects_oversized_response() -> None:
+    async def exercise() -> None:
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200, content=b'{"access_token":"' + b"a" * 512 + b'"}'
+            )
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_flow="authorization_code",
+            oauth2_authorization_url="https://auth.example.test/authorize",
+            oauth2_token_url="https://auth.example.test/token",
+            oauth2_client_id="client-id",
+        )
+        with pytest.raises(TransportUnavailable, match="response_too_large"):
+            await exchange_authorization_code(
+                integration,
+                code="code",
+                redirect_uri="https://app.example.test/callback",
+                code_verifier="verifier",
+                client_secret=None,
+                transport=httpx2.MockTransport(handler),
+                max_response_bytes=64,
+            )
+
+    asyncio.run(exercise())
+
+
+def test_stdio_transport_rejects_oversized_response_and_kills_process(
+    monkeypatch, tmp_path: Path
+) -> None:
+    process = _FakeProcess([b'{"result": {"data": "' + b"x" * 2048 + b'"}}'])
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd=str(tmp_path),
+            ),
+            command_allowlist=frozenset({"python"}),
+            max_response_bytes=64,
+        )
+        with pytest.raises(TransportUnavailable, match="response_too_large"):
+            await transport.call_tool("status", {})
+
+    asyncio.run(exercise())
+    assert process.killed is True
+
+
+def test_stdio_transport_timeout_kills_process_and_cleans_isolated_home(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class HangingStdout:
+        async def read(self, _size: int = -1) -> bytes:
+            await asyncio.Event().wait()
+            return b""
+
+    process = _FakeProcess([])
+    process.stdout = HangingStdout()  # type: ignore[assignment]
+    captured: dict[str, object] = {}
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+        captured["kwargs"] = kwargs
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd=str(tmp_path),
+            ),
+            command_allowlist=frozenset({"python"}),
+            timeout=0.01,
+        )
+        with pytest.raises(TransportTimeout):
+            await transport.call_tool("status", {})
+
+    asyncio.run(exercise())
+    assert process.killed is True
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert not Path(env["HOME"]).exists()
+
+
+def test_stdio_transport_bounds_real_subprocess_stdout(tmp_path: Path) -> None:
+    script = (
+        "import sys, time; "
+        "sys.stdout.write('{\"result\":\"' + 'x' * 200000 + '\"}'); "
+        "sys.stdout.flush(); time.sleep(30)"
+    )
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command=sys.executable,
+                endpoint=None,
+                args=("-c", script),
+                cwd=str(tmp_path),
+            ),
+            command_allowlist=frozenset({sys.executable}),
+            timeout=5.0,
+            max_response_bytes=1024,
+        )
+        with pytest.raises(TransportUnavailable, match="response_too_large"):
+            await transport.call_tool("status", {})
+
+    asyncio.run(exercise())
+
+
+def test_stdio_transport_isolates_environment_and_preserves_literal_args(
+    monkeypatch, tmp_path: Path
+) -> None:
+    server_home = tmp_path / "server-home"
+    server_home.mkdir()
+    monkeypatch.setenv("HOME", str(server_home))
+    monkeypatch.setenv("PDA_SECRET_TEST", "secret-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-value")
+    captured: dict[str, object] = {}
+    observed_home_exists = False
+    observed_mode: int | None = None
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+        nonlocal observed_home_exists, observed_mode
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        home = env["HOME"]
+        observed_home_exists = Path(home).is_dir()
+        if os.name != "nt":
+            observed_mode = stat.S_IMODE(os.stat(home).st_mode)
+        return _FakeProcess([b'{"result": {"ok": true}}'])
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    weird = ("; rm -rf /", "$(touch pwned)", "| cat /etc/passwd", "a b")
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                args=weird,
+                cwd=str(workdir),
+            ),
+            command_allowlist=frozenset({"python"}),
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+
+    asyncio.run(exercise())
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    home = env["HOME"]
+    assert home != str(server_home)
+    assert home != os.environ.get("HOME")
+    assert "PDA_SECRET_TEST" not in env
+    assert "OPENAI_API_KEY" not in env
+    for key in (
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ):
+        assert env[key] == home
+    assert observed_home_exists is True
+    if os.name != "nt":
+        assert observed_mode == 0o700
+        assert kwargs["start_new_session"] is True
+    else:
+        assert "start_new_session" not in kwargs
+    assert not Path(home).exists()
+    args = captured["args"]
+    assert args[1:] == weird
+
+
+def test_stdio_transport_rejects_missing_or_symlink_cwd(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    with pytest.raises(ValueError, match="cwd_not_allowed"):
+        StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd=str(missing),
+            ),
+            command_allowlist=frozenset({"python"}),
+        )
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError, NotImplementedError:
+        return
+    with pytest.raises(ValueError, match="cwd_not_allowed"):
+        StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd=str(link),
+            ),
+            command_allowlist=frozenset({"python"}),
+        )
+
+
+def test_stdio_transport_enforces_cwd_allowlist_roots(tmp_path: Path) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    inside = allowed / "sub"
+    inside.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    with pytest.raises(ValueError, match="cwd_not_allowed"):
+        StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd=str(outside),
+            ),
+            command_allowlist=frozenset({"python"}),
+            cwd_allowlist=frozenset({str(allowed)}),
+        )
+    transport = StdioTransport(
+        _integration(
+            kind=IntegrationKind.MCP_STDIO,
+            command="python",
+            endpoint=None,
+            cwd=str(inside),
+        ),
+        command_allowlist=frozenset({"python"}),
+        cwd_allowlist=frozenset({str(allowed)}),
+    )
+    assert transport.cwd == str(inside)
 
 
 def test_build_transport_selects_adapter_by_kind_and_enforces_allowlist() -> None:

@@ -11,8 +11,12 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
+import signal
+import tempfile
 import time
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -25,7 +29,47 @@ from pda_mcp.model import (
     OAuth2Flow,
 )
 
+MAX_MCP_RESPONSE_BYTES = 1_048_576
+_STDIO_CHUNK_SIZE = 65536
+
 _OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str], tuple[str, float]] = {}
+
+
+class _ResponseTooLarge(Exception):
+    """Internal signal for a bounded read exceeding its byte limit."""
+
+
+async def _read_bounded(response: httpx2.Response, max_response_bytes: int) -> bytes:
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body.extend(chunk)
+        if len(body) > max_response_bytes:
+            raise TransportUnavailable("response_too_large")
+    return bytes(body)
+
+
+def _validate_cwd(cwd: str, cwd_allowlist: frozenset[str]) -> None:
+    path = Path(cwd)
+    if not path.is_absolute():
+        raise ValueError("cwd_not_allowed")
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("cwd_not_allowed") from exc
+    if not resolved.is_dir():
+        raise ValueError("cwd_not_allowed")
+    absolute = Path(os.path.abspath(cwd))
+    if os.path.normcase(str(resolved)) != os.path.normcase(str(absolute)):
+        raise ValueError("cwd_not_allowed")
+    if cwd_allowlist:
+        for root in cwd_allowlist:
+            try:
+                allowed = Path(root).resolve(strict=True)
+            except OSError:
+                continue
+            if resolved.is_relative_to(allowed):
+                return
+        raise ValueError("cwd_not_allowed")
 
 
 def _with_query_param(endpoint: str, name: str, value: str) -> str:
@@ -99,6 +143,7 @@ class StreamableHttpTransport:
         transport: httpx2.AsyncBaseTransport | None = None,
         timeout: float = 10.0,
         max_concurrency: int = 4,
+        max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
     ) -> None:
         if integration.kind is not IntegrationKind.MCP_HTTP:
             raise ValueError("http_transport_requires_http_integration")
@@ -106,6 +151,8 @@ class StreamableHttpTransport:
             raise ValueError("endpoint_required")
         if max_concurrency < 1:
             raise ValueError("invalid_concurrency")
+        if max_response_bytes < 1:
+            raise ValueError("invalid_response_limit")
         self.endpoint = integration.endpoint
         self._secret = secret
         self._auth_type = integration.auth_type
@@ -117,6 +164,7 @@ class StreamableHttpTransport:
         self._oauth2_scope = integration.oauth2_scope
         self._transport = transport
         self._timeout = timeout
+        self._max_response_bytes = max_response_bytes
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     def _oauth2_cache_key(self) -> tuple[str, str, str, str]:
@@ -157,23 +205,27 @@ class StreamableHttpTransport:
         if self._oauth2_scope:
             data["scope"] = self._oauth2_scope
         try:
-            async with httpx2.AsyncClient(
-                transport=self._transport,
-                timeout=httpx2.Timeout(timeout=self._timeout),
-            ) as client:
-                response = await client.post(
+            async with (
+                httpx2.AsyncClient(
+                    transport=self._transport,
+                    timeout=httpx2.Timeout(timeout=self._timeout),
+                ) as client,
+                client.stream(
+                    "POST",
                     self._oauth2_token_url,
                     data=data,
                     headers={"Accept": "application/json"},
-                )
+                ) as response,
+            ):
+                if response.status_code >= 400:
+                    raise TransportUnavailable("oauth_token_rejected")
+                content = await _read_bounded(response, self._max_response_bytes)
         except httpx2.TimeoutException as exc:
             raise TransportTimeout("oauth_token_timeout") from exc
         except httpx2.HTTPError as exc:
             raise TransportUnavailable("oauth_token_unavailable") from exc
-        if response.status_code >= 400:
-            raise TransportUnavailable("oauth_token_rejected")
         try:
-            body = response.json()
+            body = json.loads(content)
         except ValueError as exc:
             raise TransportUnavailable("oauth_token_invalid_response") from exc
         token = body.get("access_token") if isinstance(body, dict) else None
@@ -212,13 +264,17 @@ class StreamableHttpTransport:
 
     async def _send(
         self, url: str, headers: dict[str, str], payload: dict[str, object]
-    ) -> httpx2.Response:
+    ) -> tuple[int, bytes]:
         try:
-            async with httpx2.AsyncClient(
-                transport=self._transport,
-                timeout=httpx2.Timeout(timeout=self._timeout),
-            ) as client:
-                return await client.post(url, json=payload, headers=headers)
+            async with (
+                httpx2.AsyncClient(
+                    transport=self._transport,
+                    timeout=httpx2.Timeout(timeout=self._timeout),
+                ) as client,
+                client.stream("POST", url, json=payload, headers=headers) as response,
+            ):
+                content = await _read_bounded(response, self._max_response_bytes)
+                return response.status_code, content
         except httpx2.TimeoutException as exc:
             raise TransportTimeout("transport_timeout") from exc
         except httpx2.HTTPError as exc:
@@ -227,19 +283,19 @@ class StreamableHttpTransport:
     async def _post(self, payload: dict[str, object]) -> dict[str, object]:
         async with self._semaphore:
             url, headers = await self._request_target()
-            response = await self._send(url, headers, payload)
+            status_code, content = await self._send(url, headers, payload)
             if (
-                response.status_code == 401
+                status_code == 401
                 and self._auth_type is MCPServerAuthType.OAUTH2
                 and self._oauth2_flow is OAuth2Flow.CLIENT_CREDENTIALS
             ):
                 self._clear_oauth2_cache()
                 url, headers = await self._request_target()
-                response = await self._send(url, headers, payload)
-        if response.status_code >= 400:
+                status_code, content = await self._send(url, headers, payload)
+        if status_code >= 400:
             raise TransportUnavailable("transport_error")
         try:
-            body = response.json()
+            body = json.loads(content)
         except ValueError as exc:
             raise TransportUnavailable("transport_invalid_response") from exc
         if not isinstance(body, dict):
@@ -290,8 +346,10 @@ class StdioTransport:
         integration: Integration,
         *,
         command_allowlist: frozenset[str],
+        cwd_allowlist: frozenset[str] = frozenset(),
         timeout: float = 10.0,
         max_concurrency: int = 1,
+        max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
     ) -> None:
         if integration.kind is not IntegrationKind.MCP_STDIO:
             raise ValueError("stdio_transport_requires_stdio_integration")
@@ -299,39 +357,57 @@ class StdioTransport:
             raise ValueError("command_not_allowed")
         if max_concurrency < 1:
             raise ValueError("invalid_concurrency")
+        if max_response_bytes < 1:
+            raise ValueError("invalid_response_limit")
+        if integration.cwd is not None:
+            _validate_cwd(integration.cwd, cwd_allowlist)
         self.command = integration.command
         self.args = list(integration.args)
         self.cwd = integration.cwd
         self._timeout = timeout
+        self._max_response_bytes = max_response_bytes
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     async def _call(self, payload: dict[str, object]) -> dict[str, object]:
         async with self._semaphore:
+            home = tempfile.mkdtemp(prefix="pda-mcp-home-")
+            if os.name != "nt":
+                os.chmod(home, 0o700)
+            process: asyncio.subprocess.Process | None = None
+            stdout = b""
             try:
-                process = await asyncio.create_subprocess_exec(
-                    self.command,
-                    *self.args,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                    cwd=self.cwd,
-                    env=self._environment(),
-                )
-            except OSError as exc:
-                raise TransportUnavailable("transport_unavailable") from exc
-            try:
-                stdout, _ = await asyncio.wait_for(
-                    process.communicate(json.dumps(payload).encode()),
-                    timeout=self._timeout,
-                )
-            except (TimeoutError, asyncio.CancelledError) as exc:
-                if process.returncode is None:
-                    process.kill()
-                await process.wait()
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
-                raise TransportTimeout("transport_timeout") from exc
-        if process.returncode != 0:
+                env = self._environment(home)
+                kwargs: dict[str, object] = {
+                    "stdin": asyncio.subprocess.PIPE,
+                    "stdout": asyncio.subprocess.PIPE,
+                    "stderr": asyncio.subprocess.DEVNULL,
+                    "cwd": self.cwd,
+                    "env": env,
+                }
+                if os.name != "nt":
+                    kwargs["start_new_session"] = True
+                try:
+                    process = await asyncio.create_subprocess_exec(
+                        self.command, *self.args, **kwargs
+                    )
+                except OSError as exc:
+                    raise TransportUnavailable("transport_unavailable") from exc
+                try:
+                    stdout = await asyncio.wait_for(
+                        self._exchange(process, json.dumps(payload).encode()),
+                        timeout=self._timeout,
+                    )
+                except _ResponseTooLarge:
+                    await self._stop(process)
+                    raise TransportUnavailable("response_too_large") from None
+                except (TimeoutError, asyncio.CancelledError) as exc:
+                    await self._stop(process)
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    raise TransportTimeout("transport_timeout") from exc
+            finally:
+                shutil.rmtree(home, ignore_errors=True)
+        if process is None or process.returncode != 0:
             raise TransportUnavailable("transport_error")
         try:
             body = json.loads(stdout.decode())
@@ -341,11 +417,79 @@ class StdioTransport:
             raise TransportUnavailable("transport_invalid_response")
         return body
 
+    async def _exchange(
+        self, process: asyncio.subprocess.Process, request: bytes
+    ) -> bytes:
+        if process.stdin is None or process.stdout is None:
+            raise TransportUnavailable("transport_unavailable")
+        try:
+            process.stdin.write(request)
+            await process.stdin.drain()
+        except BrokenPipeError, ConnectionResetError:
+            pass
+        finally:
+            try:
+                process.stdin.close()
+            except BrokenPipeError, ConnectionResetError:
+                pass
+        body = bytearray()
+        while True:
+            chunk = await process.stdout.read(_STDIO_CHUNK_SIZE)
+            if not chunk:
+                break
+            body.extend(chunk)
+            if len(body) > self._max_response_bytes:
+                raise _ResponseTooLarge
+        await process.wait()
+        return bytes(body)
+
     @staticmethod
-    def _environment() -> dict[str, str]:
-        # Minimal, non-secret environment: no inherited credentials.
-        allowed = ("PATH", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL", "HOME")
-        return {key: os.environ[key] for key in allowed if key in os.environ}
+    async def _stop(process: asyncio.subprocess.Process) -> None:
+        if process.returncode is None:
+            if os.name != "nt":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError, PermissionError, OSError:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+            else:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+        try:
+            await process.wait()
+        except ProcessLookupError:
+            pass
+        transport = getattr(process, "_transport", None)
+        close = getattr(transport, "close", None)
+        if callable(close):
+            close()
+
+    @staticmethod
+    def _environment(isolated_home: str | None = None) -> dict[str, str]:
+        # Minimal, non-secret environment: no inherited credentials or HOME.
+        home = isolated_home
+        if home is None:
+            home = tempfile.mkdtemp(prefix="pda-mcp-home-")
+            if os.name != "nt":
+                os.chmod(home, 0o700)
+        allowed = ("PATH", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL")
+        env = {key: os.environ[key] for key in allowed if key in os.environ}
+        env.update(
+            {
+                "HOME": home,
+                "XDG_CONFIG_HOME": home,
+                "XDG_CACHE_HOME": home,
+                "XDG_DATA_HOME": home,
+                "TMPDIR": home,
+                "TEMP": home,
+                "TMP": home,
+            }
+        )
+        return env
 
     async def list_tools(self) -> list[dict[str, object]]:
         return _items(await self._call({"method": "tools/list"}), "tools")
@@ -372,9 +516,11 @@ def build_transport(
     integration: Integration,
     *,
     command_allowlist: frozenset[str],
+    cwd_allowlist: frozenset[str] = frozenset(),
     secret: str | None = None,
     timeout: float = 10.0,
     max_concurrency: int = 4,
+    max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
     http_transport: httpx2.AsyncBaseTransport | None = None,
 ) -> MCPTransport:
     """Build the transport adapter for an already-allowlisted integration."""
@@ -385,18 +531,22 @@ def build_transport(
             transport=http_transport,
             timeout=timeout,
             max_concurrency=max_concurrency,
+            max_response_bytes=max_response_bytes,
         )
     if integration.kind is IntegrationKind.MCP_STDIO:
         return StdioTransport(
             integration,
             command_allowlist=command_allowlist,
+            cwd_allowlist=cwd_allowlist,
             timeout=timeout,
             max_concurrency=1,
+            max_response_bytes=max_response_bytes,
         )
     raise ValueError("unsupported_transport")
 
 
 __all__ = [
+    "MAX_MCP_RESPONSE_BYTES",
     "MCPTransport",
     "MockMCPTransport",
     "StdioTransport",
