@@ -58,13 +58,16 @@ def webp_bytes(width: int = 5, height: int = 6) -> bytes:
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
-def make_pdf(*, catalog_extra: str = "", content: str = "(hello pdf) Tj") -> bytes:
+def make_pdf(
+    *, catalog_extra: str = "", page_extra: str = "", content: str = "(hello pdf) Tj"
+) -> bytes:
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R " + catalog_extra.encode() + b" >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         (
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
-            b"/Resources << /Font << /F1 5 0 R >> >> >>"
+            + page_extra.encode()
+            + b" /Resources << /Font << /F1 5 0 R >> >> >>"
         ),
         b"<< /Length 44 >>\nstream\nBT /F1 12 Tf 10 100 Td "
         + content.encode()
@@ -353,6 +356,44 @@ def test_pdf_text_extraction_and_active_content_checks() -> None:
         "bad.pdf",
         "application/pdf",
     )
+
+
+def test_pdf_action_and_subtype_values_are_rejected_as_active_content() -> None:
+    for action in (
+        "/S /Launch",
+        "/S /SubmitForm",
+        "/S /GoToR",
+        "/S /GoToE",
+        "/S /JavaScript",
+        "/S /ImportData",
+        "/S /RichMediaExecute",
+    ):
+        pdf = make_pdf(
+            page_extra=(
+                "/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 100 100] "
+                f"/A << {action} >> >>]"
+            )
+        )
+        _error("active_content", parse_attachment, pdf, "action.pdf", "application/pdf")
+
+    for subtype in ("/RichMedia", "/Screen", "/Movie", "/Sound"):
+        pdf = make_pdf(
+            page_extra=(
+                f"/Annots [<< /Type /Annot /Subtype {subtype} /Rect [0 0 100 100] >>]"
+            )
+        )
+        _error("active_content", parse_attachment, pdf, "media.pdf", "application/pdf")
+
+    # A plain external hyperlink action is not executable active content.
+    benign_link = make_pdf(
+        page_extra=(
+            "/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 100 100] "
+            "/A << /S /URI /URI (https://example.test/) >> >>]"
+        )
+    )
+    parsed = parse_attachment(benign_link, "links.pdf", "application/pdf")
+    assert parsed.kind == "pdf"
+    assert "hello pdf" in (parsed.extracted_text or "")
 
 
 def test_pdf_encryption_and_page_limit() -> None:
