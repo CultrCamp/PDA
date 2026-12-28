@@ -347,8 +347,13 @@ def _bounded_filter(
     return wrapper
 
 
+_UNSAFE_STR_METHODS = frozenset(
+    {"format", "format_map", "ljust", "rjust", "center", "zfill", "expandtabs"}
+)
+
+
 class _WidgetSandboxEnvironment(SandboxedEnvironment):
-    intercepted_binops = frozenset({"*", "%"})
+    intercepted_binops = frozenset({"*", "%", "**"})
 
     def __init__(self, budget: _LoopBudget, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -359,6 +364,20 @@ class _WidgetSandboxEnvironment(SandboxedEnvironment):
             if name != _BOUNDED_ITER_FILTER
         }
 
+    def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
+        if isinstance(obj, str) and attr in _UNSAFE_STR_METHODS:
+            return False
+        return super().is_safe_attribute(obj, attr, value)
+
+    def wrap_str_format(self, value: Any) -> Callable[..., str] | None:
+        # Jinja2 wraps str.format/format_map before is_safe_attribute runs, so
+        # decline the wrapper to let is_safe_attribute reject those methods.
+        if isinstance(getattr(value, "__self__", None), str) and getattr(
+            value, "__name__", None
+        ) in {"format", "format_map"}:
+            return None
+        return super().wrap_str_format(value)
+
     def _parse(
         self, source: str, name: str | None, filename: str | None
     ) -> nodes.Template:
@@ -366,9 +385,19 @@ class _WidgetSandboxEnvironment(SandboxedEnvironment):
         _ForbiddenFilterChecker().visit(parsed)
         return cast(nodes.Template, _ForIterTransformer().visit(parsed))
 
-    def _check_multiplication(
-        self, sequence: str | list[object] | tuple[object, ...], count: int
-    ) -> None:
+    def _check_multiplication(self, left: object, right: object) -> None:
+        if isinstance(left, int) and isinstance(right, int):
+            if isinstance(left, bool) or isinstance(right, bool):
+                return
+            if left.bit_length() + right.bit_length() > 4096:
+                raise WidgetRenderError("render_too_large")
+            return
+        if isinstance(left, (str, list, tuple)) and isinstance(right, int):
+            sequence, count = left, right
+        elif isinstance(right, (str, list, tuple)) and isinstance(left, int):
+            sequence, count = right, left
+        else:
+            return
         length = len(sequence) * max(count, 0)
         if isinstance(sequence, str):
             if length > MAX_RENDER_BYTES:
@@ -383,9 +412,9 @@ class _WidgetSandboxEnvironment(SandboxedEnvironment):
     def call_binop(self, context: Any, operator: str, left: Any, right: Any) -> Any:
         self._budget.check_deadline()
         if operator == "*":
-            if isinstance(left, (str, list, tuple)) and isinstance(right, int):
+            if isinstance(left, (str, list, tuple, int)) and isinstance(right, int):
                 self._check_multiplication(left, right)
-            elif isinstance(right, (str, list, tuple)) and isinstance(left, int):
+            elif isinstance(right, (str, list, tuple, int)) and isinstance(left, int):
                 self._check_multiplication(right, left)
         elif operator == "%" and isinstance(left, str):
             format_args = right if isinstance(right, tuple) else (right,)
@@ -394,6 +423,21 @@ class _WidgetSandboxEnvironment(SandboxedEnvironment):
             if isinstance(result, str):
                 _check_intermediate_size(result)
             return result
+        elif (
+            operator == "**"
+            and isinstance(left, (int, float))
+            and isinstance(right, (int, float))
+        ):
+            if (
+                isinstance(left, int)
+                and isinstance(right, int)
+                and abs(left) > 1
+                and right > 0
+                and left.bit_length() * right > 4096
+            ):
+                raise WidgetRenderError("render_too_large")
+            if abs(right) > 10_000 and abs(left) not in (0, 1):
+                raise WidgetRenderError("render_too_large")
         return super().call_binop(context, operator, left, right)
 
 

@@ -359,7 +359,8 @@ def _assert_no_lingering_threads(before: set[threading.Thread]) -> None:
     ]
 
 
-def test_loop_guard_cannot_be_shadowed_by_template_variables() -> None:
+def test_internal_bounded_iter_filter_guard_cannot_be_shadowed_for_loop_limit() -> None:
+    """Template variables cannot shadow the internal __pda_bounded_iter__ guard."""
     with pytest.raises(WidgetRenderError, match="render_loop_limit"):
         render_template(
             "{% for a in range(1) %}{% set _bounded_iter = loop.cycle %}"
@@ -375,7 +376,8 @@ def test_loop_guard_cannot_be_shadowed_by_template_variables() -> None:
         )
 
 
-def test_timeout_guard_cannot_be_shadowed_by_template_variables() -> None:
+def test_internal_bounded_iter_filter_guard_cannot_be_shadowed_for_timeout() -> None:
+    """Template variables cannot shadow the internal __pda_bounded_iter__ guard."""
     before = set(threading.enumerate())
     started = time.monotonic()
     with pytest.raises(WidgetRenderError, match="render_timeout"):
@@ -432,6 +434,48 @@ def test_percent_format_operator_is_bounded() -> None:
         render_template("{{ '%4000000000d' % 1 }}", {})
     assert time.monotonic() - started < 0.5
     _assert_no_lingering_threads(before)
+
+
+def test_str_format_and_padding_methods_are_blocked() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    for template in (
+        "{{ '{:500000000d}'.format(1) }}",
+        "{{ 'a'.ljust(500000000) }}",
+        "{{ 'a'.rjust(500000000) }}",
+        "{{ 'a'.zfill(500000000) }}",
+        "{{ 'a'.center(500000000) }}",
+        "{{ 'a'.expandtabs(500000000) }}",
+        "{{ '{a}'.format_map({'a': 1}) }}",
+    ):
+        with pytest.raises(WidgetRenderError, match="render_failed"):
+            render_template(template, {})
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_integer_doubling_via_namespace_is_bounded() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set ns = namespace(x=2) %}"
+            "{% for _ in range(64) %}{% set ns.x = ns.x * ns.x %}{% endfor %}"
+            "{{ ns.x }}",
+            {},
+        )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_exponentiation_is_bounded_before_allocating() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{{ 2 ** 200000000 }}", {})
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+    assert render_template("{{ 2 ** 10 }}", {}) == "1024"
 
 
 def test_recursive_macro_enforces_budget_and_timeout() -> None:
