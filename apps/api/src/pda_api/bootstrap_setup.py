@@ -2,18 +2,21 @@
 
 The setup page must be reachable before PostgreSQL/Redis are configured, so this
 app has no database dependency. It authenticates setup requests with the
-one-time setup token written to the server volume and stores the initial
-install YAML atomically before the server restarts with the full app.
+one-time setup token printed once to stdout for the operator and never written
+to a file, and stores the initial install YAML atomically before the server
+restarts with the full app.
 """
 
 from __future__ import annotations
 
-import hmac
 import logging
 import secrets
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -26,7 +29,12 @@ from pda_api.setup import (
     SetupError,
     validate_server_connection,
 )
-from pda_api.setup_token import announce_setup_token
+from pda_api.setup_token import (
+    SETUP_TOKEN_TTL_SECONDS,
+    announce_setup_token,
+    hash_setup_token,
+    verify_setup_token,
+)
 from pda_api.static_routes import install_pwa_static_routes
 from pda_persistence.env_config import DEFAULT_ORIGIN, DEFAULT_TIMEZONE
 from pda_persistence.install_config import (
@@ -71,12 +79,20 @@ def create_bootstrap_setup_app(
     dist_path: Path | None = None,
     models_path: Path | None = None,
     on_saved: Callable[[], None] | None = None,
+    token_ttl_seconds: float = SETUP_TOKEN_TTL_SECONDS,
 ) -> FastAPI:
     """Serve the setup page and first-boot DB/Redis configuration without a config file."""
     resolved_dist = dist_path or (ROOT / "apps/web/dist")
     resolved_models = models_path or (ROOT / "apps/web/public/models")
-    token = secrets.token_urlsafe(32)
-    announce_setup_token(token)
+    raw_token = secrets.token_urlsafe(32)
+    token_hash: str | None = hash_setup_token(raw_token)
+    announce_setup_token(raw_token)
+    del raw_token
+    expires_at = time.time() + token_ttl_seconds
+    consumed = False
+    in_flight = False
+    token_lock = threading.Lock()
+    expected_origin = urlsplit(DEFAULT_ORIGIN)
     logger.warning(
         "bootstrap_setup_required config_file=%s token=stdout",
         config_path.name,
@@ -95,10 +111,58 @@ def create_bootstrap_setup_app(
             payload["fields"] = [item.model_dump() for item in exc.fields]
         return JSONResponse(payload, status_code=exc.status_code)
 
+    def require_bootstrap_boundary(request: Request) -> None:
+        if (
+            request.url.scheme != expected_origin.scheme
+            or request.headers.get("host") != expected_origin.netloc
+        ):
+            raise SetupError(
+                403, "origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."
+            )
+        origin = request.headers.get("origin")
+        if origin is not None and origin != DEFAULT_ORIGIN:
+            raise SetupError(
+                403, "origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."
+            )
+        if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+            raise SetupError(
+                403, "origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."
+            )
+
     def require_setup_token(request: Request) -> None:
         provided = request.headers.get("x-setup-token", "")
-        if not provided or not hmac.compare_digest(provided, token):
-            raise SetupError(401, "setup_token_invalid", "Setup Token을 확인해 주세요.")
+        now = time.time()
+        with token_lock:
+            if (
+                consumed
+                or token_hash is None
+                or now >= expires_at
+                or not verify_setup_token(provided, token_hash)
+            ):
+                raise SetupError(
+                    401, "setup_token_invalid", "Setup Token을 확인해 주세요."
+                )
+
+    def claim_completion() -> None:
+        nonlocal in_flight
+        with token_lock:
+            if consumed:
+                if config_path.exists():
+                    raise SetupError(
+                        409,
+                        "setup_already_configured",
+                        "서버 설정이 이미 저장되어 있습니다.",
+                    )
+                raise SetupError(
+                    401, "setup_token_invalid", "Setup Token을 확인해 주세요."
+                )
+            if in_flight:
+                raise SetupError(
+                    409,
+                    "setup_already_configured",
+                    "서버 설정이 이미 저장되어 있습니다.",
+                )
+            in_flight = True
 
     @app.get("/api/v1/setup/bootstrap/status")
     async def bootstrap_status() -> BootstrapStatusResponse:
@@ -117,6 +181,7 @@ def create_bootstrap_setup_app(
     async def validate_bootstrap(
         request: Request, body: ServerConnectionInput
     ) -> ServerValidationResponse:
+        require_bootstrap_boundary(request)
         require_setup_token(request)
         _, errors = await validate_server_connection(None, body)
         return ServerValidationResponse(valid=not errors, errors=errors)
@@ -125,42 +190,54 @@ def create_bootstrap_setup_app(
     async def complete_bootstrap(
         request: Request, body: ServerConnectionInput
     ) -> BootstrapCompleteResponse:
-        require_setup_token(request)
+        nonlocal consumed, in_flight, token_hash
+        require_bootstrap_boundary(request)
         if config_path.exists():
             raise SetupError(
                 409,
                 "setup_already_configured",
                 "서버 설정이 이미 저장되어 있습니다.",
             )
-        server, errors = await validate_server_connection(None, body)
-        if server is None or errors:
-            raise SetupError(
-                422,
-                "invalid_server_config",
-                "서버 연결 정보를 확인해 주세요.",
-                errors,
-            )
-        install = InstallConfig(
-            schema_version=INSTALL_SCHEMA_VERSION,
-            server=server,
-            providers=(),
-        )
+        require_setup_token(request)
+        claim_completion()
         try:
-            write_install_config(config_path, install)
-        except InstallConfigError:
-            logger.error("bootstrap_config_invalid")
-            raise SetupError(
-                500,
-                "install_config_invalid",
-                "설치용 설정을 검증하지 못했습니다.",
-            ) from None
-        except OSError:
-            logger.error("bootstrap_config_write_failed")
-            raise SetupError(
-                500,
-                "install_config_write_failed",
-                "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
-            ) from None
+            server, errors = await validate_server_connection(None, body)
+            if server is None or errors:
+                raise SetupError(
+                    422,
+                    "invalid_server_config",
+                    "서버 연결 정보를 확인해 주세요.",
+                    errors,
+                )
+            install = InstallConfig(
+                schema_version=INSTALL_SCHEMA_VERSION,
+                server=server,
+                providers=(),
+            )
+            try:
+                write_install_config(config_path, install)
+            except InstallConfigError:
+                logger.error("bootstrap_config_invalid")
+                raise SetupError(
+                    500,
+                    "install_config_invalid",
+                    "설치용 설정을 검증하지 못했습니다.",
+                ) from None
+            except OSError:
+                logger.error("bootstrap_config_write_failed")
+                raise SetupError(
+                    500,
+                    "install_config_write_failed",
+                    "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
+                ) from None
+        except BaseException:
+            with token_lock:
+                in_flight = False
+            raise
+        with token_lock:
+            consumed = True
+            token_hash = None
+            in_flight = False
         logger.info("bootstrap_setup_saved schema_version=%s", INSTALL_SCHEMA_VERSION)
         if on_saved is not None:
             on_saved()
