@@ -14,10 +14,13 @@ are read-only; no script, form, event handler, or external resource survives.
 from __future__ import annotations
 
 import asyncio
+import functools
 import html as html_lib
 import json
 import math
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
@@ -25,8 +28,9 @@ from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 import nh3
-from jinja2 import StrictUndefined, TemplateError
+from jinja2 import StrictUndefined, TemplateError, TemplateSyntaxError, nodes
 from jinja2.sandbox import SandboxedEnvironment, SecurityError
+from jinja2.visitor import NodeTransformer, NodeVisitor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from pda_mcp.model import (
@@ -36,7 +40,6 @@ from pda_mcp.model import (
     canonical_hash,
     template_hash,
 )
-from pda_mcp.templates import TemplateValidationError, validate_template
 from pda_security.tools import (
     Effect,
     RegisteredTool,
@@ -48,9 +51,11 @@ from pda_security.tools import (
 MAX_DATA_BYTES = 32768
 MAX_SOURCE_BYTES = 32768
 MAX_RENDER_BYTES = 16384
+MAX_INTERMEDIATE_FILTER_BYTES = MAX_DATA_BYTES * 2
 MAX_LOOP_ITERATIONS = 5000
 MAX_DATA_DEPTH = 10
 DEFAULT_RENDER_TIMEOUT_SECONDS = 2.0
+_MAX_TEMPLATE_BYTES = 65536
 
 type RenderMode = Literal["template", "guideline", "generated"]
 type Tone = Literal["neutral", "ok", "warn", "fail"]
@@ -140,12 +145,19 @@ class RenderedWidget:
 
 
 class _LoopBudget:
-    __slots__ = ("remaining",)
+    __slots__ = ("deadline", "limit", "remaining")
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, deadline: float | None = None) -> None:
+        self.limit = limit
         self.remaining = limit
+        self.deadline = deadline
+
+    def check_deadline(self) -> None:
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise WidgetRenderError("render_timeout")
 
     def tick(self) -> None:
+        self.check_deadline()
         self.remaining -= 1
         if self.remaining < 0:
             raise WidgetRenderError("render_loop_limit")
@@ -160,6 +172,24 @@ class _TrackedList(list[object]):
         for item in super().__iter__():
             self._budget.tick()
             yield item
+
+
+class _TrackedIterator[T]:
+    """Iterator over tracked data that charges one loop tick per item."""
+
+    __slots__ = ("_budget", "_iterator")
+
+    def __init__(self, iterator: Iterator[T], budget: _LoopBudget) -> None:
+        self._iterator = iterator
+        self._budget = budget
+
+    def __iter__(self) -> _TrackedIterator[T]:
+        return self
+
+    def __next__(self) -> T:
+        item = next(self._iterator)
+        self._budget.tick()
+        return item
 
 
 class _TrackedDict:
@@ -179,28 +209,196 @@ class _TrackedDict:
         return len(self._data)
 
     def __iter__(self) -> Iterator[str]:
-        for key in self._data:
-            self._budget.tick()
-            yield key
+        return _TrackedIterator(iter(self._data), self._budget)
 
     def keys(self) -> Iterator[str]:
-        for key in self._data:
-            self._budget.tick()
-            yield key
+        return _TrackedIterator(iter(self._data), self._budget)
 
     def values(self) -> Iterator[object]:
-        for value in self._data.values():
-            self._budget.tick()
-            yield value
+        return _TrackedIterator(iter(self._data.values()), self._budget)
 
     def items(self) -> Iterator[tuple[str, object]]:
-        for key, value in self._data.items():
-            self._budget.tick()
-            yield key, value
+        return _TrackedIterator(iter(self._data.items()), self._budget)
+
+
+_BOUNDED_ITER_FILTER = "__pda_bounded_iter__"
+
+
+def _bounded_iter(value: object, budget: _LoopBudget) -> Iterator[object]:
+    if isinstance(value, (_TrackedList, _TrackedDict, _TrackedIterator)):
+        yield from value
+        return
+    for item in cast(Iterable[object], value):
+        budget.tick()
+        yield item
+
+
+class _ForbiddenFilterChecker(NodeVisitor):
+    """Reject templates that reference the internal bounded-iterator filter."""
+
+    def visit_Filter(self, node: nodes.Filter) -> None:
+        if node.name == _BOUNDED_ITER_FILTER:
+            raise WidgetRenderError("template_unsafe")
+        self.generic_visit(node)
+
+    def visit_For(self, node: nodes.For) -> None:
+        if node.recursive:
+            raise WidgetRenderError("template_unsafe")
+        self.generic_visit(node)
+
+    def visit_Name(self, node: nodes.Name) -> None:
+        if node.name == _BOUNDED_ITER_FILTER:
+            raise WidgetRenderError("template_unsafe")
+        self.generic_visit(node)
+
+    def visit_Const(self, node: nodes.Const) -> None:
+        if node.value == _BOUNDED_ITER_FILTER:
+            raise WidgetRenderError("template_unsafe")
+        self.generic_visit(node)
+
+
+class _ForIterTransformer(NodeTransformer):
+    def visit_For(self, node: nodes.For) -> nodes.Node:
+        self.generic_visit(node)
+        node.iter = nodes.Filter(
+            node.iter,
+            _BOUNDED_ITER_FILTER,
+            [],
+            [],
+            None,
+            None,
+        )
+        return node
+
+
+_FORMAT_SPEC_RE = re.compile(
+    r"%(?:\([^)]*\))?[-+#0 ]*(\*|\d+)?(?:\.(\*|\d+))?[hlL]?[diouxXeEfFgGcrsa%]"
+)
+
+
+def _check_format_size(
+    value: object,
+    format_args: tuple[Any, ...],
+) -> None:
+    text = value if isinstance(value, str) else str(value)
+    positional = list(format_args)
+    index = 0
+    for match in _FORMAT_SPEC_RE.finditer(text):
+        spec = match.group(0)
+        if spec.endswith("%"):
+            continue
+        width, precision = match.group(1), match.group(2)
+        if spec.startswith("%("):
+            for token in (width, precision):
+                if (
+                    token
+                    and token != "*"
+                    and int(token) > MAX_INTERMEDIATE_FILTER_BYTES
+                ):
+                    raise WidgetRenderError("render_too_large")
+            continue
+        for token in (width, precision):
+            if token == "*":
+                if index < len(positional):
+                    argument = positional[index]
+                    index += 1
+                    if (
+                        isinstance(argument, int)
+                        and not isinstance(argument, bool)
+                        and abs(argument) > MAX_INTERMEDIATE_FILTER_BYTES
+                    ):
+                        raise WidgetRenderError("render_too_large")
+            elif token is not None and int(token) > MAX_INTERMEDIATE_FILTER_BYTES:
+                raise WidgetRenderError("render_too_large")
+        index += 1
+
+
+def _check_intermediate_size(value: str) -> None:
+    if (
+        len(value) > MAX_INTERMEDIATE_FILTER_BYTES
+        or len(value.encode("utf-8")) > MAX_INTERMEDIATE_FILTER_BYTES
+    ):
+        raise WidgetRenderError("render_too_large")
+
+
+def _bounded_filter(
+    name: str,
+    fn: Callable[..., Any],
+    budget: _LoopBudget,
+) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        budget.check_deadline()
+        if name in {"center", "indent"}:
+            default_width = 80 if name == "center" else 4
+            width = args[1] if len(args) > 1 else kwargs.get("width", default_width)
+            if isinstance(width, int) and width > MAX_INTERMEDIATE_FILTER_BYTES:
+                raise WidgetRenderError("render_too_large")
+        elif name == "format" and args:
+            _check_format_size(args[0], args[1:])
+        result = fn(*args, **kwargs)
+        budget.check_deadline()
+        if isinstance(result, str):
+            _check_intermediate_size(result)
+        elif isinstance(result, (list, tuple)) and len(result) > budget.limit:
+            raise WidgetRenderError("render_loop_limit")
+        return result
+
+    return wrapper
+
+
+class _WidgetSandboxEnvironment(SandboxedEnvironment):
+    intercepted_binops = frozenset({"*", "%"})
+
+    def __init__(self, budget: _LoopBudget, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._budget = budget
+        self.filters = {
+            name: _bounded_filter(name, fn, budget)
+            for name, fn in self.filters.items()
+            if name != _BOUNDED_ITER_FILTER
+        }
+
+    def _parse(
+        self, source: str, name: str | None, filename: str | None
+    ) -> nodes.Template:
+        parsed = super()._parse(source, name, filename)
+        _ForbiddenFilterChecker().visit(parsed)
+        return cast(nodes.Template, _ForIterTransformer().visit(parsed))
+
+    def _check_multiplication(
+        self, sequence: str | list[object] | tuple[object, ...], count: int
+    ) -> None:
+        length = len(sequence) * max(count, 0)
+        if isinstance(sequence, str):
+            if length > MAX_RENDER_BYTES:
+                raise WidgetRenderError("render_too_large")
+        elif length > self._budget.limit:
+            raise WidgetRenderError("render_loop_limit")
+
+    def call(self, context: Any, obj: Any, *args: Any, **kwargs: Any) -> Any:
+        self._budget.tick()
+        return super().call(context, obj, *args, **kwargs)
+
+    def call_binop(self, context: Any, operator: str, left: Any, right: Any) -> Any:
+        self._budget.check_deadline()
+        if operator == "*":
+            if isinstance(left, (str, list, tuple)) and isinstance(right, int):
+                self._check_multiplication(left, right)
+            elif isinstance(right, (str, list, tuple)) and isinstance(left, int):
+                self._check_multiplication(right, left)
+        elif operator == "%" and isinstance(left, str):
+            format_args = right if isinstance(right, tuple) else (right,)
+            _check_format_size(left, format_args)
+            result = super().call_binop(context, operator, left, right)
+            if isinstance(result, str):
+                _check_intermediate_size(result)
+            return result
+        return super().call_binop(context, operator, left, right)
 
 
 def _environment(budget: _LoopBudget) -> SandboxedEnvironment:
-    env = SandboxedEnvironment(autoescape=True, undefined=StrictUndefined)
+    env = _WidgetSandboxEnvironment(budget, autoescape=True, undefined=StrictUndefined)
 
     def bounded_range(*args: int) -> _TrackedList:
         values = range(*args)
@@ -211,6 +409,7 @@ def _environment(budget: _LoopBudget) -> SandboxedEnvironment:
     globals_map = cast(dict[str, Any], env.globals)
     globals_map["range"] = bounded_range
     globals_map.pop("lipsum", None)
+    env.filters[_BOUNDED_ITER_FILTER] = lambda value: _bounded_iter(value, budget)
     return env
 
 
@@ -285,20 +484,29 @@ def _render_jinja(
     timeout: float,
     loop_limit: int,
 ) -> str:
-    try:
-        validate_template(template)
-    except TemplateValidationError as exc:
-        raise WidgetRenderError(str(exc)) from exc
+    if not isinstance(template, str) or not template.strip():
+        raise WidgetRenderError("template_required")
+    if len(template.encode("utf-8")) > _MAX_TEMPLATE_BYTES:
+        raise WidgetRenderError("template_too_large")
     _validate_data(data)
-    budget = _LoopBudget(loop_limit)
+    budget = _LoopBudget(loop_limit, time.monotonic() + timeout)
     context = _wrap(data, budget)
     if not isinstance(context, _TrackedDict):
         raise WidgetRenderError("widget_data_invalid")
     env = _environment(budget)
 
     def work() -> str:
-        compiled = env.from_string(template)
-        return compiled.render(context)
+        budget.check_deadline()
+        try:
+            compiled = env.from_string(template)
+        except TemplateSyntaxError as exc:
+            raise WidgetRenderError("template_invalid") from exc
+        except SecurityError as exc:
+            raise WidgetRenderError("template_unsafe") from exc
+        budget.check_deadline()
+        rendered = compiled.render(context)
+        budget.check_deadline()
+        return rendered
 
     executor = ThreadPoolExecutor(max_workers=1)
     future = executor.submit(work)
@@ -734,6 +942,7 @@ def build_widget_render_tool(
 __all__ = [
     "DEFAULT_RENDER_TIMEOUT_SECONDS",
     "MAX_DATA_BYTES",
+    "MAX_INTERMEDIATE_FILTER_BYTES",
     "MAX_LOOP_ITERATIONS",
     "MAX_RENDER_BYTES",
     "MAX_SOURCE_BYTES",
