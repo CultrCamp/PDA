@@ -320,10 +320,12 @@ def create_server_app(
         if frame_analysis is None:
             frame_analysis = FrameAnalysisStore()
             app.state.frame_analysis = frame_analysis
-        applied = await apply_migrations(config.postgres_dsn, migrations_path)
+        chat_cipher = ensure_key_ring(config.chat_keys_ref, config.active_key_version)
+        applied = await apply_migrations(
+            config.postgres_dsn, migrations_path, cipher=chat_cipher
+        )
         logger.info("database_migrations_ready applied=%s", applied)
 
-        chat_cipher = ensure_key_ring(config.chat_keys_ref, config.active_key_version)
         provider_cipher = ensure_key_ring(
             config.provider_keys_ref, config.provider_active_key_version
         )
@@ -612,7 +614,7 @@ def create_server_app(
             )
             app.state.proactive_runtime = proactive_runtime
             emotion_engine = EmotionEngine(PostgresEmotionStore(sessions))
-            memory_engine = MemoryEngine(PostgresMemoryStore(sessions))
+            memory_engine = MemoryEngine(PostgresMemoryStore(sessions, chat_cipher))
             personality_engine = PersonalityEngine(
                 PostgresPersonalityStore(sessions, chat_store)
             )

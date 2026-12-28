@@ -2520,7 +2520,7 @@ def test_memory_delete_shared_soft_deletes_recalled_and_empty_list_captures(
             store = PostgresContextCapture(sessions, cipher)
             now = datetime(2026, 12, 26, 6, 0, tzinfo=UTC)
             memory_engine = MemoryEngine(
-                PostgresMemoryStore(sessions), clock=lambda: now
+                PostgresMemoryStore(sessions, cipher), clock=lambda: now
             )
             created = await memory_engine.apply(
                 owner_id,
@@ -2707,7 +2707,7 @@ def test_memory_delete_character_soft_deletes_recalled_and_same_character_empty_
             store = PostgresContextCapture(sessions, cipher)
             now = datetime(2026, 12, 26, 7, 0, tzinfo=UTC)
             memory_engine = MemoryEngine(
-                PostgresMemoryStore(sessions), clock=lambda: now
+                PostgresMemoryStore(sessions, cipher), clock=lambda: now
             )
             created = await memory_engine.apply(
                 owner_id,

@@ -95,7 +95,9 @@ async def exercise(dsn: str) -> None:
         ) < timedelta(seconds=10)
         assert await chat.recalculate_expiry(owner_id, 7, now) == 2
 
-        memory_engine = MemoryEngine(PostgresMemoryStore(sessions), clock=lambda: now)
+        memory_engine = MemoryEngine(
+            PostgresMemoryStore(sessions, cipher), clock=lambda: now
+        )
         created = await memory_engine.apply(
             owner_id,
             MemoryProposal(

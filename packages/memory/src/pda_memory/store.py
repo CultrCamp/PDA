@@ -217,6 +217,7 @@ class InMemoryMemoryStore:
     def __init__(self, *, clock=None) -> None:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._memories: dict[UUID, MemoryRecord] = {}
+        self._normalized_content: dict[UUID, str] = {}
         self._revisions: dict[UUID, list[MemoryRevision]] = {}
         self._links: list[MemoryLink] = []
         self._tombstones: dict[UUID, MemoryTombstone] = {}
@@ -249,7 +250,10 @@ class InMemoryMemoryStore:
             and record.character_id == character_id
             and record.area == area
             and record.type == type
-            and normalize_content(record.content) == target
+            and self._normalized_content.get(
+                record.id, normalize_content(record.content)
+            )
+            == target
         ]
         return (
             min(candidates, key=lambda item: (item.created_at, str(item.id)))
@@ -277,7 +281,10 @@ class InMemoryMemoryStore:
             and record.character_id == character_id
             and record.area == area
             and record.type == type
-            and normalize_content(record.content) == target
+            and self._normalized_content.get(
+                record.id, normalize_content(record.content)
+            )
+            == target
         ]
         return (
             min(candidates, key=lambda item: (item.created_at, str(item.id)))
@@ -298,6 +305,7 @@ class InMemoryMemoryStore:
             if record.owner_id != owner_id:
                 raise MemoryConflict("memory_owner_mismatch")
             self._memories[record.id] = record
+            self._normalized_content[record.id] = normalize_content(record.content)
             self._revisions[record.id] = [revision]
             return record
 
@@ -325,6 +333,10 @@ class InMemoryMemoryStore:
                 }
             )
             self._memories[memory_id] = updated
+            if "content" in fields:
+                self._normalized_content[memory_id] = normalize_content(
+                    str(fields["content"])
+                )
             if revision is not None:
                 self._revisions.setdefault(memory_id, []).append(revision)
             return updated
@@ -346,6 +358,7 @@ class InMemoryMemoryStore:
             updated = record.model_copy(
                 update={
                     "status": "deleted",
+                    "content": "",
                     "version": record.version + 1,
                     "updated_at": now,
                 }
@@ -489,28 +502,32 @@ class InMemoryMemoryStore:
     async def export(
         self, owner_id: UUID, now: datetime, *, scope: MemoryAccessScope | None = None
     ) -> MemoryExport:
-        records = tuple(
+        scoped_records = tuple(
             record
             for record in self._memories.values()
             if record.owner_id == owner_id and (scope is None or scope.allows(record))
         )
-        ids = {record.id for record in records}
+        all_ids = {record.id for record in scoped_records}
+        records = tuple(
+            record for record in scoped_records if record.status != "deleted"
+        )
+        active_ids = {record.id for record in records}
         return MemoryExport(
             exported_at=now,
             memories=records,
             revisions=tuple(
                 revision
-                for memory_id in ids
+                for memory_id in active_ids
                 for revision in self._revisions.get(memory_id, [])
             ),
             links=tuple(
                 link
                 for link in self._links
-                if link.from_memory_id in ids and link.to_memory_id in ids
+                if link.from_memory_id in active_ids and link.to_memory_id in active_ids
             ),
             tombstones=tuple(
                 self._tombstones[memory_id]
-                for memory_id in ids
+                for memory_id in all_ids
                 if memory_id in self._tombstones
             ),
         )

@@ -1168,8 +1168,9 @@ memory = Table(
     Column("area", Text, nullable=False),
     Column("type", Text, nullable=False),
     Column("layer", Text, nullable=False),
-    Column("content", Text, nullable=False),
-    Column("normalized_content", Text, nullable=False),
+    Column("content_cipher", _BYTEA, nullable=True),
+    Column("key_version", Integer, nullable=True),
+    Column("normalized_content_hash", Text, nullable=False),
     Column("fact_kind", Text, nullable=False),
     Column("confidence", Double, nullable=False),
     Column("importance", Double, nullable=False),
@@ -1208,9 +1209,20 @@ memory = Table(
         "layer IN ('core', 'working', 'recent', 'long_term', 'archive')",
         name="memory_layer_check",
     ),
-    CheckConstraint("length(content) BETWEEN 1 AND 4000", name="memory_content_check"),
     CheckConstraint(
-        "length(normalized_content) >= 1", name="memory_normalized_content_check"
+        "(content_cipher IS NULL) = (key_version IS NULL)",
+        name="memory_content_envelope",
+    ),
+    CheckConstraint(
+        "(status = 'deleted') = (content_cipher IS NULL)",
+        name="memory_content_deleted_state",
+    ),
+    CheckConstraint(
+        "key_version IS NULL OR key_version > 0", name="memory_key_version_check"
+    ),
+    CheckConstraint(
+        "length(normalized_content_hash) = 64",
+        name="memory_normalized_content_hash_check",
     ),
     CheckConstraint(
         "fact_kind IN ('explicit', 'inferred', 'verified_external')",
@@ -1258,7 +1270,7 @@ Index(
 Index(
     "memory_owner_normalized",
     memory.c.owner_id,
-    memory.c.normalized_content,
+    memory.c.normalized_content_hash,
 )
 
 memory_revision = Table(
@@ -1272,7 +1284,8 @@ memory_revision = Table(
         nullable=False,
     ),
     Column("parent_id", _uuid(), ForeignKey("memory_revision.id"), nullable=True),
-    Column("content", Text, nullable=False),
+    Column("content_cipher", _BYTEA, nullable=False),
+    Column("key_version", Integer, nullable=False),
     Column("fact_kind", Text, nullable=False),
     Column("confidence", Double, nullable=False),
     Column("valid_from", DateTime(timezone=True), nullable=True),
@@ -1285,9 +1298,7 @@ memory_revision = Table(
         nullable=False,
         server_default=func.now(),
     ),
-    CheckConstraint(
-        "length(content) BETWEEN 1 AND 4000", name="memory_revision_content_check"
-    ),
+    CheckConstraint("key_version > 0", name="memory_revision_key_version_check"),
     CheckConstraint(
         "fact_kind IN ('explicit', 'inferred', 'verified_external')",
         name="memory_revision_fact_kind_check",

@@ -16,6 +16,7 @@ from sqlalchemy import MetaData, Table, inspect, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from pda_persistence.db import create_null_pool_engine
+from pda_persistence.settings import ChatCipher
 
 _MIGRATION_LOCK_KEY = 8162293
 _LEGACY_DOC_VERSION = re.compile(r"^(\d+)_")
@@ -159,7 +160,12 @@ async def current_revision(dsn: str) -> str | None:
         await engine.dispose()
 
 
-async def apply_migrations(dsn: str, directory: Path | None = None) -> list[str]:
+async def apply_migrations(
+    dsn: str,
+    directory: Path | None = None,
+    *,
+    cipher: ChatCipher | None = None,
+) -> list[str]:
     """Upgrade the database to the Alembic head and return applied revisions.
 
     Concurrent startups are serialized by a PostgreSQL advisory lock, matching
@@ -184,6 +190,7 @@ async def apply_migrations(dsn: str, directory: Path | None = None) -> list[str]
                 def upgrade(sync_connection) -> None:
                     cfg = migration_config(path)
                     cfg.attributes["connection"] = sync_connection
+                    cfg.attributes["cipher"] = cipher
                     if before is None:
                         legacy_table = _legacy_table(sync_connection)
                         if legacy_table is not None:

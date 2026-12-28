@@ -2401,11 +2401,11 @@
    "memory"
   ],
   [
-   "memory_content_check",
+   "memory_content_deleted_state",
    "memory"
   ],
   [
-   "memory_content_not_null",
+   "memory_content_envelope",
    "memory"
   ],
   [
@@ -2434,6 +2434,10 @@
   ],
   [
    "memory_importance_not_null",
+   "memory"
+  ],
+  [
+   "memory_key_version_check",
    "memory"
   ],
   [
@@ -2493,11 +2497,11 @@
    "memory_link"
   ],
   [
-   "memory_normalized_content_check",
+   "memory_normalized_content_hash_check",
    "memory"
   ],
   [
-   "memory_normalized_content_not_null",
+   "memory_normalized_content_hash_not_null",
    "memory"
   ],
   [
@@ -2537,11 +2541,7 @@
    "memory_revision"
   ],
   [
-   "memory_revision_content_check",
-   "memory_revision"
-  ],
-  [
-   "memory_revision_content_not_null",
+   "memory_revision_content_cipher_not_null",
    "memory_revision"
   ],
   [
@@ -2558,6 +2558,14 @@
   ],
   [
    "memory_revision_id_not_null",
+   "memory_revision"
+  ],
+  [
+   "memory_revision_key_version_check",
+   "memory_revision"
+  ],
+  [
+   "memory_revision_key_version_not_null",
    "memory_revision"
   ],
   [
@@ -8210,9 +8218,9 @@
   ],
   [
    "memory",
-   "content",
-   "text",
-   "NO"
+   "content_cipher",
+   "bytea",
+   "YES"
   ],
   [
    "memory",
@@ -8252,6 +8260,12 @@
   ],
   [
    "memory",
+   "key_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "memory",
    "last_accessed",
    "timestamp with time zone",
    "YES"
@@ -8264,7 +8278,7 @@
   ],
   [
    "memory",
-   "normalized_content",
+   "normalized_content_hash",
    "text",
    "NO"
   ],
@@ -8372,8 +8386,8 @@
   ],
   [
    "memory_revision",
-   "content",
-   "text",
+   "content_cipher",
+   "bytea",
    "NO"
   ],
   [
@@ -8392,6 +8406,12 @@
    "memory_revision",
    "id",
    "uuid",
+   "NO"
+  ],
+  [
+   "memory_revision",
+   "key_version",
+   "integer",
    "NO"
   ],
   [
@@ -10951,5 +10971,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "1a73d6a3e87aed6dc3b3da4d4828c82d32100706b021bd95f026e43106eb6de1"
+ "definitions_digest": "5579f40c5d6bb0005fec40aa8695213bfc8e001aa1deef234674203642b2a023"
 }
