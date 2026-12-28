@@ -79,9 +79,12 @@ import {
   applyTurnLifecycle,
   chatEventFinalizesSpeech,
   connectRealtimeStream,
+  eventsCatchUpFailureNeedsFullSync,
+  eventsCatchUpNeedsFullSync,
   mergeMessages,
   messageCatchUpCursor,
   RealtimeEventTracker,
+  shouldRetryAfterOnline,
   shouldScheduleReconnectAfterLoadFailure,
   turnStateForLifecycleEvent,
 } from "./realtime";
@@ -227,7 +230,13 @@ export function App() {
     handleApplySwUpdate,
   } = usePwaPanel({
     onOnline: () => {
+      if (!shouldRetryAfterOnline(navigator.onLine, loadError, activeTransport !== null)) {
+        return;
+      }
+      retryDelay.current = 1000;
       setNotice("");
+      setLoadError(false);
+      setConnection("연결 중");
       setAttempt((previous) => previous + 1);
     },
     onOffline: () => {
@@ -417,6 +426,7 @@ export function App() {
     let reconnectTimer: ReturnType<typeof setTimeout>;
     let diagnosticsTimer: ReturnType<typeof setTimeout> | undefined;
     let generation = 0;
+    let pendingFullSync = false;
 
     const handleUnauthorized = (message: string) => {
       streamHandle?.close();
@@ -520,11 +530,14 @@ export function App() {
       }
     };
 
-    const catchUpMessages = (fullSync: boolean) => {
+    const catchUpMessages = (fullSync: boolean): void => {
       clearTimeout(refreshTimer);
+      pendingFullSync = pendingFullSync || fullSync;
       const current = ++generation;
       refreshTimer = setTimeout(() => {
-        const lastMessageSeq = messageCatchUpCursor(messagesRef.current, fullSync);
+        const runFullSync = pendingFullSync;
+        pendingFullSync = false;
+        const lastMessageSeq = messageCatchUpCursor(messagesRef.current, runFullSync);
         void readMessages(controller.signal, lastMessageSeq).then(
           (incoming) => {
             if (controller.signal.aborted || current !== generation) return;
@@ -677,8 +690,10 @@ export function App() {
         }
         const lifecycleState = turnStateForLifecycleEvent(chatEvent.type);
         if (lifecycleState) {
+          const errorCode =
+            chatEvent.type === "chat.failed" ? chatEvent.payload.code : undefined;
           setMessages((previous) =>
-            applyTurnLifecycle(previous, result.streamId, lifecycleState),
+            applyTurnLifecycle(previous, result.streamId, lifecycleState, errorCode),
           );
         }
         if (chatEvent.type !== "chat.delta" && chatEvent.type !== "chat.voice") {
@@ -731,13 +746,15 @@ export function App() {
 
     const catchUpEvents = async () => {
       try {
+        const previousLastSeq = trackerRef.current.lastSeq;
         const missed = await readEventsPage(
-          trackerRef.current.lastSeq,
+          previousLastSeq,
           trackerRef.current.lastOwnerSeq,
           controller.signal,
         );
         if (controller.signal.aborted) return;
         if (missed.chat.length === 0 && missed.owner.length === 0) return;
+        const needsFullSync = eventsCatchUpNeedsFullSync(previousLastSeq, missed.chat);
         let sawLifecycle = false;
         for (const event of missed.chat) {
           if (staleStreamIdsRef.current.has(event.stream_id)) continue;
@@ -745,8 +762,9 @@ export function App() {
           if (!result.applied) continue;
           const lifecycleState = turnStateForLifecycleEvent(event.type);
           if (lifecycleState) {
+            const errorCode = event.type === "chat.failed" ? event.payload.code : undefined;
             setMessages((previous) =>
-              applyTurnLifecycle(previous, result.streamId, lifecycleState),
+              applyTurnLifecycle(previous, result.streamId, lifecycleState, errorCode),
             );
           }
           if (result.terminal) {
@@ -762,8 +780,12 @@ export function App() {
         setLastEventSeq(trackerRef.current.lastSeq);
         setPartials(trackerRef.current.partials);
         setPartialWidgets(trackerRef.current.parts);
-        if (sawLifecycle) {
+        if (needsFullSync) {
+          catchUpMessages(true);
+        } else if (sawLifecycle) {
           catchUpMessages(false);
+        }
+        if (sawLifecycle || needsFullSync) {
           refreshDiagnostics();
           refreshEmotion();
         }
@@ -796,6 +818,10 @@ export function App() {
         if (controller.signal.aborted) return;
         if (error instanceof ChatRequestError && error.status === 401) {
           handleUnauthorized(error.message);
+          return;
+        }
+        if (eventsCatchUpFailureNeedsFullSync(error)) {
+          catchUpMessages(true);
         }
       }
     };
