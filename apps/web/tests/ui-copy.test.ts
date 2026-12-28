@@ -33,6 +33,31 @@ function assertNoTerms(markup: string, terms: readonly string[], label: string) 
   }
 }
 
+test("WidgetScreen labels the widget rail without legacy screen wording", async () => {
+  const { WidgetScreen } = await load("/src/MessageContent.tsx");
+  const markup = renderToStaticMarkup(
+    React.createElement(WidgetScreen, {
+      parts: [
+        { type: "text", text: "본문" },
+        {
+          type: "widget",
+          widget_id: "card",
+          mode: "generated",
+          html: "<p>위젯</p>",
+          template_hash: "a".repeat(64),
+          widget_version: 1,
+        },
+      ],
+    }),
+  );
+  assert.match(markup, /aria-label="위젯 레일"/);
+  assert.ok(
+    !markup.includes("전용 위젯 화면"),
+    `WidgetScreen must not render legacy wording: ${markup.slice(0, 400)}`,
+  );
+  assert.match(markup, /class="widget-frame"/);
+});
+
 test("PWA status panel renders user-facing connection and server state copy", async () => {
   const { PwaStatusPanel } = await load("/src/PwaStatusPanel.tsx");
   const markup = renderToStaticMarkup(

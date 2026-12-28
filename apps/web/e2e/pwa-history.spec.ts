@@ -152,8 +152,31 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status")).toHaveText("정상");
 
   // 4. Responsive Navigation to History, search, date filter, empty state, and persistent conversation reopen.
+  // HistoryView must fetch conversations and messages once on open, not again on state updates.
+  const historyFetches = { conversations: 0, messages: 0 };
+  const recordHistoryRequest = (request: { method(): string; url(): string }) => {
+    if (request.method() !== "GET") return;
+    const url = new URL(request.url());
+    if (url.pathname === "/api/v1/conversations") historyFetches.conversations += 1;
+    // HistoryView searches all conversations; App background catch-up uses after=<cursor>.
+    if (url.pathname === "/api/v1/messages" && url.searchParams.get("scope") === "all") {
+      historyFetches.messages += 1;
+    }
+  };
+  page.on("request", recordHistoryRequest);
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "대화 이력" }).click();
   await expect(page.getByRole("heading", { name: "대화 이력" })).toBeVisible();
+  await expect(page.locator(".history-page")).toHaveAttribute("data-async-state", "ready");
+  await page.waitForTimeout(300);
+  expect(historyFetches).toEqual({ conversations: 1, messages: 1 });
+  await page.getByRole("button", { name: "새로고침", exact: true }).click();
+  await expect
+    .poll(() => historyFetches)
+    .toEqual({ conversations: 2, messages: 2 });
+  await expect(page.locator(".history-page")).toHaveAttribute("data-async-state", "ready");
+  await page.waitForTimeout(300);
+  expect(historyFetches).toEqual({ conversations: 2, messages: 2 });
+  page.off("request", recordHistoryRequest);
   await expect(
     page.getByRole("region", { name: "메시지 기록" }).getByText("지난주 서버 백업 상태 알려줘"),
   ).toBeVisible();
@@ -221,6 +244,7 @@ test("PWA shell cache, stale eviction, WS/SSE reconnect replay, history search/r
   await expect(page.getByRole("status")).toHaveText("정상", { timeout: 15000 });
 
   // 6. Async degraded & error states, plus keyboard skip-link focus.
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.route("**/api/v1/ops/diagnostics", (route) =>
     route.fulfill({
       status: 200,
