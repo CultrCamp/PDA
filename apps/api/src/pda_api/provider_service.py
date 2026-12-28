@@ -650,12 +650,15 @@ class ProviderService:
             return SlotStatusView(
                 provider_id=provider_id, lifecycle_state="uninitialized"
             )
+        store = LLMSlotStore(directory, subscription_id=provider_id)
         try:
-            state = LLMSlotStore(directory, subscription_id=provider_id).inspect()
+            state = store.inspect()
         except LLMSlotUnavailable:
             return SlotStatusView(
                 provider_id=provider_id, lifecycle_state="uninitialized"
             )
+        finally:
+            store.close()
         return SlotStatusView(
             provider_id=provider_id,
             lifecycle_state=state.lifecycle_state,
@@ -680,9 +683,13 @@ class ProviderService:
         directory = self._slot_dir(provider_id)
         if directory is None or not (directory / "slot.sqlite3").is_file():
             raise LLMSlotUnavailable("Slot store is uninitialized")
-        released = LLMSlotStore(
-            directory, subscription_id=provider_id
-        ).operator_release(request_id, expected_epoch=expected_epoch, reason=reason)
+        store = LLMSlotStore(directory, subscription_id=provider_id)
+        try:
+            released = store.operator_release(
+                request_id, expected_epoch=expected_epoch, reason=reason
+            )
+        finally:
+            store.close()
         await self._repo.append_audit(
             owner_id,
             ProviderAuditEvent(

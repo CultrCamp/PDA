@@ -118,6 +118,20 @@ def test_env_config_variables_do_not_change_server_config(
     assert "PDA_TOOL_APPROVAL_KEY_REF" not in ServerEnvConfig.model_fields
 
 
+def test_log_file_defaults_to_none_and_accepts_a_path(tmp_path: Path) -> None:
+    base = {
+        "postgres_host": "db.example.test",
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+    }
+    assert ServerEnvConfig.model_validate(base).log_file is None
+    assert ServerEnvConfig.model_validate({**base, "log_file": ""}).log_file is None
+    assert ServerEnvConfig.model_validate({**base, "log_file": "  "}).log_file is None
+    target = tmp_path / "logs" / "server.log"
+    configured = ServerEnvConfig.model_validate({**base, "log_file": str(target)})
+    assert configured.log_file == target
+
+
 def test_mcp_cwd_allowlist_is_part_of_server_config() -> None:
     cfg = ServerEnvConfig.model_validate(
         {

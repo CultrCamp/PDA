@@ -1003,12 +1003,44 @@ def _ensure_localhost_cert(cert_dir: Path) -> tuple[Path, Path]:
     return key_path, cert_path
 
 
-def _configure_logging(*, debug: bool) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if debug else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    logging.getLogger().setLevel(logging.DEBUG if debug else logging.INFO)
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+_QUIET_LOGGERS = ("aiosqlite",)
+_log_file_handler: logging.FileHandler | None = None
+
+
+def _configure_logging(*, debug: bool, log_file: Path | None = None) -> None:
+    global _log_file_handler
+    level = logging.DEBUG if debug else logging.INFO
+    logging.basicConfig(level=level, format=_LOG_FORMAT)
+    root = logging.getLogger()
+    root.setLevel(level)
+    # aiosqlite logs every low-level SQLite operation at DEBUG. The slot store
+    # is polled on every worker tick, so keep debug mode readable.
+    for name in _QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+    if log_file is None:
+        return
+    target = log_file.expanduser().resolve()
+    current = _log_file_handler
+    if current is not None and current.baseFilename == str(target):
+        current.setLevel(level)
+        return
+    if current is not None:
+        root.removeHandler(current)
+        current.close()
+        _log_file_handler = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(target, encoding="utf-8")
+    except OSError as exc:
+        root.warning(
+            "log_file_unavailable path=%s error=%s", target.name, type(exc).__name__
+        )
+        return
+    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+    handler.setLevel(level)
+    root.addHandler(handler)
+    _log_file_handler = handler
 
 
 LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
@@ -1044,7 +1076,7 @@ def create_server_app_from_config() -> FastAPI:
     install = load_boot_install_config(yaml_path)
     if install is None:
         return create_bootstrap_setup_app(config_path=yaml_path)
-    _configure_logging(debug=install.server.debug)
+    _configure_logging(debug=install.server.debug, log_file=install.server.log_file)
     return create_server_app(
         install.server,
         config_path=yaml_path,
@@ -1106,7 +1138,7 @@ def main(argv: list[str] | None = None) -> None:
             continue
         config = install.server
         debug = config.debug
-        _configure_logging(debug=debug)
+        _configure_logging(debug=debug, log_file=config.log_file)
         host, port = _listen_address(config.origin)
         if debug:
             os.environ[CONFIG_FILE_ENV] = str(yaml_path)

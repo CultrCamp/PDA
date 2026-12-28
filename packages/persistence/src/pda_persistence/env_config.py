@@ -169,6 +169,7 @@ class ServerEnvConfig(BaseModel):
 
     chat_logging: bool = False
     debug: bool = False
+    log_file: Path | None = None
 
     context_capture_step_max_bytes: Annotated[
         int, Field(ge=MIN_CAPTURE_MAX_BYTES, le=MAX_CAPTURE_MAX_BYTES)
@@ -215,6 +216,13 @@ class ServerEnvConfig(BaseModel):
     @classmethod
     def _empty_to_none(cls, value: str | None) -> str | None:
         return value or None
+
+    @field_validator("log_file", mode="before")
+    @classmethod
+    def _blank_log_file_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @model_validator(mode="after")
     def _validate(self) -> ServerEnvConfig:
