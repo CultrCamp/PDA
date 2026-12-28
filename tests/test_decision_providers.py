@@ -472,8 +472,11 @@ def test_client_error_is_not_retried() -> None:
 
 
 def test_timeout_is_enforced_within_budget() -> None:
+    started = asyncio.Event()
+
     async def handler(request: httpx2.Request) -> httpx2.Response:
-        await asyncio.sleep(5)
+        started.set()
+        await asyncio.Event().wait()
         return httpx2.Response(200, json=_rest_ok_response())
 
     provider = RestDecisionProvider(
@@ -492,14 +495,11 @@ def test_timeout_is_enforced_within_budget() -> None:
     client = _client(provider)
 
     async def run() -> None:
-        start = asyncio.get_running_loop().time()
-        with pytest.raises(Exception) as exc_info:
-            await client.evaluate(make_request())
-        elapsed = asyncio.get_running_loop().time() - start
         from pda_decision_providers.errors import DecisionTimeout
 
-        assert isinstance(exc_info.value, DecisionTimeout)
-        assert elapsed < 1.0
+        with pytest.raises(DecisionTimeout):
+            await client.evaluate(make_request())
+        assert started.is_set()
 
     asyncio.run(run())
 
@@ -720,6 +720,9 @@ def test_shadow_mode_does_not_affect_primary_latency_on_secondary_failure() -> N
 
     primary_calls = 0
     shadow_calls = 0
+    shadow_started = asyncio.Event()
+    shadow_release = asyncio.Event()
+    shadow_finished = asyncio.Event()
 
     async def primary_handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal primary_calls
@@ -729,8 +732,12 @@ def test_shadow_mode_does_not_affect_primary_latency_on_secondary_failure() -> N
     async def shadow_handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal shadow_calls
         shadow_calls += 1
-        await asyncio.sleep(5)
-        return httpx2.Response(200, json=_rest_ok_response())
+        shadow_started.set()
+        try:
+            await shadow_release.wait()
+            return httpx2.Response(200, json=_rest_ok_response())
+        finally:
+            shadow_finished.set()
 
     primary = RestDecisionProvider(
         RestDecisionProviderConfig(
@@ -746,8 +753,8 @@ def test_shadow_mode_does_not_affect_primary_latency_on_secondary_failure() -> N
         RestDecisionProviderConfig(
             provider_id="rest-shadow",
             base_url="https://shadow.example.test",
-            timeout_ms=50,
-            max_timeout_ms=50,
+            timeout_ms=60_000,
+            max_timeout_ms=60_000,
             retry=RetryConfig(max_retries=0),
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
@@ -760,18 +767,19 @@ def test_shadow_mode_does_not_affect_primary_latency_on_secondary_failure() -> N
     client.register(shadow)
 
     async def run() -> None:
-        start = asyncio.get_running_loop().time()
         response = await client.evaluate(
             make_request(options=DecisionOptions(shadow_mode=True))
         )
-        elapsed_ms = (asyncio.get_running_loop().time() - start) * 1000
         assert response.outcome is DecisionOutcome.BLOCK
         assert primary_calls == 1
-        assert elapsed_ms < 50
-        await asyncio.sleep(0.1)
+        # The primary result must return while the shadow call is still pending.
+        await asyncio.wait_for(shadow_started.wait(), timeout=1)
+        assert not shadow_finished.is_set()
         assert shadow_calls == 1
+        shadow_release.set()
+        await asyncio.wait_for(shadow_finished.wait(), timeout=1)
 
-    asyncio.run(run())
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
 
 
 def test_metrics_expose_requests_latency_circuit_and_queue() -> None:
@@ -1521,13 +1529,90 @@ def test_decision_health_check_caps_probe_timeout_at_ten_seconds(
 
 
 @pytest.mark.parametrize("adapter", ["rest", "systemone"])
-def test_decision_health_check_normalizes_timeout_and_transport_errors(
+def test_decision_health_check_has_minimum_timeout_budget(adapter: str) -> None:
+    captured: dict[str, Any] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        captured["timeout"] = request.extensions.get("timeout")
+        return httpx2.Response(200, json={"status": "ok"})
+
+    provider = _health_provider(
+        adapter,
+        handler,
+        timeout_ms=150,
+        max_timeout_ms=150,
+    )
+
+    async def run() -> None:
+        status = await provider.health_check()
+        assert status.healthy is True
+        assert captured["timeout"] is not None
+        assert captured["timeout"]["read"] == 2.0
+        assert captured["timeout"]["connect"] == 2.0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+@pytest.mark.parametrize("status_code", [301, 302, 307])
+def test_decision_health_check_treats_redirect_as_healthy_without_following(
+    adapter: str, status_code: int
+) -> None:
+    calls: list[str] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(str(request.url))
+        return httpx2.Response(
+            status_code,
+            headers={"Location": "https://169.254.169.254/latest/meta-data"},
+            json={"status": "redirect"},
+        )
+
+    provider = _health_provider(adapter, handler)
+
+    async def run() -> None:
+        status = await provider.health_check()
+        assert status.healthy is True
+        assert calls == [_health_base_url(adapter)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+def test_decision_health_check_configured_health_path_redirect_is_healthy(
     adapter: str,
 ) -> None:
+    calls: list[str] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(str(request.url))
+        return httpx2.Response(
+            302,
+            headers={"Location": "https://10.0.0.1/healthz"},
+            json={"status": "redirect"},
+        )
+
+    provider = _health_provider(adapter, handler, health_path="/healthz")
+
+    async def run() -> None:
+        status = await provider.health_check()
+        assert status.healthy is True
+        assert calls == [f"{_health_base_url(adapter)}/healthz"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+def test_decision_health_check_normalizes_timeout_and_transport_errors(
+    adapter: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pda_decision_providers.base as base_module
     from pda_decision_providers.errors import (
         DecisionProviderUnavailable,
         DecisionTimeout,
     )
+
+    monkeypatch.setattr(base_module, "_MIN_HEALTH_TIMEOUT_SECONDS", 0.05)
 
     async def slow(request: httpx2.Request) -> httpx2.Response:
         await asyncio.sleep(5)

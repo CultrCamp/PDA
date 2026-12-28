@@ -350,6 +350,87 @@ def test_pinned_network_backend_only_connects_to_pinned_ip() -> None:
     asyncio.run(run())
 
 
+def test_pinned_network_backend_fails_over_across_verified_addresses() -> None:
+    class FailoverInner:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int]] = []
+
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> object:
+            del timeout, local_address, socket_options
+            self.calls.append((host, port))
+            if host == "93.184.216.34":
+                raise httpcore2.ConnectError("first address unreachable")
+            return object()
+
+        async def sleep(self, seconds: float) -> None:
+            del seconds
+
+    inner = FailoverInner()
+    backend = PinnedNetworkBackend(
+        addresses=("93.184.216.34", "93.184.216.35"),
+        expected_host="hooks.example.test",
+        expected_port=443,
+        inner=cast(httpcore2.AsyncNetworkBackend, inner),
+    )
+
+    async def run() -> None:
+        stream = await backend.connect_tcp("hooks.example.test", 443)
+        assert stream is not None
+        assert inner.calls == [
+            ("93.184.216.34", 443),
+            ("93.184.216.35", 443),
+        ]
+
+    asyncio.run(run())
+
+
+def test_pinned_network_backend_raises_when_all_verified_addresses_fail() -> None:
+    class FailingInner:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int]] = []
+
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> object:
+            del timeout, local_address, socket_options
+            self.calls.append((host, port))
+            raise httpcore2.ConnectError(f"unreachable: {host}")
+
+        async def sleep(self, seconds: float) -> None:
+            del seconds
+
+    inner = FailingInner()
+    backend = PinnedNetworkBackend(
+        pinned_ip="93.184.216.34",
+        addresses=("93.184.216.35", "93.184.216.34"),
+        expected_host="hooks.example.test",
+        expected_port=443,
+        inner=cast(httpcore2.AsyncNetworkBackend, inner),
+    )
+
+    async def run() -> None:
+        with pytest.raises(httpcore2.ConnectError, match="93.184.216.35"):
+            await backend.connect_tcp("hooks.example.test", 443)
+        assert inner.calls == [
+            ("93.184.216.34", 443),
+            ("93.184.216.35", 443),
+        ]
+
+    asyncio.run(run())
+
+
 def test_redact_error_text_strips_tokens_and_userinfo() -> None:
     raw = (
         "Authorization: Bearer secret-token-123 "

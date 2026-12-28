@@ -948,6 +948,62 @@ def test_http_transport_pins_public_destination_and_disables_redirects_and_env(
     assert all(options.get("follow_redirects") is False for options in client_options)
 
 
+def test_http_transport_forwards_all_validated_addresses_for_failover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pda_mcp.transports as transports_module
+
+    pinned_calls: list[tuple[str, tuple[str, ...], str, int]] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"result": {"ok": True}})
+
+    class FakePinnedTransport(httpx2.MockTransport):
+        def __init__(
+            self,
+            *,
+            pinned_ip: str,
+            host: str,
+            port: int,
+            addresses: object = None,
+            **kwargs: object,
+        ) -> None:
+            del kwargs
+            pinned_calls.append((pinned_ip, tuple(addresses or ()), host, port))
+            super().__init__(handler)
+
+    real_client = httpx2.AsyncClient
+
+    def recording_client(*args: object, **kwargs: object) -> httpx2.AsyncClient:
+        if kwargs.get("transport") is None:
+            kwargs["transport"] = httpx2.MockTransport(handler)
+        return real_client(*args, **kwargs)
+
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.35", "93.184.216.34"}
+
+    monkeypatch.setattr(transports_module, "PinnedTransport", FakePinnedTransport)
+    monkeypatch.setattr(transports_module.httpx2, "AsyncClient", recording_client)
+
+    async def exercise() -> None:
+        transport = StreamableHttpTransport(
+            _integration(endpoint="https://mcp.example.test/mcp"),
+            validator=SafeDestinationValidator(resolve_ips=resolve),
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+
+    asyncio.run(exercise())
+    assert pinned_calls == [
+        (
+            "93.184.216.34",
+            ("93.184.216.34", "93.184.216.35"),
+            "mcp.example.test",
+            443,
+        )
+    ]
+
+
 def test_oauth_token_request_pins_public_destination_and_disables_redirects_and_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

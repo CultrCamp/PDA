@@ -227,6 +227,7 @@ def _make_app(
     owner_id: UUID,
     transport: httpx2.AsyncBaseTransport | None = None,
     validator: SafeDestinationValidator | None = None,
+    allow_private_network: bool = False,
 ) -> tuple[FastAPI, InMemoryProviderStore, Path]:
     async def authorize(request) -> UUID:
         if request.headers.get("x-test-auth") != "owner":
@@ -244,7 +245,10 @@ def _make_app(
         authorize=authorize,
         origin=ORIGIN,
         store=store,
-        settings=ProviderAPISettings(slot_root=slot_root),
+        settings=ProviderAPISettings(
+            slot_root=slot_root,
+            allow_private_network=allow_private_network,
+        ),
         transport=transport,
     )
     if validator is not None:
@@ -1350,6 +1354,112 @@ def test_decision_provider_test_rejects_persisted_private_endpoint(
             assert result["status"] == "error"
             assert result["error_code"] == "endpoint_blocked"
             assert calls == []
+
+    asyncio.run(run())
+
+
+def test_server_config_and_provider_settings_default_to_private_network_blocked() -> (
+    None
+):
+    from pda_persistence.env_config import ServerEnvConfig
+
+    base = {
+        "postgres_host": "db.example.test",
+        "postgres_database": "app",
+        "postgres_username": "u",
+    }
+    assert ServerEnvConfig.model_validate(base).allow_private_network is False
+    assert (
+        ServerEnvConfig.model_validate(
+            {**base, "allow_private_network": True}
+        ).allow_private_network
+        is True
+    )
+    assert ProviderAPISettings().allow_private_network is False
+
+
+def test_decision_provider_private_network_opt_in_enables_create_test_and_call(
+    tmp_path: Path,
+) -> None:
+    from pda_decision_providers.model import (
+        CanonicalDecisionRequest,
+        DecisionOutcome,
+        DecisionSubject,
+        DecisionTarget,
+    )
+
+    async def run() -> None:
+        owner = uuid4()
+        calls: list[tuple[str, str]] = []
+
+        async def upstream(request: httpx2.Request) -> httpx2.Response:
+            calls.append((request.method, str(request.url)))
+            if request.method == "GET":
+                return httpx2.Response(200, json={"status": "ok"})
+            return httpx2.Response(
+                200,
+                json={
+                    "decision_id": "dec-private-1",
+                    "model_version": "1.0.0",
+                    "outcome": "BLOCK",
+                    "score": 0.9,
+                    "reasons": [{"code": "PRIVATE_RULE", "description": "blocked"}],
+                },
+            )
+
+        app, _store, _ = _make_app(
+            tmp_path,
+            owner_id=owner,
+            transport=httpx2.MockTransport(upstream),
+            allow_private_network=True,
+        )
+        assert app.state.decision_runtime.allow_private_network is True
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-private",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://10.0.0.1",
+                    "decision_options": {"path": "/v1/decisions"},
+                },
+            )
+            assert created.status_code == 201, created.text
+            provider_id = created.json()["id"]
+
+            tested = await client.post(
+                f"/api/v1/providers/{provider_id}/test", headers=headers
+            )
+            assert tested.status_code == 200, tested.text
+            assert tested.json()["status"] == "ok"
+
+            response = await app.state.decision_runtime.client.evaluate(
+                CanonicalDecisionRequest(
+                    target=DecisionTarget(
+                        provider_id="decision-private",
+                        model_id="private-model",
+                        model_version="1.0.0",
+                    ),
+                    subject=DecisionSubject(
+                        entity_type="mcp_item", entity_id="private-1"
+                    ),
+                    features={"riskScore": 0.9},
+                    request_id="req-private",
+                    trace_id="trace-private",
+                    idempotency_key="idem-private",
+                )
+            )
+            assert response.outcome is DecisionOutcome.BLOCK
+            assert response.provider_id == "decision-private"
+
+        assert calls == [
+            ("GET", "https://10.0.0.1"),
+            ("POST", "https://10.0.0.1/v1/decisions:evaluate"),
+        ]
 
     asyncio.run(run())
 

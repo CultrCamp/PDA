@@ -226,6 +226,7 @@ class StreamableHttpTransport:
             return self._transport
         return PinnedTransport(
             pinned_ip=destination.pinned_ip,
+            addresses=destination.addresses,
             host=destination.host,
             port=destination.port,
         )
