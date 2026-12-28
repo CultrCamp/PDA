@@ -3,7 +3,7 @@
   "prompt_version": 1,
   "prompt_file": "prompt.md",
   "prompt_sha256": "36781ca7ea393dcf46c7c3deae8f852f8c981df9f723251dd3b2f5a4dc3bada2",
-  "input_schema": "CharacterCardFillRequest",
+  "input_schema": "CharacterCardFillInput",
   "output_schema": "CharacterCardFill",
   "allowed_tool_classes": [],
   "execution_mode": "llm"

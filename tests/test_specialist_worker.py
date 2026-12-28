@@ -896,6 +896,24 @@ def test_specialist_worker_strips_intake_keys_for_strict_role_inputs() -> None:
     asyncio.run(exercise())
 
 
+class _BusyGateway:
+    def __init__(self) -> None:
+        self.requests: list[UUID] = []
+
+    async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+        self.requests.append(request.request_id)
+        raise LLMGatewayBusy("slot busy")
+        yield  # pragma: no cover - unreachable, keeps generator shape.
+
+    async def cancel_active(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
+    async def confirm_termination(self, request_id: UUID) -> CancelResult:
+        del request_id
+        return CancelResult.UNCONFIRMED
+
+
 class _TimeoutProvider:
     def __init__(self, cancel_result: CancelResult) -> None:
         self.cancel_result = cancel_result
@@ -1446,8 +1464,10 @@ class _MutableSlotStore:
         self._subscription_id = uuid4()
         self.lifecycle_state = lifecycle_state
         self.request_id = request_id
+        self.state_calls = 0
+        self.inspect_calls = 0
 
-    def inspect(self) -> SlotState:
+    def _slot_state(self) -> SlotState:
         return SlotState(
             subscription_id=self._subscription_id,
             request_id=self.request_id,
@@ -1457,6 +1477,14 @@ class _MutableSlotStore:
             started_at=None,
             updated_at=None,
         )
+
+    def state(self) -> SlotState:
+        self.state_calls += 1
+        return self._slot_state()
+
+    def inspect(self) -> SlotState:
+        self.inspect_calls += 1
+        return self._slot_state()
 
     def close(self) -> None:
         pass
@@ -1493,6 +1521,43 @@ def test_specialist_worker_maps_gateway_busy_to_retryable_provider_busy() -> Non
     asyncio.run(exercise())
 
 
+def test_specialist_worker_gateway_busy_retries_without_usage_calls() -> None:
+    async def exercise() -> None:
+        clock = _FakeClock()
+        scheduler = _scheduler(clock, max_attempts=2)
+        job_id = _research_job(scheduler, "real-busy-retry")
+        gateway = _BusyGateway()
+        executor = RoleExecutor(
+            gateway, "test-model", registry=AgentManifestRegistry.load_default()
+        )
+        runs = _Runs()
+        worker = SpecialistWorker(
+            scheduler,
+            uuid4(),
+            executor,
+            worker_id="specialist-busy-retry",
+            runs=runs,
+        )
+
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.RETRY_WAIT
+        assert job.last_error_code == "provider_busy"
+        assert job.attempts == 1
+        assert job.usage.calls == 0
+
+        clock.advance(seconds=1)
+        assert await worker.tick() is True
+        job = scheduler.get(job_id)
+        assert job.state is JobState.DEAD_LETTER
+        assert job.last_error_code == "provider_busy"
+        assert job.attempts == 2
+        assert job.usage.calls == 0
+        assert len(gateway.requests) == 2
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("lifecycle", ["active", "unknown"])
 def test_specialist_worker_defers_llm_jobs_while_slot_blocked_then_recovers(
     lifecycle: SlotLifecycle,
@@ -1522,17 +1587,23 @@ def test_specialist_worker_defers_llm_jobs_while_slot_blocked_then_recovers(
         )
 
         assert await worker.tick() is True
+        assert slot_store.state_calls == 1
+        assert slot_store.inspect_calls == 0
         assert scheduler.get(memory_job.id).state is JobState.SUCCEEDED
         research = scheduler.get(research_id)
         assert research.state is JobState.QUEUED
         assert research.attempts == 0
         assert [call.intake.role for call in executor.calls] == [AgentRole.MEMORY]
         assert await worker.tick() is False
+        assert slot_store.state_calls == 2
+        assert slot_store.inspect_calls == 0
         assert scheduler.get(research_id).state is JobState.QUEUED
 
         slot_store.lifecycle_state = "idle"
         slot_store.request_id = None
         assert await worker.tick() is True
+        assert slot_store.state_calls == 3
+        assert slot_store.inspect_calls == 0
         assert scheduler.get(research_id).state is JobState.SUCCEEDED
         assert [call.intake.role for call in executor.calls] == [
             AgentRole.MEMORY,
@@ -1653,6 +1724,86 @@ def test_dynamic_agent_worker_isolates_bundle_slot_failure_and_runs_proactive() 
         assert await worker.tick_owner(owner) is True
         assert scheduler.get(job.id).state is JobState.SUCCEEDED
         assert chat_store.finished == []
+        created = await notifications.list_notifications(owner)
+        assert len(created) == 1
+        assert created[0].type == "proactive"
+        await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [ValueError, LLMSlotUnavailable, RuntimeError],
+    ids=["value_error", "slot_unavailable", "unexpected"],
+)
+def test_dynamic_agent_worker_ticks_proactive_deliveries_once_on_bundle_failure(
+    monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    async def exercise() -> None:
+        clock = _FakeClock(datetime(2026, 12, 26, 2, 0, tzinfo=UTC))
+        scheduler = _scheduler(clock)
+        owner = uuid4()
+        policies = InMemoryProactivePolicyStore()
+        policy = ProactivePolicy(
+            enabled=True,
+            briefings=BriefingPolicy(
+                morning_enabled=True,
+                evening_enabled=False,
+                consent=True,
+                channel="push",
+            ),
+        )
+        _current, version = await policies.get(owner)
+        await policies.set(owner, policy, expected_version=version, now=clock.now)
+        notifications = NotificationService(InMemoryNotificationStore(), now=clock)
+        runtime = ProactiveRuntime(
+            policies=policies,
+            notification_policies=InMemoryNotificationPolicyReader(),
+            recent_activity=InMemoryRecentActivityReader(),
+            deliveries=InMemoryProactiveDeliveryStore(),
+            notifications=notifications,
+            timezone="Asia/Seoul",
+            now=clock,
+        )
+        delivery_calls: list[UUID] = []
+        original = runtime.tick_deliveries
+
+        async def spy(owner_id: UUID) -> bool:
+            delivery_calls.append(owner_id)
+            return await original(owner_id)
+
+        monkeypatch.setattr(runtime, "tick_deliveries", spy)
+        job = scheduler.enqueue(
+            NewJob(
+                kind="proactive",
+                idempotency_key="proactive-once",
+                priority=Priority.P3,
+                due_at=clock.now,
+                payload={
+                    "rule_id": "morning-briefing",
+                    "trigger": "morning_briefing",
+                    "category": "briefing",
+                    "due_at": clock.now.isoformat(),
+                    "timezone": None,
+                },
+            )
+        ).job
+
+        async def failing_builder(*_args: object, **_kwargs: object) -> LLMBundle:
+            raise error_type("bundle unavailable")
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, _ChatStore([])),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            scheduler=scheduler,
+            bundle_builder=failing_builder,
+            proactive_runtime=runtime,
+        )
+        assert await worker.tick_owner(owner) is True
+        assert scheduler.get(job.id).state is JobState.SUCCEEDED
+        assert delivery_calls == [owner]
         created = await notifications.list_notifications(owner)
         assert len(created) == 1
         assert created[0].type == "proactive"

@@ -10,10 +10,12 @@ import httpx2
 import pytest
 
 from pda_agent_runtime.character_card import (
+    FILL_PROMPT_BUNDLE,
     FILL_SYSTEM_PROMPT,
     CharacterCardFillError,
     build_character_card_fill_request,
     load_fill_prompt,
+    load_fill_prompt_bundle,
     parse_character_card_fill,
 )
 from pda_agent_runtime.llm_slot import LLMSlotStore
@@ -249,18 +251,29 @@ def test_character_card_fill_prompt_manifest_and_hash_are_verified(
     root = files("pda_agent_runtime").joinpath("prompts", "character_card_fill")
     manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
     prompt_bytes = root.joinpath("prompt.md").read_bytes()
-    prompt_text = prompt_bytes.decode("utf-8")
+    normalized = prompt_bytes.replace(b"\r\n", b"\n")
+    prompt_text = normalized.decode("utf-8")
 
     assert manifest["role"] == "character_card_fill"
     assert manifest["prompt_version"] == 1
     assert manifest["prompt_file"] == "prompt.md"
-    assert manifest["prompt_sha256"] == hashlib.sha256(prompt_bytes).hexdigest()
-    assert manifest["input_schema"] == "CharacterCardFillRequest"
+    assert manifest["prompt_sha256"] == hashlib.sha256(normalized).hexdigest()
+    assert manifest["input_schema"] == "CharacterCardFillInput"
     assert manifest["output_schema"] == "CharacterCardFill"
     assert manifest["allowed_tool_classes"] == []
     assert manifest["execution_mode"] == "llm"
     assert FILL_SYSTEM_PROMPT == prompt_text
     assert load_fill_prompt() == prompt_text
+    assert FILL_PROMPT_BUNDLE.role == "character_card_fill"
+    assert FILL_PROMPT_BUNDLE.prompt_version == manifest["prompt_version"]
+    assert FILL_PROMPT_BUNDLE.prompt_file == manifest["prompt_file"]
+    assert FILL_PROMPT_BUNDLE.prompt_sha256 == manifest["prompt_sha256"]
+    assert FILL_PROMPT_BUNDLE.input_schema == "CharacterCardFillInput"
+    assert FILL_PROMPT_BUNDLE.output_schema == "CharacterCardFill"
+    assert FILL_PROMPT_BUNDLE.allowed_tool_classes == ()
+    assert FILL_PROMPT_BUNDLE.execution_mode == "llm"
+    assert FILL_PROMPT_BUNDLE.prompt_text == prompt_text
+    assert load_fill_prompt_bundle() == FILL_PROMPT_BUNDLE
 
     def write_case(
         name: str, *, prompt: bytes = prompt_bytes, **changes: object

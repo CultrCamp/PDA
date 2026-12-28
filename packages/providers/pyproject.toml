@@ -2,9 +2,10 @@
 name = "pda-providers"
 version = "0.3.0"
 requires-python = ">=3.15,<3.16"
-dependencies = ["httpx2>=2,<3", "pda-request-queue"]
+dependencies = ["httpx2>=2,<3", "pda-agents", "pda-request-queue"]
 
 [tool.uv.sources]
+pda-agents = { workspace = true }
 pda-request-queue = { workspace = true }
 
 [build-system]

@@ -15,6 +15,7 @@ from pda_providers.adapters import AdapterContext, TypecastAdapter, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.vision import (
     DEFAULT_VISION_PROMPT,
+    VISION_PROMPT_BUNDLE,
     MockVisionProvider,
     OpenAICompatibleVisionProvider,
     UnsupportedVisionModel,
@@ -25,6 +26,7 @@ from pda_providers.vision import (
     VisionRequest,
     VisionTimeoutError,
     load_vision_prompt,
+    load_vision_prompt_bundle,
 )
 
 KEY = "private-vision-key"
@@ -209,18 +211,29 @@ def test_vision_prompt_manifest_and_hash_are_verified(tmp_path: Path) -> None:
     root = files("pda_providers").joinpath("prompts", "vision")
     manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
     prompt_bytes = root.joinpath("prompt.md").read_bytes()
-    prompt_text = prompt_bytes.decode("utf-8")
+    normalized = prompt_bytes.replace(b"\r\n", b"\n")
+    prompt_text = normalized.decode("utf-8")
 
     assert manifest["role"] == "vision"
     assert manifest["prompt_version"] == 1
     assert manifest["prompt_file"] == "prompt.md"
-    assert manifest["prompt_sha256"] == hashlib.sha256(prompt_bytes).hexdigest()
+    assert manifest["prompt_sha256"] == hashlib.sha256(normalized).hexdigest()
     assert manifest["input_schema"] == "VisionRequest"
     assert manifest["output_schema"] == "VisionResult"
     assert manifest["allowed_tool_classes"] == []
     assert manifest["execution_mode"] == "llm"
     assert DEFAULT_VISION_PROMPT == prompt_text
     assert load_vision_prompt() == prompt_text
+    assert VISION_PROMPT_BUNDLE.role == "vision"
+    assert VISION_PROMPT_BUNDLE.prompt_version == manifest["prompt_version"]
+    assert VISION_PROMPT_BUNDLE.prompt_file == manifest["prompt_file"]
+    assert VISION_PROMPT_BUNDLE.prompt_sha256 == manifest["prompt_sha256"]
+    assert VISION_PROMPT_BUNDLE.input_schema == "VisionRequest"
+    assert VISION_PROMPT_BUNDLE.output_schema == "VisionResult"
+    assert VISION_PROMPT_BUNDLE.allowed_tool_classes == ()
+    assert VISION_PROMPT_BUNDLE.execution_mode == "llm"
+    assert VISION_PROMPT_BUNDLE.prompt_text == prompt_text
+    assert load_vision_prompt_bundle() == VISION_PROMPT_BUNDLE
 
     def write_case(
         name: str, *, prompt: bytes = prompt_bytes, **changes: object

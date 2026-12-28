@@ -7,7 +7,7 @@ import hashlib
 import logging
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, time, timedelta
-from typing import Protocol, cast
+from typing import Protocol
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -64,31 +64,6 @@ class PushDeliverer(Protocol):
     async def deliver(self, owner_id: UUID, notification_id: UUID) -> PushOutcome: ...
 
 
-class _LeaseSafeStore(Protocol):
-    async def list_due_task_ids(
-        self, now: datetime, *, limit: int | None = None
-    ) -> list[UUID]: ...
-
-    async def claim_due_task_by_id(
-        self,
-        task_id: UUID,
-        now: datetime,
-        *,
-        lease_owner: str,
-        lease_seconds: float,
-    ) -> DeliveryTask | None: ...
-
-    async def renew_task_lease(
-        self,
-        task_id: UUID,
-        *,
-        lease_owner: str,
-        lease_epoch: int,
-        lease_seconds: float,
-        now: datetime,
-    ) -> DeliveryTask: ...
-
-
 class TickResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -97,6 +72,8 @@ class TickResult(BaseModel):
     claimed: int = 0
     sent: int = 0
     retried: int = 0
+    deferred: int = 0
+    skipped: int = 0
     failed: int = 0
     unknown: int = 0
     fallback_enqueued: int = 0
@@ -155,9 +132,6 @@ class NotifyWorker:
     def orchestrator(self) -> NotificationDeliveryOrchestrator:
         return self._orchestrator
 
-    def _lease_store(self) -> _LeaseSafeStore:
-        return cast(_LeaseSafeStore, self._store)
-
     async def _renew_task_lease(
         self, task: DeliveryTask, routing: NotificationRouting
     ) -> None:
@@ -165,7 +139,7 @@ class NotifyWorker:
             self._lease_seconds,
             float(routing.timeout_seconds) + _LEASE_TIMEOUT_MARGIN_SECONDS,
         )
-        await self._lease_store().renew_task_lease(
+        await self._store.renew_task_lease(
             task.id,
             lease_owner=self._worker_id,
             lease_epoch=task.lease_epoch,
@@ -177,16 +151,14 @@ class NotifyWorker:
         start_now = self._now()
         recovered = await self._store.recover_expired_leases(start_now)
         expired = await self._store.expire_tasks(start_now)
-        due_task_ids = await self._lease_store().list_due_task_ids(
-            start_now, limit=limit
-        )
+        due_task_ids = await self._store.list_due_task_ids(start_now, limit=limit)
         await self._store.record_heartbeat(self._worker_id, start_now, status="ready")
 
-        sent = retried = failed = unknown = 0
+        sent = retried = deferred = skipped = failed = unknown = 0
         fallback_enqueued = lease_lost = claimed_count = 0
         for task_id in due_task_ids:
             claim_now = self._now()
-            task = await self._lease_store().claim_due_task_by_id(
+            task = await self._store.claim_due_task_by_id(
                 task_id,
                 claim_now,
                 lease_owner=self._worker_id,
@@ -205,6 +177,10 @@ class NotifyWorker:
                 sent += 1
             elif state == "retry_wait":
                 retried += 1
+            elif state == "deferred":
+                deferred += 1
+            elif state == "skipped":
+                skipped += 1
             elif state == "unknown":
                 unknown += 1
             else:
@@ -218,6 +194,8 @@ class NotifyWorker:
             claimed=claimed_count,
             sent=sent,
             retried=retried,
+            deferred=deferred,
+            skipped=skipped,
             failed=failed,
             unknown=unknown,
             fallback_enqueued=fallback_enqueued,
@@ -335,6 +313,45 @@ class NotifyWorker:
         if task.channel == "push":
             raise ValueError("push task routed to channel handler")
         kind: ChannelKind = task.channel
+        # Revalidate inbox state and quiet-hours policy right before delivery:
+        # a delayed task may have been read/acked or become deferred again.
+        if notification.status == "acked" or notification.ack_at is not None:
+            await self._store.complete_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                state="failed",
+                now=now,
+                error_code="notification_acked",
+            )
+            return "skipped", 0
+        if notification.status == "read" or notification.read_at is not None:
+            await self._store.complete_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                state="failed",
+                now=now,
+                error_code="notification_read",
+            )
+            return "skipped", 0
+        new_end = self._orchestrator.quiet_deferral_until(notification.severity, now)
+        if new_end is not None:
+            routing = await self._store.get_routing(task.owner_id)
+            new_expires_at = max(
+                task.expires_at,
+                new_end + timedelta(seconds=routing.expires_after_seconds),
+            )
+            await self._store.defer_task(
+                task.id,
+                lease_owner=self._worker_id,
+                lease_epoch=task.lease_epoch,
+                next_attempt_at=new_end,
+                expires_at=new_expires_at,
+                now=now,
+                error_code="quiet_hours_deferred",
+            )
+            return "deferred", 0
         routing = await self._store.get_routing(task.owner_id)
         await self._renew_task_lease(task, routing)
         try:

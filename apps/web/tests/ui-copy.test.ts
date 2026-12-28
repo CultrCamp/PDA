@@ -33,6 +33,31 @@ function assertNoTerms(markup: string, terms: readonly string[], label: string) 
   }
 }
 
+test("WidgetScreen labels the widget rail without legacy screen wording", async () => {
+  const { WidgetScreen } = await load("/src/MessageContent.tsx");
+  const markup = renderToStaticMarkup(
+    React.createElement(WidgetScreen, {
+      parts: [
+        { type: "text", text: "본문" },
+        {
+          type: "widget",
+          widget_id: "card",
+          mode: "generated",
+          html: "<p>위젯</p>",
+          template_hash: "a".repeat(64),
+          widget_version: 1,
+        },
+      ],
+    }),
+  );
+  assert.match(markup, /aria-label="위젯 레일"/);
+  assert.ok(
+    !markup.includes("전용 위젯 화면"),
+    `WidgetScreen must not render legacy wording: ${markup.slice(0, 400)}`,
+  );
+  assert.match(markup, /class="widget-frame"/);
+});
+
 test("PWA status panel renders user-facing connection and server state copy", async () => {
   const { PwaStatusPanel } = await load("/src/PwaStatusPanel.tsx");
   const markup = renderToStaticMarkup(
@@ -51,11 +76,12 @@ test("PWA status panel renders user-facing connection and server state copy", as
       swUpdateAvailable: false,
       onApplySwUpdate: () => {},
       online: true,
+      connected: true,
+      synced: true,
       connectionLabel: "정상",
       activeTransport: "ws",
       transportPreference: "auto",
       onTransportChange: () => {},
-      lastEventSeq: 3,
       backendMode: "degraded",
       onResync: () => {},
     }),
@@ -78,6 +104,68 @@ test("PWA status panel renders user-facing connection and server state copy", as
   assert.match(markup, /일부 기능 제한/);
   assert.match(markup, /실시간 연결/);
   assert.match(markup, /오프라인 사용 준비 중/);
+  // Connected + synced reports up to date even with zero events.
+  assert.match(markup, /<dt>동기화 상태<\/dt><dd>최신<\/dd>/);
+});
+
+test("PWA status panel sync state is not 최신 while offline, disconnected, or unsynced", async () => {
+  const { PwaStatusPanel } = await load("/src/PwaStatusPanel.tsx");
+  const baseProps = {
+    open: true,
+    onClose: () => {},
+    installInfo: {
+      status: "unsupported" as const,
+      label: "설치 미지원 안내",
+      guidance: "HTTPS 보안 연결이 아니어서 앱 설치와 오프라인 사용이 지원되지 않습니다.",
+    },
+    onInstall: async () => {},
+    installing: false,
+    installFeedback: "",
+    swRegistered: false,
+    swUpdateAvailable: false,
+    onApplySwUpdate: () => {},
+    activeTransport: "ws" as const,
+    transportPreference: "auto" as const,
+    onTransportChange: () => {},
+    backendMode: "normal" as const,
+    onResync: () => {},
+  };
+
+  const offline = renderToStaticMarkup(
+    React.createElement(PwaStatusPanel, {
+      ...baseProps,
+      online: false,
+      connected: false,
+      synced: true,
+      connectionLabel: "오프라인",
+    }),
+  );
+  assert.match(offline, /<dt>동기화 상태<\/dt><dd>오프라인<\/dd>/);
+  assert.doesNotMatch(offline, /최신/);
+
+  const disconnected = renderToStaticMarkup(
+    React.createElement(PwaStatusPanel, {
+      ...baseProps,
+      online: true,
+      connected: false,
+      synced: true,
+      connectionLabel: "다시 연결 중",
+    }),
+  );
+  assert.match(disconnected, /<dt>동기화 상태<\/dt><dd>다시 연결 중<\/dd>/);
+  assert.doesNotMatch(disconnected, /최신/);
+
+  const unsynced = renderToStaticMarkup(
+    React.createElement(PwaStatusPanel, {
+      ...baseProps,
+      online: true,
+      connected: true,
+      synced: false,
+      connectionLabel: "연결됨",
+    }),
+  );
+  assert.match(unsynced, /<dt>동기화 상태<\/dt><dd>확인 중<\/dd>/);
+  assert.doesNotMatch(unsynced, /최신/);
 });
 
 test("history, avatar, settings and auth UI avoid internal implementation terms", async () => {

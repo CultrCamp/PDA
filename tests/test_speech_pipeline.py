@@ -919,15 +919,14 @@ class FakeChat:
         events: list[_Event],
         *,
         page_size: int = 100,
-        turn_start: int = 0,
     ) -> None:
         self._events = events
         self._page_size = page_size
-        self._turn_start = turn_start
 
     async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int:
-        del owner_id, turn_id
-        return self._turn_start
+        del owner_id
+        sequences = [event.seq for event in self._events if event.stream_id == turn_id]
+        return max(0, min(sequences) - 1) if sequences else 0
 
     async def events(self, owner_id: UUID, after: int, limit: int) -> list[_Event]:
         del owner_id
@@ -943,9 +942,15 @@ class _NoCursorChat:
         return await self._inner.events(owner_id, after, limit)
 
 
-def _chat_event(seq: int, kind: str, *, text: str | None = None) -> _Event:
+def _chat_event(
+    seq: int,
+    kind: str,
+    *,
+    text: str | None = None,
+    stream_id: UUID = GENERATION_ID,
+) -> _Event:
     payload = SimpleNamespace(text=text) if text is not None else SimpleNamespace()
-    return _Event(seq, GENERATION_ID, kind, payload)
+    return _Event(seq, stream_id, kind, payload)
 
 
 def _run_runner(
@@ -1018,17 +1023,36 @@ def test_runner_streams_validated_phrases_and_emits_single_completion() -> None:
 def test_runner_starts_from_turn_start_cursor_and_skips_earlier_events() -> None:
     tts = RecordingTTS()
     app = _app_with_tts(tts)
+    previous_turn = uuid4()
     app.state.chat = FakeChat(
         [
-            _chat_event(1, "chat.voice", text="이전 문장. "),
-            _chat_event(2, "chat.voice", text="건너뛸 문장. "),
+            _chat_event(1, "chat.voice", text="이전 문장. ", stream_id=previous_turn),
+            _chat_event(2, "chat.voice", text="건너뛸 문장. ", stream_id=previous_turn),
             _chat_event(3, "chat.voice", text="새 문장. "),
             _chat_event(4, "chat.completed"),
-        ],
-        turn_start=2,
+        ]
     )
     events = _run_runner(app)
     assert [request.text for request in tts.requests] == ["새 문장. "]
+    assert events[-1] == ("speech.completed", {"text_fallback": False})
+
+
+@pytest.mark.parametrize("kind", ["chat.voice", "chat.delta"])
+def test_runner_receives_first_turn_event_when_chat_queued_is_absent(
+    kind: str,
+) -> None:
+    tts = RecordingTTS()
+    app = _app_with_tts(tts)
+    previous_turn = uuid4()
+    app.state.chat = FakeChat(
+        [
+            _chat_event(1, "chat.queued", stream_id=previous_turn),
+            _chat_event(2, kind, text="첫 문장. "),
+            _chat_event(3, "chat.completed"),
+        ]
+    )
+    events = _run_runner(app)
+    assert [request.text for request in tts.requests] == ["첫 문장. "]
     assert events[-1] == ("speech.completed", {"text_fallback": False})
 
 

@@ -83,6 +83,7 @@ class RestDecisionProviderConfig:
     provider_id: str
     base_url: str
     evaluate_path: str = "/v1/decisions"
+    health_path: str | None = None
     evaluate_mode: EvaluateMode = EvaluateMode.EVALUATE
     timeout_ms: int = 250
     max_timeout_ms: int = 5000
@@ -101,6 +102,7 @@ class TypesafeSystemOneProviderConfig:
     provider_id: str
     base_url: str
     endpoint_path: str = "/typesafe/v1/systemone"
+    health_path: str | None = None
     transport: SystemOneTransport = SystemOneTransport.HTTP_JSON
     timeout_ms: int = 150
     max_timeout_ms: int = 5000

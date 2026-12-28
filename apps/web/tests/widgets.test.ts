@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatEvent, Message, MessagePart, WidgetPart } from "../src/chat.ts";
 import { RealtimeEventTracker, mergeMessages } from "../src/realtime.ts";
-import { resolveWidgetRailParts, widgetParts, wrapWidgetDocument } from "../src/widgets.ts";
+import {
+  activeCompletedTurnSnapshot,
+  resolveWidgetRailParts,
+  widgetParts,
+  wrapWidgetDocument,
+} from "../src/widgets.ts";
 
 function widget(overrides: Partial<WidgetPart> = {}): WidgetPart {
   return {
@@ -153,6 +158,56 @@ test("resolveWidgetRailParts ignores cancelled/failed widgets and returns [] for
   ];
   assert.deepEqual(resolveWidgetRailParts(messages), []);
   assert.deepEqual(resolveWidgetRailParts([]), []);
+});
+
+test("resolveWidgetRailParts keeps a completed turn snapshot until its REST assistant row merges", () => {
+  const previous = widget({ widget_id: "previous" });
+  const current = widget({ widget_id: "current" });
+  const merged = widget({ widget_id: "merged" });
+  const snapshot = { turnId: "t2", text: "새 답변", widgetParts: [current] };
+  const beforeMerge = [
+    { role: "assistant" as const, state: "succeeded" as const, turn_id: "t1", parts: [previous] },
+    { role: "user" as const, state: "succeeded" as const, turn_id: "t2", parts: [] },
+    { role: "assistant" as const, state: "running" as const, turn_id: "t2", parts: [] },
+  ];
+  const afterMerge = [
+    ...beforeMerge.slice(0, 2),
+    { role: "assistant" as const, state: "succeeded" as const, turn_id: "t2", parts: [merged] },
+  ];
+
+  assert.deepEqual(
+    resolveWidgetRailParts(beforeMerge, undefined, snapshot).map((part) => part.widget_id),
+    ["current"],
+  );
+  assert.deepEqual(
+    resolveWidgetRailParts(beforeMerge, [widget({ widget_id: "streaming" })], snapshot).map(
+      (part) => part.widget_id,
+    ),
+    ["streaming"],
+  );
+  // Once the REST assistant row for that turn_id succeeds, its merged parts win.
+  assert.deepEqual(
+    resolveWidgetRailParts(afterMerge, undefined, snapshot).map((part) => part.widget_id),
+    ["merged"],
+  );
+  // Clearing the snapshot on switch/reset falls back to the previous succeeded widgets.
+  assert.deepEqual(
+    resolveWidgetRailParts(beforeMerge, undefined, null).map((part) => part.widget_id),
+    ["previous"],
+  );
+  // A text-only completed turn keeps the sticky previous widget without a flash.
+  assert.deepEqual(
+    resolveWidgetRailParts(beforeMerge, undefined, {
+      turnId: "t2",
+      text: "텍스트만",
+      widgetParts: [],
+    }).map((part) => part.widget_id),
+    ["previous"],
+  );
+
+  assert.equal(activeCompletedTurnSnapshot(snapshot, beforeMerge), snapshot);
+  assert.equal(activeCompletedTurnSnapshot(snapshot, afterMerge), null);
+  assert.equal(activeCompletedTurnSnapshot(null, beforeMerge), null);
 });
 
 test("RealtimeEventTracker collects chat.part without placement and clears it on terminal", () => {

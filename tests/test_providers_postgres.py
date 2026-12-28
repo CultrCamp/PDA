@@ -308,6 +308,7 @@ async def _exercise_decision_provider(dsn: str) -> None:
                 usage_policy=UsagePolicyConfig(mode="unlimited"),
                 decision_options=DecisionProviderOptions(
                     path="/v1/decisions",
+                    health_path="/healthz",
                     evaluate_mode="record",
                     auth_type="service_token",
                     fallback_strategy="fail_fast",
@@ -317,12 +318,14 @@ async def _exercise_decision_provider(dsn: str) -> None:
         assert created.capabilities == ["decision"]
         assert created.decision_options == DecisionProviderOptions(
             path="/v1/decisions",
+            health_path="/healthz",
             evaluate_mode="record",
             auth_type="service_token",
             fallback_strategy="fail_fast",
         )
         raw_models = await _capability_models_json(sessions, created.id)
         assert raw_models["decision"]["path"] == "/v1/decisions"
+        assert raw_models["decision"]["health_path"] == "/healthz"
         assert await store.read_secret(owner_id, created.id) == "decision-secret"
 
         updated = await store.update_provider(
@@ -331,6 +334,7 @@ async def _exercise_decision_provider(dsn: str) -> None:
             ProviderUpdateRecord(
                 decision_options=DecisionProviderOptions(
                     path="/v1/decisions",
+                    health_path="/readyz",
                     evaluate_mode="evaluate",
                     auth_type="none",
                     fallback_strategy="secondary_provider",
@@ -340,6 +344,7 @@ async def _exercise_decision_provider(dsn: str) -> None:
             ),
         )
         assert updated.decision_options is not None
+        assert updated.decision_options.health_path == "/readyz"
         assert updated.decision_options.auth_type == "none"
         assert updated.decision_options.secondary_provider_key == (
             "pg-decision-secondary"

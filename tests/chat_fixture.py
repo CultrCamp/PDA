@@ -90,6 +90,35 @@ class SmokeProvider:
                     '"data":{"value":"단일 위젯 데이터"}}]}'
                 ),
             )
+        elif scenario == "/widget-legacy":
+            deltas = (
+                '{"version":1,"chat":"레거시 위젯 응답","voice":"레거시 위젯 응답","parts":[',
+                '{"type":"text","text":"레거시 위젯 응답"},',
+                (
+                    '{"type":"widget","mode":"generated","placement":"inline",'
+                    '"template":"<p class=\\"legacy-inline-widget\\">{{ value }}</p>",'
+                    '"data":{"value":"레거시 인라인 데이터"}},'
+                ),
+                (
+                    '{"type":"widget","mode":"generated","placement":"screen",'
+                    '"template":"<p class=\\"legacy-screen-widget\\">{{ value }}</p>",'
+                    '"data":{"value":"레거시 화면 데이터"}}]}'
+                ),
+            )
+        elif scenario == "/widget-slow":
+            slow_chunks = ("느린 위젯 응답 ",) * 14
+            slow_text = "".join(slow_chunks)
+            deltas = (
+                '{"version":1,"chat":"',
+                *slow_chunks,
+                f'","voice":"{slow_text}","parts":[',
+                f'{{"type":"text","text":"{slow_text}"}},',
+                (
+                    '{"type":"widget","mode":"generated","template":'
+                    '"<p class=\\"slow-widget\\">{{ value }}</p>",'
+                    '"data":{"value":"느린 위젯 데이터"}}]}'
+                ),
+            )
         else:
             deltas = ("모의 응답입니다. ", "메시지를 받았어요.")
         provider = MockLLMProvider(

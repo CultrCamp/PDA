@@ -57,6 +57,7 @@ export class VoicePlayer {
   private heldBytes = 0;
   private end = 0;
   private played = false;
+  private hadAudio = false;
   private stopped = false;
   private completed = false;
   private finished = false;
@@ -107,6 +108,7 @@ export class VoicePlayer {
     this.stopLipSync();
     this.end = 0;
     this.played = false;
+    this.hadAudio = false;
     this.stopped = false;
     this.completed = false;
     this.finished = false;
@@ -212,6 +214,7 @@ export class VoicePlayer {
     this.completed = false;
     this.finished = false;
     this.played = false;
+    this.hadAudio = false;
     this.stopSources();
     this.clearHeld();
     this.stopLipSync();
@@ -255,14 +258,18 @@ export class VoicePlayer {
       if (!this.sources.delete(source)) return;
       this.drain();
       if (this.sources.size === 0 && this.held.length === 0) {
-        // Finish locally even when speech.completed never arrives (e.g. the
-        // stream disconnected) so lipsync and the playing status do not stick.
+        // Always clear lipsync when playback drains.
         this.stopLipSync();
-        const hadAudio = this.played || this.finished;
+        if (!this.completed) {
+          // The generation is still open (e.g. transient stream gap); more
+          // chunks may arrive, so keep completion pending without a terminal
+          // status. A later complete() or chunk resumes playback cleanly.
+          return;
+        }
         this.played = false;
         if (!this.finished) {
           this.finished = true;
-          this.onStatus(hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+          this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
         }
       }
     };
@@ -270,6 +277,7 @@ export class VoicePlayer {
     source.start(at);
     const endAt = at + chunk.duration;
     this.played = true;
+    this.hadAudio = true;
     this.finished = false;
     this.end = endAt;
     try {
@@ -298,11 +306,10 @@ export class VoicePlayer {
     // stop lipsync and clear playing state (even if played is false or end is
     // stale/ahead of the playback clock).
     this.stopLipSync();
-    const hadAudio = this.played || this.finished;
     this.played = false;
     if (!this.finished) {
       this.finished = true;
-      this.onStatus(hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+      this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
     }
   }
 

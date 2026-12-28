@@ -190,6 +190,47 @@ export function shouldScheduleReconnectAfterLoadFailure(
   return online;
 }
 
+/**
+ * Offline initial load failures skip the reconnect timer, so the browser
+ * `online` event must retry the load and stream. Already-connected online
+ * events are ignored so overlapping listeners cannot bump the attempt twice.
+ */
+export function shouldRetryAfterOnline(
+  online: boolean,
+  loadFailed: boolean,
+  connected: boolean,
+): boolean {
+  return online && (loadFailed || !connected);
+}
+
+/**
+ * Detects a pruned event gap: any sequence break in the catch-up batch
+ * (including mid-batch) means terminal events may be missing and server
+ * message history must be resynchronized.
+ */
+export function eventsCatchUpNeedsFullSync(
+  lastSeq: number,
+  events: ReadonlyArray<{ readonly seq: number }>,
+): boolean {
+  if (lastSeq <= 0 || events.length === 0) return false;
+  let expected = lastSeq + 1;
+  for (const event of events) {
+    if (event.seq !== expected) return true;
+    expected += 1;
+  }
+  return false;
+}
+
+/** Non-auth catch-up failures fall back to a full message synchronization. */
+export function eventsCatchUpFailureNeedsFullSync(error: unknown): boolean {
+  return !(
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    (error as { status?: unknown }).status === 401
+  );
+}
+
 /** Maps turn lifecycle chat events to the local message state they imply. */
 export function turnStateForLifecycleEvent(type: string): TurnState | null {
   switch (type) {
@@ -212,17 +253,28 @@ export function turnStateForLifecycleEvent(type: string): TurnState | null {
  * Applies a turn lifecycle transition to matching local messages without
  * changing their version, so later REST updates at the same version still
  * apply. mergeMessages rejects stale non-terminal payloads over terminal state.
+ * Failed transitions also carry the failure error_code for both rows of the turn.
  */
 export function applyTurnLifecycle(
   messages: Message[],
   streamId: string,
   state: TurnState,
+  errorCode?: string | null,
 ): Message[] {
   let changed = false;
   const next = messages.map((message) => {
-    if (message.turn_id !== streamId || message.state === state) return message;
+    if (message.turn_id !== streamId) return message;
+    const matchesState = message.state === state;
+    const currentErrorCode = message.error_code ?? null;
+    const nextErrorCode =
+      state === "failed"
+        ? (errorCode ?? null)
+        : matchesState
+          ? currentErrorCode
+          : null;
+    if (matchesState && nextErrorCode === currentErrorCode) return message;
     changed = true;
-    return { ...message, state };
+    return { ...message, state, error_code: nextErrorCode };
   });
   return changed ? next : messages;
 }
@@ -234,6 +286,15 @@ export function applyTurnLifecycle(
  */
 export function chatEventFinalizesSpeech(type: string): boolean {
   return type === "chat.cancelled" || type === "chat.failed";
+}
+
+/**
+ * Only permanent stream closure (policy closure) may end the active speech
+ * generation. Transient drops (SSE reconnect, WS 1006) keep the generation
+ * open so remaining or replayed speech chunks still play after reconnect.
+ */
+export function streamErrorFinalizesSpeech(policyClosed: boolean): boolean {
+  return Boolean(policyClosed);
 }
 
 export function buildRealtimeUrl(

@@ -592,49 +592,6 @@ class InMemoryNotificationStore:
             tasks = [task for task in tasks if task.notification_id == notification_id]
         return tasks
 
-    async def claim_due_tasks(
-        self,
-        now: datetime,
-        *,
-        lease_owner: str,
-        lease_seconds: float,
-        limit: int | None = None,
-    ) -> list[DeliveryTask]:
-        async with self._lock:
-            candidates = [
-                task
-                for task in self._tasks.values()
-                if task.state in ("pending", "retry_wait")
-                and task.next_attempt_at <= now
-                and task.expires_at > now
-                and task.attempt_count < task.max_attempts
-            ]
-            candidates.sort(
-                key=lambda task: (
-                    task.next_attempt_at,
-                    task.created_at,
-                    str(task.id),
-                )
-            )
-            if limit is not None:
-                candidates = candidates[: max(0, limit)]
-            lease_until = now + timedelta(seconds=lease_seconds)
-            claimed: list[DeliveryTask] = []
-            for task in candidates:
-                updated = task.model_copy(
-                    update={
-                        "state": "leased",
-                        "lease_owner": lease_owner,
-                        "lease_until": lease_until,
-                        "lease_epoch": task.lease_epoch + 1,
-                        "attempt_count": task.attempt_count + 1,
-                        "updated_at": now,
-                    }
-                )
-                self._tasks[task.id] = updated
-                claimed.append(updated)
-            return claimed
-
     async def list_due_task_ids(
         self, now: datetime, *, limit: int | None = None
     ) -> list[UUID]:
@@ -712,6 +669,42 @@ class InMemoryNotificationStore:
                 update={
                     "lease_until": now + timedelta(seconds=lease_seconds),
                     "updated_at": now,
+                }
+            )
+            self._tasks[task_id] = updated
+            return updated
+
+    async def defer_task(
+        self,
+        task_id: UUID,
+        *,
+        lease_owner: str,
+        lease_epoch: int,
+        next_attempt_at: datetime,
+        expires_at: datetime,
+        now: datetime,
+        error_code: str | None = None,
+    ) -> DeliveryTask:
+        async with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise NotificationMissing
+            if (
+                task.state != "leased"
+                or task.lease_owner != lease_owner
+                or task.lease_epoch != lease_epoch
+            ):
+                raise NotificationLeaseLost("notification_delivery_lease_lost")
+            updated = task.model_copy(
+                update={
+                    "state": "pending",
+                    "lease_owner": None,
+                    "lease_until": None,
+                    "next_attempt_at": next_attempt_at,
+                    "expires_at": expires_at,
+                    "last_error_code": error_code,
+                    "updated_at": now,
+                    "attempt_count": max(0, task.attempt_count - 1),
                 }
             )
             self._tasks[task_id] = updated

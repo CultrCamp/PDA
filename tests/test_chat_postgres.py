@@ -335,8 +335,13 @@ async def _exercise_submission_receipt(dsn: str) -> None:
 
         key = uuid4()
         turn = await chat.submit(owner_id, key, "synthetic receipt", uuid4())
-        assert await chat.turn_start_cursor(owner_id, turn.id) == 1
+        assert await chat.turn_start_cursor(owner_id, turn.id) == 0
         assert await chat.turn_start_cursor(owner_id, uuid4()) == 0
+        first_events = await chat.events(
+            owner_id, await chat.turn_start_cursor(owner_id, turn.id), 10
+        )
+        assert first_events[0].seq == 1
+        assert first_events[0].stream_id == turn.id
         replay = await chat.submit(owner_id, key, "synthetic receipt", uuid4())
         assert replay.id == turn.id
         with pytest.raises(ChatConflict):
@@ -348,6 +353,7 @@ async def _exercise_submission_receipt(dsn: str) -> None:
         legacy_turn = await chat.submit(
             owner_id, legacy_key, "synthetic legacy", uuid4()
         )
+        assert await chat.turn_start_cursor(owner_id, legacy_turn.id) == 1
         async with sessions() as session, session.begin():
             await session.execute(
                 delete(chat_submission).where(

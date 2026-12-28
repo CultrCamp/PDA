@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pda_notifications.channels.config import (
+    DeliveryTask,
     DeliveryTaskChannel,
     DeliveryTaskSpec,
     MqttChannelConfig,
@@ -377,25 +378,42 @@ async def _exercise_tasks(dsn: str) -> None:
         with pytest.raises(NotificationMissing):
             await store.get_task(uuid4())
 
-        claimed = await store.claim_due_tasks(
-            now, lease_owner="w1", lease_seconds=10, limit=2
-        )
+        due_ids = await store.list_due_task_ids(now, limit=2)
+        assert due_ids == [tasks[0].id, tasks[1].id]
+        assert await store.list_due_task_ids(now, limit=0) == []
+        claimed: list[DeliveryTask] = []
+        for due_id in due_ids:
+            claimed_task = await store.claim_due_task_by_id(
+                due_id, now, lease_owner="w1", lease_seconds=10
+            )
+            assert claimed_task is not None
+            claimed.append(claimed_task)
         assert [task.channel for task in claimed] == ["push", "webhook"]
         assert all(task.state == "leased" for task in claimed)
         assert all(task.lease_epoch == 1 for task in claimed)
         assert all(task.attempt_count == 1 for task in claimed)
         assert all(task.lease_until == now + timedelta(seconds=10) for task in claimed)
 
-        rest = await store.claim_due_tasks(now, lease_owner="w2", lease_seconds=10)
+        rest_ids = await store.list_due_task_ids(now)
+        assert rest_ids == [tasks[2].id]
+        rest_task = await store.claim_due_task_by_id(
+            rest_ids[0], now, lease_owner="w2", lease_seconds=10
+        )
+        assert rest_task is not None
+        rest = [rest_task]
         assert [task.channel for task in rest] == ["mqtt"]
+        assert await store.list_due_task_ids(now) == []
         assert (
-            await store.claim_due_tasks(now, lease_owner="w3", lease_seconds=10) == []
+            await store.claim_due_task_by_id(
+                rest_ids[0], now, lease_owner="w3", lease_seconds=10
+            )
+            is None
         )
         assert (
-            await store.claim_due_tasks(
-                now, lease_owner="w3", lease_seconds=10, limit=0
+            await store.claim_due_task_by_id(
+                uuid4(), now, lease_owner="w3", lease_seconds=10
             )
-            == []
+            is None
         )
 
         push_task = claimed[0]
@@ -454,15 +472,15 @@ async def _exercise_tasks(dsn: str) -> None:
         assert retried.lease_owner is None and retried.lease_until is None
         assert retried.last_error_code == "push_not_sent"
         assert retried.next_attempt_at == retry_at
-        assert (
-            await store.claim_due_tasks(now, lease_owner="w3", lease_seconds=10) == []
+        assert await store.list_due_task_ids(now) == []
+        assert await store.list_due_task_ids(retry_at) == [push_task.id]
+        reclaimed_task = await store.claim_due_task_by_id(
+            push_task.id, retry_at, lease_owner="w3", lease_seconds=10
         )
-        reclaimed = await store.claim_due_tasks(
-            retry_at, lease_owner="w3", lease_seconds=10
-        )
-        assert [task.id for task in reclaimed] == [push_task.id]
-        assert reclaimed[0].lease_epoch == 2
-        assert reclaimed[0].attempt_count == 2
+        assert reclaimed_task is not None
+        assert reclaimed_task.id == push_task.id
+        assert reclaimed_task.lease_epoch == 2
+        assert reclaimed_task.attempt_count == 2
 
         sent_at = now + timedelta(seconds=7)
         delivery = DeliveryRecord(
@@ -541,10 +559,13 @@ async def _exercise_tasks(dsn: str) -> None:
             ),
             now,
         )
-        claimed_exhausted = await store.claim_due_tasks(
-            now, lease_owner="w4", lease_seconds=10
+        exhausted_ids = await store.list_due_task_ids(now)
+        assert exhausted_ids == [exhausted.id]
+        claimed_exhausted = await store.claim_due_task_by_id(
+            exhausted_ids[0], now, lease_owner="w4", lease_seconds=10
         )
-        assert {task.id for task in claimed_exhausted} == {exhausted.id}
+        assert claimed_exhausted is not None
+        assert claimed_exhausted.id == exhausted.id
         await store.complete_task(
             exhausted.id,
             lease_owner="w4",
@@ -552,9 +573,7 @@ async def _exercise_tasks(dsn: str) -> None:
             state="pending",
             now=now,
         )
-        assert (
-            await store.claim_due_tasks(now, lease_owner="w5", lease_seconds=10) == []
-        )
+        assert await store.list_due_task_ids(now) == []
 
         # Expired leases become unknown without resending.
         lease_task, _ = await store.enqueue_task(
@@ -568,20 +587,29 @@ async def _exercise_tasks(dsn: str) -> None:
             ),
             now,
         )
-        claimed_lease = await store.claim_due_tasks(
-            now, lease_owner="dead", lease_seconds=10
+        lease_ids = await store.list_due_task_ids(now)
+        assert lease_ids == [lease_task.id]
+        claimed_lease = await store.claim_due_task_by_id(
+            lease_ids[0], now, lease_owner="dead", lease_seconds=10
         )
-        assert [task.id for task in claimed_lease] == [lease_task.id]
+        assert claimed_lease is not None
+        assert claimed_lease.id == lease_task.id
         recovered = await store.recover_expired_leases(now + timedelta(seconds=11))
         assert [task.id for task in recovered] == [lease_task.id]
         assert recovered[0].state == "unknown"
         assert recovered[0].last_error_code == "lease_expired"
         assert recovered[0].lease_owner is None and recovered[0].lease_until is None
         assert recovered[0].lease_epoch == 1
-        claimed_after_recovery = await store.claim_due_tasks(
-            now + timedelta(seconds=11), lease_owner="w6", lease_seconds=10
+        due_after_recovery = await store.list_due_task_ids(now + timedelta(seconds=11))
+        assert due_after_recovery == [created_tasks[0].id]
+        claimed_after_recovery = await store.claim_due_task_by_id(
+            due_after_recovery[0],
+            now + timedelta(seconds=11),
+            lease_owner="w6",
+            lease_seconds=10,
         )
-        assert [task.id for task in claimed_after_recovery] == [created_tasks[0].id]
+        assert claimed_after_recovery is not None
+        assert claimed_after_recovery.id == created_tasks[0].id
 
         # Overdue pending/retry tasks expire to failed.
         overdue, _ = await store.enqueue_task(
@@ -599,6 +627,190 @@ async def _exercise_tasks(dsn: str) -> None:
         assert [task.id for task in expired] == [overdue.id]
         assert expired[0].state == "failed"
         assert expired[0].last_error_code == "delivery_expired"
+
+
+def test_delivery_task_renew_lease_fencing(postgres_dsn: str) -> None:
+    asyncio.run(_exercise_renew_lease(postgres_dsn))
+
+
+async def _exercise_renew_lease(dsn: str) -> None:
+    async with _env(dsn) as (store, _sessions, owner_id, now):
+        notification, _ = await store.create(owner_id, _notification(), now)
+        task, _ = await store.enqueue_task(
+            _spec(notification.id, owner_id, "webhook", "webhook:renew", now), now
+        )
+
+        assert (
+            await store.claim_due_task_by_id(
+                uuid4(), now, lease_owner="w1", lease_seconds=10
+            )
+            is None
+        )
+        claimed = await store.claim_due_task_by_id(
+            task.id, now, lease_owner="w1", lease_seconds=10
+        )
+        assert claimed is not None
+        assert claimed.lease_epoch == 1
+        assert (
+            await store.claim_due_task_by_id(
+                task.id, now, lease_owner="w2", lease_seconds=10
+            )
+            is None
+        )
+
+        renew_at = now + timedelta(seconds=5)
+        renewed = await store.renew_task_lease(
+            task.id,
+            lease_owner="w1",
+            lease_epoch=claimed.lease_epoch,
+            lease_seconds=30,
+            now=renew_at,
+        )
+        assert renewed.lease_owner == "w1"
+        assert renewed.lease_epoch == claimed.lease_epoch
+        assert renewed.lease_until == renew_at + timedelta(seconds=30)
+        assert renewed.updated_at == renew_at
+
+        with pytest.raises(NotificationLeaseLost):
+            await store.renew_task_lease(
+                task.id,
+                lease_owner="w2",
+                lease_epoch=claimed.lease_epoch,
+                lease_seconds=30,
+                now=renew_at,
+            )
+        with pytest.raises(NotificationLeaseLost):
+            await store.renew_task_lease(
+                task.id,
+                lease_owner="w1",
+                lease_epoch=claimed.lease_epoch + 1,
+                lease_seconds=30,
+                now=renew_at,
+            )
+        with pytest.raises(NotificationMissing):
+            await store.renew_task_lease(
+                uuid4(),
+                lease_owner="w1",
+                lease_epoch=1,
+                lease_seconds=30,
+                now=renew_at,
+            )
+
+        await store.complete_task(
+            task.id,
+            lease_owner="w1",
+            lease_epoch=claimed.lease_epoch,
+            state="sent",
+            now=renew_at,
+            sent_at=renew_at,
+        )
+        with pytest.raises(NotificationLeaseLost):
+            await store.renew_task_lease(
+                task.id,
+                lease_owner="w1",
+                lease_epoch=claimed.lease_epoch,
+                lease_seconds=30,
+                now=renew_at,
+            )
+
+
+def test_delivery_task_defer_restores_attempts_and_extends_expiry(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_defer_task(postgres_dsn))
+
+
+async def _exercise_defer_task(dsn: str) -> None:
+    async with _env(dsn) as (store, _sessions, owner_id, now):
+        notification, _ = await store.create(owner_id, _notification(), now)
+        task, _ = await store.enqueue_task(
+            _spec(
+                notification.id,
+                owner_id,
+                "webhook",
+                "webhook:defer",
+                now,
+                expires_at=now + timedelta(seconds=60),
+            ),
+            now,
+        )
+        claimed = await store.claim_due_task_by_id(
+            task.id, now, lease_owner="w1", lease_seconds=10
+        )
+        assert claimed is not None
+        assert claimed.attempt_count == 1
+
+        deferred_at = now + timedelta(seconds=5)
+        new_due = now + timedelta(minutes=10)
+        new_expiry = new_due + timedelta(seconds=60)
+
+        with pytest.raises(NotificationMissing):
+            await store.defer_task(
+                uuid4(),
+                lease_owner="w1",
+                lease_epoch=claimed.lease_epoch,
+                next_attempt_at=new_due,
+                expires_at=new_expiry,
+                now=deferred_at,
+            )
+        with pytest.raises(NotificationLeaseLost):
+            await store.defer_task(
+                task.id,
+                lease_owner="w2",
+                lease_epoch=claimed.lease_epoch,
+                next_attempt_at=new_due,
+                expires_at=new_expiry,
+                now=deferred_at,
+            )
+        with pytest.raises(NotificationLeaseLost):
+            await store.defer_task(
+                task.id,
+                lease_owner="w1",
+                lease_epoch=claimed.lease_epoch + 1,
+                next_attempt_at=new_due,
+                expires_at=new_expiry,
+                now=deferred_at,
+            )
+
+        deferred = await store.defer_task(
+            task.id,
+            lease_owner="w1",
+            lease_epoch=claimed.lease_epoch,
+            next_attempt_at=new_due,
+            expires_at=new_expiry,
+            now=deferred_at,
+            error_code="quiet_hours_deferred",
+        )
+        assert deferred.state == "pending"
+        assert deferred.lease_owner is None
+        assert deferred.lease_until is None
+        assert deferred.attempt_count == 0
+        assert deferred.next_attempt_at == new_due
+        assert deferred.expires_at == new_expiry
+        assert deferred.last_error_code == "quiet_hours_deferred"
+        assert deferred.updated_at == deferred_at
+
+        # A pending task can no longer be deferred with the old lease.
+        with pytest.raises(NotificationLeaseLost):
+            await store.defer_task(
+                task.id,
+                lease_owner="w1",
+                lease_epoch=claimed.lease_epoch,
+                next_attempt_at=new_due,
+                expires_at=new_expiry,
+                now=deferred_at,
+            )
+
+        # The original expiry would have passed, but the extended expiry keeps
+        # the deferred task alive for its new delivery window.
+        assert await store.list_due_task_ids(now + timedelta(seconds=61)) == []
+        assert await store.expire_tasks(now + timedelta(seconds=61)) == []
+        assert await store.list_due_task_ids(new_due) == [task.id]
+        reclaimed = await store.claim_due_task_by_id(
+            task.id, new_due, lease_owner="w2", lease_seconds=10
+        )
+        assert reclaimed is not None
+        assert reclaimed.attempt_count == 1
 
 
 def _spec(
