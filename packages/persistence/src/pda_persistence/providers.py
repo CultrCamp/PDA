@@ -223,6 +223,7 @@ class DecisionProviderOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     path: str = Field(default="", max_length=256)
+    health_path: str | None = Field(default=None, max_length=256)
     evaluate_mode: Literal["evaluate", "record"] = "evaluate"
     auth_type: Literal["none", "bearer_token", "service_token", "mtls"] = "bearer_token"
     ca_cert_path: str | None = Field(default=None, max_length=512)
@@ -255,6 +256,24 @@ class DecisionProviderOptions(BaseModel):
         if not value.startswith("/") or any(ch in value for ch in "?# \t\r\n"):
             raise ValueError("decision provider path must be an absolute URL path")
         return value
+
+    @field_validator("health_path")
+    @classmethod
+    def _validate_health_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if (
+            not cleaned.startswith("/")
+            or any(ch in cleaned for ch in "?#")
+            or any(ch.isspace() for ch in cleaned)
+        ):
+            raise ValueError(
+                "decision provider health_path must be an absolute URL path"
+            )
+        return cleaned
 
     @field_validator("ca_cert_path", "client_cert_path", "client_key_path")
     @classmethod

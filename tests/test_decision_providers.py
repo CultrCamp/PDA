@@ -25,7 +25,9 @@ from pda_decision_providers.config import (
 from pda_decision_providers.errors import (
     DecisionErrorCode,
     DecisionInvalidInput,
+    DecisionProviderUnavailable,
     DecisionQueueFull,
+    DecisionUnauthorized,
 )
 from pda_decision_providers.metrics import DecisionMetrics, process_decision_metrics
 from pda_decision_providers.model import (
@@ -1501,6 +1503,144 @@ def test_decision_health_check_normalizes_timeout_and_transport_errors(
     asyncio.run(run())
 
 
+def _health_base_url(adapter: str) -> str:
+    return (
+        "https://decisions.example.test"
+        if adapter == "rest"
+        else "https://systemone.example.test"
+    )
+
+
+def _decision_endpoint_url(adapter: str) -> str:
+    base = _health_base_url(adapter)
+    if adapter == "rest":
+        return f"{base}/v1/decisions"
+    return f"{base}/typesafe/v1/systemone"
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+def test_decision_health_check_uses_configured_health_path_without_root(
+    adapter: str,
+) -> None:
+    calls: list[tuple[str, str | None]] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append((str(request.url), request.headers.get("authorization")))
+        if request.url.path == "/healthz":
+            return httpx2.Response(200, json={"status": "ok"})
+        return httpx2.Response(404, json={"error": {"code": "not_found"}})
+
+    provider = _health_provider(
+        adapter,
+        handler,
+        health_path="/healthz",
+        auth=AuthConfig(
+            auth_type=AuthType.BEARER_TOKEN,
+            token_supplier=lambda: "decision-secret",
+        ),
+    )
+
+    async def run() -> None:
+        status = await provider.health_check()
+        assert status.healthy is True
+        assert calls == [
+            (f"{_health_base_url(adapter)}/healthz", "Bearer decision-secret")
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+def test_decision_health_check_configured_health_path_404_does_not_fallback(
+    adapter: str,
+) -> None:
+    calls: list[str] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(str(request.url))
+        return httpx2.Response(404, json={"error": {"code": "not_found"}})
+
+    provider = _health_provider(adapter, handler, health_path="/healthz")
+
+    async def run() -> None:
+        status = await provider.health_check()
+        assert status.healthy is False
+        assert calls == [f"{_health_base_url(adapter)}/healthz"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+@pytest.mark.parametrize("root_status", [404, 405])
+@pytest.mark.parametrize(
+    ("fallback_status", "expected_healthy"),
+    [(200, True), (405, True), (404, False)],
+)
+def test_decision_health_check_falls_back_to_decision_endpoint_on_root_404_or_405(
+    adapter: str,
+    root_status: int,
+    fallback_status: int,
+    expected_healthy: bool,
+) -> None:
+    calls: list[tuple[str, str | None]] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append((str(request.url), request.headers.get("authorization")))
+        if len(calls) == 1:
+            return httpx2.Response(root_status, json={"error": {"code": "x"}})
+        return httpx2.Response(fallback_status, json={"error": {"code": "x"}})
+
+    provider = _health_provider(
+        adapter,
+        handler,
+        auth=AuthConfig(
+            auth_type=AuthType.BEARER_TOKEN,
+            token_supplier=lambda: "decision-secret",
+        ),
+    )
+
+    async def run() -> None:
+        status = await provider.health_check()
+        assert status.healthy is expected_healthy
+        assert calls == [
+            (_health_base_url(adapter), "Bearer decision-secret"),
+            (_decision_endpoint_url(adapter), "Bearer decision-secret"),
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+@pytest.mark.parametrize(
+    ("status_code", "expected_error"),
+    [
+        (401, DecisionUnauthorized),
+        (403, DecisionUnauthorized),
+        (500, DecisionProviderUnavailable),
+        (503, DecisionProviderUnavailable),
+    ],
+)
+def test_decision_health_check_root_auth_and_server_errors_do_not_fallback(
+    adapter: str,
+    status_code: int,
+    expected_error: type[Exception],
+) -> None:
+    calls: list[str] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(str(request.url))
+        return httpx2.Response(status_code, json={"error": {"code": "x"}})
+
+    provider = _health_provider(adapter, handler)
+
+    async def run() -> None:
+        with pytest.raises(expected_error):
+            await provider.health_check()
+        assert calls == [_health_base_url(adapter)]
+
+    asyncio.run(run())
+
+
 def _half_open_provider(handler) -> RestDecisionProvider:
     return RestDecisionProvider(
         RestDecisionProviderConfig(
@@ -1587,10 +1727,6 @@ def test_circuit_half_open_probe_released_on_unexpected_exception() -> None:
 
 def test_circuit_half_open_probe_released_on_breaker_exempt_error() -> None:
     from pda_decision_providers.circuit import CircuitState
-    from pda_decision_providers.errors import (
-        DecisionProviderUnavailable,
-        DecisionUnauthorized,
-    )
 
     mode = ["503"]
 
@@ -1616,5 +1752,86 @@ def test_circuit_half_open_probe_released_on_breaker_exempt_error() -> None:
         mode[0] = "200"
         response = await provider.evaluate(make_request())
         assert response.outcome is DecisionOutcome.BLOCK
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "strategy", [FallbackStrategy.FAIL_FAST, FallbackStrategy.DEFAULT_OUTCOME]
+)
+def test_circuit_half_open_busy_rejection_does_not_reopen_circuit(
+    strategy: FallbackStrategy,
+) -> None:
+    from pda_decision_providers.circuit import CircuitState
+    from pda_decision_providers.config import QueueConfig
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    mode = ["503"]
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        if mode[0] == "503":
+            return httpx2.Response(503, json={"error": {"code": "unavailable"}})
+        if mode[0] == "probe":
+            started.set()
+            await release.wait()
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    metrics = DecisionMetrics()
+    provider = RestDecisionProvider(
+        RestDecisionProviderConfig(
+            provider_id="rest-v1",
+            base_url="https://decisions.example.test",
+            retry=RetryConfig(max_retries=0),
+            circuit=CircuitBreakerConfig(
+                failure_rate_threshold=0.5,
+                minimum_calls=1,
+                window_seconds=60.0,
+                recovery_timeout_seconds=0.0,
+                half_open_max_calls=1,
+            ),
+            fallback=FallbackConfig(strategy=strategy),
+            queue=QueueConfig(concurrency=2, buffer_size=4),
+        ),
+        metrics=metrics,
+        transport=httpx2.MockTransport(handler),
+    )
+
+    async def run() -> None:
+        if strategy is FallbackStrategy.FAIL_FAST:
+            with pytest.raises(DecisionProviderUnavailable):
+                await provider.evaluate(make_request())
+        else:
+            fallback = await provider.evaluate(make_request())
+            assert fallback.raw_metadata["fallback"] is True
+        assert provider._breaker.state is CircuitState.OPEN
+
+        mode[0] = "probe"
+        probe = asyncio.create_task(provider.evaluate(make_request()))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert provider._breaker.state is CircuitState.HALF_OPEN
+
+        if strategy is FallbackStrategy.FAIL_FAST:
+            with pytest.raises(DecisionProviderUnavailable):
+                await provider.evaluate(make_request())
+        else:
+            rejected = await provider.evaluate(make_request())
+            assert rejected.raw_metadata["fallback"] is True
+            assert rejected.raw_metadata["reason"] == "circuit_open"
+        assert provider._breaker.state is CircuitState.HALF_OPEN
+        assert (
+            'decision_adapter_circuit_state{provider_id="rest-v1"} 1.0'
+            in metrics.render()
+        )
+
+        release.set()
+        response = await asyncio.wait_for(probe, timeout=1)
+        assert response.outcome is DecisionOutcome.BLOCK
+        assert provider._breaker.state is CircuitState.CLOSED
+
+        mode[0] = "ok"
+        after = await provider.evaluate(make_request())
+        assert after.outcome is DecisionOutcome.BLOCK
+        assert provider._breaker.state is CircuitState.CLOSED
 
     asyncio.run(run())

@@ -1015,6 +1015,7 @@ def test_decision_provider_registration_crud_test_and_runtime(tmp_path: Path) ->
             assert body["capabilities"] == ["decision"]
             assert body["decision_options"] == {
                 "path": "/v1/decisions",
+                "health_path": None,
                 "evaluate_mode": "evaluate",
                 "auth_type": "bearer_token",
                 "ca_cert_path": None,
@@ -1206,5 +1207,69 @@ def test_decision_provider_defaults_use_adapter_path(tmp_path: Path) -> None:
             assert (
                 systemone.json()["decision_options"]["path"] == "/typesafe/v1/systemone"
             )
+
+    asyncio.run(run())
+
+
+def test_decision_provider_health_path_round_trips_and_validates(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        owner = uuid4()
+        app, _, _ = _make_app(tmp_path, owner_id=owner)
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-health",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://decisions.example.test",
+                    "decision_options": {"health_path": "/healthz"},
+                },
+            )
+            assert created.status_code == 201, created.text
+            assert created.json()["decision_options"]["health_path"] == "/healthz"
+            provider_id = created.json()["id"]
+            path = f"/api/v1/providers/{provider_id}"
+
+            updated = await client.patch(
+                path,
+                headers=headers,
+                json={"decision_options": {"health_path": "/readyz"}},
+            )
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["decision_options"]["health_path"] == "/readyz"
+            assert updated.json()["decision_options"]["path"] == "/v1/decisions"
+
+            cleared = await client.patch(
+                path,
+                headers=headers,
+                json={"decision_options": {"health_path": "   "}},
+            )
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json()["decision_options"]["health_path"] is None
+
+            for invalid in (
+                "healthz",
+                "/health?probe=1",
+                "/health#ready",
+                "/health path",
+            ):
+                rejected = await client.patch(
+                    path,
+                    headers=headers,
+                    json={"decision_options": {"health_path": invalid}},
+                )
+                assert rejected.status_code == 422, (invalid, rejected.text)
+
+            fetched = await client.get("/api/v1/providers", headers=headers)
+            item = next(
+                entry for entry in fetched.json()["items"] if entry["id"] == provider_id
+            )
+            assert item["decision_options"]["health_path"] is None
 
     asyncio.run(run())
