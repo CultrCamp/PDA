@@ -34,6 +34,121 @@ from pda_memory.calibration import (
 from pda_providers.llm import LLMCompleted, LLMRequest, LLMTextDelta
 
 
+def test_personality_store_isolates_owner_state_for_same_character() -> None:
+    owner_a = uuid4()
+    owner_b = uuid4()
+    character_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    store = InMemoryPersonalityStore(
+        base_tone="owner a tone", base_system_prompt="owner a prompt", clock=lambda: now
+    )
+
+    async def run() -> None:
+        await store.update(
+            owner_a,
+            character_id,
+            1,
+            PersonalityTraits(tone_tags=("warm",), tastes=("재즈",)),
+            editor="user",
+            reason="owner a edit",
+            now=now,
+        )
+        await store.apply_base(
+            owner_a,
+            character_id,
+            1,
+            "owner a tone v2",
+            "owner a prompt v2",
+            editor="user",
+            reason="owner a base edit",
+            trace_id=uuid4(),
+            now=now,
+        )
+        await store.apply_experience(
+            owner_a,
+            character_id,
+            uuid4(),
+            PersonalityTraits(tone_tags=("warm",), tastes=("재즈",)),
+            window_started_at=now,
+            window_delta={"warmth": 0.1},
+            expected_version=2,
+            reason="owner a experience",
+            now=now,
+        )
+
+        # Owner B starts from untouched initial state for the same character id.
+        state_b = await store.current(owner_b, character_id)
+        assert state_b.version == 1
+        assert state_b.traits == PersonalityTraits()
+        history_b = await store.history(owner_b, character_id)
+        assert [item.version for item in history_b] == [1]
+        base_history_b = await store.base_history(owner_b, character_id)
+        assert [item.version for item in base_history_b] == [1]
+        assert base_history_b[0].tone == "owner a tone"
+        assert base_history_b[0].system_prompt == "owner a prompt"
+
+        # Owner B mutations stay in owner B's scope.
+        await store.update(
+            owner_b,
+            character_id,
+            1,
+            PersonalityTraits(tone_tags=("calm",)),
+            editor="user",
+            reason="owner b edit",
+            now=now,
+        )
+        await store.apply_base(
+            owner_b,
+            character_id,
+            1,
+            "owner b tone",
+            "owner b prompt",
+            editor="user",
+            reason="owner b base edit",
+            trace_id=uuid4(),
+            now=now,
+        )
+        await store.apply_experience(
+            owner_b,
+            character_id,
+            uuid4(),
+            PersonalityTraits(tone_tags=("calm",)),
+            window_started_at=now,
+            window_delta={"warmth": 0.1},
+            expected_version=2,
+            reason="owner b experience",
+            now=now,
+        )
+        restored_b = await store.restore_base(
+            owner_b,
+            character_id,
+            1,
+            2,
+            trace_id=uuid4(),
+            now=now,
+        )
+        assert restored_b.version == 3
+        assert restored_b.tone == "owner a tone"
+        assert restored_b.system_prompt == "owner a prompt"
+
+        # Owner A's state, history and base are unchanged by owner B.
+        state_a = await store.current(owner_a, character_id)
+        assert state_a.version == 3
+        assert state_a.traits.tastes == ("재즈",)
+        history_a = await store.history(owner_a, character_id)
+        assert [item.version for item in history_a] == [3, 2, 1]
+        base_history_a = await store.base_history(owner_a, character_id)
+        assert [item.version for item in base_history_a] == [2, 1]
+        assert base_history_a[0].tone == "owner a tone v2"
+        assert base_history_a[0].system_prompt == "owner a prompt v2"
+        assert await store.version(owner_b, character_id, 3) is not None
+        assert (await store.version(owner_a, character_id, 3)).traits.tastes == (
+            "재즈",
+        )
+
+    asyncio.run(run())
+
+
 def test_personality_gold_set_positive_and_negative_conditions() -> None:
     fixture = json.loads(
         Path("tests/fixtures/personality_gold_set.json").read_text(encoding="utf-8")

@@ -1476,11 +1476,18 @@ def test_runtime_timezone_change_survives_bundled_reconcile_failure_and_recovers
             owner_id: UUID,
             integration_id: UUID,
             patch: IntegrationUpdate,
+            *,
+            preserve_bundled: bool = False,
         ) -> Integration:
             if not failed:
                 failed.append(integration_id)
                 raise RuntimeError("update failed")
-            return await real_update(owner_id, integration_id, patch)
+            return await real_update(
+                owner_id,
+                integration_id,
+                patch,
+                preserve_bundled=preserve_bundled,
+            )
 
         monkeypatch.setattr(manager, "update", flaky_update)
 

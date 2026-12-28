@@ -181,12 +181,13 @@ class ContextAssembler:
             )
 
         emotion_section = ContextSection(kind="emotion")
+        expected_persona = metadata.persona_id or self.expected_persona_id
         if (
             self.emotion_source is not None
             and character_scope_allowed
             and metadata.origin_character_id is not None
+            and expected_persona is not None
         ):
-            expected_persona = metadata.persona_id or self.expected_persona_id
             scope = EmotionContextScope(
                 owner_id=metadata.owner_id,
                 role=metadata.role,
@@ -199,9 +200,7 @@ class ContextAssembler:
             if (
                 snapshot is not None
                 and snapshot.character_id == metadata.origin_character_id
-                and (
-                    expected_persona is None or snapshot.persona_id == expected_persona
-                )
+                and snapshot.persona_id == expected_persona
             ):
                 content = _format_emotion(snapshot)
                 if estimate_tokens(content) <= self.token_budget:

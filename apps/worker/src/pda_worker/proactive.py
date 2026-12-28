@@ -7,7 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, tzinfo
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
@@ -17,6 +17,7 @@ from pda_agent_runtime.specialist.executor import (
     RoleExecutionStatus,
     SpecialistRequest,
 )
+from pda_agent_runtime.specialist.tools import RoleToolBridge
 from pda_agent_runtime.specialist.types import (
     AssembledContext,
     ContextItem,
@@ -727,6 +728,7 @@ class ProactiveSpecialistExecutor:
         *,
         should_yield: Callable[[], Awaitable[bool]] | None = None,
         on_provider_request: Callable[[str], Awaitable[None]] | None = None,
+        tools: RoleToolBridge | None = None,
     ) -> RoleExecutionResult:
         if request.intake.role is not AgentRole.PROACTIVE:
             if self._llm is None:
@@ -739,15 +741,18 @@ class ProactiveSpecialistExecutor:
                     llm_called=False,
                     llm_failed=True,
                 )
-            return await self._llm.execute(
-                request,
-                should_yield=should_yield,
-                on_provider_request=on_provider_request,
-            )
+            kwargs: dict[str, Any] = {
+                "should_yield": should_yield,
+                "on_provider_request": on_provider_request,
+            }
+            if tools is not None:
+                kwargs["tools"] = tools
+            return await self._llm.execute(request, **kwargs)
         return await self._execute_proactive(
             request,
             should_yield=should_yield,
             on_provider_request=on_provider_request,
+            tools=tools,
         )
 
     async def _execute_proactive(
@@ -756,6 +761,7 @@ class ProactiveSpecialistExecutor:
         *,
         should_yield: Callable[[], Awaitable[bool]] | None,
         on_provider_request: Callable[[str], Awaitable[None]] | None,
+        tools: RoleToolBridge | None = None,
     ) -> RoleExecutionResult:
         role = AgentRole.PROACTIVE
         owner_id = request.intake.owner_id
@@ -819,11 +825,13 @@ class ProactiveSpecialistExecutor:
                 checkpoint_ref=request.checkpoint_ref,
                 context=llm_context,
             )
-            llm_result = await self._llm.execute(
-                sub_request,
-                should_yield=should_yield,
-                on_provider_request=on_provider_request,
-            )
+            kwargs: dict[str, Any] = {
+                "should_yield": should_yield,
+                "on_provider_request": on_provider_request,
+            }
+            if tools is not None:
+                kwargs["tools"] = tools
+            llm_result = await self._llm.execute(sub_request, **kwargs)
             if (
                 llm_result.status in _PROPAGATE_STATUSES
                 or llm_result.error_code == "tool_effect_unknown"

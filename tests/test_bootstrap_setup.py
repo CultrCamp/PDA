@@ -1,6 +1,10 @@
+import asyncio
+import hashlib
 import logging
 import os
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -9,8 +13,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from connection_fields import postgres_input, redis_input
+from pda_api import bootstrap_setup
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.server import ROOT, create_server_app
+from pda_api.setup_token import (
+    SETUP_TOKEN_TTL_SECONDS,
+    hash_setup_token,
+    verify_setup_token,
+)
 from pda_persistence.install_config import load_install_config
 from test_auth import Authenticator
 from test_auth import post as post_webauthn
@@ -27,6 +37,7 @@ def _app(
     capsys: pytest.CaptureFixture[str],
     *,
     on_saved: Callable[[], None] | None = None,
+    token_ttl_seconds: float = SETUP_TOKEN_TTL_SECONDS,
 ) -> tuple[FastAPI, Path, str]:
     config_path = tmp_path / "config.yaml"
     app = create_bootstrap_setup_app(
@@ -34,6 +45,7 @@ def _app(
         dist_path=tmp_path / "dist",
         models_path=tmp_path / "models",
         on_saved=on_saved,
+        token_ttl_seconds=token_ttl_seconds,
     )
     return app, config_path, _read_setup_token(capsys)
 
@@ -67,6 +79,192 @@ def test_bootstrap_shell_marks_bootstrap_mode(
         assert response.status_code == 200
         assert '<meta name="pda-bootstrap" content="true" />' in response.text
         assert response.headers["cache-control"] == "no-cache"
+
+
+def test_setup_token_hash_and_verify() -> None:
+    token = "example-setup-token"
+    digest = hash_setup_token(token)
+    assert SETUP_TOKEN_TTL_SECONDS == 1800
+    assert digest == hashlib.sha256(token.encode("utf-8")).hexdigest()
+    assert len(digest) == 64
+    assert digest != token
+    assert verify_setup_token(token, digest) is True
+    assert verify_setup_token("wrong-token", digest) is False
+    assert verify_setup_token(token, "0" * 64) is False
+
+
+def test_bootstrap_setup_docstring_declares_stdout_only_token_contract() -> None:
+    doc = bootstrap_setup.__doc__ or ""
+    assert "stdout" in doc
+    assert "volume" not in doc.lower()
+
+
+def test_bootstrap_token_expiry_rejects_validate_and_complete(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys, token_ttl_seconds=0)
+    body = _input(postgres_dsn, fake_redis_url)
+    headers = {"X-Setup-Token": token}
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        validated = client.post(
+            "/api/v1/setup/bootstrap/validate", headers=headers, json=body
+        )
+        assert validated.status_code == 401
+        assert validated.json()["code"] == "setup_token_invalid"
+
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete", headers=headers, json=body
+        )
+        assert completed.status_code == 401
+        assert completed.json()["code"] == "setup_token_invalid"
+    assert not config_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("base_url", "headers"),
+    [
+        ("https://evil.example.test", {}),
+        ("http://localhost:9444", {}),
+        ("https://localhost:9444", {"Origin": "https://evil.example.test"}),
+        ("https://localhost:9444", {"Sec-Fetch-Site": "cross-site"}),
+        ("https://localhost:9444", {"Sec-Fetch-Site": "same-site"}),
+    ],
+)
+@pytest.mark.parametrize("endpoint", ["validate", "complete"])
+def test_bootstrap_rejects_boundary_violation(
+    endpoint: str,
+    base_url: str,
+    headers: dict[str, str],
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    with TestClient(app, base_url=base_url) as client:
+        response = client.post(
+            f"/api/v1/setup/bootstrap/{endpoint}",
+            headers={"X-Setup-Token": token, **headers},
+            json=body,
+        )
+        assert response.status_code == 403
+    assert not config_path.exists()
+
+
+def test_bootstrap_allows_matching_boundary_headers(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, _, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    headers = {
+        "X-Setup-Token": token,
+        "Origin": "https://localhost:9444",
+        "Sec-Fetch-Site": "same-origin",
+    }
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        validated = client.post(
+            "/api/v1/setup/bootstrap/validate", headers=headers, json=body
+        )
+        assert validated.status_code == 200
+        assert validated.json() == {"valid": True, "errors": []}
+
+
+def test_bootstrap_complete_is_atomic_one_time(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    saved: list[bool] = []
+    app, config_path, token = _app(
+        tmp_path, capsys, on_saved=lambda: saved.append(True)
+    )
+    first_started = threading.Event()
+    real_validate = bootstrap_setup.validate_server_connection
+    validate_calls: list[object] = []
+
+    async def slow_validate(server, body):
+        validate_calls.append(body)
+        first_started.set()
+        await asyncio.sleep(0.2)
+        return await real_validate(server, body)
+
+    real_write = bootstrap_setup.write_install_config
+    write_calls: list[Path] = []
+
+    def counting_write(path, install):
+        write_calls.append(path)
+        return real_write(path, install)
+
+    monkeypatch.setattr(bootstrap_setup, "validate_server_connection", slow_validate)
+    monkeypatch.setattr(bootstrap_setup, "write_install_config", counting_write)
+    body = _input(postgres_dsn, fake_redis_url)
+    headers = {"X-Setup-Token": token}
+    with (
+        TestClient(app, base_url="https://localhost:9444") as client,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        first = pool.submit(
+            client.post,
+            "/api/v1/setup/bootstrap/complete",
+            headers=headers,
+            json=body,
+        )
+        assert first_started.wait(timeout=5)
+        second = pool.submit(
+            client.post,
+            "/api/v1/setup/bootstrap/complete",
+            headers=headers,
+            json=body,
+        )
+        responses = [first.result(timeout=10), second.result(timeout=10)]
+
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    conflict = next(response for response in responses if response.status_code == 409)
+    assert conflict.json()["code"] == "setup_in_progress"
+    assert len(validate_calls) == 1
+    assert write_calls == [config_path]
+    assert saved == [True]
+    assert load_install_config(config_path).server.postgres_dsn == postgres_dsn
+
+
+def test_bootstrap_token_cannot_be_replayed_after_completion(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    headers = {"X-Setup-Token": token}
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete", headers=headers, json=body
+        )
+        assert completed.status_code == 200
+        config_path.unlink()
+        assert not config_path.exists()
+
+        replayed_complete = client.post(
+            "/api/v1/setup/bootstrap/complete", headers=headers, json=body
+        )
+        assert replayed_complete.status_code == 401
+        assert replayed_complete.json()["code"] == "setup_token_invalid"
+
+        replayed_validate = client.post(
+            "/api/v1/setup/bootstrap/validate", headers=headers, json=body
+        )
+        assert replayed_validate.status_code == 401
+        assert replayed_validate.json()["code"] == "setup_token_invalid"
+    assert not config_path.exists()
 
 
 def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(

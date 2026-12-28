@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from pda_api.main import create_app
 from pda_api.server_timezone import ServerTimezoneService
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_notifications.model import NotificationCreate, PushSubscriptionInput
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
@@ -43,6 +44,14 @@ def _receiver_keys() -> tuple[str, str]:
     return b64(public), b64(b"\x05" * 16)
 
 
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
+
+
 def _client(
     *, vapid=None, transport: httpx2.AsyncBaseTransport | None = None
 ) -> tuple[TestClient, UUID, InMemoryNotificationStore]:
@@ -63,6 +72,7 @@ def _client(
             vapid=vapid,
             subject="mailto:owner@example.invalid",
             transport=transport,
+            validator=_public_validator(),
         )
     return TestClient(app, base_url=ORIGIN), owner_id, store
 
@@ -325,6 +335,7 @@ def test_push_subscription_lifecycle_and_generic_payload_dispatch() -> None:
             vapid=vapid,
             subject="mailto:owner@example.invalid",
             transport=httpx2.MockTransport(gone),
+            validator=_public_validator(),
         )
         failed = client.post(
             "/api/v1/notifications/test",

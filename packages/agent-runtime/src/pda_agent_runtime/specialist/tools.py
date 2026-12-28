@@ -61,6 +61,24 @@ READ_ONLY_EFFECTS: frozenset[Effect] = frozenset(
     }
 )
 
+# Manifest effect names that authorize a write-capable tool effect.
+_WRITE_EFFECT_POLICY_NAMES: dict[Effect, frozenset[str]] = {
+    Effect.SERVER_WRITE: frozenset({"server_write", "scoped_write"}),
+    Effect.EMAIL_WRITE: frozenset({"email_send", "scoped_write"}),
+    Effect.EMAIL_DELETE: frozenset({"email_delete", "scoped_write"}),
+    Effect.EMAIL_MOVE: frozenset({"scoped_write"}),
+    Effect.PAYMENT: frozenset({"payment", "scoped_write"}),
+    Effect.SHELL: frozenset({"scoped_write"}),
+    Effect.DOCKER_SOCKET: frozenset({"scoped_write"}),
+    Effect.CALENDAR_WRITE: frozenset({"scoped_write"}),
+    Effect.TASK_WRITE: frozenset({"scoped_write"}),
+    Effect.TASK_DELETE: frozenset({"scoped_write"}),
+    Effect.REMINDER_WRITE: frozenset({"scoped_write"}),
+    Effect.DOCUMENT_WRITE: frozenset({"scoped_write"}),
+    Effect.SMART_HOME_WRITE: frozenset({"scoped_write"}),
+    Effect.MESSAGE_SEND: frozenset({"notify", "scoped_write"}),
+}
+
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]+")
 
 type ReceiptCallback = Callable[[ToolReceipt], Awaitable[None] | None]
@@ -225,7 +243,6 @@ class RoleToolBridge:
         result_allowlists: Mapping[str, Collection[str]] | None = None,
         principal: Principal | None = None,
         mode: Literal["enforce", "disabled"] | None = None,
-        authenticated: bool | None = None,
         revalidate_principal: PrincipalRevalidator | None = None,
         on_receipt: ReceiptCallback | None = None,
         on_checkpoint: CheckpointCallback | None = None,
@@ -240,7 +257,7 @@ class RoleToolBridge:
             resolved_authenticated = principal.authenticated
         else:
             resolved_mode = mode or "enforce"
-            resolved_authenticated = True if authenticated is None else authenticated
+            resolved_authenticated = resolved_mode == "enforce"
         self.service = service
         self.manifest = manifest
         self.intake = intake
@@ -271,6 +288,28 @@ class RoleToolBridge:
     def receipts(self) -> tuple[ToolReceipt, ...]:
         return tuple(self._receipts)
 
+    def _effect_policy_denial(self, effect: Effect) -> str | None:
+        policy = self.manifest.effect_policy
+        if policy.mode == "deterministic":
+            return "effect_policy_denied"
+        names = (
+            frozenset({"read"})
+            if effect in READ_ONLY_EFFECTS
+            else _WRITE_EFFECT_POLICY_NAMES.get(effect, frozenset({"scoped_write"}))
+        )
+        decisions = {spec.decision for spec in policy.effects if spec.effect in names}
+        if "deny" in decisions:
+            return "effect_policy_denied"
+        if policy.mode in {"read_only", "proposal_only"}:
+            return None if effect in READ_ONLY_EFFECTS else "effect_policy_denied"
+        # scoped_write: read-only effects remain available; writes require an
+        # explicit allow/confirm declaration in the manifest.
+        if effect in READ_ONLY_EFFECTS:
+            return None
+        if any(decision in {"allow", "confirm"} for decision in decisions):
+            return None
+        return "effect_policy_denied"
+
     def _catalog(self, tool_classes: Mapping[str, str]) -> None:
         for registered in self.service.registry.tools.values():
             definition = registered.definition
@@ -290,8 +329,14 @@ class RoleToolBridge:
                 denial_code = "tool_scope_denied"
             elif definition.effect not in ALLOW:
                 denial_code = "policy_missing"
+            elif self.manifest.effect_policy.mode == "deterministic":
+                denial_code = "effect_policy_denied"
             elif self.intake.temporary and definition.effect not in READ_ONLY_EFFECTS:
                 denial_code = "temporary_mode_denied"
+            elif (
+                effect_denial := self._effect_policy_denial(definition.effect)
+            ) is not None:
+                denial_code = effect_denial
             elif len(definition.resources) != 1:
                 denial_code = "resource_scope_denied"
             else:

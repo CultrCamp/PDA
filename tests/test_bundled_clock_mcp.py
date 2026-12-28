@@ -24,6 +24,7 @@ from pda_mcp.model import (
     Integration,
     IntegrationCreate,
     IntegrationKind,
+    IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
 )
@@ -35,6 +36,7 @@ from pda_mcp.transports import (
     build_transport,
 )
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_persistence.tools import MemoryToolStore
 from pda_security.service import ToolService
 from pda_security.tools import (
@@ -46,6 +48,14 @@ from pda_security.tools import (
 
 NOW = datetime(2026, 12, 26, 1, 30, tzinfo=UTC)
 HTTP_HOST = "bundle.test"
+
+
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
 
 
 def _fixed_now() -> datetime:
@@ -177,6 +187,7 @@ def test_clock_widget_capability_renders_registered_template() -> None:
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         raw_widgets = await MemoryBundledClient(_clock()).list_widgets()
         assert [item["widget_id"] for item in raw_widgets] == ["clock.time"]
@@ -215,6 +226,7 @@ def test_clock_tools_run_through_policy_audit_and_idempotency_wrapper() -> None:
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
             ),
+            source=IntegrationSource.BUNDLED,
         )
         registered = await build_owner_tools(manager, owner)
         assert {item.definition.tool_id for item in registered} == {
@@ -274,6 +286,7 @@ def test_clock_stdio_transport_exposes_schemas_and_blocks_disabled_tools() -> No
                 args=("clock", "--timezone", "Asia/Seoul"),
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -309,6 +322,7 @@ def test_clock_http_transport_exposes_schemas_and_blocks_disabled_tools() -> Non
                 secret=secret,
                 timeout=5.0,
                 http_transport=httpx2.ASGITransport(app=app),
+                validator=_public_validator(),
             ),
         )
         owner = uuid4()
@@ -320,6 +334,7 @@ def test_clock_http_transport_exposes_schemas_and_blocks_disabled_tools() -> Non
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -368,6 +383,7 @@ def test_clock_transport_timeout_is_enforced_by_the_manager() -> None:
             transport_factory=lambda item, secret: StreamableHttpTransport(
                 item,
                 transport=httpx2.MockTransport(slow),
+                validator=_public_validator(),
                 timeout=0.02,
             ),
         )

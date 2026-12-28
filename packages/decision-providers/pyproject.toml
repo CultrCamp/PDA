@@ -2,10 +2,11 @@
 name = "pda-decision-providers"
 version = "0.3.0"
 requires-python = ">=3.15,<3.16"
-dependencies = ["httpx2>=2,<3", "pda-request-queue"]
+dependencies = ["httpx2>=2,<3", "pda-request-queue", "pda-security"]
 
 [tool.uv.sources]
 pda-request-queue = { workspace = true }
+pda-security = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.14,<0.15"]

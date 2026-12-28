@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -175,21 +176,48 @@ class JsonScheduleStore:
     def save(self, resource: str, items: list[dict[str, object]]) -> None:
         with self._lock:
             path = self._path(resource)
+            temporary: Path | None = None
             try:
-                self.directory.mkdir(parents=True, exist_ok=True)
-                temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-                temporary.write_text(
-                    json.dumps(
+                self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if os.name != "nt":
+                    os.chmod(self.directory, 0o700)
+                fd, temporary_name = tempfile.mkstemp(
+                    prefix=f".{path.name}.", suffix=".tmp", dir=self.directory
+                )
+                temporary = Path(temporary_name)
+                try:
+                    handle = os.fdopen(fd, "w", encoding="utf-8")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with handle:
+                    json.dump(
                         {"version": 1, "resource": resource, "items": items},
+                        handle,
                         ensure_ascii=False,
                         separators=(",", ":"),
                         allow_nan=False,
-                    ),
-                    encoding="utf-8",
-                )
+                    )
+                if os.name != "nt":
+                    os.chmod(temporary, 0o600)
                 os.replace(temporary, path)
+                temporary = None
+                if os.name != "nt":
+                    os.chmod(path, 0o600)
             except OSError:
+                if temporary is not None:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 raise TransportUnavailable("storage_unavailable") from None
+            except BaseException:
+                if temporary is not None:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
 
 
 _WIDGET: dict[str, object] = {

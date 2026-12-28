@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import pytest
+
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
+    MAX_TOOL_DESCRIPTION_CHARS,
     IntegrationCreate,
     IntegrationKind,
     IntegrationUpdate,
@@ -17,7 +21,7 @@ from pda_mcp.model import (
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.integrations import PostgresIntegrationStore
-from pda_persistence.schema import owner
+from pda_persistence.schema import integration_tool, owner
 from pda_persistence.settings import ChatCipher
 from pda_security.tools import Effect
 
@@ -79,6 +83,7 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                     auth_type="bearer",
                     secret="mcp-pg-secret-value",
                     widget_enabled=True,
+                    config_schema={"tool_effects": {"status": "server_write"}},
                 ),
             )
             assert created.secret_ref == f"secret://mcp/{created.id}"
@@ -146,6 +151,83 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             await manager.remove(owner_a, oauth.id)
             assert await manager.list_integrations(owner_a) == []
             assert await store.get_secret(owner_a, created.id) is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_postgres_list_tools_clamps_and_skips_legacy_rows(
+    postgres_dsn: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn, Path("migrations"))
+        engine = create_engine(postgres_dsn)
+        sessions = create_sessionmaker(engine)
+        try:
+            cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+            store = PostgresIntegrationStore(sessions, cipher)
+            owner_a = await _owner(sessions)
+            manager = MCPManager(store, http_allowlist=frozenset({"mcp.example.test"}))
+
+            async def discover(integration, config):
+                return []
+
+            manager.discover = discover
+            created = await manager.register(
+                owner_a,
+                IntegrationCreate(
+                    label="legacy",
+                    kind=IntegrationKind.MCP_HTTP,
+                    endpoint="https://mcp.example.test/mcp",
+                ),
+            )
+            oversized = "d" * (MAX_TOOL_DESCRIPTION_CHARS + 128)
+            malformed_hash = "bad\thash-SENTINEL"
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    integration_tool.insert(),
+                    [
+                        {
+                            "integration_id": created.id,
+                            "name": "legacy_ok",
+                            "description": oversized,
+                            "schema_hash": "a" * 64,
+                            "effect": "server_read",
+                            "enabled": True,
+                        },
+                        {
+                            "integration_id": created.id,
+                            "name": "legacy_bad_hash",
+                            "description": "d",
+                            "schema_hash": malformed_hash,
+                            "effect": "server_read",
+                            "enabled": True,
+                        },
+                        {
+                            "integration_id": created.id,
+                            "name": "legacy_bad_effect",
+                            "description": "d",
+                            "schema_hash": "b" * 64,
+                            "effect": "not-an-effect",
+                            "enabled": True,
+                        },
+                    ],
+                )
+            with caplog.at_level(logging.WARNING):
+                tools = await store.list_tools(owner_a, created.id)
+            assert [tool.name for tool in tools] == ["legacy_ok"]
+            assert len(tools[0].description) == MAX_TOOL_DESCRIPTION_CHARS
+            warnings = [
+                record.getMessage()
+                for record in caplog.records
+                if "row_rejected" in record.getMessage()
+            ]
+            assert len(warnings) == 2
+            assert all(len(message) < 300 for message in warnings)
+            assert all("SENTINEL" not in message for message in warnings)
+            assert all("not-an-effect" not in message for message in warnings)
+            assert all("\t" not in message for message in warnings)
         finally:
             await engine.dispose()
 

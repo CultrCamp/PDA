@@ -70,6 +70,8 @@ class ToolService:
         self, tool_id: str, arguments: dict[str, JsonValue], principal: Principal
     ) -> tuple[RegisteredTool, ToolArguments, Literal["allow"]]:
         tool, validated = self._validate(tool_id, arguments)
+        if tool.revalidate is not None:
+            await tool.revalidate()
         decision = await self.policy.evaluate_async(
             tool.definition, validated, principal, mail_send=self.mail_send
         )
@@ -114,6 +116,8 @@ class ToolService:
             code=code,
             at=time.time(),
             namespace=namespace,
+            role=principal.role,
+            source=principal.source,
         )
 
     async def prepare(
@@ -311,6 +315,9 @@ class ToolService:
                 result=None,
                 error_code="tool_timeout",
             )
+        except ToolError as exc:
+            await self.finish(call, "blocked", code=exc.code)
+            raise
         except Exception:  # noqa: BLE001 - external adapter failures leave the effect outcome unknown.
             await self.finish(call, "unknown", code="execution_failed")
             return ExecutionReceipt(

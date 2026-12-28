@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
@@ -13,9 +15,12 @@ from weakref import WeakValueDictionary
 import httpx2
 
 from pda_mcp.model import (
+    MAX_TOOL_DESCRIPTION_CHARS,
+    MAX_TOOL_SCHEMA_HASH_CHARS,
     Integration,
     IntegrationCreate,
     IntegrationKind,
+    IntegrationMissing,
     IntegrationRepository,
     IntegrationSource,
     IntegrationTool,
@@ -25,6 +30,7 @@ from pda_mcp.model import (
     MCPServerUnavailable,
     OAuth2Flow,
     WidgetSpec,
+    _validate_schema_hash,
     validate_mcp_auth,
 )
 from pda_mcp.oauth import (
@@ -41,8 +47,9 @@ from pda_mcp.oauth import (
     serialize_secret_blob,
 )
 from pda_mcp.templates import validate_widget_spec
-from pda_mcp.transports import MCPTransport, TransportUnavailable
-from pda_security.tools import Effect
+from pda_mcp.transports import MCPTransport, TransportUnavailable, build_transport
+from pda_security.safe_destination import SafeDestinationValidator
+from pda_security.tools import Effect, ToolError
 
 type ToolDiscovery = Callable[[Integration, object], Awaitable[list[dict[str, object]]]]
 type WidgetDiscovery = Callable[
@@ -55,8 +62,43 @@ type TransportFactory = (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _parse_schema_hash(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if len(value) > MAX_TOOL_SCHEMA_HASH_CHARS:
+        return None
+    try:
+        return _validate_schema_hash(value)
+    except ValueError:
+        return None
+
+
+def _build_default_transport(
+    integration: Integration,
+    secret: str | None,
+    *,
+    command_allowlist: frozenset[str],
+    cwd_allowlist: frozenset[str],
+    max_concurrency: int,
+    validator: SafeDestinationValidator,
+    allow_private_network: bool,
+) -> MCPTransport:
+    return build_transport(
+        integration,
+        command_allowlist=command_allowlist,
+        cwd_allowlist=cwd_allowlist,
+        secret=secret,
+        max_concurrency=max_concurrency,
+        validator=validator,
+        allow_private_network=allow_private_network,
+    )
 
 
 def _host(endpoint: str) -> str:
@@ -64,6 +106,51 @@ def _host(endpoint: str) -> str:
     if parts.scheme != "https" or not parts.hostname:
         raise IntegrationTransportDenied("endpoint_not_allowed")
     return parts.hostname.lower()
+
+
+def classify_tool_effect(
+    integration: Integration,
+    name: str,
+    reported_effect: object = None,
+) -> Effect:
+    """Resolve a tool's effective effect without trusting MCP metadata.
+
+    Priority:
+    1. Server-owned ``config_schema["tool_effects"]`` entry; invalid denies.
+    2. Bundled (server-owned) integration's reported effect; invalid denies.
+    3. Everything else fails closed to ``Effect.SERVER_WRITE``.
+    """
+    configured = integration.config_schema.get("tool_effects")
+    if isinstance(configured, dict) and name in configured:
+        value = configured.get(name)
+        if isinstance(value, str):
+            try:
+                return Effect(value)
+            except ValueError:
+                return Effect.SERVER_WRITE
+        return Effect.SERVER_WRITE
+    if integration.source is IntegrationSource.BUNDLED:
+        if isinstance(reported_effect, str):
+            try:
+                return Effect(reported_effect)
+            except ValueError:
+                return Effect.SERVER_WRITE
+        return Effect.SERVER_WRITE
+    return Effect.SERVER_WRITE
+
+
+class ToolDisabled(MCPServerUnavailable, ToolError):
+    """The MCP tool was deleted or disabled before dispatch."""
+
+    def __init__(self) -> None:
+        ToolError.__init__(self, "tool_disabled", 403)
+
+
+class ToolDefinitionChanged(MCPServerUnavailable, ToolError):
+    """The MCP tool definition changed after the catalog snapshot."""
+
+    def __init__(self) -> None:
+        ToolError.__init__(self, "tool_definition_changed", 409)
 
 
 class MCPManager:
@@ -80,6 +167,8 @@ class MCPManager:
         max_concurrency: int = 4,
         oauth_http_transport: httpx2.AsyncBaseTransport | None = None,
         oauth_timeout_seconds: float = 10.0,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool = False,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be positive")
@@ -91,9 +180,22 @@ class MCPManager:
         self.command_allowlist = command_allowlist
         self.cwd_allowlist = cwd_allowlist
         self.http_allowlist = http_allowlist
-        self.transport_factory = transport_factory
         self._oauth_http_transport = oauth_http_transport
         self._oauth_timeout_seconds = oauth_timeout_seconds
+        self._validator = validator or SafeDestinationValidator()
+        self._allow_private_network = allow_private_network
+        if transport_factory is None and (
+            validator is not None or allow_private_network
+        ):
+            transport_factory = functools.partial(
+                _build_default_transport,
+                command_allowlist=command_allowlist,
+                cwd_allowlist=cwd_allowlist,
+                max_concurrency=max_concurrency,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
+            )
+        self.transport_factory = transport_factory
         self._oauth_states = PendingOAuthStore()
 
     async def _transport(self, integration: Integration) -> MCPTransport | None:
@@ -135,6 +237,8 @@ class MCPManager:
                 client_secret=client_secret_from_blob(blob),
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise MCPServerUnavailable("oauth_token_refresh_failed") from exc
@@ -177,6 +281,8 @@ class MCPManager:
         arguments: dict[str, object],
         *,
         expected_integration: Integration | None = None,
+        expected_tool: IntegrationTool | None = None,
+        expected_effect: Effect | None = None,
     ) -> dict[str, object]:
         """Invoke one tool on an active integration; fail closed when disabled."""
         integration = await self.repository.get_integration(owner_id, integration_id)
@@ -184,6 +290,10 @@ class MCPManager:
             raise MCPServerUnavailable("integration_disabled")
         if expected_integration is not None and integration != expected_integration:
             raise MCPServerUnavailable("integration_changed")
+        if expected_tool is not None and (
+            expected_tool.integration_id != integration_id or expected_tool.name != name
+        ):
+            raise ToolDefinitionChanged()
         slots = self._slots.get(integration_id)
         if slots is None:
             stdio = integration.kind is IntegrationKind.MCP_STDIO
@@ -192,18 +302,91 @@ class MCPManager:
         queued = slots.locked()
         async with slots:
             if queued:
-                current = await self.get(owner_id, integration_id)
-                if not current.enabled:
-                    raise MCPServerUnavailable("integration_disabled")
-                if current != integration:
-                    raise MCPServerUnavailable("integration_changed")
+                integration = await self._recheck_integration(
+                    owner_id, integration_id, integration
+                )
             transport = await self._transport(integration)
             if transport is None:
                 raise MCPServerUnavailable("transport_unavailable")
+            # Re-check after transport preparation (e.g. OAuth token refresh)
+            # and immediately before dispatch so concurrent mutation fails closed.
+            integration = await self._recheck_integration(
+                owner_id, integration_id, integration
+            )
+            await self._check_tool_snapshot(
+                owner_id,
+                integration,
+                name,
+                expected_tool=expected_tool,
+                expected_effect=expected_effect,
+            )
             try:
                 return await transport.call_tool(name, arguments)
             except TransportUnavailable as exc:
                 raise MCPServerUnavailable(str(exc)) from exc
+
+    async def _recheck_integration(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        previous: Integration,
+    ) -> Integration:
+        try:
+            current = await self.repository.get_integration(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        if not current.enabled:
+            raise MCPServerUnavailable("integration_disabled")
+        # OAuth refresh may legitimately persist a new secret_ref/updated_at.
+        normalized = current.model_copy(
+            update={
+                "secret_ref": previous.secret_ref,
+                "updated_at": previous.updated_at,
+            }
+        )
+        if normalized != previous:
+            raise MCPServerUnavailable("integration_changed")
+        return current
+
+    async def _check_tool_snapshot(
+        self,
+        owner_id: UUID,
+        integration: Integration,
+        name: str,
+        *,
+        expected_tool: IntegrationTool | None,
+        expected_effect: Effect | None,
+    ) -> None:
+        """Re-check stored tool state immediately before the transport call."""
+        tools = await self.repository.list_tools(owner_id, integration.id)
+        current = next((item for item in tools if item.name == name), None)
+        if current is None:
+            # Legacy direct transport calls with no stored tool metadata remain
+            # unchanged; catalog callers always pass expected_tool.
+            if expected_tool is not None or expected_effect is not None or tools:
+                raise ToolDisabled()
+            return
+        if not current.enabled:
+            raise ToolDisabled()
+        if expected_tool is not None and (
+            current.integration_id != expected_tool.integration_id
+            or current.name != expected_tool.name
+            or current.schema_hash != expected_tool.schema_hash
+            or current.description != expected_tool.description
+            or current.effect != expected_tool.effect
+        ):
+            raise ToolDefinitionChanged()
+        if expected_tool is not None or expected_effect is not None:
+            current_effect = classify_tool_effect(
+                integration, current.name, current.effect
+            )
+            snapshot_effect = expected_effect
+            if snapshot_effect is None and expected_tool is not None:
+                snapshot_effect = classify_tool_effect(
+                    integration, expected_tool.name, expected_tool.effect
+                )
+            if current_effect != snapshot_effect:
+                raise ToolDefinitionChanged()
 
     async def connector(self, integration: Integration) -> None:
         """Default connection hook; transport adapters override this."""
@@ -365,7 +548,12 @@ class MCPManager:
         return False, None
 
     async def update(
-        self, owner_id: UUID, integration_id: UUID, patch: IntegrationUpdate
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        patch: IntegrationUpdate,
+        *,
+        preserve_bundled: bool = False,
     ) -> Integration:
         current = await self.repository.get_integration(owner_id, integration_id)
         updates = patch.model_dump(exclude_unset=True, exclude_none=True)
@@ -380,6 +568,16 @@ class MCPManager:
             return current
         previous_secret = await self.repository.get_secret(owner_id, integration_id)
         changes: dict[str, object] = dict(updates)
+        if (
+            not preserve_bundled
+            and current.source is IntegrationSource.BUNDLED
+            and any(
+                field in updates and updates[field] != getattr(current, field)
+                for field in ("endpoint", "command", "args", "cwd")
+            )
+        ):
+            # Re-pointing a bundled integration revokes trusted BUNDLED provenance.
+            changes["source"] = IntegrationSource.USER
         changes["updated_at"] = _utc_now()
         updated = current.model_copy(update=changes)
         should_write_secret, new_secret_value = self._resolve_secret_update(
@@ -514,6 +712,8 @@ class MCPManager:
                 client_secret=client_secret_from_blob(blob),
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise IntegrationTransportDenied("oauth_exchange_failed") from exc
@@ -556,52 +756,38 @@ class MCPManager:
             return []
         return await self.repository.list_widgets(owner_id, integration_id)
 
-    @staticmethod
-    def _discovered_effect(integration: Integration, item: dict[str, object]) -> Effect:
-        """Classify a discovered tool; server config wins, non-read-only hints deny."""
-        name = str(item["name"])
-        configured = integration.config_schema.get("tool_effects")
-        if isinstance(configured, dict) and name in configured:
-            value = configured.get(name)
-            if isinstance(value, str):
-                try:
-                    return Effect(value)
-                except ValueError:
-                    return Effect.SERVER_WRITE
-            return Effect.SERVER_WRITE
-        raw = item.get("effect")
-        if isinstance(raw, str):
-            try:
-                return Effect(raw)
-            except ValueError:
-                return Effect.SERVER_WRITE
-        annotations = item.get("annotations")
-        if isinstance(annotations, dict):
-            if (
-                annotations.get("destructiveHint") is True
-                or annotations.get("readOnlyHint") is False
-            ):
-                return Effect.SERVER_WRITE
-            if annotations.get("readOnlyHint") is True:
-                return Effect.SERVER_READ
-        return Effect.SERVER_READ
-
     async def _refresh(self, integration: Integration) -> None:
         """Discover tools and (when capability is ON) widgets, auto-applying changes."""
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
             raise MCPServerUnavailable("discovery_failed") from exc
-        tools = [
-            IntegrationTool(
-                integration_id=integration.id,
-                name=str(item["name"]),
-                description=str(item.get("description", "")),
-                schema_hash=str(item.get("schema_hash", "")),
-                effect=self._discovered_effect(integration, item),
+        tools: list[IntegrationTool] = []
+        for item in raw_tools:
+            name = str(item["name"])
+            schema_hash = _parse_schema_hash(item.get("schema_hash", ""))
+            if schema_hash is None:
+                logger.warning(
+                    "mcp_tool_schema_hash_rejected integration_id=%s tool=%r",
+                    integration.id,
+                    name[:128],
+                )
+                continue
+            raw_description = item.get("description", "")
+            description = (
+                raw_description[:MAX_TOOL_DESCRIPTION_CHARS]
+                if isinstance(raw_description, str)
+                else ""
             )
-            for item in raw_tools
-        ]
+            tools.append(
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name=name,
+                    description=description,
+                    schema_hash=schema_hash,
+                    effect=classify_tool_effect(integration, name, item.get("effect")),
+                )
+            )
         await self.repository.replace_tools(integration.owner_id, integration.id, tools)
         if not integration.widget_enabled:
             await self.repository.replace_widgets(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from uuid import uuid4
 
@@ -287,6 +288,207 @@ def test_render_timeout_is_enforced(monkeypatch: pytest.MonkeyPatch) -> None:
             )
 
     asyncio.run(exercise())
+
+
+def test_template_multiplication_is_bounded_before_allocating() -> None:
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{{ 'a' * 100000000 }}", {})
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{% for c in 'a' * 100000000 %}{% endfor %}", {})
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template("{{ [1] * 100000 }}", {})
+    assert time.monotonic() - started < 0.5
+
+
+def test_recursive_for_loop_is_rejected() -> None:
+    with pytest.raises(WidgetRenderError, match="template_unsafe"):
+        render_template(
+            "{% for a in range(1) recursive %}"
+            "{{ loop('abc') if loop.depth < 2 else '' }}"
+            "{% endfor %}",
+            {},
+        )
+
+
+def test_chained_replace_and_allocating_filters_are_bounded() -> None:
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{{ ('a' * 16000)|replace('a','aa')|replace('a','aa')"
+            "|replace('a','aa')|replace('a','aa')|replace('a','aa') }}",
+            {},
+        )
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{{ 'a'|center(5000000) }}", {})
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{{ 'a\nb'|indent(5000000) }}", {})
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{{ '%5000000d'|format(1) }}", {})
+
+
+def test_intermediate_filter_allows_truncate_pipeline_on_allowed_data() -> None:
+    html = render_template("{{ text|upper|truncate(20) }}", {"text": "a" * 16500})
+    assert html == "A" * 17 + "..."
+
+
+def test_literal_and_string_for_loops_consume_loop_budget() -> None:
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template("{% for c in 'a' * 6000 %}{% endfor %}", {})
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template(
+            "{% for x in 'a' * 100 %}{% for y in 'b' * 60 %}{% endfor %}{% endfor %}",
+            {},
+        )
+
+
+def _assert_no_lingering_threads(before: set[threading.Thread]) -> None:
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        lingering = [
+            thread
+            for thread in threading.enumerate()
+            if thread not in before and thread.is_alive()
+        ]
+        if not lingering:
+            break
+        time.sleep(0.01)
+    assert not [
+        thread
+        for thread in threading.enumerate()
+        if thread not in before and thread.is_alive()
+    ]
+
+
+def test_internal_bounded_iter_filter_guard_cannot_be_shadowed_for_loop_limit() -> None:
+    """Template variables cannot shadow the internal __pda_bounded_iter__ guard."""
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template(
+            "{% for a in range(1) %}{% set _bounded_iter = loop.cycle %}"
+            "{% for y in 'x' * 6000 %}{{ y }}{% endfor %}{% endfor %}",
+            {},
+        )
+    # The literal review payload also fails closed (loop is undefined at top level).
+    with pytest.raises(WidgetRenderError, match="render_failed"):
+        render_template(
+            "{% set _bounded_iter = loop.cycle %}"
+            "{% for y in 'x' * 6000 %}{{ y }}{% endfor %}",
+            {},
+        )
+
+
+def test_internal_bounded_iter_filter_guard_cannot_be_shadowed_for_timeout() -> None:
+    """Template variables cannot shadow the internal __pda_bounded_iter__ guard."""
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_timeout"):
+        render_template(
+            "{% set s = 'x' * 16000 %}{% set t = 'y' * 16000 %}"
+            "{% for a in range(1) %}{% set _bounded_iter = loop.cycle %}"
+            "{% for y in s %}{% for z in t %}{% endfor %}{% endfor %}{% endfor %}",
+            {},
+            timeout=0.02,
+            loop_limit=30_000_000,
+        )
+    assert time.monotonic() - started < 1.0
+    _assert_no_lingering_threads(before)
+
+
+def test_internal_bounded_iter_filter_reference_is_rejected() -> None:
+    with pytest.raises(WidgetRenderError, match="template_unsafe"):
+        render_template("{{ 'x'|__pda_bounded_iter__ }}", {})
+    with pytest.raises(WidgetRenderError, match="template_unsafe"):
+        render_template("{% filter __pda_bounded_iter__ %}x{% endfilter %}", {})
+    with pytest.raises(WidgetRenderError, match="template_unsafe"):
+        render_template("{% set __pda_bounded_iter__ = 1 %}", {})
+
+
+def test_dict_items_loop_does_not_double_tick() -> None:
+    data: dict[str, object] = {"items": {f"k{i}": i for i in range(2600)}}
+    html = render_template(
+        "{% for k, v in items.items() %}{{ k }}{% endfor %}",
+        data,
+    )
+    assert html.startswith("k0k1k2")
+    assert html.endswith("k2599")
+    assert len(html) == sum(len(f"k{i}") for i in range(2600))
+
+
+def test_timeout_stops_worker_thread() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_timeout"):
+        render_template(
+            "{% for i in range(5000) %}{% for j in range(5000) %}{% endfor %}{% endfor %}",
+            {},
+            timeout=0.02,
+            loop_limit=30_000_000,
+        )
+    assert time.monotonic() - started < 1.0
+    _assert_no_lingering_threads(before)
+
+
+def test_percent_format_operator_is_bounded() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{{ '%4000000000d' % 1 }}", {})
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_str_format_and_padding_methods_are_blocked() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    for template in (
+        "{{ '{:500000000d}'.format(1) }}",
+        "{{ 'a'.ljust(500000000) }}",
+        "{{ 'a'.rjust(500000000) }}",
+        "{{ 'a'.zfill(500000000) }}",
+        "{{ 'a'.center(500000000) }}",
+        "{{ 'a'.expandtabs(500000000) }}",
+        "{{ '{a}'.format_map({'a': 1}) }}",
+    ):
+        with pytest.raises(WidgetRenderError, match="render_failed"):
+            render_template(template, {})
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_integer_doubling_via_namespace_is_bounded() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set ns = namespace(x=2) %}"
+            "{% for _ in range(64) %}{% set ns.x = ns.x * ns.x %}{% endfor %}"
+            "{{ ns.x }}",
+            {},
+        )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_exponentiation_is_bounded_before_allocating() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template("{{ 2 ** 200000000 }}", {})
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+    assert render_template("{{ 2 ** 10 }}", {}) == "1024"
+
+
+def test_recursive_macro_enforces_budget_and_timeout() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_loop_limit|render_timeout"):
+        render_template(
+            "{% macro f(n) %}{% if n > 0 %}{{ f(n - 1) }}{{ f(n - 1) }}"
+            "{% endif %}{% endmacro %}{{ f(22) }}",
+            {},
+        )
+    assert time.monotonic() - started < 1.0
+    _assert_no_lingering_threads(before)
 
 
 def test_declarative_renderer_rejects_invalid_blocks_and_shapes() -> None:

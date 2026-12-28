@@ -215,4 +215,8 @@ docker compose -f deploy/chat-smoke.compose.yml down --volumes
 
 ## 라이선스
 
-라이선스 조건은 [LICENSE.md](LICENSE.md)에 정리되어 있습니다.
+PDA는 GNU Affero General Public License v3.0(AGPL-3.0)에 따라 라이선스됩니다. 전체 라이선스 전문은 [LICENSE](LICENSE)에 있습니다.
+
+제3자 및 벤더 구성 요소는 자체 라이선스를 따르며 [vendor/ASSET_MANIFEST.md](vendor/ASSET_MANIFEST.md)와 [docs/srs/references.md](docs/srs/references.md)를 참고하세요.
+
+AGPL-3.0 §13은 수정된 버전을 네트워크를 통해 제공할 때 이용자에게 대응 소스(Corresponding Source)를 제공하도록 요구합니다. 대응 소스는 저장소 또는 배포·공개 시점에 확정된 배포 경로를 통해 제공합니다.

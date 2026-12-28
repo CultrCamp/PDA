@@ -39,11 +39,40 @@ from pda_persistence.auth import (
 COOKIE = "__Host-pda-session"
 FLOW = "__Host-pda-ceremony"
 CSRF = "__Host-pda-csrf"
+RECOVERY_KDF_ITERATIONS = 100_000
+MAX_RECOVERY_KDF_ITERATIONS = 1_000_000
 logger = logging.getLogger(__name__)
 
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def recovery_digest(
+    salt: str, code: str, iterations: int = RECOVERY_KDF_ITERATIONS
+) -> str:
+    derived = hashlib.pbkdf2_hmac(
+        "sha256", code.encode("utf-8"), bytes.fromhex(salt), iterations
+    )
+    return f"pbkdf2_sha256${iterations}${derived.hex()}"
+
+
+def verify_recovery_code(entry: Recovery, code: str) -> bool:
+    if entry.digest.startswith("pbkdf2_sha256$"):
+        parts = entry.digest.split("$")
+        if len(parts) != 3:
+            return False
+        try:
+            iterations = int(parts[1])
+            salt = bytes.fromhex(entry.salt)
+            expected = bytes.fromhex(parts[2])
+        except ValueError:
+            return False
+        if iterations <= 0 or iterations > MAX_RECOVERY_KDF_ITERATIONS or not expected:
+            return False
+        actual = hashlib.pbkdf2_hmac("sha256", code.encode("utf-8"), salt, iterations)
+        return secrets.compare_digest(actual, expected)
+    return secrets.compare_digest(entry.digest, digest(entry.salt + code))
 
 
 class AuthFailure(HTTPException):
@@ -63,6 +92,10 @@ class AuthSettings(BaseModel):
     recovery_seconds: PositiveInt = 2592000
     attempt_limit: PositiveInt = 20
     attempt_window: PositiveInt = 300
+    api_limit: PositiveInt = 600
+    api_window: PositiveInt = 60
+    tool_limit: PositiveInt = 600
+    tool_window: PositiveInt = 60
 
     @model_validator(mode="after")
     def canonical(self):
@@ -218,7 +251,11 @@ class AuthService:
             )
 
     async def authorize(
-        self, request: Request | WebSocket, *, revalidate: bool = False
+        self,
+        request: Request | WebSocket,
+        *,
+        revalidate: bool = False,
+        purpose: Literal["api", "tool"] = "api",
     ) -> UUID:
         mutation = isinstance(request, WebSocket) or request.method not in (
             "GET",
@@ -238,8 +275,14 @@ class AuthService:
                 if tx.state.owner_id is None:
                     raise HTTPException(401)
                 if self.settings.mode == "disabled":
-                    if not revalidate:
-                        self.rate(tx.state, "disabled", now)
+                    if not revalidate and purpose == "api":
+                        self.rate(
+                            tx.state,
+                            f"api:disabled:{tx.state.owner_id}",
+                            now,
+                            limit=self.settings.api_limit,
+                            window=self.settings.api_window,
+                        )
                 else:
                     session = self.session(tx.state, request, now)
                     if session.recovery:
@@ -251,7 +294,9 @@ class AuthService:
                 owner_id = tx.state.owner_id
             except HTTPException as exc:
                 failure = exc
-            if not revalidate or failure:
+            if failure is not None or (
+                not revalidate and self.settings.mode == "disabled"
+            ):
                 tx.audit.append(
                     self.audit_record(
                         tx.state,
@@ -277,14 +322,21 @@ class AuthService:
             raise AuthFailure(403, "csrf_rejected")
 
     def rate(
-        self, state: AuthState, bucket: str, now: float, *, record: bool = True
+        self,
+        state: AuthState,
+        bucket: str,
+        now: float,
+        *,
+        record: bool = True,
+        limit: int | None = None,
+        window: int | None = None,
     ) -> None:
+        effective_limit = self.settings.attempt_limit if limit is None else limit
+        effective_window = self.settings.attempt_window if window is None else window
         entries = [
-            at
-            for at in state.attempts.get(bucket, [])
-            if at > now - self.settings.attempt_window
+            at for at in state.attempts.get(bucket, []) if at > now - effective_window
         ]
-        if len(entries) >= self.settings.attempt_limit:
+        if len(entries) >= effective_limit:
             raise AuthFailure(429, "rate_limited")
         state.attempts[bucket] = [*entries, now] if record else entries
 
@@ -297,6 +349,7 @@ class AuthService:
         *,
         recovery: bool = False,
         expires: float | None = None,
+        verified: float = 0,
     ) -> None:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         absolute = expires or now + (
@@ -310,7 +363,7 @@ class AuthService:
             issued=now,
             seen=now,
             expires=absolute,
-            verified=now if not recovery else 0,
+            verified=verified,
             recovery=recovery,
         )
         response.set_cookie(
@@ -526,6 +579,8 @@ def dispatch(
         elif purpose in ("register", "reauth"):
             session = service.session(state, request, now)
             service.csrf(session, request)
+            if purpose == "reauth" and session.recovery:
+                raise HTTPException(401)
             binding = session.secret_hash
             recovery_registration = purpose == "register" and session.recovery
             if (
@@ -583,6 +638,8 @@ def dispatch(
             service.csrf(session, request)
             if session.secret_hash != challenge.binding:
                 raise HTTPException(401)
+            if purpose == "reauth" and session.recovery:
+                raise HTTPException(401)
         credential_response = body["credential"]
         if purpose in ("setup", "register"):
             if purpose == "setup" and (
@@ -601,6 +658,7 @@ def dispatch(
             auth_data = service.server.register_complete(
                 challenge.state, credential_response
             )
+            uv = auth_data.is_user_verified()
             data = auth_data.credential_data
             if data is None:
                 raise ValueError("Missing credential")
@@ -621,13 +679,18 @@ def dispatch(
                 state.challenges.clear()
             if session:
                 session.revoked = True
-            service.issue_session(state, response, now, identifier)
+            service.issue_session(
+                state, response, now, identifier, verified=now if uv else 0
+            )
         else:
             credential = service.server.authenticate_complete(
                 challenge.state, credentials, credential_response
             )
             item = state.credentials[websafe_encode(credential.credential_id)]
             assertion = AuthenticationResponse.from_dict(credential_response)
+            uv = assertion.response.authenticator_data.is_user_verified()
+            if purpose == "reauth" and not uv:
+                raise HTTPException(401)
             counter = assertion.response.authenticator_data.counter
             if (item.counter or counter) and counter <= item.counter:
                 raise HTTPException(401)
@@ -645,7 +708,10 @@ def dispatch(
                 response,
                 now,
                 item.id,
-                expires=session.expires if session else None,
+                expires=None
+                if session is None or session.recovery
+                else session.expires,
+                verified=now if uv else 0,
             )
         response.delete_cookie(FLOW, secure=True, httponly=True, samesite="strict")
         return {"ok": True}
@@ -654,18 +720,19 @@ def dispatch(
         selected = None
         for entry in state.recovery:
             if (
-                secrets.compare_digest(entry.digest, digest(entry.salt + code))
-                and not entry.used
+                not entry.used
                 and entry.expires > now
+                and verify_recovery_code(entry, code)
             ):
                 selected = entry
+                break
         if selected is None:
             raise HTTPException(401)
         selected.used = True
         for session in state.sessions.values():
             session.revoked = True
         state.challenges.clear()
-        service.issue_session(state, response, now, None, recovery=True)
+        service.issue_session(state, response, now, None, recovery=True, verified=0)
         return {"ok": True, "registration_required": True}
     session = service.session(state, request, now)
     service.csrf(session, request)
@@ -705,20 +772,22 @@ def dispatch(
             state.recovery.append(
                 Recovery(
                     salt=salt,
-                    digest=digest(salt + code),
+                    digest=recovery_digest(salt, code),
                     expires=now + settings.recovery_seconds,
                 )
             )
         return {"codes": codes}
     if action == "rotate":
         session.revoked = True
-        service.issue_session(
-            state, response, now, session.credential_id, expires=session.expires
-        )
         # Rotation preserves the previous authentication time.
-        for item in state.sessions.values():
-            if item.issued == now and not item.revoked:
-                item.verified = session.verified
+        service.issue_session(
+            state,
+            response,
+            now,
+            session.credential_id,
+            expires=session.expires,
+            verified=session.verified,
+        )
     elif action == "revoke-credential":
         selected = state.credentials.get(str(body.get("id", "")))
         if selected is None or selected.revoked:
@@ -729,6 +798,11 @@ def dispatch(
         for item in state.sessions.values():
             if item.credential_id == selected.id:
                 item.revoked = True
+        if session.revoked:
+            response.delete_cookie(
+                COOKIE, secure=True, httponly=True, samesite="strict"
+            )
+            response.delete_cookie(CSRF, secure=True, samesite="strict")
     elif action in ("revoke-all", "revoke-session", "logout"):
         for item in state.sessions.values():
             if (

@@ -11,6 +11,11 @@ from uuid import UUID
 
 import httpx2
 
+from pda_notifications.channels.safe_destination import (
+    PinnedTransport,
+    SafeDestinationValidator,
+    UnsafeDestinationError,
+)
 from pda_notifications.model import DeliveryStatus, PushSubscription
 from pda_notifications.policy import RoutingDecision
 from pda_notifications.service import (
@@ -71,12 +76,14 @@ class PushDispatcher:
         vapid: VapidKeys | None,
         subject: str,
         transport: httpx2.AsyncBaseTransport | None = None,
+        validator: SafeDestinationValidator | None = None,
         timeout_seconds: float = 10.0,
     ) -> None:
         self._service = service
         self._vapid = vapid
         self._subject = subject
         self._transport = transport
+        self._validator = validator or SafeDestinationValidator()
         self._timeout_seconds = timeout_seconds
 
     @property
@@ -110,45 +117,53 @@ class PushDispatcher:
         ).encode("utf-8")
 
         sent = failed = deactivated = timeout = 0
-        async with httpx2.AsyncClient(
-            transport=self._transport, timeout=self._timeout_seconds
-        ) as client:
-            for subscription in subscriptions:
-                result = await self._send_one(client, subscription, body_plaintext)
-                status, error = result
-                if status == "sent":
-                    sent += 1
-                    await self._service.record_subscription_success(
-                        owner_id, subscription.id
-                    )
-                elif status == "rejected":
-                    failed += 1
-                    if error in {"gone", "not_found"}:
-                        deactivated += 1
-                else:
-                    failed += 1
-                    if status == "timeout":
-                        timeout += 1
-                await self._service.record_delivery(
-                    owner_id,
-                    notification_id,
-                    channel="push",
-                    destination_ref=str(subscription.id),
-                    status=cast(DeliveryStatus, status),
-                    provider_id=subscription.device_id,
-                    error=error,
+        for subscription in subscriptions:
+            result = await self._send_one(subscription, body_plaintext)
+            status, error = result
+            if status == "sent":
+                sent += 1
+                await self._service.record_subscription_success(
+                    owner_id, subscription.id
                 )
+            elif status == "rejected":
+                failed += 1
+                if error in {"gone", "not_found"}:
+                    deactivated += 1
+            else:
+                failed += 1
+                if status == "timeout":
+                    timeout += 1
+            await self._service.record_delivery(
+                owner_id,
+                notification_id,
+                channel="push",
+                destination_ref=str(subscription.id),
+                status=cast(DeliveryStatus, status),
+                provider_id=subscription.device_id,
+                error=error,
+            )
         return PushOutcome(
             sent=sent, failed=failed, deactivated=deactivated, timeout=timeout
         )
 
     async def _send_one(
         self,
-        client: httpx2.AsyncClient,
         subscription: PushSubscription,
         plaintext: bytes,
     ) -> tuple[str, str | None]:
         assert self._vapid is not None
+        try:
+            dest = await self._validator.validate_url(
+                subscription.endpoint, allow_private_network=False
+            )
+        except UnsafeDestinationError:
+            await self._service.record_subscription_failure(
+                subscription.owner_id,
+                subscription.id,
+                status_code=None,
+                error="endpoint_blocked",
+            )
+            return "rejected", "endpoint_blocked"
         try:
             keys = build_subscription_keys(subscription.p256dh, subscription.auth)
             headers = build_vapid_headers(
@@ -175,10 +190,29 @@ class PushDispatcher:
             )
             return "rejected", "invalid_subscription"
 
-        try:
-            response = await client.post(
-                subscription.endpoint, headers=headers, content=body
+        transport = self._transport
+        if transport is None:
+            transport = PinnedTransport(
+                pinned_ip=dest.pinned_ip,
+                host=dest.host,
+                port=dest.port,
             )
+        destination_url = dest.url
+        assert destination_url is not None
+
+        try:
+            async with httpx2.AsyncClient(
+                transport=transport,
+                timeout=self._timeout_seconds,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                response = await client.post(
+                    destination_url,
+                    headers=headers,
+                    content=body,
+                    follow_redirects=False,
+                )
         except httpx2.TimeoutException:
             await self._service.record_subscription_failure(
                 subscription.owner_id,

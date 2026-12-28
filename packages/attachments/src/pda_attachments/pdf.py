@@ -27,8 +27,33 @@ _BLOCKED_PDF_KEYS = frozenset(
 )
 # Dictionaries declaring these /Type values carry embedded or rich media payloads.
 _BLOCKED_PDF_TYPES = frozenset({"/EmbeddedFile", "/RichMedia", "/XFA"})
+# Action /S values that execute code, launch applications or submit/import data.
+_BLOCKED_PDF_ACTION_TYPES = frozenset(
+    {
+        "/Launch",
+        "/SubmitForm",
+        "/GoToR",
+        "/GoToE",
+        "/JavaScript",
+        "/ImportData",
+        "/RichMediaExecute",
+    }
+)
+# Annotation /Subtype values that embed active media.
+_BLOCKED_PDF_SUBTYPES = frozenset({"/RichMedia", "/Screen", "/Movie", "/Sound"})
 _MAX_WALK_DEPTH = 64
 _MAX_WALK_NODES = 5_000
+
+
+def _resolve_pdf_value(value: object) -> object:
+    from pypdf.generic import IndirectObject
+
+    if isinstance(value, IndirectObject):
+        try:
+            return value.get_object()
+        except Exception:  # noqa: BLE001 - broken references are rejected as parse_failed.
+            raise AttachmentError("parse_failed") from None
+    return value
 
 
 def _walk_pdf(value: object, visited: set[int], depth: int, budget: list[int]) -> None:
@@ -52,6 +77,14 @@ def _walk_pdf(value: object, visited: set[int], depth: int, budget: list[int]) -
             if key_name in _BLOCKED_PDF_KEYS:
                 raise AttachmentError("active_content")
             if key_name == "/Type" and str(item) in _BLOCKED_PDF_TYPES:
+                raise AttachmentError("active_content")
+            if key_name == "/S" and (
+                str(_resolve_pdf_value(item)) in _BLOCKED_PDF_ACTION_TYPES
+            ):
+                raise AttachmentError("active_content")
+            if key_name == "/Subtype" and (
+                str(_resolve_pdf_value(item)) in _BLOCKED_PDF_SUBTYPES
+            ):
                 raise AttachmentError("active_content")
             _walk_pdf(item, visited, depth + 1, budget)
     elif isinstance(value, ArrayObject):

@@ -58,6 +58,7 @@ async def _widget_manager(
             kind=IntegrationKind.MCP_HTTP,
             endpoint="https://mcp.example.test/mcp",
             widget_enabled=True,
+            config_schema={"tool_effects": {"status": "server_read"}},
         ),
     )
     return manager, integrations

@@ -63,6 +63,7 @@ def build_registered_tools(
             enabled=integration.enabled and item.enabled,
             transport="mcp",
             audit_namespace=audit_namespace,
+            schema_hash=item.schema_hash,
         )
         registered.append(
             RegisteredTool(

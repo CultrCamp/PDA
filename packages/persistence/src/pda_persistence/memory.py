@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from sqlalchemy import delete, exists, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -35,16 +39,44 @@ from pda_persistence.schema import (
     memory_source,
     outbox,
 )
+from pda_persistence.settings import ChatCipher
+
+
+def memory_aad(
+    table: str,
+    owner_id: UUID,
+    entity_id: UUID,
+    *,
+    memory_id: UUID | None = None,
+) -> bytes:
+    return json.dumps(
+        [
+            "pda.memory.v1",
+            table,
+            str(owner_id),
+            str(entity_id),
+            str(memory_id) if memory_id is not None else None,
+        ],
+        separators=(",", ":"),
+    ).encode()
+
+
+def normalized_content_hash(content: str) -> str:
+    return hashlib.sha256(normalize_content(content).encode("utf-8")).hexdigest()
 
 
 class PostgresMemoryStore:
     def __init__(
         self,
         session_factory,
+        cipher: ChatCipher,
         *,
         clock=None,
     ) -> None:
+        if cipher is None:
+            raise ValueError("memory encryption cipher is required")
         self._sessions = session_factory
+        self._cipher = cipher
         self._clock = clock or (lambda: datetime.now(UTC))
 
     @asynccontextmanager
@@ -95,7 +127,69 @@ class PostgresMemoryStore:
             )
         return {key: tuple(value) for key, value in grouped.items()}
 
-    def _record_from_row(self, row, sources: tuple[MemorySource, ...]) -> MemoryRecord:
+    def _decrypt_text(
+        self, content: bytes, key_version: int | None, binding: bytes
+    ) -> str:
+        if key_version is None:
+            raise MemoryUnavailable
+        try:
+            return self._cipher.decrypt(content, key_version, binding)
+        except InvalidTag, InvalidUnwrap, KeyError, ValueError:
+            raise MemoryUnavailable from None
+
+    def _content_from_row(self, row) -> str:
+        cipher_bytes = row["content_cipher"]
+        if cipher_bytes is None:
+            return ""
+        return self._decrypt_text(
+            bytes(cipher_bytes),
+            row["key_version"],
+            memory_aad("memory", row["owner_id"], row["id"]),
+        )
+
+    def _revision_from_row(
+        self,
+        row,
+        sources: tuple[MemorySource, ...],
+        owner_id: UUID,
+    ) -> MemoryRevision:
+        cipher_bytes = row["content_cipher"]
+        if cipher_bytes is None:
+            raise MemoryUnavailable
+        content = self._decrypt_text(
+            bytes(cipher_bytes),
+            row["key_version"],
+            memory_aad(
+                "memory_revision",
+                owner_id,
+                row["id"],
+                memory_id=row["memory_id"],
+            ),
+        )
+        return MemoryRevision(
+            id=row["id"],
+            memory_id=row["memory_id"],
+            parent_id=row["parent_id"],
+            content=content,
+            fact_kind=row["fact_kind"],
+            confidence=float(row["confidence"]),
+            valid_from=row["valid_from"],
+            valid_to=row["valid_to"],
+            reason=row["reason"],
+            actor=row["actor"],
+            sources=sources,
+            created_at=row["created_at"],
+        )
+
+    def _record_from_row(
+        self,
+        row,
+        sources: tuple[MemorySource, ...],
+        *,
+        content: str | None = None,
+    ) -> MemoryRecord:
+        if content is None:
+            content = self._content_from_row(row)
         return MemoryRecord(
             id=row["id"],
             owner_id=row["owner_id"],
@@ -104,7 +198,7 @@ class PostgresMemoryStore:
             area=row["area"],
             type=row["type"],
             layer=row["layer"],
-            content=row["content"],
+            content=content,
             fact_kind=row["fact_kind"],
             confidence=float(row["confidence"]),
             importance=float(row["importance"]),
@@ -175,7 +269,7 @@ class PostgresMemoryStore:
         type: str,
         content: str,
     ) -> MemoryRecord | None:
-        normalized = normalize_content(content)
+        content_hash = normalized_content_hash(content)
         async with self._connection() as session:
             row = (
                 (
@@ -188,7 +282,7 @@ class PostgresMemoryStore:
                             memory.c.character_id.is_not_distinct_from(character_id),
                             memory.c.area == area,
                             memory.c.type == type,
-                            memory.c.normalized_content == normalized,
+                            memory.c.normalized_content_hash == content_hash,
                         )
                         .order_by(memory.c.created_at, memory.c.id)
                         .limit(1)
@@ -214,7 +308,7 @@ class PostgresMemoryStore:
         type: str,
         content: str,
     ) -> MemoryRecord | None:
-        normalized = normalize_content(content)
+        content_hash = normalized_content_hash(content)
         async with self._connection() as session:
             row = (
                 (
@@ -227,7 +321,7 @@ class PostgresMemoryStore:
                             memory.c.character_id.is_not_distinct_from(character_id),
                             memory.c.area == area,
                             memory.c.type == type,
-                            memory.c.normalized_content == normalized,
+                            memory.c.normalized_content_hash == content_hash,
                         )
                         .order_by(memory.c.created_at, memory.c.id)
                         .limit(1)
@@ -253,6 +347,13 @@ class PostgresMemoryStore:
     ) -> MemoryRecord:
         if record.owner_id != owner_id:
             raise MemoryConflict("memory_owner_mismatch")
+        content_cipher, key_version = self._cipher.encrypt(
+            record.content, memory_aad("memory", owner_id, record.id)
+        )
+        revision_cipher, revision_key_version = self._cipher.encrypt(
+            revision.content,
+            memory_aad("memory_revision", owner_id, revision.id, memory_id=record.id),
+        )
         async with self._connection() as session, session.begin():
             await session.execute(
                 memory.insert().values(
@@ -263,8 +364,9 @@ class PostgresMemoryStore:
                     area=record.area,
                     type=record.type,
                     layer=record.layer,
-                    content=record.content,
-                    normalized_content=normalize_content(record.content),
+                    content_cipher=content_cipher,
+                    key_version=key_version,
+                    normalized_content_hash=normalized_content_hash(record.content),
                     fact_kind=record.fact_kind,
                     confidence=record.confidence,
                     importance=record.importance,
@@ -285,7 +387,8 @@ class PostgresMemoryStore:
                     id=revision.id,
                     memory_id=record.id,
                     parent_id=revision.parent_id,
-                    content=revision.content,
+                    content_cipher=revision_cipher,
+                    key_version=revision_key_version,
                     fact_kind=revision.fact_kind,
                     confidence=revision.confidence,
                     valid_from=revision.valid_from,
@@ -311,8 +414,12 @@ class PostgresMemoryStore:
         columns: dict[str, Any] = {}
         if "content" in fields:
             content = str(fields["content"])
-            columns["content"] = content
-            columns["normalized_content"] = normalize_content(content)
+            content_cipher, key_version = self._cipher.encrypt(
+                content, memory_aad("memory", owner_id, memory_id)
+            )
+            columns["content_cipher"] = content_cipher
+            columns["key_version"] = key_version
+            columns["normalized_content_hash"] = normalized_content_hash(content)
         for name in (
             "fact_kind",
             "confidence",
@@ -355,12 +462,22 @@ class PostgresMemoryStore:
                 )
             )
             if revision is not None:
+                revision_cipher, revision_key_version = self._cipher.encrypt(
+                    revision.content,
+                    memory_aad(
+                        "memory_revision",
+                        owner_id,
+                        revision.id,
+                        memory_id=memory_id,
+                    ),
+                )
                 await session.execute(
                     memory_revision.insert().values(
                         id=revision.id,
                         memory_id=memory_id,
                         parent_id=revision.parent_id,
-                        content=revision.content,
+                        content_cipher=revision_cipher,
+                        key_version=revision_key_version,
                         fact_kind=revision.fact_kind,
                         confidence=revision.confidence,
                         valid_from=revision.valid_from,
@@ -427,6 +544,8 @@ class PostgresMemoryStore:
                         )
                         .values(
                             status="deleted",
+                            content_cipher=None,
+                            key_version=None,
                             version=memory.c.version + 1,
                             updated_at=now,
                         )
@@ -605,20 +724,7 @@ class PostgresMemoryStore:
             )
             sources = await self._sources(session, [row["id"] for row in rows])
         return [
-            MemoryRevision(
-                id=row["id"],
-                memory_id=row["memory_id"],
-                parent_id=row["parent_id"],
-                content=row["content"],
-                fact_kind=row["fact_kind"],
-                confidence=float(row["confidence"]),
-                valid_from=row["valid_from"],
-                valid_to=row["valid_to"],
-                reason=row["reason"],
-                actor=row["actor"],
-                sources=sources.get(row["id"], ()),
-                created_at=row["created_at"],
-            )
+            self._revision_from_row(row, sources.get(row["id"], ()), owner_id)
             for row in rows
         ]
 
@@ -670,32 +776,40 @@ class PostgresMemoryStore:
             conditions.append(
                 memory.c.valid_to.is_(None) | (memory.c.valid_to >= query.valid_at)
             )
-        if query.query:
-            conditions.append(memory.c.content.ilike(f"%{query.query}%"))
         async with self._connection() as session:
             rows = (
-                (
-                    await session.execute(
-                        select(memory)
-                        .where(*conditions)
-                        .order_by(
-                            memory.c.pinned.desc(),
-                            memory.c.importance.desc(),
-                            memory.c.updated_at.desc(),
-                            memory.c.id,
-                        )
-                        .limit(query.limit)
-                    )
-                )
+                (await session.execute(select(memory).where(*conditions)))
                 .mappings()
                 .all()
             )
+            decrypted = [(row, self._content_from_row(row)) for row in rows]
+            if query.query:
+                needle = query.query.casefold()
+                decrypted = [
+                    (row, content)
+                    for row, content in decrypted
+                    if needle in content.casefold()
+                ]
+            decrypted.sort(
+                key=lambda item: (
+                    not item[0]["pinned"],
+                    -float(item[0]["importance"]),
+                    -item[0]["updated_at"].timestamp(),
+                    str(item[0]["id"]),
+                )
+            )
+            decrypted = decrypted[: query.limit]
+            selected_rows = [row for row, _ in decrypted]
             sources = await self._sources(
-                session, [row["current_revision_id"] for row in rows]
+                session, [row["current_revision_id"] for row in selected_rows]
             )
         return [
-            self._record_from_row(row, sources.get(row["current_revision_id"], ()))
-            for row in rows
+            self._record_from_row(
+                row,
+                sources.get(row["current_revision_id"], ()),
+                content=content,
+            )
+            for row, content in decrypted
         ]
 
     async def touch(
@@ -740,7 +854,9 @@ class PostgresMemoryStore:
                 .mappings()
                 .all()
             )
-            memory_ids = [row["id"] for row in rows]
+            all_ids = [row["id"] for row in rows]
+            active_rows = [row for row in rows if row["status"] != "deleted"]
+            memory_ids = [row["id"] for row in active_rows]
             revision_rows = (
                 (
                     await session.execute(
@@ -758,7 +874,7 @@ class PostgresMemoryStore:
                 session, [row["id"] for row in revision_rows]
             )
             current_sources = await self._sources(
-                session, [row["current_revision_id"] for row in rows]
+                session, [row["current_revision_id"] for row in active_rows]
             )
             link_rows = (
                 (
@@ -783,7 +899,7 @@ class PostgresMemoryStore:
                         select(deletion_tombstone)
                         .where(
                             deletion_tombstone.c.entity_type == "memory",
-                            deletion_tombstone.c.entity_id.in_(memory_ids),
+                            deletion_tombstone.c.entity_id.in_(all_ids),
                         )
                         .order_by(
                             deletion_tombstone.c.deleted_at,
@@ -793,7 +909,7 @@ class PostgresMemoryStore:
                 )
                 .mappings()
                 .all()
-                if memory_ids
+                if all_ids
                 else []
             )
         return MemoryExport(
@@ -802,22 +918,11 @@ class PostgresMemoryStore:
                 self._record_from_row(
                     row, current_sources.get(row["current_revision_id"], ())
                 )
-                for row in rows
+                for row in active_rows
             ),
             revisions=tuple(
-                MemoryRevision(
-                    id=row["id"],
-                    memory_id=row["memory_id"],
-                    parent_id=row["parent_id"],
-                    content=row["content"],
-                    fact_kind=row["fact_kind"],
-                    confidence=float(row["confidence"]),
-                    valid_from=row["valid_from"],
-                    valid_to=row["valid_to"],
-                    reason=row["reason"],
-                    actor=row["actor"],
-                    sources=revision_sources.get(row["id"], ()),
-                    created_at=row["created_at"],
+                self._revision_from_row(
+                    row, revision_sources.get(row["id"], ()), owner_id
                 )
                 for row in revision_rows
             ),

@@ -403,3 +403,22 @@ def test_open_pinned_socket_and_stream_connect_to_pinned_ip() -> None:
             await server.wait_closed()
 
     asyncio.run(run())
+
+
+def test_shared_safe_destination_module_reexports_are_identical() -> None:
+    from pda_notifications.channels import safe_destination as notification_module
+    from pda_security import safe_destination as security_module
+
+    for name in (
+        "PinnedNetworkBackend",
+        "PinnedTransport",
+        "SafeDestinationValidator",
+        "UnsafeDestinationError",
+        "ValidatedDestination",
+        "open_pinned_socket",
+        "open_pinned_stream",
+        "redact_error_text",
+        "validate_host",
+        "validate_url",
+    ):
+        assert getattr(notification_module, name) is getattr(security_module, name)

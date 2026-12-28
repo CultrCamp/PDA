@@ -54,6 +54,10 @@ from pda_providers.llm import (
 )
 from pda_providers.request_queues import discard_request_queue, request_queue_for_source
 from pda_providers.speech import SpeechProviderError
+from pda_security.safe_destination import (
+    SafeDestinationValidator,
+    UnsafeDestinationError,
+)
 
 _SPEECH_TEST_ERROR_CODES = {
     "authentication": "auth_failed",
@@ -151,11 +155,53 @@ class ProviderService:
         settings: ProviderAPISettings,
         transport: httpx2.AsyncBaseTransport | None = None,
         decision_runtime: DecisionProviderRuntime | None = None,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool = False,
     ) -> None:
         self._repo = repository
         self._settings = settings
         self._transport = transport
         self._decision_runtime = decision_runtime
+        self._validator = validator
+        self._allow_private_network = allow_private_network
+
+    def _decision_validator(self) -> tuple[SafeDestinationValidator, bool]:
+        if self._validator is not None:
+            return self._validator, self._allow_private_network
+        runtime_validator = getattr(self._decision_runtime, "validator", None)
+        if isinstance(runtime_validator, SafeDestinationValidator):
+            runtime_allow_private = bool(
+                getattr(self._decision_runtime, "allow_private_network", False)
+            )
+            return (
+                runtime_validator,
+                self._allow_private_network or runtime_allow_private,
+            )
+        return SafeDestinationValidator(), self._allow_private_network
+
+    async def _validate_decision_endpoint(
+        self,
+        endpoint: str,
+        *,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool | None = None,
+    ) -> None:
+        default_validator, default_allow_private = self._decision_validator()
+        active_validator = validator or default_validator
+        active_allow_private = (
+            default_allow_private
+            if allow_private_network is None
+            else allow_private_network
+        )
+        try:
+            await active_validator.validate_url(
+                endpoint, allow_private_network=active_allow_private
+            )
+        except UnsafeDestinationError as exc:
+            raise ProviderValidationError(
+                "endpoint_blocked",
+                "보안 정책상 허용되지 않는 엔드포인트 주소입니다.",
+            ) from exc
 
     async def _apply_decision_runtime(self, owner_id: UUID, item: ProviderView) -> None:
         if self._decision_runtime is None:
@@ -252,6 +298,8 @@ class ProviderService:
         self._validate_capabilities(adapter_type, caps)
         resolved_decision = _resolve_decision_options(adapter_type, decision_options)
         normalized_endpoint = validate_provider_endpoint(endpoint)
+        if is_decision_adapter_type(adapter_type):
+            await self._validate_decision_endpoint(normalized_endpoint)
         secret_clean = api_key.strip() if api_key else None
         key_scope_hash = (
             compute_key_scope_hash(normalized_endpoint, secret_clean)
@@ -333,6 +381,10 @@ class ProviderService:
             else existing.capabilities
         )
         self._validate_capabilities(existing.adapter_type, target_caps)
+        if is_decision_adapter_type(existing.adapter_type) and (
+            endpoint is not None or enabled is True
+        ):
+            await self._validate_decision_endpoint(normalized_endpoint)
         if is_decision_adapter_type(existing.adapter_type):
             if decision_options is not None:
                 base_options = existing.decision_options or default_decision_options(
@@ -571,16 +623,29 @@ class ProviderService:
         tested_at = datetime.now(UTC)
         status: TestStatus = "ok"
         error_code: str | None = None
+        validator, allow_private_network = self._decision_validator()
         try:
             secret = await self._repo.read_secret(owner_id, provider_id)
+            await self._validate_decision_endpoint(
+                item.endpoint,
+                validator=validator,
+                allow_private_network=allow_private_network,
+            )
             config = build_decision_provider_config(item, secret)
             adapter = create_decision_adapter(
-                config, metrics=DecisionMetrics(), transport=self._transport
+                config,
+                metrics=DecisionMetrics(),
+                transport=self._transport,
+                validator=validator,
+                allow_private_network=allow_private_network,
             )
             health = await adapter.health_check()
             if not health.healthy:
                 status = "error"
                 error_code = "provider_error"
+        except ProviderValidationError:
+            status = "error"
+            error_code = "endpoint_blocked"
         except DecisionError as exc:
             status = "error"
             error_code = _DECISION_TEST_ERROR_CODES.get(exc.code, "provider_error")

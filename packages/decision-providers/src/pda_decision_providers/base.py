@@ -335,27 +335,28 @@ class BaseDecisionProvider(ABC):
         health_path: str | None,
         decision_url: str,
         timeout_ms: int,
-        client_factory: Callable[[float], httpx2.AsyncClient],
+        client_factory: Callable[[float, str], Awaitable[httpx2.AsyncClient]],
     ) -> ProviderHealthStatus:
         headers = {"Accept": "application/json"}
         headers.update(auth_headers(self._auth))
         timeout = min(timeout_ms / 1000, 10.0)
         root = base_url.rstrip("/")
+        target = f"{root}{health_path}" if health_path else root
         try:
             async with asyncio.timeout(timeout):
-                async with client_factory(timeout) as client:
-                    if health_path:
-                        response = await client.get(
-                            f"{root}{health_path}", headers=headers
+                async with await client_factory(timeout, target) as client:
+                    response = await client.get(target, headers=headers)
+                if not health_path and response.status_code in (404, 405):
+                    async with await client_factory(
+                        timeout, decision_url
+                    ) as fallback_client:
+                        response = await fallback_client.get(
+                            decision_url, headers=headers
                         )
-                        return self._health_status(response.status_code)
-                    response = await client.get(root, headers=headers)
-                    if response.status_code in (404, 405):
-                        response = await client.get(decision_url, headers=headers)
-                        return self._health_status(
-                            response.status_code, allow_method_not_allowed=True
-                        )
-                    return self._health_status(response.status_code)
+                    return self._health_status(
+                        response.status_code, allow_method_not_allowed=True
+                    )
+                return self._health_status(response.status_code)
         except (TimeoutError, httpx2.TimeoutException) as exc:
             raise DecisionTimeout("Decision provider health check timed out") from exc
         except httpx2.HTTPError as exc:

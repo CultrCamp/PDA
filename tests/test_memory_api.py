@@ -149,7 +149,11 @@ def test_memory_crud_search_pin_delete_history_and_export() -> None:
         exported = client.get("/api/v1/memories/export")
         assert exported.status_code == 200
         assert len(exported.json()["tombstones"]) == 1
-        assert len(exported.json()["memories"]) == 2
+        assert len(exported.json()["memories"]) == 1
+        assert all(item["id"] != memory["id"] for item in exported.json()["memories"])
+        assert all(
+            item["memory_id"] != memory["id"] for item in exported.json()["revisions"]
+        )
 
         missing = client.get(f"/api/v1/memories/{uuid4()}")
         assert missing.status_code == 404

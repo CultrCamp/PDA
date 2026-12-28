@@ -116,6 +116,35 @@ def _client(chat: Any, owner_id: UUID) -> TestClient:
     return TestClient(app, base_url=ORIGIN)
 
 
+def pdf_with_action(action: str) -> bytes:
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+            b"/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 100 100] "
+            + action.encode()
+            + b" >>] /Resources << /Font << /F1 5 0 R >> >> >>"
+        ),
+        b"<< /Length 44 >>\nstream\nBT /F1 12 Tf 10 100 Td (hello pdf) Tj ET\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{index} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ).encode()
+    return bytes(out)
+
+
 def _upload(
     client: TestClient,
     *,
@@ -167,6 +196,14 @@ def test_upload_requires_consent_and_rejects_invalid_inputs(monkeypatch) -> None
         )
         assert macro.status_code == 422
         assert macro.json()["code"] == "active_content"
+        active_pdf = _upload(
+            client,
+            filename="active.pdf",
+            data=pdf_with_action("/A << /S /Launch /F (calc.exe) >>"),
+            mime="application/pdf",
+        )
+        assert active_pdf.status_code == 422
+        assert active_pdf.json()["code"] == "active_content"
         unknown = _upload(client, filename="data.xyz", data=b"x", mime="text/plain")
         assert unknown.status_code == 415
         assert unknown.json()["code"] == "unsupported_type"

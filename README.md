@@ -215,4 +215,8 @@ Contributing guidelines are in [CONTRIBUTING.md](CONTRIBUTING.md). Security repo
 
 ## License
 
-License terms are in [LICENSE](LICENSE).
+PDA is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). The full license text is in [LICENSE](LICENSE).
+
+Third-party and vendored components keep their own licenses; see [vendor/ASSET_MANIFEST.md](vendor/ASSET_MANIFEST.md) and [docs/srs/references.md](docs/srs/references.md).
+
+AGPL-3.0 §13 requires a modified version offered over a network to provide users the Corresponding Source. The Corresponding Source is provided through the repository or the distribution channel confirmed at deployment or public release.

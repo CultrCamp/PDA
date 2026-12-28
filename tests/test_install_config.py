@@ -1,6 +1,7 @@
 import os
 import stat
 from pathlib import Path
+from runpy import run_path
 
 import pytest
 import yaml
@@ -16,6 +17,22 @@ from pda_persistence.install_config import (
 )
 
 SECRET = "sk-install-config-secret-value-never-log"
+SMOKE_PREPARE_SCRIPT = (
+    Path(__file__).resolve().parents[1] / "deploy" / "prepare_chat_smoke.py"
+)
+SMOKE_SECRET_FILES = {
+    "postgres-password",
+    "postgres-url",
+    "redis-url",
+    "keys.json",
+    "owner-password",
+    "chat.json",
+}
+
+
+def _prepare_smoke_secrets(directory: Path) -> None:
+    prepare = run_path(str(SMOKE_PREPARE_SCRIPT))["prepare"]
+    prepare(directory)
 
 
 def _server(**overrides: object) -> ServerEnvConfig:
@@ -384,3 +401,34 @@ def test_install_config_round_trips_capture_limits(tmp_path: Path) -> None:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert raw["server"]["context_capture_step_max_bytes"] == 1024
     assert raw["server"]["context_capture_total_max_bytes"] == 8192
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_prepare_chat_smoke_secrets_are_owner_only(tmp_path: Path) -> None:
+    directory = tmp_path / ".smoke-secrets"
+    _prepare_smoke_secrets(directory)
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert {item.name for item in directory.iterdir()} == SMOKE_SECRET_FILES
+    for name in SMOKE_SECRET_FILES:
+        path = directory / name
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_prepare_chat_smoke_secrets_creates_files_and_refuses_existing(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / ".smoke-secrets"
+    _prepare_smoke_secrets(directory)
+
+    assert {item.name for item in directory.iterdir()} == SMOKE_SECRET_FILES
+    previous = {
+        name: (directory / name).read_text(encoding="utf-8")
+        for name in SMOKE_SECRET_FILES
+    }
+    with pytest.raises(FileExistsError):
+        _prepare_smoke_secrets(directory)
+    assert {
+        name: (directory / name).read_text(encoding="utf-8")
+        for name in SMOKE_SECRET_FILES
+    } == previous

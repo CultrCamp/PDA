@@ -11,6 +11,7 @@ import httpx2
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_notifications.emergency import (
     EMERGENCY_ROUTING,
     EmergencyAlert,
@@ -33,6 +34,14 @@ def _receiver_keys():
     )
     b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
     return private, b64(public), b64(b"\x05" * 16)
+
+
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
 
 
 def make_alert(**overrides: object) -> EmergencyAlert:
@@ -91,6 +100,7 @@ def test_emergency_dispatch_ignores_quiet_hours_and_proactive_policy() -> None:
             vapid=generate_vapid_keys(),
             subject="mailto:owner@example.test",
             transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
             timeout_seconds=5,
         )
         alerts = EmergencyAlertDispatcher(service, push)
@@ -163,6 +173,7 @@ def test_emergency_dispatch_skips_already_delivered_notification() -> None:
             vapid=generate_vapid_keys(),
             subject="mailto:owner@example.test",
             transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
         )
         alerts = EmergencyAlertDispatcher(service, push)
         result = await alerts.dispatch(owner, make_alert(), now=NOW)

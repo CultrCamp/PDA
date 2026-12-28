@@ -14,13 +14,14 @@ from pda_mcp.model import (
     IntegrationSource,
     IntegrationTool,
 )
-from pda_mcp.registry import build_registered_tools
+from pda_mcp.registry import MCPToolArguments, build_registered_tools
 from pda_mcp.transports import MockMCPTransport
 from pda_persistence.tools import MemoryToolStore
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
     Principal,
+    ToolDefinition,
     ToolError,
     ToolRegistry,
     Trace,
@@ -162,3 +163,38 @@ def test_disabled_integration_tools_are_denied() -> None:
         assert excinfo.value.code == "tool_disabled"
 
     asyncio.run(exercise())
+
+
+def test_tool_definition_fingerprint_changes_when_schema_hash_changes() -> None:
+    base = ToolDefinition(
+        tool_id="monitoring.status",
+        effect=Effect.SERVER_READ,
+        argument_type=MCPToolArguments,
+        roles=frozenset({"owner"}),
+        resources=frozenset({"monitoring"}),
+        transport="mcp",
+    )
+    with_schema = base.model_copy(update={"schema_hash": "schema-a"})
+    changed = base.model_copy(update={"schema_hash": "schema-b"})
+    assert with_schema.fingerprint() != base.fingerprint()
+    assert with_schema.fingerprint() != changed.fingerprint()
+    assert base.fingerprint() == base.model_copy().fingerprint()
+
+
+def test_registered_mcp_tool_definition_carries_schema_hash() -> None:
+    integration = _integration()
+    transport = MockMCPTransport(tools=[{"name": "status"}])
+    tools = build_registered_tools(
+        integration,
+        [
+            IntegrationTool(
+                integration_id=integration.id,
+                name="status",
+                schema_hash="schema-a",
+            )
+        ],
+        transport,
+        effect=Effect.SERVER_READ,
+        resource_id="monitoring",
+    )
+    assert tools[0].definition.schema_hash == "schema-a"

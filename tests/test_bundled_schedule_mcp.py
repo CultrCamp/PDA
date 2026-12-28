@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -27,6 +29,7 @@ from pda_mcp.model import (
     Integration,
     IntegrationCreate,
     IntegrationKind,
+    IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
 )
@@ -38,6 +41,7 @@ from pda_mcp.transports import (
     build_transport,
 )
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_persistence.tools import MemoryToolStore
 from pda_security.service import ToolService
 from pda_security.tools import (
@@ -49,6 +53,16 @@ from pda_security.tools import (
 
 NOW = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
 HTTP_HOST = "bundle.test"
+
+
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
+
+
 EVENT_ARGS: dict[str, Any] = {
     "resource": "personal",
     "kind": "event",
@@ -517,6 +531,50 @@ def test_schedule_persists_to_configured_local_store_and_isolates_resources(
     asyncio.run(exercise())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_json_schedule_store_creates_owner_only_files_and_directory(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "schedule"
+    store = JsonScheduleStore(directory)
+    store.save("personal", [])
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    file_path = directory / "personal.json"
+    assert stat.S_IMODE(file_path.stat().st_mode) == 0o600
+    assert [entry.name for entry in directory.iterdir()] == ["personal.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_json_schedule_store_tightens_existing_permissions(tmp_path: Path) -> None:
+    directory = tmp_path / "schedule"
+    directory.mkdir(mode=0o755)
+    os.chmod(directory, 0o755)
+    file_path = directory / "personal.json"
+    file_path.write_text("{}", encoding="utf-8")
+    os.chmod(file_path, 0o644)
+    store = JsonScheduleStore(directory)
+    store.save("personal", [])
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(file_path.stat().st_mode) == 0o600
+    assert [entry.name for entry in directory.iterdir()] == ["personal.json"]
+
+
+def test_json_schedule_store_removes_temp_file_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "schedule"
+    store = JsonScheduleStore(directory)
+
+    def fail_replace(source: object, destination: object) -> None:
+        del source, destination
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(TransportUnavailable, match="storage_unavailable"):
+        store.save("personal", [])
+    assert list(directory.iterdir()) == []
+
+
 def test_schedule_widget_capability_renders_escaped_items() -> None:
     async def exercise() -> None:
         store = InMemoryIntegrationStore()
@@ -535,6 +593,7 @@ def test_schedule_widget_capability_renders_escaped_items() -> None:
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         widgets = await manager.list_widgets(owner, integration.id)
         assert [item.widget_id for item in widgets] == ["schedule.items"]
@@ -589,6 +648,7 @@ def test_schedule_stdio_transport_persists_and_blocks_disabled_tools(
                 ),
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -653,6 +713,7 @@ def test_schedule_stdio_uses_configured_default_timezone(tmp_path: Path) -> None
                     "America/New_York",
                 ),
             ),
+            source=IntegrationSource.BUNDLED,
         )
         created = await manager.call_tool(
             owner,
@@ -685,6 +746,7 @@ def test_schedule_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
                 secret=secret,
                 timeout=5.0,
                 http_transport=httpx2.ASGITransport(app=app),
+                validator=_public_validator(),
             ),
         )
         owner = uuid4()
@@ -696,6 +758,7 @@ def test_schedule_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -747,6 +810,7 @@ def test_schedule_tools_run_through_policy_audit_and_idempotency_wrapper() -> No
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
             ),
+            source=IntegrationSource.BUNDLED,
         )
         registered = await build_owner_tools(manager, owner)
         assert {
@@ -820,6 +884,7 @@ def test_schedule_transport_timeout_is_enforced_by_the_manager() -> None:
             transport_factory=lambda item, secret: StreamableHttpTransport(
                 item,
                 transport=httpx2.MockTransport(slow),
+                validator=_public_validator(),
                 timeout=0.02,
             ),
         )

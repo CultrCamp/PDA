@@ -7,7 +7,7 @@ import logging
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -98,6 +98,7 @@ async def _monitoring_manager(
             label="monitoring",
             kind=IntegrationKind.MCP_HTTP,
             endpoint="https://mcp.example.test/mcp",
+            config_schema={"tool_effects": {"status": "server_read"}},
         ),
     )
     return manager, transport
@@ -128,6 +129,7 @@ def _worker(
     *,
     max_model_steps: int = 4,
     max_tool_calls: int = 8,
+    principal_mode: Literal["enforce", "disabled"] = "enforce",
 ) -> ChatWorker:
     gateway = LLMGateway(
         provider,
@@ -147,6 +149,7 @@ def _worker(
         owner,
         tool_service=service,
         mcp_manager=manager,
+        principal_mode=principal_mode,
     )
 
 
@@ -1056,6 +1059,59 @@ def test_tool_result_and_description_instructions_cannot_change_policy(
         assert store.finished == [
             ("chat.completed", "정책은 변경되지 않았습니다.", None)
         ]
+
+    asyncio.run(exercise())
+
+
+def test_disabled_mode_chat_principal_is_unauthenticated_and_audited_with_role_source(
+    tmp_path,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, _ = await _monitoring_manager(owner)
+        service, tool_store = _service(owner)
+        alias = tool_alias("monitoring.status")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1", name=alias, arguments='{"payload":{}}'
+                        ),
+                    )
+                },
+                {"deltas": ("확인했습니다.",)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+        worker = _worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            service,
+            manager,
+            principal_mode="disabled",
+        )
+
+        assert await worker.tick() is True
+        assert len(tool_store.calls) == 1
+        call = next(iter(tool_store.calls.values()))
+        assert call.principal.mode == "disabled"
+        assert call.principal.authenticated is False
+        assert call.principal.role == "owner"
+        assert call.principal.source == "agent"
+        assert [audit.event for audit in tool_store.audit] == [
+            "proposed",
+            "claimed",
+            "succeeded",
+        ]
+        assert all(audit.role == "owner" for audit in tool_store.audit)
+        assert all(audit.source == "agent" for audit in tool_store.audit)
+        assert all(audit.actor_id is None for audit in tool_store.audit)
+        assert store.finished == [("chat.completed", "확인했습니다.", None)]
 
     asyncio.run(exercise())
 

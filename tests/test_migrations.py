@@ -1,6 +1,7 @@
 """Alembic migration baseline tests (ADR-023)."""
 
 import asyncio
+import hashlib
 import json
 from secrets import token_bytes
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from pda_mcp.model import WidgetMode
+from pda_memory import normalize_content
 from pda_persistence.alembic_runner import (
     MigrationError,
     _is_ignorable_migration_error,
@@ -27,6 +29,7 @@ from pda_persistence.alembic_runner import (
 )
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.integrations import PostgresIntegrationStore
+from pda_persistence.memory import memory_aad
 from pda_persistence.parts import WidgetPart
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.schema import metadata
@@ -72,6 +75,7 @@ EXPECTED_ORDER = [
     "0037_chat_submission_tombstone.sql",
     "0038_drop_widget_placement.sql",
     "0039_chat_outbox_stream_seq.sql",
+    "0040_memory_encryption.sql",
 ]
 
 
@@ -301,15 +305,23 @@ def test_require_head_rejects_partial_revision(postgres_dsn: str) -> None:
     asyncio.run(exercise())
 
 
-def _upgrade_to(sync_connection, revision: str) -> None:
+def _upgrade_to(
+    sync_connection, revision: str, *, cipher: ChatCipher | None = None
+) -> None:
     cfg = migration_config()
     cfg.attributes["connection"] = sync_connection
+    if cipher is not None:
+        cfg.attributes["cipher"] = cipher
     command.upgrade(cfg, revision)
 
 
-def _downgrade_to(sync_connection, revision: str) -> None:
+def _downgrade_to(
+    sync_connection, revision: str, *, cipher: ChatCipher | None = None
+) -> None:
     cfg = migration_config()
     cfg.attributes["connection"] = sync_connection
+    if cipher is not None:
+        cfg.attributes["cipher"] = cipher
     command.downgrade(cfg, revision)
 
 
@@ -2036,6 +2048,335 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                 "card",
                 "guide",
             ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_memory_encryption_migration_requires_cipher_for_legacy_rows(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "d9e3a5f7b2c4")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO memory ("
+                        "id, owner_id, scope_kind, character_id, area, type, "
+                        "layer, content, normalized_content, fact_kind, "
+                        "confidence, importance, pinned, status, "
+                        "current_revision_id, version"
+                        ") VALUES ("
+                        "gen_random_uuid(), :owner, 'owner_shared', NULL, "
+                        "'personal', 'semantic', 'long_term', "
+                        "'Legacy synthetic secret', 'legacy synthetic secret', "
+                        "'explicit', 0.9, 0.5, false, 'active', "
+                        "gen_random_uuid(), 1"
+                        ")"
+                    ),
+                    {"owner": owner_id},
+                )
+            with pytest.raises(RuntimeError, match="encryption key"):
+                await apply_migrations(postgres_dsn)
+            assert await current_revision(postgres_dsn) == "d9e3a5f7b2c4"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_memory_encryption_migration_encrypts_legacy_rows_and_rolls_back(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+        owner_id = uuid4()
+        active_id, deleted_id = uuid4(), uuid4()
+        active_revision, deleted_revision = uuid4(), uuid4()
+        active_content = "Legacy active secret"
+        deleted_content = "Legacy deleted secret"
+
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "d9e3a5f7b2c4")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("INSERT INTO owner (id) VALUES (:owner)"),
+                    {"owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO memory ("
+                        "id, owner_id, scope_kind, character_id, area, type, "
+                        "layer, content, normalized_content, fact_kind, "
+                        "confidence, importance, pinned, status, "
+                        "current_revision_id, version"
+                        ") VALUES ("
+                        ":active, :owner, 'owner_shared', NULL, 'personal', "
+                        "'semantic', 'long_term', :content, :normalized, "
+                        "'explicit', 0.9, 0.5, false, 'active', :revision, 1"
+                        "), ("
+                        ":deleted, :owner, 'owner_shared', NULL, 'personal', "
+                        "'semantic', 'long_term', :deleted_content, "
+                        ":deleted_normalized, 'explicit', 0.9, 0.5, false, "
+                        "'deleted', :deleted_revision, 2"
+                        ")"
+                    ),
+                    {
+                        "active": active_id,
+                        "deleted": deleted_id,
+                        "owner": owner_id,
+                        "content": active_content,
+                        "normalized": normalize_content(active_content),
+                        "revision": active_revision,
+                        "deleted_content": deleted_content,
+                        "deleted_normalized": normalize_content(deleted_content),
+                        "deleted_revision": deleted_revision,
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO memory_revision ("
+                        "id, memory_id, parent_id, content, fact_kind, "
+                        "confidence, valid_from, valid_to, reason, actor, "
+                        "created_at"
+                        ") VALUES ("
+                        ":active_revision, :active, NULL, :active_content, "
+                        "'explicit', 0.9, NULL, NULL, '', 'user', now()"
+                        "), ("
+                        ":deleted_revision, :deleted, NULL, :deleted_content, "
+                        "'explicit', 0.9, NULL, NULL, '', 'user', now()"
+                        ")"
+                    ),
+                    {
+                        "active_revision": active_revision,
+                        "active": active_id,
+                        "active_content": active_content,
+                        "deleted_revision": deleted_revision,
+                        "deleted": deleted_id,
+                        "deleted_content": deleted_content,
+                    },
+                )
+            assert await apply_migrations(postgres_dsn, cipher=cipher) == [
+                head_revision()
+            ]
+
+            async with engine.connect() as connection:
+                memory_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'memory'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                revision_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'memory_revision'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert "content" not in memory_columns
+                assert "normalized_content" not in memory_columns
+                assert {
+                    "content_cipher",
+                    "key_version",
+                    "normalized_content_hash",
+                } <= memory_columns
+                assert "content" not in revision_columns
+                assert {"content_cipher", "key_version"} <= revision_columns
+
+                active_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT status, content_cipher, key_version, "
+                            "normalized_content_hash FROM memory WHERE id = :id"
+                        ),
+                        {"id": active_id},
+                    )
+                ).one()
+                assert active_row.status == "active"
+                assert active_row.key_version == 1
+                assert active_row.content_cipher is not None
+                active_ciphertext = bytes(active_row.content_cipher)
+                assert active_content.encode() not in active_ciphertext
+                assert (
+                    active_row.normalized_content_hash
+                    == hashlib.sha256(
+                        normalize_content(active_content).encode("utf-8")
+                    ).hexdigest()
+                )
+                assert (
+                    cipher.decrypt(
+                        active_ciphertext,
+                        active_row.key_version,
+                        memory_aad("memory", owner_id, active_id),
+                    )
+                    == active_content
+                )
+
+                deleted_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT status, content_cipher, key_version, "
+                            "normalized_content_hash FROM memory WHERE id = :id"
+                        ),
+                        {"id": deleted_id},
+                    )
+                ).one()
+                assert deleted_row.status == "deleted"
+                assert deleted_row.content_cipher is None
+                assert deleted_row.key_version is None
+                assert (
+                    deleted_row.normalized_content_hash
+                    == hashlib.sha256(
+                        normalize_content(deleted_content).encode("utf-8")
+                    ).hexdigest()
+                )
+
+                revision_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT content_cipher, key_version FROM memory_revision "
+                            "WHERE id = :id"
+                        ),
+                        {"id": active_revision},
+                    )
+                ).one()
+                assert revision_row.key_version == 1
+                assert revision_row.content_cipher is not None
+                revision_ciphertext = bytes(revision_row.content_cipher)
+                assert active_content.encode() not in revision_ciphertext
+                assert (
+                    cipher.decrypt(
+                        revision_ciphertext,
+                        revision_row.key_version,
+                        memory_aad(
+                            "memory_revision",
+                            owner_id,
+                            active_revision,
+                            memory_id=active_id,
+                        ),
+                    )
+                    == active_content
+                )
+                deleted_revision_count = (
+                    await connection.execute(
+                        text(
+                            "SELECT count(*) FROM memory_revision WHERE memory_id = :id"
+                        ),
+                        {"id": deleted_id},
+                    )
+                ).scalar_one()
+                assert deleted_revision_count == 0
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "d9e3a5f7b2c4", cipher=cipher)
+                )
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                memory_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'memory'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                revision_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'memory_revision'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                assert {"content", "normalized_content"} <= memory_columns
+                assert (
+                    not {
+                        "content_cipher",
+                        "key_version",
+                        "normalized_content_hash",
+                    }
+                    & memory_columns
+                )
+                assert "content" in revision_columns
+                assert not {"content_cipher", "key_version"} & revision_columns
+
+                active_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT content, normalized_content FROM memory "
+                            "WHERE id = :id"
+                        ),
+                        {"id": active_id},
+                    )
+                ).one()
+                assert active_row.content == active_content
+                assert active_row.normalized_content == normalize_content(
+                    active_content
+                )
+                deleted_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT content, normalized_content FROM memory "
+                            "WHERE id = :id"
+                        ),
+                        {"id": deleted_id},
+                    )
+                ).one()
+                assert deleted_row.content == "(deleted)"
+                assert deleted_row.normalized_content == normalize_content("(deleted)")
+                revision_row = (
+                    await connection.execute(
+                        text("SELECT content FROM memory_revision WHERE id = :id"),
+                        {"id": active_revision},
+                    )
+                ).one()
+                assert revision_row.content == active_content
         finally:
             await engine.dispose()
 

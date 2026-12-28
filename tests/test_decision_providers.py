@@ -38,6 +38,23 @@ from pda_decision_providers.model import (
 )
 from pda_decision_providers.rest import RestDecisionProvider
 from pda_decision_providers.systemone import TypesafeSystemOneProvider
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
+
+
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
+
+
+def _mapped_validator(mapping: dict[str, set[str]]) -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del port
+        return set(mapping.get(host, {"93.184.216.34"}))
+
+    return SafeDestinationValidator(resolve_ips=resolve)
 
 
 def make_request(**overrides: Any) -> CanonicalDecisionRequest:
@@ -102,6 +119,7 @@ def test_rest_evaluate_maps_canonical_request_and_headers() -> None:
             base_url="https://decisions.example.test",
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -143,6 +161,7 @@ def test_rest_record_mode_posts_to_collection() -> None:
             evaluate_mode=EvaluateMode.RECORD,
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -196,6 +215,7 @@ def test_systemone_maps_canonical_request_to_fixed_payload() -> None:
     provider = TypesafeSystemOneProvider(
         _systemone_config(),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -236,6 +256,7 @@ def test_systemone_rejects_non_integer_entity_id_without_network_call() -> None:
     provider = TypesafeSystemOneProvider(
         _systemone_config(),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -264,6 +285,7 @@ def test_systemone_rejects_unknown_segment_code_without_network_call() -> None:
     provider = TypesafeSystemOneProvider(
         _systemone_config(),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -311,6 +333,7 @@ def test_rest_error_normalization_matches_contract(
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -370,6 +393,7 @@ def test_retry_retries_transient_errors_then_succeeds() -> None:
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -402,6 +426,7 @@ def test_retry_stops_after_max_retries_and_returns_fallback() -> None:
             ),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -433,6 +458,7 @@ def test_client_error_is_not_retried() -> None:
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -460,6 +486,7 @@ def test_timeout_is_enforced_within_budget() -> None:
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -501,6 +528,7 @@ def test_circuit_opens_after_threshold_and_returns_fallback() -> None:
             ),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -541,6 +569,7 @@ def test_queue_default_concurrency_is_one_sequential() -> None:
             base_url="https://decisions.example.test",
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -573,6 +602,7 @@ def test_queue_concurrency_n_caps_parallel_calls() -> None:
             queue=QueueConfig(concurrency=3, buffer_size=20),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -613,6 +643,7 @@ def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
             ),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -622,6 +653,7 @@ def test_queue_rejects_when_buffer_full_with_clear_error() -> None:
                 provider_id="secondary", base_url="https://secondary.example.test"
             ),
             metrics=DecisionMetrics(),
+            validator=_public_validator(),
             transport=httpx2.MockTransport(secondary_handler),
         )
     )
@@ -669,6 +701,7 @@ def test_queue_config_can_change_without_restart() -> None:
             queue=QueueConfig(concurrency=1, buffer_size=20),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -706,6 +739,7 @@ def test_shadow_mode_does_not_affect_primary_latency_on_secondary_failure() -> N
             shadow=ShadowConfig(shadow_provider_id="rest-shadow"),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(primary_handler),
     )
     shadow = RestDecisionProvider(
@@ -718,6 +752,7 @@ def test_shadow_mode_does_not_affect_primary_latency_on_secondary_failure() -> N
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(shadow_handler),
     )
     client = DecisionClient()
@@ -786,6 +821,7 @@ def test_logs_redact_authorization_and_pii_features(caplog) -> None:
             pii_features=("email",),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -826,6 +862,7 @@ def test_secondary_provider_failover_on_primary_failure() -> None:
             ),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(primary_handler),
     )
     secondary = RestDecisionProvider(
@@ -834,6 +871,7 @@ def test_secondary_provider_failover_on_primary_failure() -> None:
             base_url="https://secondary.example.test",
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(secondary_handler),
     )
     client = DecisionClient()
@@ -868,6 +906,7 @@ def test_bearer_token_is_injected_into_authorization_header() -> None:
             ),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -895,6 +934,7 @@ def test_service_token_is_injected_into_service_header() -> None:
             ),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -916,6 +956,7 @@ def test_batch_evaluate_returns_one_response_per_request() -> None:
             base_url="https://decisions.example.test",
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -948,6 +989,7 @@ def test_rest_get_decision_fetches_audit_by_id() -> None:
             base_url="https://decisions.example.test",
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
 
@@ -991,6 +1033,7 @@ def test_rest_batch_evaluate_sends_single_batch_request() -> None:
             base_url="https://decisions.example.test",
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
 
@@ -1027,6 +1070,7 @@ def test_request_id_header_and_body_share_one_generated_uuid() -> None:
     provider = TypesafeSystemOneProvider(
         _systemone_config(),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -1052,6 +1096,7 @@ def test_systemone_grpc_transport_is_explicitly_unsupported() -> None:
     provider = TypesafeSystemOneProvider(
         _systemone_config(transport=SystemOneTransport.GRPC),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -1083,6 +1128,7 @@ def test_circuit_open_honors_fail_fast_strategy() -> None:
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -1129,6 +1175,7 @@ def test_config_reload_updates_existing_provider_in_place(tmp_path: Path) -> Non
                     provider_id=provider_id, base_url="https://decisions.example.test"
                 ),
                 metrics=client.metrics,
+                validator=_public_validator(),
                 transport=httpx2.MockTransport(handler),
             )
         )
@@ -1250,6 +1297,7 @@ def test_token_refreshes_once_on_unauthorized_then_retries() -> None:
             retry=RetryConfig(max_retries=0),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     client = _client(provider)
@@ -1290,6 +1338,7 @@ def test_retry_after_header_is_respected_for_rate_limit() -> None:
             ),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
     provider._sleep = fake_sleep
@@ -1362,11 +1411,13 @@ def _health_provider(
                 **overrides,
             ),
             metrics=DecisionMetrics(),
+            validator=_public_validator(),
             transport=transport,
         )
     return TypesafeSystemOneProvider(
         _systemone_config(retry=RetryConfig(max_retries=0), **overrides),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=transport,
     )
 
@@ -1657,6 +1708,7 @@ def _half_open_provider(handler) -> RestDecisionProvider:
             fallback=FallbackConfig(strategy=FallbackStrategy.FAIL_FAST),
         ),
         metrics=DecisionMetrics(),
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
 
@@ -1691,6 +1743,249 @@ def test_circuit_half_open_probe_released_on_cancellation() -> None:
         assert response.outcome is DecisionOutcome.BLOCK
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://127.0.0.1",
+        "https://10.0.0.1",
+        "https://169.254.169.254",
+        "https://[::1]",
+    ],
+)
+def test_decision_provider_rejects_literal_private_or_metadata_endpoint(
+    adapter: str, base_url: str
+) -> None:
+    calls: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    retry = RetryConfig(max_retries=0)
+    fallback = FallbackConfig(strategy=FallbackStrategy.FAIL_FAST)
+    if adapter == "rest":
+        provider: RestDecisionProvider | TypesafeSystemOneProvider = (
+            RestDecisionProvider(
+                RestDecisionProviderConfig(
+                    provider_id="rest-v1",
+                    base_url=base_url,
+                    retry=retry,
+                    fallback=fallback,
+                ),
+                metrics=DecisionMetrics(),
+                validator=_public_validator(),
+                transport=httpx2.MockTransport(handler),
+            )
+        )
+    else:
+        provider = TypesafeSystemOneProvider(
+            _systemone_config(base_url=base_url, retry=retry, fallback=fallback),
+            metrics=DecisionMetrics(),
+            validator=_public_validator(),
+            transport=httpx2.MockTransport(handler),
+        )
+
+    async def run() -> None:
+        request = make_request() if adapter == "rest" else _systemone_request()
+        with pytest.raises(DecisionProviderUnavailable):
+            await provider.evaluate(request)
+        assert calls == []
+        with pytest.raises(DecisionProviderUnavailable):
+            await provider.health_check()
+        assert calls == []
+        if adapter == "rest":
+            with pytest.raises(DecisionProviderUnavailable):
+                await provider.get_decision("dec-1")
+            assert calls == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+def test_decision_provider_allows_private_network_only_with_opt_in(
+    adapter: str,
+) -> None:
+    calls: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        if adapter == "rest":
+            return httpx2.Response(200, json=_rest_ok_response())
+        return httpx2.Response(
+            200,
+            json={
+                "decision_id": "sys-1",
+                "outcome": "ALLOW",
+                "score": 0.1,
+                "reasons": [{"code": "SAFE", "description": "No injection"}],
+            },
+        )
+
+    retry = RetryConfig(max_retries=0)
+    fallback = FallbackConfig(strategy=FallbackStrategy.FAIL_FAST)
+    if adapter == "rest":
+        provider: RestDecisionProvider | TypesafeSystemOneProvider = (
+            RestDecisionProvider(
+                RestDecisionProviderConfig(
+                    provider_id="rest-v1",
+                    base_url="https://10.0.0.1",
+                    retry=retry,
+                    fallback=fallback,
+                ),
+                metrics=DecisionMetrics(),
+                transport=httpx2.MockTransport(handler),
+                validator=_public_validator(),
+                allow_private_network=True,
+            )
+        )
+    else:
+        provider = TypesafeSystemOneProvider(
+            _systemone_config(
+                base_url="https://10.0.0.1", retry=retry, fallback=fallback
+            ),
+            metrics=DecisionMetrics(),
+            transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+            allow_private_network=True,
+        )
+
+    async def run() -> None:
+        request = make_request() if adapter == "rest" else _systemone_request()
+        response = await provider.evaluate(request)
+        assert response.outcome in {DecisionOutcome.BLOCK, DecisionOutcome.ALLOW}
+        assert len(calls) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+@pytest.mark.parametrize(
+    "resolved_ip", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"]
+)
+def test_decision_provider_rejects_private_resolution(
+    adapter: str, resolved_ip: str
+) -> None:
+    calls: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        return httpx2.Response(200, json=_rest_ok_response())
+
+    retry = RetryConfig(max_retries=0)
+    fallback = FallbackConfig(strategy=FallbackStrategy.FAIL_FAST)
+    if adapter == "rest":
+        provider: RestDecisionProvider | TypesafeSystemOneProvider = (
+            RestDecisionProvider(
+                RestDecisionProviderConfig(
+                    provider_id="rest-v1",
+                    base_url="https://decisions.example.test",
+                    retry=retry,
+                    fallback=fallback,
+                ),
+                metrics=DecisionMetrics(),
+                transport=httpx2.MockTransport(handler),
+                validator=_mapped_validator({"decisions.example.test": {resolved_ip}}),
+            )
+        )
+    else:
+        provider = TypesafeSystemOneProvider(
+            _systemone_config(retry=retry, fallback=fallback),
+            metrics=DecisionMetrics(),
+            transport=httpx2.MockTransport(handler),
+            validator=_mapped_validator({"systemone.example.test": {resolved_ip}}),
+        )
+
+    async def run() -> None:
+        request = make_request() if adapter == "rest" else _systemone_request()
+        with pytest.raises(DecisionProviderUnavailable):
+            await provider.evaluate(request)
+        assert calls == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+def test_decision_provider_pins_public_destination_and_disables_redirects_and_env(
+    monkeypatch: pytest.MonkeyPatch, adapter: str
+) -> None:
+    import pda_decision_providers.rest as rest_module
+    import pda_decision_providers.systemone as systemone_module
+
+    module = rest_module if adapter == "rest" else systemone_module
+    pinned_calls: list[tuple[str, str, int]] = []
+    client_options: list[dict[str, object]] = []
+    calls: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        if adapter == "rest":
+            return httpx2.Response(200, json=_rest_ok_response())
+        return httpx2.Response(
+            200,
+            json={
+                "decision_id": "sys-1",
+                "outcome": "ALLOW",
+                "score": 0.1,
+                "reasons": [{"code": "SAFE", "description": "No injection"}],
+            },
+        )
+
+    class FakePinnedTransport(httpx2.MockTransport):
+        def __init__(
+            self, *, pinned_ip: str, host: str, port: int, **kwargs: object
+        ) -> None:
+            del kwargs
+            pinned_calls.append((pinned_ip, host, port))
+            super().__init__(handler)
+
+    real_client = httpx2.AsyncClient
+
+    def recording_client(*args: object, **kwargs: object) -> httpx2.AsyncClient:
+        client_options.append(dict(kwargs))
+        if kwargs.get("transport") is None:
+            kwargs["transport"] = httpx2.MockTransport(handler)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(module, "PinnedTransport", FakePinnedTransport)
+    monkeypatch.setattr(module.httpx2, "AsyncClient", recording_client)
+
+    retry = RetryConfig(max_retries=0)
+    fallback = FallbackConfig(strategy=FallbackStrategy.FAIL_FAST)
+    base_url = "https://93.184.216.34"
+    if adapter == "rest":
+        provider: RestDecisionProvider | TypesafeSystemOneProvider = (
+            RestDecisionProvider(
+                RestDecisionProviderConfig(
+                    provider_id="rest-v1",
+                    base_url=base_url,
+                    retry=retry,
+                    fallback=fallback,
+                ),
+                metrics=DecisionMetrics(),
+                validator=_public_validator(),
+            )
+        )
+    else:
+        provider = TypesafeSystemOneProvider(
+            _systemone_config(base_url=base_url, retry=retry, fallback=fallback),
+            metrics=DecisionMetrics(),
+            validator=_public_validator(),
+        )
+
+    async def run() -> None:
+        request = make_request() if adapter == "rest" else _systemone_request()
+        response = await provider.evaluate(request)
+        assert response.outcome in {DecisionOutcome.BLOCK, DecisionOutcome.ALLOW}
+
+    asyncio.run(run())
+    assert pinned_calls == [("93.184.216.34", "93.184.216.34", 443)]
+    assert len(calls) == 1
+    assert client_options
+    assert all(options.get("trust_env") is False for options in client_options)
+    assert all(options.get("follow_redirects") is False for options in client_options)
 
 
 def test_circuit_half_open_probe_released_on_unexpected_exception() -> None:
@@ -1794,6 +2089,7 @@ def test_circuit_half_open_busy_rejection_does_not_reopen_circuit(
             queue=QueueConfig(concurrency=2, buffer_size=4),
         ),
         metrics=metrics,
+        validator=_public_validator(),
         transport=httpx2.MockTransport(handler),
     )
 

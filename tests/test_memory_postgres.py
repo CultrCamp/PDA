@@ -1,21 +1,26 @@
 import asyncio
+import hashlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import insert, select
+import pytest
+from sqlalchemy import insert, select, text
 
 from pda_memory import (
     MemoryEngine,
+    MemoryLink,
     MemoryProposal,
     MemoryQuery,
     MemoryRevision,
     MemorySource,
+    MemoryUnavailable,
+    normalize_content,
 )
 from pda_memory.model import MemoryAccessScope
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
-from pda_persistence.memory import PostgresMemoryStore
+from pda_persistence.memory import PostgresMemoryStore, memory_aad
 from pda_persistence.schema import (
     auth_audit,
     character_bundle,
@@ -25,6 +30,7 @@ from pda_persistence.schema import (
     persona,
     persona_traits,
 )
+from pda_persistence.settings import ChatCipher
 
 
 def test_postgres_memory_round_trip_scope_merge_tombstone_export(
@@ -36,7 +42,8 @@ def test_postgres_memory_round_trip_scope_merge_tombstone_export(
 
 async def exercise(dsn: str) -> None:
     url = dsn
-    assert await apply_migrations(url, Path("migrations")) != []
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    assert await apply_migrations(url, Path("migrations"), cipher=cipher) != []
     owner_id, persona_id, character_id = uuid4(), uuid4(), uuid4()
     conversation_id, turn_id = uuid4(), uuid4()
     other_persona_id, other_character_id = uuid4(), uuid4()
@@ -93,7 +100,7 @@ async def exercise(dsn: str) -> None:
                     rig_path="/models/hanaka-haru/rig.json",
                 )
             )
-        store = PostgresMemoryStore(sessions)
+        store = PostgresMemoryStore(sessions, cipher)
         engine = MemoryEngine(store, clock=lambda: now)
         source = MemorySource(
             source_kind="conversation",
@@ -281,6 +288,7 @@ async def exercise(dsn: str) -> None:
         )
         assert deleted.applied and deleted.memory is not None
         assert deleted.memory.status == "deleted"
+        assert deleted.memory.content == ""
         tombstoned = await engine.apply(
             owner_id,
             MemoryProposal(
@@ -422,7 +430,7 @@ async def exercise(dsn: str) -> None:
         assert all(
             item.propagation_state == "propagated" for item in exported.tombstones
         )
-        assert len(exported.memories) == 6
+        assert len(exported.memories) == 4
         assert all(
             item.memory_id not in {memory.id, private.id} for item in exported.revisions
         )
@@ -438,7 +446,30 @@ async def exercise(dsn: str) -> None:
             }
             assert {item.id for item in scoped.memories} == expected_ids
             assert all(item.memory_id in expected_ids for item in scoped.revisions)
-            assert all(item.entity_id in expected_ids for item in scoped.tombstones)
+            expected_tombstones = {
+                tombstone.entity_id
+                for tombstone in exported.tombstones
+                if (
+                    access.scope_kind == "owner_shared"
+                    and tombstone.entity_id == memory.id
+                )
+                or (
+                    access.scope_kind == "character"
+                    and tombstone.entity_id == private.id
+                    and access.character_id == character_id
+                )
+                or (
+                    access.scope_kind is None
+                    and (
+                        (tombstone.entity_id == memory.id)
+                        or (
+                            tombstone.entity_id == private.id
+                            and access.character_id == character_id
+                        )
+                    )
+                )
+            }
+            assert {item.entity_id for item in scoped.tombstones} == expected_tombstones
             assert all(
                 item.from_memory_id in expected_ids
                 and item.to_memory_id in expected_ids
@@ -462,9 +493,10 @@ async def exercise(dsn: str) -> None:
     db_engine = create_engine(url, pool_size=2, pool_timeout=3.0, command_timeout=3.0)
     sessions = create_sessionmaker(db_engine)
     try:
-        restarted = PostgresMemoryStore(sessions)
+        restarted = PostgresMemoryStore(sessions, cipher)
         record = await restarted.get(owner_id, memory.id)
         assert record is not None and record.status == "deleted"
+        assert record.content == ""
         revisions = await restarted.revisions(owner_id, memory.id)
         assert revisions == []
         restarted_engine = MemoryEngine(restarted, clock=lambda: expiry)
@@ -725,5 +757,434 @@ async def exercise_personality(dsn: str) -> None:
         assert "warm" in state.traits.tone_tags
         base = await restarted.base_history(owner_id, character_id)
         assert base[0].tone == "concise"
+    finally:
+        await db_engine.dispose()
+
+
+def test_postgres_memory_encrypts_content_and_binds_aad(postgres_dsn: str) -> None:
+    asyncio.run(_exercise_memory_encryption(postgres_dsn))
+
+
+async def _exercise_memory_encryption(dsn: str) -> None:
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    assert await apply_migrations(dsn, Path("migrations"), cipher=cipher) != []
+    owner_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    db_engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresMemoryStore(sessions, cipher)
+        memory_engine = MemoryEngine(store, clock=lambda: now)
+        source = MemorySource(source_kind="manual")
+        first_content = "Synthetic memory secret alpha"
+        second_content = "Synthetic memory secret beta"
+        created = await memory_engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content=first_content,
+                sources=(source,),
+            ),
+            actor="user",
+            now=now,
+        )
+        assert created.applied and created.memory is not None
+        memory_id = created.memory.id
+        updated = await memory_engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="update",
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content=second_content,
+                sources=(source,),
+                existing_id=memory_id,
+                expected_version=1,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert updated.applied and updated.memory is not None
+
+        async with sessions() as session:
+            memory_columns = set(
+                (
+                    await session.execute(
+                        text(
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_schema = 'public' AND table_name = 'memory'"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            revision_columns = set(
+                (
+                    await session.execute(
+                        text(
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_schema = 'public' "
+                            "AND table_name = 'memory_revision'"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert "content" not in memory_columns
+            assert "normalized_content" not in memory_columns
+            assert {
+                "content_cipher",
+                "key_version",
+                "normalized_content_hash",
+            } <= memory_columns
+            assert "content" not in revision_columns
+            assert {"content_cipher", "key_version"} <= revision_columns
+
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT content_cipher, key_version, "
+                        "normalized_content_hash, status FROM memory WHERE id = :id"
+                    ),
+                    {"id": memory_id},
+                )
+            ).one()
+            assert row.status == "active"
+            assert row.key_version == 1
+            assert row.content_cipher is not None
+            ciphertext = bytes(row.content_cipher)
+            assert b"secret" not in ciphertext
+            assert (
+                row.normalized_content_hash
+                == hashlib.sha256(
+                    normalize_content(second_content).encode("utf-8")
+                ).hexdigest()
+            )
+            assert (
+                cipher.decrypt(
+                    ciphertext,
+                    row.key_version,
+                    memory_aad("memory", owner_id, memory_id),
+                )
+                == second_content
+            )
+
+            revision_rows = (
+                await session.execute(
+                    text(
+                        "SELECT id, memory_id, content_cipher, key_version "
+                        "FROM memory_revision WHERE memory_id = :id "
+                        "ORDER BY created_at, id"
+                    ),
+                    {"id": memory_id},
+                )
+            ).all()
+            assert len(revision_rows) == 2
+            decrypted_revisions = set()
+            for revision in revision_rows:
+                assert revision.key_version == 1
+                assert revision.content_cipher is not None
+                revision_ciphertext = bytes(revision.content_cipher)
+                assert b"secret" not in revision_ciphertext
+                decrypted_revisions.add(
+                    cipher.decrypt(
+                        revision_ciphertext,
+                        revision.key_version,
+                        memory_aad(
+                            "memory_revision",
+                            owner_id,
+                            revision.id,
+                            memory_id=memory_id,
+                        ),
+                    )
+                )
+            assert decrypted_revisions == {first_content, second_content}
+
+        assert {
+            item.content for item in await store.revisions(owner_id, memory_id)
+        } == {first_content, second_content}
+
+        wrong_key = PostgresMemoryStore(
+            sessions, ChatCipher({1: bytes(reversed(range(32)))}, 1)
+        )
+        with pytest.raises(MemoryUnavailable):
+            await wrong_key.get(owner_id, memory_id)
+
+        async with sessions() as session, session.begin():
+            revision_ids = (
+                await session.execute(
+                    text(
+                        "SELECT id, content_cipher FROM memory_revision "
+                        "WHERE memory_id = :id ORDER BY created_at, id"
+                    ),
+                    {"id": memory_id},
+                )
+            ).all()
+            first_revision, second_revision = revision_ids
+            await session.execute(
+                text(
+                    "UPDATE memory_revision SET content_cipher = :cipher WHERE id = :id"
+                ),
+                {"cipher": second_revision.content_cipher, "id": first_revision.id},
+            )
+            await session.execute(
+                text(
+                    "UPDATE memory_revision SET content_cipher = :cipher WHERE id = :id"
+                ),
+                {"cipher": first_revision.content_cipher, "id": second_revision.id},
+            )
+        with pytest.raises(MemoryUnavailable):
+            await store.revisions(owner_id, memory_id)
+
+        other = await memory_engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content="Another synthetic memory secret",
+                sources=(source,),
+            ),
+            actor="user",
+            now=now,
+        )
+        assert other.memory is not None
+        other_id = other.memory.id
+        async with sessions() as session, session.begin():
+            first_cipher = (
+                await session.execute(
+                    text("SELECT content_cipher FROM memory WHERE id = :id"),
+                    {"id": memory_id},
+                )
+            ).scalar_one()
+            second_cipher = (
+                await session.execute(
+                    text("SELECT content_cipher FROM memory WHERE id = :id"),
+                    {"id": other_id},
+                )
+            ).scalar_one()
+            await session.execute(
+                text("UPDATE memory SET content_cipher = :cipher WHERE id = :id"),
+                {"cipher": second_cipher, "id": memory_id},
+            )
+            await session.execute(
+                text("UPDATE memory SET content_cipher = :cipher WHERE id = :id"),
+                {"cipher": first_cipher, "id": other_id},
+            )
+        with pytest.raises(MemoryUnavailable):
+            await store.get(owner_id, memory_id)
+    finally:
+        await db_engine.dispose()
+
+
+def test_postgres_memory_delete_scrubs_content_and_export_excludes_deleted(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_memory_delete_scrub(postgres_dsn))
+
+
+async def _exercise_memory_delete_scrub(dsn: str) -> None:
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    assert await apply_migrations(dsn, Path("migrations"), cipher=cipher) != []
+    owner_id, persona_id, character_id, conversation_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    db_engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(persona_id=persona_id, tone="concise")
+            )
+            await session.execute(
+                insert(character_bundle).values(
+                    id=character_id,
+                    owner_id=owner_id,
+                    persona_id=persona_id,
+                    name="Main",
+                    model_id="hanaka-haru",
+                    rig_path="/models/hanaka-haru/rig.json",
+                )
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=conversation_id,
+                    owner_id=owner_id,
+                    persona_id=persona_id,
+                    character_id=character_id,
+                )
+            )
+        store = PostgresMemoryStore(sessions, cipher)
+        memory_engine = MemoryEngine(store, clock=lambda: now)
+        source = MemorySource(source_kind="manual")
+        content = "Character keeps a synthetic secret."
+        created = await memory_engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="relational",
+                area="self",
+                scope_kind="character",
+                character_id=character_id,
+                origin_character_id=character_id,
+                content=content,
+                sources=(source,),
+            ),
+            actor="memory_role",
+            origin_character_id=character_id,
+            now=now,
+        )
+        assert created.applied and created.memory is not None
+        memory_id = created.memory.id
+        other = await memory_engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="semantic",
+                area="personal",
+                scope_kind="owner_shared",
+                content="Another synthetic shared fact.",
+                sources=(source,),
+            ),
+            actor="user",
+            now=now,
+        )
+        assert other.applied and other.memory is not None
+        other_id = other.memory.id
+        await store.add_link(
+            owner_id,
+            MemoryLink(
+                id=uuid4(),
+                from_memory_id=memory_id,
+                to_memory_id=other_id,
+                kind="related",
+                created_at=now,
+            ),
+        )
+        before = await store.export(owner_id, now)
+        assert {item.id for item in before.memories} == {memory_id, other_id}
+        assert len(before.revisions) == 2
+        assert len(before.links) == 1
+
+        deleted = await memory_engine.apply(
+            owner_id,
+            MemoryProposal(
+                op="delete",
+                type="relational",
+                area="self",
+                scope_kind="character",
+                character_id=character_id,
+                existing_id=memory_id,
+                expected_version=1,
+            ),
+            actor="user",
+            now=now,
+        )
+        assert deleted.applied and deleted.memory is not None
+        assert deleted.memory.status == "deleted"
+        assert deleted.memory.content == ""
+
+        async with sessions() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT status, content_cipher, key_version, "
+                        "normalized_content_hash FROM memory WHERE id = :id"
+                    ),
+                    {"id": memory_id},
+                )
+            ).one()
+            assert row.status == "deleted"
+            assert row.content_cipher is None
+            assert row.key_version is None
+            assert (
+                row.normalized_content_hash
+                == hashlib.sha256(
+                    normalize_content(content).encode("utf-8")
+                ).hexdigest()
+            )
+            revision_count = (
+                await session.execute(
+                    text("SELECT count(*) FROM memory_revision WHERE memory_id = :id"),
+                    {"id": memory_id},
+                )
+            ).scalar_one()
+            assert revision_count == 0
+            link_count = (
+                await session.execute(
+                    text(
+                        "SELECT count(*) FROM memory_link "
+                        "WHERE from_memory_id = :id OR to_memory_id = :id"
+                    ),
+                    {"id": memory_id},
+                )
+            ).scalar_one()
+            assert link_count == 0
+            outbox_topics = (
+                (
+                    await session.execute(
+                        text(
+                            "SELECT topic FROM outbox WHERE entity_id = :id "
+                            "AND entity_type = 'memory'"
+                        ),
+                        {"id": memory_id},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert outbox_topics == ["memory.deleted"]
+
+        record = await store.get(owner_id, memory_id)
+        assert record is not None
+        assert record.status == "deleted"
+        assert record.content == ""
+
+        exported = await store.export(owner_id, now)
+        assert {item.id for item in exported.memories} == {other_id}
+        assert all(item.memory_id != memory_id for item in exported.revisions)
+        assert all(item.memory_id == other_id for item in exported.revisions)
+        assert exported.links == ()
+        assert {item.entity_id for item in exported.tombstones} == {memory_id}
+        assert all(
+            item.propagation_state == "propagated" for item in exported.tombstones
+        )
+
+        recreated = await memory_engine.apply(
+            owner_id,
+            MemoryProposal(
+                type="relational",
+                area="self",
+                scope_kind="character",
+                character_id=character_id,
+                origin_character_id=character_id,
+                content=content,
+                sources=(source,),
+            ),
+            actor="memory_role",
+            origin_character_id=character_id,
+            now=now,
+        )
+        assert recreated.applied is False
+        assert recreated.kind == "skipped"
+        assert recreated.reason == "tombstoned"
+        assert recreated.memory is not None
+        assert recreated.memory.id == memory_id
+        assert recreated.memory.content == ""
     finally:
         await db_engine.dispose()

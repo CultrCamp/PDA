@@ -33,6 +33,7 @@ from pda_decision_providers.provider import (
 )
 from pda_decision_providers.rest import RestDecisionProvider
 from pda_decision_providers.systemone import TypesafeSystemOneProvider
+from pda_security.safe_destination import SafeDestinationValidator
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +46,13 @@ class DecisionClient:
         *,
         metrics: DecisionMetrics | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
+        validator: SafeDestinationValidator | None = None,
+        allow_private_network: bool = False,
     ) -> None:
         self._metrics = metrics if metrics is not None else process_decision_metrics
         self._transport = transport
+        self._validator = validator or SafeDestinationValidator()
+        self._allow_private_network = allow_private_network
         self._providers: dict[str, DecisionProviderAdapter] = {}
         self._model_routes: dict[str, str] = {}
 
@@ -93,7 +98,11 @@ class DecisionClient:
         self, config: RestDecisionProviderConfig, *, model_ids: tuple[str, ...] = ()
     ) -> RestDecisionProvider:
         adapter = RestDecisionProvider(
-            config, metrics=self._metrics, transport=self._transport
+            config,
+            metrics=self._metrics,
+            transport=self._transport,
+            validator=self._validator,
+            allow_private_network=self._allow_private_network,
         )
         self.register(adapter, model_ids=model_ids)
         return adapter
@@ -105,7 +114,11 @@ class DecisionClient:
         model_ids: tuple[str, ...] = (),
     ) -> TypesafeSystemOneProvider:
         adapter = TypesafeSystemOneProvider(
-            config, metrics=self._metrics, transport=self._transport
+            config,
+            metrics=self._metrics,
+            transport=self._transport,
+            validator=self._validator,
+            allow_private_network=self._allow_private_network,
         )
         self.register(adapter, model_ids=model_ids)
         return adapter

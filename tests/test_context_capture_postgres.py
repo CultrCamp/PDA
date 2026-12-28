@@ -1760,6 +1760,64 @@ def test_cleanup_expired_uses_updated_retention_and_scrubs(
     asyncio.run(exercise())
 
 
+def test_cleanup_expired_writes_tombstones_for_expired_captures_only(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+            expired_character = _step(
+                owner_id,
+                started_at=now - timedelta(days=4),
+                character_name="Aria",
+            )
+            expired_shared = _step(
+                owner_id,
+                started_at=now - timedelta(days=4, seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            active_character = _step(
+                owner_id,
+                started_at=now - timedelta(days=1),
+                character_name="Aria",
+            )
+            for item in (expired_character, expired_shared, active_character):
+                await store.record(item)
+            await store.update_settings(owner_id, enabled=True, retention_days=3)
+            assert await store.cleanup_expired(owner_id, now) == 2
+
+            tombstones = await _capture_tombstones(
+                sessions,
+                [
+                    expired_character.id,
+                    expired_shared.id,
+                    active_character.id,
+                ],
+            )
+            assert set(tombstones) == {expired_character.id, expired_shared.id}
+            assert tombstones[expired_character.id]["scope_kind"] == "character"
+            assert tombstones[expired_shared.id]["scope_kind"] == "owner_shared"
+            for step_id in (expired_character.id, expired_shared.id):
+                assert tombstones[step_id]["propagation_state"] == "propagated"
+                assert tombstones[step_id]["deleted_at"] == now
+                assert tombstones[step_id]["version"] == 1
+            assert active_character.id not in tombstones
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
 def test_storage_summary_counts_active_owner_captures_only(
     postgres_dsn: str,
 ) -> None:
@@ -2108,6 +2166,65 @@ def test_api_capture_settings_summary_delete_and_audit(
                         headers={"Origin": ORIGIN},
                     )
                 ).status_code == 401
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_delete_all_writes_tombstones_for_all_soft_deleted_captures(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            other_owner = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            base = datetime(2026, 12, 27, 13, 0, tzinfo=UTC)
+            character_step = _step(owner_id, started_at=base, character_name="Aria")
+            shared_step = _step(
+                owner_id,
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+            )
+            for item in (character_step, shared_step):
+                await store.record(item)
+
+            other_result = await store.delete_all(
+                other_owner, now=base + timedelta(minutes=1)
+            )
+            assert other_result.deleted_count == 0
+            assert (
+                await _capture_tombstones(sessions, [character_step.id, shared_step.id])
+                == {}
+            )
+            state = await _capture_state(sessions, owner_id)
+            _assert_intact(state, character_step.id)
+            _assert_intact(state, shared_step.id)
+
+            deleted_at = base + timedelta(minutes=5)
+            result = await store.delete_all(owner_id, now=deleted_at)
+            assert result.deleted_count == 2
+
+            tombstones = await _capture_tombstones(
+                sessions,
+                [character_step.id, shared_step.id],
+            )
+            assert set(tombstones) == {character_step.id, shared_step.id}
+            assert tombstones[character_step.id]["scope_kind"] == "character"
+            assert tombstones[shared_step.id]["scope_kind"] == "owner_shared"
+            for step_id in (character_step.id, shared_step.id):
+                assert tombstones[step_id]["propagation_state"] == "propagated"
+                assert tombstones[step_id]["deleted_at"] == deleted_at
+                assert tombstones[step_id]["version"] == 1
         finally:
             await engine.dispose()
 
@@ -2520,7 +2637,7 @@ def test_memory_delete_shared_soft_deletes_recalled_and_empty_list_captures(
             store = PostgresContextCapture(sessions, cipher)
             now = datetime(2026, 12, 26, 6, 0, tzinfo=UTC)
             memory_engine = MemoryEngine(
-                PostgresMemoryStore(sessions), clock=lambda: now
+                PostgresMemoryStore(sessions, cipher), clock=lambda: now
             )
             created = await memory_engine.apply(
                 owner_id,
@@ -2707,7 +2824,7 @@ def test_memory_delete_character_soft_deletes_recalled_and_same_character_empty_
             store = PostgresContextCapture(sessions, cipher)
             now = datetime(2026, 12, 26, 7, 0, tzinfo=UTC)
             memory_engine = MemoryEngine(
-                PostgresMemoryStore(sessions), clock=lambda: now
+                PostgresMemoryStore(sessions, cipher), clock=lambda: now
             )
             created = await memory_engine.apply(
                 owner_id,
@@ -3460,6 +3577,107 @@ def test_context_capture_evicts_oldest_active_captured_rows_over_total_limit(
                 row.stored_bytes for row in rows if row.capture_status == "captured"
             )
             assert total_captured <= payload_size * 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_capacity_eviction_writes_tombstones_for_evicted_rows_only(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            components = _components(
+                uuid4(),
+                [
+                    (
+                        "messages",
+                        "conversation_history",
+                        "E" * 100,
+                        {"turn_id": "t", "message_index": 0},
+                    )
+                ],
+            )
+            payload_size = prepare_capture_payload(
+                components, step_max_bytes=4096
+            ).stored_bytes
+            assert payload_size >= 64
+            store = PostgresContextCapture(
+                sessions,
+                cipher,
+                step_max_bytes=payload_size,
+                total_max_bytes=payload_size,
+            )
+            base = datetime(2026, 12, 27, 3, 30, tzinfo=UTC)
+            missing = _step(
+                owner_id,
+                started_at=base - timedelta(seconds=1),
+                components=components,
+            )
+            await store.record_missing(missing, reason="store_unavailable")
+            evicted_character = _step(
+                owner_id,
+                started_at=base,
+                character_name="Aria",
+                components=components,
+            )
+            evicted_shared = _step(
+                owner_id,
+                started_at=base + timedelta(seconds=1),
+                character_name=None,
+                bundle_version=None,
+                components=components,
+            )
+            kept = _step(
+                owner_id,
+                started_at=base + timedelta(seconds=2),
+                components=components,
+            )
+            await store.record(evicted_character)
+            await store.record(evicted_shared)
+            await store.record(kept)
+
+            async with sessions() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(context_capture.c.id).where(
+                                context_capture.c.owner_id == owner_id
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert set(rows) == {missing.id, kept.id}
+
+            tombstones = await _capture_tombstones(
+                sessions,
+                [
+                    missing.id,
+                    evicted_character.id,
+                    evicted_shared.id,
+                    kept.id,
+                ],
+            )
+            assert set(tombstones) == {evicted_character.id, evicted_shared.id}
+            assert tombstones[evicted_character.id]["scope_kind"] == "character"
+            assert tombstones[evicted_shared.id]["scope_kind"] == "owner_shared"
+            for step_id in (evicted_character.id, evicted_shared.id):
+                assert tombstones[step_id]["propagation_state"] == "propagated"
+                assert tombstones[step_id]["version"] == 1
+                assert tombstones[step_id]["deleted_at"] is not None
+            assert missing.id not in tombstones
+            assert kept.id not in tombstones
         finally:
             await engine.dispose()
 

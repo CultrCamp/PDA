@@ -103,12 +103,15 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         )
         assert again == []
         current = await manager.get(owner, by_label["시계"].id)
+        assert current.source is IntegrationSource.BUNDLED
         assert current.enabled is False
         assert current.widget_enabled is True
         assert current.args == ("clock", "--timezone", "UTC")
         calendar = await manager.get(owner, by_label["달력"].id)
+        assert calendar.source is IntegrationSource.BUNDLED
         assert calendar.args == ("calendar", "--timezone", "UTC")
         schedule = await manager.get(owner, by_label["일정"].id)
+        assert schedule.source is IntegrationSource.BUNDLED
         assert schedule.enabled is False
         assert schedule.widget_enabled is True
         assert schedule.args == (
@@ -238,9 +241,11 @@ def test_reconciliation_updates_clock_and_calendar_and_preserves_user_state(
         current = {item.label: item for item in await manager.list_integrations(owner)}
         assert len(current) == 4
         assert current["시계"].args == ("clock", "--timezone", "Europe/Berlin")
+        assert current["시계"].source is IntegrationSource.BUNDLED
         assert current["시계"].enabled is False
         assert current["시계"].widget_enabled is True
         assert current["달력"].args == ("calendar", "--timezone", "Europe/Berlin")
+        assert current["달력"].source is IntegrationSource.BUNDLED
         assert current["달력"].enabled is True
         assert current["달력"].widget_enabled is False
         assert current["일정"].args == (
@@ -295,11 +300,18 @@ def test_reconciliation_continues_after_one_bundled_spec_fails(
             owner_id: UUID,
             integration_id: UUID,
             patch: IntegrationUpdate,
+            *,
+            preserve_bundled: bool = False,
         ) -> Integration:
             if integration_id == clock_id and not failed:
                 failed.append(integration_id)
                 raise RuntimeError("update failed")
-            return await real_update(owner_id, integration_id, patch)
+            return await real_update(
+                owner_id,
+                integration_id,
+                patch,
+                preserve_bundled=preserve_bundled,
+            )
 
         monkeypatch.setattr(manager, "update", flaky_update)
 

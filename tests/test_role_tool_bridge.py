@@ -16,7 +16,13 @@ from pda_agent_runtime.specialist.tools import (
     role_tool_alias,
 )
 from pda_agent_runtime.specialist.types import IntakeMetadata
-from pda_agents import AgentManifest, AgentManifestRegistry, AgentRole
+from pda_agents import (
+    AgentManifest,
+    AgentManifestRegistry,
+    AgentRole,
+    EffectPolicySpec,
+    EffectSpec,
+)
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import LLMToolCall
 from pda_security.service import ToolService
@@ -133,8 +139,15 @@ def _intake(
     )
 
 
-def _manifest(role: AgentRole = AgentRole.SECRETARY) -> AgentManifest:
-    return AgentManifestRegistry.load_default().get(role)
+def _manifest(
+    role: AgentRole = AgentRole.SECRETARY,
+    *,
+    effect_policy: EffectPolicySpec | None = None,
+) -> AgentManifest:
+    manifest = AgentManifestRegistry.load_default().get(role)
+    if effect_policy is not None:
+        return manifest.model_copy(update={"effect_policy": effect_policy})
+    return manifest
 
 
 def _call(
@@ -160,7 +173,13 @@ def test_bridge_exposes_intersection_of_manifest_policy_and_resource_rules() -> 
     service, _ = _service(tools)
     bridge = RoleToolBridge(
         service,
-        _manifest(AgentRole.SECRETARY),
+        _manifest(
+            AgentRole.SECRETARY,
+            effect_policy=EffectPolicySpec(
+                mode="scoped_write",
+                effects=(EffectSpec(effect="scoped_write", decision="allow"),),
+            ),
+        ),
         _intake(AgentRole.SECRETARY),
         tool_classes={
             "cal.read": "secretary_read",
@@ -538,3 +557,150 @@ def test_temporary_mode_blocks_persistent_write_effects() -> None:
         assert any(audit.code == "temporary_mode_denied" for audit in denied)
 
     asyncio.run(exercise())
+
+
+def test_scoped_write_with_empty_effects_denies_writes_fail_closed() -> None:
+    async def exercise() -> None:
+        read_tool, read_calls = _registered("cal.read", Effect.CALENDAR_READ)
+        write_tool, write_calls = _registered("cal.write", Effect.CALENDAR_WRITE)
+        service, store = _service([read_tool, write_tool])
+        manifest = _manifest(AgentRole.SECRETARY)
+        assert manifest.effect_policy.mode == "scoped_write"
+        assert manifest.effect_policy.effects == ()
+        bridge = RoleToolBridge(
+            service,
+            manifest,
+            _intake(AgentRole.SECRETARY),
+            tool_classes={
+                "cal.read": "secretary_read",
+                "cal.write": "secretary_write",
+            },
+        )
+
+        assert {definition.name for definition in bridge.definitions} == {
+            role_tool_alias("cal.read")
+        }
+        assert (
+            bridge.denied[role_tool_alias("cal.write")].code == "effect_policy_denied"
+        )
+        blocked = await bridge.execute(
+            _call(role_tool_alias("cal.write")), request_id=uuid4(), step_index=0
+        )
+        allowed = await bridge.execute(
+            _call(role_tool_alias("cal.read")), request_id=uuid4(), step_index=0
+        )
+        assert '"code":"effect_policy_denied"' in blocked
+        assert '"status":"succeeded"' in allowed
+        assert write_calls == []
+        assert len(read_calls) == 1
+        denied = [audit for audit in store.audit if audit.event == "denied"]
+        assert any(audit.code == "effect_policy_denied" for audit in denied)
+
+    asyncio.run(exercise())
+
+
+def test_read_only_and_proposal_only_deny_write_effects() -> None:
+    for role, mode in (
+        (AgentRole.INFRASTRUCTURE, "read_only"),
+        (AgentRole.RESEARCH, "proposal_only"),
+    ):
+        read_tool, _ = _registered(
+            "cal.read",
+            Effect.CALENDAR_READ,
+            roles=frozenset({role.value}),
+        )
+        write_tool, write_calls = _registered(
+            "cal.write",
+            Effect.CALENDAR_WRITE,
+            roles=frozenset({role.value}),
+        )
+        service, _ = _service([read_tool, write_tool])
+        manifest = _manifest(role)
+        assert manifest.effect_policy.mode == mode
+        tool_class = manifest.allowed_tool_classes[0]
+        tool_classes = {
+            "cal.read": tool_class,
+            "cal.write": tool_class,
+        }
+        bridge = RoleToolBridge(
+            service,
+            manifest,
+            _intake(role),
+            tool_classes=tool_classes,
+        )
+
+        assert {definition.name for definition in bridge.definitions} == {
+            role_tool_alias("cal.read")
+        }
+        assert (
+            bridge.denied[role_tool_alias("cal.write")].code == "effect_policy_denied"
+        )
+        assert write_calls == []
+
+
+def test_deterministic_effect_policy_denies_all_tool_exposure() -> None:
+    read_tool, read_calls = _registered("cal.read", Effect.CALENDAR_READ)
+    service, _ = _service([read_tool])
+    manifest = _manifest(
+        AgentRole.SECRETARY,
+        effect_policy=EffectPolicySpec(mode="deterministic", effects=()),
+    )
+    bridge = RoleToolBridge(
+        service,
+        manifest,
+        _intake(AgentRole.SECRETARY),
+        tool_classes={"cal.read": "secretary_read"},
+    )
+
+    assert bridge.definitions == ()
+    assert bridge.denied[role_tool_alias("cal.read")].code == "effect_policy_denied"
+    assert read_calls == []
+
+
+def test_scoped_write_explicit_deny_overrides_declared_allow() -> None:
+    write_tool, write_calls = _registered("cal.write", Effect.CALENDAR_WRITE)
+    service, _ = _service([write_tool])
+    manifest = _manifest(
+        AgentRole.SECRETARY,
+        effect_policy=EffectPolicySpec(
+            mode="scoped_write",
+            effects=(
+                EffectSpec(effect="scoped_write", decision="allow"),
+                EffectSpec(effect="scoped_write", decision="deny"),
+            ),
+        ),
+    )
+    bridge = RoleToolBridge(
+        service,
+        manifest,
+        _intake(AgentRole.SECRETARY),
+        tool_classes={"cal.write": "secretary_write"},
+    )
+
+    assert bridge.definitions == ()
+    assert bridge.denied[role_tool_alias("cal.write")].code == "effect_policy_denied"
+    assert write_calls == []
+
+
+def test_bridge_principal_authenticated_flag_follows_principal_mode() -> None:
+    registered, _ = _registered("cal.read", Effect.CALENDAR_READ)
+    service, _ = _service([registered])
+    enforce = RoleToolBridge(
+        service,
+        _manifest(AgentRole.SECRETARY),
+        _intake(AgentRole.SECRETARY),
+        tool_classes={"cal.read": "secretary_read"},
+        mode="enforce",
+    )
+    disabled = RoleToolBridge(
+        service,
+        _manifest(AgentRole.SECRETARY),
+        _intake(AgentRole.SECRETARY),
+        tool_classes={"cal.read": "secretary_read"},
+        mode="disabled",
+    )
+
+    assert enforce.principal.mode == "enforce"
+    assert enforce.principal.authenticated is True
+    assert disabled.principal.mode == "disabled"
+    assert disabled.principal.authenticated is False

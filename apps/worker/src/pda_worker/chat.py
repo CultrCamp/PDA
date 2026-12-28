@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -149,6 +149,7 @@ class ChatWorker:
         frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
+        result_allowlists: Mapping[str, Collection[str]] | None = None,
     ) -> None:
         self._store = store
         self._main = main
@@ -168,6 +169,7 @@ class ChatWorker:
         self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
+        self._result_allowlists = result_allowlists
         if (
             not math.isfinite(lease_renew_interval_seconds)
             or not 0 < lease_renew_interval_seconds <= 2
@@ -295,7 +297,7 @@ class ChatWorker:
             owner_id=owner_id,
             session_id=None,
             mode=self._principal_mode,
-            authenticated=True,
+            authenticated=self._principal_mode == "enforce",
             role="owner",
             source="agent",
         )
@@ -316,6 +318,7 @@ class ChatWorker:
                 job_id=claim.turn.id,
                 mcp_manager=self._mcp_manager,
                 widget_engine=self._widget_engine,
+                result_allowlists=self._result_allowlists,
                 revalidate_principal=revalidate_principal,
             )
         except Exception:  # noqa: BLE001 - catalog failure falls back to no tools.
