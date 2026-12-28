@@ -195,6 +195,7 @@ def test_main_chat_turn_executes_enabled_mcp_tool_and_returns_final_answer(
                 label="monitoring",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"status": "server_read"}},
             ),
         )
         widget_engine = WidgetEngine(integrations)
@@ -383,6 +384,12 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
                 label="monitoring",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint="https://mcp.example.test/mcp",
+                config_schema={
+                    "tool_effects": {
+                        "status_a": "server_read",
+                        "status_b": "server_read",
+                    }
+                },
             ),
         )
         tool_store = MemoryToolStore()
@@ -455,7 +462,12 @@ def test_mcp_discovery_classifies_non_read_only_tools_as_deny() -> None:
                 label="monitoring",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint="https://mcp.example.test/mcp",
-                config_schema={"tool_effects": {"configured": "server_write"}},
+                config_schema={
+                    "tool_effects": {
+                        "status": "server_read",
+                        "configured": "server_write",
+                    }
+                },
             ),
         )
         tools = {
@@ -664,6 +676,7 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
                 label="monitoring",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"status": "server_read"}},
             ),
         )
         await integrations.replace_tools(

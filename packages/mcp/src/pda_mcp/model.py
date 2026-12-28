@@ -260,7 +260,7 @@ class IntegrationTool(Model):
     name: Identifier
     description: str = ""
     schema_hash: str = ""
-    effect: Effect = Effect.SERVER_READ
+    effect: Effect = Effect.SERVER_WRITE
     enabled: bool = True
 
 

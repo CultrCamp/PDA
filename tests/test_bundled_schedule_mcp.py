@@ -27,6 +27,7 @@ from pda_mcp.model import (
     Integration,
     IntegrationCreate,
     IntegrationKind,
+    IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
 )
@@ -535,6 +536,7 @@ def test_schedule_widget_capability_renders_escaped_items() -> None:
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         widgets = await manager.list_widgets(owner, integration.id)
         assert [item.widget_id for item in widgets] == ["schedule.items"]
@@ -589,6 +591,7 @@ def test_schedule_stdio_transport_persists_and_blocks_disabled_tools(
                 ),
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -653,6 +656,7 @@ def test_schedule_stdio_uses_configured_default_timezone(tmp_path: Path) -> None
                     "America/New_York",
                 ),
             ),
+            source=IntegrationSource.BUNDLED,
         )
         created = await manager.call_tool(
             owner,
@@ -696,6 +700,7 @@ def test_schedule_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -747,6 +752,7 @@ def test_schedule_tools_run_through_policy_audit_and_idempotency_wrapper() -> No
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
             ),
+            source=IntegrationSource.BUNDLED,
         )
         registered = await build_owner_tools(manager, owner)
         assert {

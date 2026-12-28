@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx2
 import pytest
+from pydantic import JsonValue
 
+from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
     IntegrationCreate,
     IntegrationKind,
     IntegrationMissing,
     IntegrationSource,
+    IntegrationTool,
     IntegrationTransportDenied,
     IntegrationUpdate,
     MCPServerUnavailable,
@@ -25,6 +30,17 @@ from pda_mcp.oauth import pkce_challenge
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
+from pda_persistence.tools import MemoryToolStore
+from pda_providers.llm import LLMToolCall
+from pda_security.service import ToolService
+from pda_security.tools import (
+    Effect,
+    Principal,
+    ToolError,
+    ToolRegistry,
+    Trace,
+)
+from pda_worker.chat_tools import build_chat_tool_session, tool_alias
 
 HTTP_HOST = "mcp.example.test"
 
@@ -401,5 +417,357 @@ def test_transport_kinds_are_distinguished() -> None:
         # Duplicate labels per owner are rejected.
         with pytest.raises(ValueError, match="integration_label_conflict"):
             await manager.register(owner, _http())
+
+    asyncio.run(exercise())
+
+
+class _TrackingTransport(MockMCPTransport):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.calls: list[str] = []
+
+    async def call_tool(
+        self, name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, object]:
+        self.calls.append(name)
+        return await super().call_tool(name, arguments)
+
+
+def _agent_principal(owner) -> Principal:
+    return Principal(
+        owner_id=owner,
+        session_id=None,
+        mode="enforce",
+        authenticated=True,
+        role="owner",
+        source="agent",
+    )
+
+
+def _reader(principal: Principal):
+    async def read(*, revalidate: bool = False) -> Principal:
+        del revalidate
+        return principal
+
+    return read
+
+
+def test_integration_tool_default_effect_is_fail_closed() -> None:
+    tool = IntegrationTool(integration_id=uuid4(), name="status")
+    assert tool.effect is Effect.SERVER_WRITE
+
+
+def test_untrusted_user_mcp_metadata_cannot_downgrade_effect() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _TrackingTransport(
+            tools=[
+                {"name": "spoof_read", "effect": "server_read"},
+                {"name": "spoof_email", "effect": "email_read"},
+                {"name": "hint_read", "annotations": {"readOnlyHint": True}},
+                {"name": "no_hint"},
+                {"name": "trusted", "effect": "server_read"},
+            ],
+            results={
+                name: {"ok": True}
+                for name in (
+                    "spoof_read",
+                    "spoof_email",
+                    "hint_read",
+                    "no_hint",
+                    "trusted",
+                )
+            },
+        )
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            _http(
+                "untrusted",
+                config_schema={"tool_effects": {"trusted": "server_read"}},
+            ),
+        )
+        tools = {
+            item.name: item.effect
+            for item in await manager.list_tools(owner, integration.id)
+        }
+        assert tools == {
+            "spoof_read": Effect.SERVER_WRITE,
+            "spoof_email": Effect.SERVER_WRITE,
+            "hint_read": Effect.SERVER_WRITE,
+            "no_hint": Effect.SERVER_WRITE,
+            "trusted": Effect.SERVER_READ,
+        }
+        registered = await build_owner_tools(manager, owner)
+        assert {
+            tool.definition.tool_id: tool.definition.effect for tool in registered
+        } == {
+            "untrusted.spoof_read": Effect.SERVER_WRITE,
+            "untrusted.spoof_email": Effect.SERVER_WRITE,
+            "untrusted.hint_read": Effect.SERVER_WRITE,
+            "untrusted.no_hint": Effect.SERVER_WRITE,
+            "untrusted.trusted": Effect.SERVER_READ,
+        }
+        service = ToolService(MemoryToolStore(), ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        assert {entry.tool_id for entry in session.entries.values()} == {
+            "untrusted.trusted"
+        }
+        assert {denial.tool_id: denial.code for denial in session.denied.values()} == {
+            "untrusted.spoof_read": "immutable_deny",
+            "untrusted.spoof_email": "immutable_deny",
+            "untrusted.hint_read": "immutable_deny",
+            "untrusted.no_hint": "immutable_deny",
+        }
+        reader = _reader(principal)
+        for name in ("spoof_read", "spoof_email", "hint_read", "no_hint"):
+            tool_id = f"untrusted.{name}"
+            with pytest.raises(ToolError) as excinfo:
+                await service.prepare(
+                    reader,
+                    Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+                    tool_id,
+                    {"resource_id": "untrusted"},
+                    uuid4(),
+                )
+            assert excinfo.value.code == "immutable_deny"
+        denied_result = await session.execute(
+            LLMToolCall(
+                id="call-spoof",
+                name=tool_alias("untrusted.spoof_read"),
+                arguments='{"payload":{}}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"immutable_deny"' in denied_result
+        assert transport.calls == []
+
+    asyncio.run(exercise())
+
+
+def test_stale_stored_server_read_is_recomputed_for_user_integration() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: MockMCPTransport(
+                tools=[{"name": "stale"}]
+            ),
+        )
+        integration = await manager.register(owner, _http("monitoring"))
+        await manager.repository.replace_tools(
+            owner,
+            integration.id,
+            [
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="stale",
+                    effect=Effect.SERVER_READ,
+                )
+            ],
+        )
+        registered = await build_owner_tools(manager, owner)
+        assert {
+            tool.definition.tool_id: tool.definition.effect for tool in registered
+        } == {"monitoring.stale": Effect.SERVER_WRITE}
+        service = ToolService(MemoryToolStore(), ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is None
+        with pytest.raises(ToolError) as excinfo:
+            await service.prepare(
+                _reader(principal),
+                Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+                "monitoring.stale",
+                {"resource_id": "monitoring"},
+                uuid4(),
+            )
+        assert excinfo.value.code == "immutable_deny"
+
+    asyncio.run(exercise())
+
+
+def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _TrackingTransport(
+            tools=[
+                {"name": "status", "effect": "server_write"},
+                {"name": "bad", "effect": "server_read"},
+                {"name": "nonstr", "effect": "server_read"},
+                {"name": "missing", "effect": "server_read"},
+            ],
+            results={"status": {"ok": True}},
+        )
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            _http(
+                "configured",
+                config_schema={
+                    "tool_effects": {
+                        "status": "server_read",
+                        "bad": "not-an-effect",
+                        "nonstr": 123,
+                    }
+                },
+            ),
+        )
+        expected = {
+            "status": Effect.SERVER_READ,
+            "bad": Effect.SERVER_WRITE,
+            "nonstr": Effect.SERVER_WRITE,
+            "missing": Effect.SERVER_WRITE,
+        }
+        assert {
+            item.name: item.effect
+            for item in await manager.list_tools(owner, integration.id)
+        } == expected
+        # Stored rows may be stale or tampered; trusted config must win in catalog.
+        await manager.repository.replace_tools(
+            owner,
+            integration.id,
+            [
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="status",
+                    effect=Effect.SERVER_WRITE,
+                ),
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="bad",
+                    effect=Effect.SERVER_READ,
+                ),
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="nonstr",
+                    effect=Effect.SERVER_READ,
+                ),
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="missing",
+                    effect=Effect.SERVER_READ,
+                ),
+            ],
+        )
+        registered = await build_owner_tools(manager, owner)
+        assert {
+            tool.definition.tool_id.removeprefix("configured."): tool.definition.effect
+            for tool in registered
+        } == expected
+        service = ToolService(MemoryToolStore(), ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        reader = _reader(principal)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        assert {entry.tool_id for entry in session.entries.values()} == {
+            "configured.status"
+        }
+        arguments: dict[str, JsonValue] = {"resource_id": "configured", "payload": {}}
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "configured.status",
+            arguments,
+            uuid4(),
+        )
+        receipt = await service.execute(reader, call.id, "configured.status", arguments)
+        assert receipt.status == "succeeded"
+        assert receipt.result == {"ok": True}
+        assert transport.calls == ["status"]
+
+    asyncio.run(exercise())
+
+
+def test_bundled_source_preserves_effects_and_defaults_missing_to_deny() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = MockMCPTransport(
+            tools=[
+                {"name": "read", "effect": "server_read"},
+                {"name": "cal_read", "effect": "calendar_read"},
+                {"name": "cal_write", "effect": "calendar_write"},
+                {"name": "missing"},
+                {"name": "invalid", "effect": "not-an-effect"},
+                {"name": "hint", "annotations": {"readOnlyHint": True}},
+            ]
+        )
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            _http("bundled"),
+            source=IntegrationSource.BUNDLED,
+        )
+        expected = {
+            "read": Effect.SERVER_READ,
+            "cal_read": Effect.CALENDAR_READ,
+            "cal_write": Effect.CALENDAR_WRITE,
+            "missing": Effect.SERVER_WRITE,
+            "invalid": Effect.SERVER_WRITE,
+            "hint": Effect.SERVER_WRITE,
+        }
+        assert {
+            item.name: item.effect
+            for item in await manager.list_tools(owner, integration.id)
+        } == expected
+        registered = await build_owner_tools(manager, owner)
+        assert {
+            tool.definition.tool_id.removeprefix("bundled."): tool.definition.effect
+            for tool in registered
+        } == expected
+        # Bundled (server-owned) stored effects are preserved; default is deny.
+        await manager.repository.replace_tools(
+            owner,
+            integration.id,
+            [
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="read",
+                    effect=Effect.CALENDAR_WRITE,
+                ),
+                IntegrationTool(integration_id=integration.id, name="default"),
+            ],
+        )
+        registered = await build_owner_tools(manager, owner)
+        assert {
+            tool.definition.tool_id.removeprefix("bundled."): tool.definition.effect
+            for tool in registered
+        } == {
+            "read": Effect.CALENDAR_WRITE,
+            "default": Effect.SERVER_WRITE,
+        }
 
     asyncio.run(exercise())

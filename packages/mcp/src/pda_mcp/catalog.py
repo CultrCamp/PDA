@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from pda_mcp.manager import MCPManager
+from pda_mcp.manager import MCPManager, classify_tool_effect
 from pda_mcp.model import Integration, IntegrationKind, IntegrationTool
 from pda_mcp.registry import MCPToolArguments
 from pda_security.tools import (
@@ -84,10 +84,15 @@ async def build_owner_tools(
             if not item.enabled:
                 continue
             tool_id, resource_id = _tool_ids(integration, item)
+            effective_effect = (
+                effect
+                if effect is not None
+                else classify_tool_effect(integration, item.name, item.effect)
+            )
             try:
                 definition = ToolDefinition(
                     tool_id=tool_id,
-                    effect=effect if effect is not None else item.effect,
+                    effect=effective_effect,
                     argument_type=MCPToolArguments,
                     roles=frozenset({"owner"}),
                     resources=frozenset({resource_id}),

@@ -24,6 +24,7 @@ from pda_mcp.model import (
     Integration,
     IntegrationCreate,
     IntegrationKind,
+    IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
 )
@@ -177,6 +178,7 @@ def test_clock_widget_capability_renders_registered_template() -> None:
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         raw_widgets = await MemoryBundledClient(_clock()).list_widgets()
         assert [item["widget_id"] for item in raw_widgets] == ["clock.time"]
@@ -215,6 +217,7 @@ def test_clock_tools_run_through_policy_audit_and_idempotency_wrapper() -> None:
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
             ),
+            source=IntegrationSource.BUNDLED,
         )
         registered = await build_owner_tools(manager, owner)
         assert {item.definition.tool_id for item in registered} == {
@@ -274,6 +277,7 @@ def test_clock_stdio_transport_exposes_schemas_and_blocks_disabled_tools() -> No
                 args=("clock", "--timezone", "Asia/Seoul"),
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -320,6 +324,7 @@ def test_clock_http_transport_exposes_schemas_and_blocks_disabled_tools() -> Non
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)

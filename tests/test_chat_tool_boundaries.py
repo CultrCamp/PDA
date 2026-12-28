@@ -98,6 +98,7 @@ async def _monitoring_manager(
             label="monitoring",
             kind=IntegrationKind.MCP_HTTP,
             endpoint="https://mcp.example.test/mcp",
+            config_schema={"tool_effects": {"status": "server_read"}},
         ),
     )
     return manager, transport

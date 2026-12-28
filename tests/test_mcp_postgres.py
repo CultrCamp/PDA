@@ -79,6 +79,7 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                     auth_type="bearer",
                     secret="mcp-pg-secret-value",
                     widget_enabled=True,
+                    config_schema={"tool_effects": {"status": "server_write"}},
                 ),
             )
             assert created.secret_ref == f"secret://mcp/{created.id}"

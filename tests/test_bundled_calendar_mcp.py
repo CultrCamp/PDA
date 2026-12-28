@@ -21,6 +21,7 @@ from pda_mcp.model import (
     Integration,
     IntegrationCreate,
     IntegrationKind,
+    IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
 )
@@ -314,6 +315,7 @@ def test_calendar_widget_capability_renders_registered_template() -> None:
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         widgets = await manager.list_widgets(owner, integration.id)
         assert [item.widget_id for item in widgets] == ["calendar.date"]
@@ -361,6 +363,7 @@ def test_calendar_stdio_transport_exposes_schemas_and_blocks_disabled_tools() ->
                 args=("calendar", "--timezone", "Asia/Seoul"),
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -411,6 +414,7 @@ def test_calendar_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 widget_enabled=True,
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tools = {
             item.name: item for item in await manager.list_tools(owner, integration.id)
@@ -457,6 +461,7 @@ def test_calendar_tools_run_through_policy_audit_and_timeout_wrapper() -> None:
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
             ),
+            source=IntegrationSource.BUNDLED,
         )
         registered = await build_owner_tools(manager, owner)
         assert {
