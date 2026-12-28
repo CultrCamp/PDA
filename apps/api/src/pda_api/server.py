@@ -5,8 +5,10 @@ import asyncio
 import datetime
 import ipaddress
 import logging
+import logging.handlers
 import os
 import secrets
+import stat
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
@@ -95,6 +97,8 @@ from pda_persistence.db import (
 )
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
+    DEFAULT_LOG_BACKUP_COUNT,
+    DEFAULT_LOG_MAX_BYTES,
     DEFAULT_ORIGIN,
     ServerEnvConfig,
     build_redis_client,
@@ -1012,7 +1016,80 @@ _QUIET_LOGGERS = ("aiosqlite",)
 _log_file_handler: logging.FileHandler | None = None
 
 
-def _configure_logging(*, debug: bool, log_file: Path | None = None) -> None:
+def _restrict_log_permissions(path: Path, mode: int) -> None:
+    if os.name != "posix":
+        return
+    with suppress(OSError):
+        os.chmod(path, mode)
+
+
+class _SecureRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """Size-rotating log handler that keeps files owner-only on POSIX."""
+
+    def _open(self):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        descriptor = os.open(self.baseFilename, flags, 0o600)
+        try:
+            stream = os.fdopen(
+                descriptor,
+                self.mode,
+                encoding=self.encoding,
+                errors=self.errors,
+            )
+        except BaseException:
+            os.close(descriptor)
+            raise
+        _restrict_log_permissions(Path(self.baseFilename), 0o600)
+        return stream
+
+    def doRollover(self) -> None:
+        super().doRollover()
+        _restrict_log_permissions(Path(self.baseFilename), 0o600)
+        for index in range(1, self.backupCount + 1):
+            _restrict_log_permissions(
+                Path(f"{self.baseFilename}.{index}"), 0o600
+            )
+
+
+def _tighten_existing_log_directory(directory: Path) -> None:
+    if os.name != "posix":
+        return
+    try:
+        mode = directory.stat().st_mode
+    except OSError:
+        return
+    if mode & (stat.S_ISVTX | stat.S_IWOTH):
+        logger.warning(
+            "log_directory_permissions_skipped path=%s sticky=%s world_writable=%s",
+            directory.name,
+            bool(mode & stat.S_ISVTX),
+            bool(mode & stat.S_IWOTH),
+        )
+        return
+    _restrict_log_permissions(directory, 0o700)
+
+
+def _prepare_log_path(target: Path) -> None:
+    parent = target.parent
+    parent_created = not parent.exists()
+    parent.mkdir(parents=True, exist_ok=True)
+    if target.is_dir():
+        raise IsADirectoryError(str(target))
+    if parent_created:
+        _restrict_log_permissions(parent, 0o700)
+    else:
+        _tighten_existing_log_directory(parent)
+    if target.exists():
+        _restrict_log_permissions(target, 0o600)
+
+
+def _configure_logging(
+    *,
+    debug: bool,
+    log_file: Path | None = None,
+    log_max_bytes: int = DEFAULT_LOG_MAX_BYTES,
+    log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
+) -> None:
     global _log_file_handler
     level = logging.DEBUG if debug else logging.INFO
     logging.basicConfig(level=level, format=_LOG_FORMAT)
@@ -1025,8 +1102,18 @@ def _configure_logging(*, debug: bool, log_file: Path | None = None) -> None:
     if log_file is None:
         return
     target = log_file.expanduser().resolve()
+    max_bytes = log_max_bytes if log_max_bytes > 0 else DEFAULT_LOG_MAX_BYTES
+    backup_count = max(log_backup_count, 0)
     current = _log_file_handler
-    if current is not None and current.baseFilename == str(target):
+    if (
+        current is not None
+        and current.baseFilename == str(target)
+        and isinstance(current, _SecureRotatingFileHandler)
+        and current.maxBytes == max_bytes
+        and current.backupCount == backup_count
+    ):
+        _tighten_existing_log_directory(target.parent)
+        _restrict_log_permissions(target, 0o600)
         current.setLevel(level)
         return
     if current is not None:
@@ -1034,8 +1121,13 @@ def _configure_logging(*, debug: bool, log_file: Path | None = None) -> None:
         current.close()
         _log_file_handler = None
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(target, encoding="utf-8")
+        _prepare_log_path(target)
+        handler = _SecureRotatingFileHandler(
+            target,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
     except OSError as exc:
         root.warning(
             "log_file_unavailable path=%s error=%s", target.name, type(exc).__name__
@@ -1080,7 +1172,12 @@ def create_server_app_from_config() -> FastAPI:
     install = load_boot_install_config(yaml_path)
     if install is None:
         return create_bootstrap_setup_app(config_path=yaml_path)
-    _configure_logging(debug=install.server.debug, log_file=install.server.log_file)
+    _configure_logging(
+        debug=install.server.debug,
+        log_file=install.server.log_file,
+        log_max_bytes=install.server.log_max_bytes,
+        log_backup_count=install.server.log_backup_count,
+    )
     return create_server_app(
         install.server,
         config_path=yaml_path,
@@ -1142,9 +1239,12 @@ def main(argv: list[str] | None = None) -> None:
             continue
         config = install.server
         debug = config.debug
-        _configure_logging(debug=debug, log_file=config.log_file)
         host, port = _listen_address(config.origin)
         if debug:
+            # The reloader parent must not open the log file: the spawned
+            # factory child owns the rotating handler. Two processes rotating
+            # the same file fails on Windows (WinError 32).
+            _configure_logging(debug=debug)
             os.environ[CONFIG_FILE_ENV] = str(yaml_path)
             uvicorn.run(
                 "pda_api.server:create_server_app_from_config",
@@ -1171,6 +1271,12 @@ def main(argv: list[str] | None = None) -> None:
                 ],
             )
             return
+        _configure_logging(
+            debug=debug,
+            log_file=config.log_file,
+            log_max_bytes=config.log_max_bytes,
+            log_backup_count=config.log_backup_count,
+        )
         app = create_server_app(
             config,
             config_path=yaml_path,

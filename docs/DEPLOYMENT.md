@@ -75,10 +75,15 @@ server:
   redis_port: 6379
   redis_db: 0
   # mcp_schedule_data_dir: ./deploy/.smoke-secrets/schedule
+  # log_file: ./deploy/logs/server.log
+  # log_max_bytes: 10485760
+  # log_backup_count: 5
 providers: []
 ```
 
 **번들 일정 MCP 저장 경로:** 선택적 `server.mcp_schedule_data_dir`는 번들 일정 MCP의 로컬 저장 디렉터리입니다. 기본값은 `./deploy/.smoke-secrets/schedule`이며, 서버 작업 디렉터리 기준 상대 경로는 번들 시딩 시 절대 경로로 해석되어 일정 MCP의 `--data-dir` 인수로 전달됩니다. 일정·할 일(VTODO)·리마인더는 리소스별 `<resource>.json` 파일(`version: 1`)에 저장되고, 현재 번들 시딩은 `default` 리소스를 사용합니다. 이 디렉터리는 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 읽기 전용 루트 파일시스템이나 Compose 프로필에서는 쓰기 가능한 볼륨(예: `/state/schedule`)을 마운트하고 경로를 설정합니다. 파일에는 개인 일정 내용이 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다. 값을 바꾸면 다음 기동 또는 초기 설정 완료 시 번들 일정 통합의 인수가 갱신되며 기존 활성·위젯 토글은 유지됩니다. 필드가 없는 기존 YAML은 기본값을 사용합니다.
+
+**로그 파일·회전·보존(`server.log_file`):** 선택적 `server.log_file`을 설정하면 서버는 기본 로그 스트림 외에 해당 파일에 로그를 추가(append)합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되고 기동 시 절대 경로로 정규화됩니다. POSIX에서는 부모 디렉터리를 `0700`, 로그 파일을 `0600` 권한으로 생성하거나 기존 권한을 보정하고, 회전된 파일(`<log_file>.1` … `<log_file>.N`)도 `0600`을 유지합니다. Windows에서는 POSIX 권한 비트를 적용하지 않으며 대상 디렉터리의 상속된 NTFS ACL을 따릅니다. 서비스 사용자 소유의 전용 로그 디렉터리 사용을 권장하며 `/tmp` 같은 공유 디렉터리는 피합니다. 기존 부모 디렉터리에 sticky 비트(`S_ISVTX`)나 world-writable(`S_IWOTH`) 권한이 있으면 권한을 변경하지 않고 `log_directory_permissions_skipped` 경고를 남깁니다. 로그는 `server.log_max_bytes`(기본 `10485760` = 10 MiB, 허용 범위 1024–1073741824)에 도달하면 크기 기준으로 회전하고, `server.log_backup_count`(기본 `5`, 허용 범위 0–100)개의 이전 파일을 보존한 뒤 가장 오래된 파일을 삭제합니다. 따라서 보존 로그 용량은 대략 `(log_backup_count + 1) × log_max_bytes`로 제한됩니다. `chat_logging: true`이면 대화 원문이 기록될 수 있으므로 로그 볼륨은 소유자만 접근 가능한 영속 경로로 마운트하고 백업·보존 정책을 별도로 정합니다. 경로를 열 수 없으면 서버는 `log_file_unavailable` 경고를 표준 로그 스트림에 남기고 파일 로그 없이 계속 기동합니다.
 
 1. 서버를 지정한 파일로 시작한다. 우선순위는 `--config` 인자 > `PDA_CONFIG_FILE` 환경변수 > 기본값 `deploy/config.yaml`이다.
    ```bash

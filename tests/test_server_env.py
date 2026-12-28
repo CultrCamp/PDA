@@ -132,6 +132,33 @@ def test_log_file_defaults_to_none_and_accepts_a_path(tmp_path: Path) -> None:
     assert configured.log_file == target
 
 
+def test_log_rotation_config_defaults_and_validation() -> None:
+    base = {
+        "postgres_host": "db.example.test",
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+    }
+    default = ServerEnvConfig.model_validate(base)
+    assert default.log_max_bytes == 10 * 1024 * 1024
+    assert default.log_backup_count == 5
+
+    configured = ServerEnvConfig.model_validate(
+        {**base, "log_max_bytes": 2048, "log_backup_count": 0}
+    )
+    assert configured.log_max_bytes == 2048
+    assert configured.log_backup_count == 0
+
+    for overrides in (
+        {"log_max_bytes": 0},
+        {"log_max_bytes": 1023},
+        {"log_max_bytes": 1_073_741_825},
+        {"log_backup_count": -1},
+        {"log_backup_count": 101},
+    ):
+        with pytest.raises(ValueError):
+            ServerEnvConfig.model_validate({**base, **overrides})
+
+
 def test_mcp_cwd_allowlist_is_part_of_server_config() -> None:
     cfg = ServerEnvConfig.model_validate(
         {

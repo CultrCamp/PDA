@@ -111,7 +111,9 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | No | Web Push key pair path |
 | `vapid_subject` | `mailto:owner@example.invalid` | No | VAPID contact subject |
 | `debug` | `false` | No | Reload and debug logging |
-| `log_file` | — | No | Log file path; when set, logs are appended to this file |
+| `log_file` | — | No | Log file path; when set, logs are appended to this file with size-based rotation |
+| `log_max_bytes` | `10485760` (10 MiB) | No | Maximum log file size in bytes before rotation (1024–1073741824) |
+| `log_backup_count` | `5` | No | Number of rotated files kept as `<log_file>.1` … `<log_file>.N` (0–100) |
 | `chat_logging` | `false` | No | Log raw chat request/response text |
 | `llm_timeout_seconds` | `60` | No | LLM request timeout |
 | `llm_connect_timeout_seconds` | `10` | No | LLM connection timeout |
@@ -122,6 +124,8 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 Additional `server` fields: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
 
 `mcp_schedule_data_dir` is the local directory where the bundled schedule MCP stores events, VTODOs, and reminders as one JSON file per resource (`<resource>.json`). Relative paths resolve from the server working directory, and the directory must be a writable persistent volume. Schedule contents are stored without application encryption, so restrict directory permissions and include the directory in backups.
+
+`log_file` resolves relative to the server working directory. On POSIX, the server creates or tightens the parent directory to `0700` and the log file to `0600`, including rotated files (`<log_file>.1` … `<log_file>.N`). Logs are appended across restarts and rotate when a file reaches `log_max_bytes`; `log_backup_count` older files are kept before the oldest is discarded, bounding retained log storage to roughly `(log_backup_count + 1) × log_max_bytes`. On Windows, POSIX mode bits are not applied and access follows the inherited NTFS ACLs of the target directory. Use a dedicated log directory owned by the service user rather than a shared location such as `/tmp`; if an existing parent directory is sticky (`S_ISVTX`) or world-writable (`S_IWOTH`), the server leaves its permissions unchanged and logs a `log_directory_permissions_skipped` warning. If the path cannot be opened, the server emits a `log_file_unavailable` warning on the standard log stream and continues without the file handler.
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 
