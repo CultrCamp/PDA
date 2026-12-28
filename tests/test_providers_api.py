@@ -3,13 +3,16 @@ import json
 import secrets
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import httpx2
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from connection_fields import postgres_fields, redis_fields
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.provider_router import UsageRecord
@@ -17,6 +20,8 @@ from pda_api.decision_runtime import DecisionProviderRuntime
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
+from pda_api.server import ROOT, create_server_app
+from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.providers import (
     InMemoryProviderStore,
     ProviderCreateRecord,
@@ -1462,6 +1467,58 @@ def test_decision_provider_private_network_opt_in_enables_create_test_and_call(
         ]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("allow_private_network", [False, True])
+def test_server_wiring_passes_allow_private_network_to_mcp_and_providers(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_private_network: bool,
+) -> None:
+    import pda_api.server as server_module
+    from pda_mcp.manager import MCPManager
+
+    captured: list[dict[str, object]] = []
+    sentinel = object()
+
+    def fake_build_transport(integration: object, **kwargs: object) -> object:
+        del integration
+        captured.append(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(server_module, "build_transport", fake_build_transport)
+    config = ServerEnvConfig.model_validate(
+        {
+            **postgres_fields(postgres_dsn),
+            **redis_fields(fake_redis_url),
+            "origin": "https://testserver",
+            "timezone": "UTC",
+            "chat_keys_ref": tmp_path / "chat-keys.json",
+            "provider_keys_ref": tmp_path / "provider-keys.json",
+            "provider_slot_root": tmp_path / "slots",
+            "mcp_schedule_data_dir": tmp_path / "schedule",
+            "vapid_keys_ref": tmp_path / "vapid-keys.json",
+            "allow_private_network": allow_private_network,
+        }
+    )
+    app = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=tmp_path / "config.yaml",
+    )
+    with TestClient(app, base_url="https://testserver"):
+        assert (
+            app.state.providers_settings.allow_private_network is allow_private_network
+        )
+        assert app.state.decision_runtime.allow_private_network is allow_private_network
+        manager = cast(MCPManager, app.state.mcp_manager)
+        assert manager._allow_private_network is allow_private_network
+        assert manager.transport_factory is not None
+        result = manager.transport_factory(cast(Any, object()), None)
+        assert result is sentinel
+        assert captured[-1]["allow_private_network"] is allow_private_network
 
 
 def test_decision_provider_health_path_round_trips_and_validates(

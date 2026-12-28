@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
@@ -31,7 +32,7 @@ from pda_agent_runtime.specialist.executor import (
     SpecialistRequest,
 )
 from pda_agent_runtime.specialist.tools import RoleToolBridge, role_tool_alias
-from pda_agents import AgentManifestRegistry, AgentRole
+from pda_agents import SPECIALIST_ROLES, AgentManifestRegistry, AgentRole
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import IntegrationCreate, IntegrationKind
 from pda_mcp.store import InMemoryIntegrationStore
@@ -48,12 +49,13 @@ from pda_notifications.store import InMemoryNotificationStore
 from pda_persistence.chat import EventType, Turn
 from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.postgres import Claim, PostgresChat
-from pda_persistence.providers import ProviderRepository
+from pda_persistence.providers import ProviderRepository, ProviderUnavailable
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import (
     CancelResult,
     LLMCapabilities,
     LLMCompleted,
+    LLMEndpointBlocked,
     LLMEvent,
     LLMRequest,
     LLMTextDelta,
@@ -588,13 +590,14 @@ class _ChatStore:
         self._claims = list(claims)
         self.finished: list[tuple[str, str | None, str | None]] = []
         self.deltas: list[str] = []
+        self.heartbeats: list[str] = []
 
     @asynccontextmanager
     async def worker_lock(self) -> AsyncGenerator[bool]:
         yield True
 
-    async def record_worker_heartbeat(self, _worker_id: UUID, _status: str) -> None:
-        pass
+    async def record_worker_heartbeat(self, _worker_id: UUID, status: str) -> None:
+        self.heartbeats.append(status)
 
     async def claim(self, _owner_id: UUID, _worker_id: UUID) -> Claim | None:
         if not self._claims:
@@ -1887,6 +1890,147 @@ def test_dynamic_provider_chat_worker_isolates_slot_failure_without_failing_chat
     asyncio.run(exercise())
 
 
+def test_dynamic_agent_worker_records_blocked_heartbeat_on_transient_bundle_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        chat_store = _ChatStore([_chat_claim()])
+        secret_detail = "transient outage sk-secret-123"
+
+        async def failing_builder(*_args: object, **_kwargs: object) -> LLMBundle:
+            raise ProviderUnavailable(secret_detail)
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            bundle_builder=failing_builder,
+        )
+        with caplog.at_level(logging.WARNING):
+            assert await worker.tick_owner(owner) is False
+        assert chat_store.heartbeats == ["blocked"]
+        assert chat_store.finished == []
+        assert any(
+            "agent_worker_bundle_unavailable" in record.message
+            and "reason=provider_unavailable" in record.message
+            and "error_type=ProviderUnavailable" in record.message
+            and "persistent=false" in record.message
+            for record in caplog.records
+        )
+        assert all(secret_detail not in record.message for record in caplog.records)
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_fails_pending_turns_after_bounded_bundle_failures(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        chat_store = _ChatStore([_chat_claim(), _chat_claim()])
+        secret_detail = "disk failure sk-secret-456"
+
+        async def failing_builder(*_args: object, **_kwargs: object) -> LLMBundle:
+            raise OSError(secret_detail)
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            bundle_builder=failing_builder,
+        )
+        with caplog.at_level(logging.WARNING):
+            assert await worker.tick_owner(owner) is False
+            assert await worker.tick_owner(owner) is False
+            assert chat_store.finished == []
+            assert await worker.tick_owner(owner) is True
+        assert chat_store.heartbeats == ["blocked", "blocked", "blocked"]
+        assert chat_store.finished == [
+            ("chat.failed", None, "provider_unavailable"),
+            ("chat.failed", None, "provider_unavailable"),
+        ]
+        failed_logs = [
+            record.message
+            for record in caplog.records
+            if "chat_failed code=provider_unavailable" in record.message
+        ]
+        assert len(failed_logs) == 2
+        assert all(secret_detail not in record.message for record in caplog.records)
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_agent_worker_fails_pending_turns_immediately_on_blocked_endpoint() -> (
+    None
+):
+    async def exercise() -> None:
+        owner = uuid4()
+        chat_store = _ChatStore([_chat_claim()])
+
+        async def failing_builder(*_args: object, **_kwargs: object) -> LLMBundle:
+            raise LLMEndpointBlocked("Provider host is blocked by SSRF policy")
+
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            bundle_builder=failing_builder,
+        )
+        assert await worker.tick_owner(owner) is True
+        assert chat_store.heartbeats == ["blocked"]
+        assert chat_store.finished == [("chat.failed", None, "endpoint_blocked")]
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_provider_chat_worker_records_blocked_heartbeat_and_fails_pending_turn() -> (
+    None
+):
+    async def exercise() -> None:
+        chat_store = _ChatStore([_chat_claim()])
+
+        class _FailingProviderStore:
+            async def list_providers(self, _owner_id: UUID) -> list[object]:
+                raise ProviderUnavailable("provider store unavailable")
+
+        worker = DynamicProviderChatWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, _FailingProviderStore()),
+            slot_root=Path("unused"),
+        )
+        owner = uuid4()
+        assert await worker.tick_owner(owner) is False
+        assert await worker.tick_owner(owner) is False
+        assert chat_store.heartbeats == ["blocked", "blocked"]
+        assert chat_store.finished == []
+        assert await worker.tick_owner(owner) is True
+        assert chat_store.heartbeats == ["blocked", "blocked", "blocked"]
+        assert chat_store.finished == [("chat.failed", None, "provider_unavailable")]
+
+    asyncio.run(exercise())
+
+
+def test_dynamic_provider_chat_worker_fails_pending_turn_on_blocked_endpoint() -> None:
+    async def exercise() -> None:
+        chat_store = _ChatStore([_chat_claim()])
+
+        class _BlockedProviderStore:
+            async def list_providers(self, _owner_id: UUID) -> list[object]:
+                raise LLMEndpointBlocked("Provider host is blocked by SSRF policy")
+
+        worker = DynamicProviderChatWorker(
+            cast(PostgresChat, chat_store),
+            cast(ProviderRepository, _BlockedProviderStore()),
+            slot_root=Path("unused"),
+        )
+        assert await worker.tick_owner(uuid4()) is True
+        assert chat_store.heartbeats == ["blocked"]
+        assert chat_store.finished == [("chat.failed", None, "endpoint_blocked")]
+
+    asyncio.run(exercise())
+
+
 class _ToolValueArguments(ToolArguments):
     value: str = ""
 
@@ -2301,6 +2445,48 @@ def test_production_wiring_exposes_allowed_specialist_tools_and_denies_others() 
         assert '"resource":"cal-1"' in content
         assert "cal-secret" not in content
         await worker.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_owner_tool_service_widens_owner_role_only_for_owner_mcp_tools() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, _ = _server_mcp_manager(owner)
+        await _register_monitoring(manager, owner)
+        service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry(
+                [
+                    _registered_role_tool(
+                        "base.owner",
+                        Effect.SERVER_READ,
+                        roles=frozenset({"owner"}),
+                    ),
+                    _registered_role_tool(
+                        "web.search",
+                        Effect.WEB_SEARCH,
+                        roles=frozenset({"research"}),
+                    ),
+                ]
+            ),
+        )
+        worker = DynamicAgentWorker(
+            cast(PostgresChat, _ChatStore([])),
+            cast(ProviderRepository, object()),
+            slot_root=Path("unused"),
+            tool_service=service,
+            mcp_manager=manager,
+        )
+
+        owner_service = await worker._owner_tool_service(owner)
+
+        assert owner_service is not None
+        base_owner = owner_service.registry.tools["base.owner"]
+        assert base_owner.definition.roles == frozenset({"owner"})
+        mcp_tool = owner_service.registry.tools["monitoring.cal_read"]
+        expected = frozenset({"owner"} | {role.value for role in SPECIALIST_ROLES})
+        assert mcp_tool.definition.roles == expected
 
     asyncio.run(exercise())
 

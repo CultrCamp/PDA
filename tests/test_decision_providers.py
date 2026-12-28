@@ -2073,6 +2073,84 @@ def test_decision_provider_pins_public_destination_and_disables_redirects_and_en
     assert all(options.get("follow_redirects") is False for options in client_options)
 
 
+@pytest.mark.parametrize("adapter", ["rest", "systemone"])
+def test_decision_provider_forwards_all_validated_addresses_to_pinned_transport(
+    monkeypatch: pytest.MonkeyPatch, adapter: str
+) -> None:
+    import pda_decision_providers.rest as rest_module
+    import pda_decision_providers.systemone as systemone_module
+
+    module = rest_module if adapter == "rest" else systemone_module
+    captured: list[tuple[str, ...] | None] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        del request
+        if adapter == "rest":
+            return httpx2.Response(200, json=_rest_ok_response())
+        return httpx2.Response(
+            200,
+            json={
+                "decision_id": "sys-1",
+                "outcome": "ALLOW",
+                "score": 0.1,
+                "reasons": [{"code": "SAFE", "description": "No injection"}],
+            },
+        )
+
+    class FakePinnedTransport(httpx2.MockTransport):
+        def __init__(
+            self,
+            *,
+            pinned_ip: str,
+            host: str,
+            port: int,
+            addresses: tuple[str, ...] | None = None,
+            **kwargs: object,
+        ) -> None:
+            del pinned_ip, host, port, kwargs
+            captured.append(addresses)
+            super().__init__(handler)
+
+    async def resolve(_host: str, _port: int) -> set[str]:
+        return {"93.184.216.34", "93.184.216.35"}
+
+    validator = SafeDestinationValidator(resolve_ips=resolve)
+    monkeypatch.setattr(module, "PinnedTransport", FakePinnedTransport)
+
+    retry = RetryConfig(max_retries=0)
+    fallback = FallbackConfig(strategy=FallbackStrategy.FAIL_FAST)
+    if adapter == "rest":
+        provider: RestDecisionProvider | TypesafeSystemOneProvider = (
+            RestDecisionProvider(
+                RestDecisionProviderConfig(
+                    provider_id="rest-v1",
+                    base_url="https://decisions.example.test",
+                    retry=retry,
+                    fallback=fallback,
+                ),
+                metrics=DecisionMetrics(),
+                validator=validator,
+            )
+        )
+    else:
+        provider = TypesafeSystemOneProvider(
+            _systemone_config(
+                base_url="https://systemone.example.test",
+                retry=retry,
+                fallback=fallback,
+            ),
+            metrics=DecisionMetrics(),
+            validator=validator,
+        )
+
+    async def run() -> None:
+        request = make_request() if adapter == "rest" else _systemone_request()
+        await provider.evaluate(request)
+
+    asyncio.run(run())
+    assert captured == [("93.184.216.34", "93.184.216.35")]
+
+
 def test_circuit_half_open_probe_released_on_unexpected_exception() -> None:
     from pda_decision_providers.circuit import CircuitState
     from pda_decision_providers.errors import DecisionProviderUnavailable

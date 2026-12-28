@@ -629,6 +629,7 @@ def create_server_app(
                 cwd_allowlist=mcp_cwd_allowlist,
                 http_allowlist=frozenset(config.mcp_http_allowlist),
                 max_concurrency=config.mcp_max_concurrency,
+                allow_private_network=config.allow_private_network,
                 transport_factory=lambda integration, secret: build_transport(
                     integration,
                     command_allowlist=command_allowlist,
@@ -636,6 +637,7 @@ def create_server_app(
                     secret=secret,
                     timeout=config.mcp_timeout_seconds,
                     max_concurrency=config.mcp_max_concurrency,
+                    allow_private_network=config.allow_private_network,
                 ),
             )
             widget_engine = WidgetEngine(integration_store)
@@ -816,7 +818,8 @@ def create_server_app(
                     provider_service = ProviderService(
                         provider_store,
                         settings=ProviderAPISettings(
-                            slot_root=config.provider_slot_root
+                            slot_root=config.provider_slot_root,
+                            allow_private_network=config.allow_private_network,
                         ),
                     )
                     try:
@@ -1094,7 +1097,10 @@ def create_server_app(
     install_providers(
         app,
         store=None,
-        settings=ProviderAPISettings(slot_root=config.provider_slot_root),
+        settings=ProviderAPISettings(
+            slot_root=config.provider_slot_root,
+            allow_private_network=config.allow_private_network,
+        ),
         transport=None,
     )
     install_setup(

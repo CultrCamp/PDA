@@ -74,6 +74,72 @@ from pda_worker.specialist import (
     run_sync,
 )
 
+BUNDLE_FAILURE_THRESHOLD = 3
+
+
+def _bundle_failure_reason(exc: Exception) -> str:
+    if isinstance(exc, LLMSlotUnavailable):
+        return "slot_unavailable"
+    if isinstance(exc, LLMEndpointBlocked):
+        return "endpoint_blocked"
+    if isinstance(exc, ProviderUnavailable):
+        return "provider_unavailable"
+    if isinstance(exc, SQLAlchemyError):
+        return "database_error"
+    if isinstance(exc, OSError):
+        return "os_error"
+    return "bundle_error"
+
+
+def _bundle_failure_code(exc: Exception) -> str:
+    if isinstance(exc, LLMEndpointBlocked):
+        return "endpoint_blocked"
+    return "provider_unavailable"
+
+
+def _next_bundle_failure(
+    failures: dict[UUID, int], owner_id: UUID, exc: Exception
+) -> tuple[int, bool]:
+    count = failures.get(owner_id, 0) + 1
+    failures[owner_id] = count
+    persistent = (
+        isinstance(exc, LLMEndpointBlocked) or count >= BUNDLE_FAILURE_THRESHOLD
+    )
+    return count, persistent
+
+
+async def _record_worker_blocked(chat_store: PostgresChat) -> None:
+    worker_id = uuid4()
+    async with chat_store.worker_lock() as acquired:
+        if not acquired:
+            return
+        await chat_store.record_worker_heartbeat(worker_id, "blocked")
+
+
+async def _fail_pending_turns(
+    chat_store: PostgresChat, owner_id: UUID, *, code: str
+) -> bool:
+    """Fail queued turns under a blocked heartbeat until the queue is empty."""
+    worker_id = uuid4()
+    async with chat_store.worker_lock() as acquired:
+        if not acquired:
+            return False
+        await chat_store.record_worker_heartbeat(worker_id, "blocked")
+        failed = False
+        while True:
+            claim = await chat_store.claim(owner_id, worker_id)
+            if claim is None:
+                break
+            await chat_store.finish(claim, "chat.failed", code=code)
+            logging.getLogger(__name__).warning(
+                "chat_failed code=%s trace_id=%s job_id=%s",
+                code,
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            failed = True
+        return failed
+
 
 class ProviderRuntimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
@@ -552,11 +618,9 @@ class DynamicProviderChatWorker:
         self._chat_logging = chat_logging
         self._capture_writer = capture_writer
         self._result_allowlists = result_allowlists
+        self._bundle_failures: dict[UUID, int] = {}
 
     async def tick_owner(self, owner_id: UUID) -> bool:
-        import logging
-        from uuid import uuid4
-
         try:
             router = await build_router_from_provider_store(
                 self._provider_store,
@@ -569,6 +633,7 @@ class DynamicProviderChatWorker:
                 capture_writer=self._capture_writer,
             )
         except ValueError:
+            self._bundle_failures.pop(owner_id, None)
             # No LLM provider/model configured yet: keep heartbeat ready and fail any pending turn explicitly.
             worker_id = uuid4()
             async with self._chat_store.worker_lock() as acquired:
@@ -593,14 +658,30 @@ class DynamicProviderChatWorker:
             ProviderUnavailable,
             OSError,
             SQLAlchemyError,
-        ):
-            logging.getLogger(__name__).warning(
-                "chat_worker_bundle_unavailable", exc_info=True
+        ) as exc:
+            failures, persistent = _next_bundle_failure(
+                self._bundle_failures, owner_id, exc
             )
+            logging.getLogger(__name__).warning(
+                "chat_worker_bundle_unavailable reason=%s error_type=%s failures=%s persistent=%s",
+                _bundle_failure_reason(exc),
+                type(exc).__name__,
+                failures,
+                "true" if persistent else "false",
+            )
+            if persistent:
+                return await _fail_pending_turns(
+                    self._chat_store,
+                    owner_id,
+                    code=_bundle_failure_code(exc),
+                )
+            await _record_worker_blocked(self._chat_store)
             return False
         except Exception:
+            self._bundle_failures.pop(owner_id, None)
             logging.getLogger(__name__).exception("chat_worker_bundle_failed")
             return False
+        self._bundle_failures.pop(owner_id, None)
         vision = await build_vision_from_provider_store(
             self._provider_store,
             owner_id,
@@ -683,6 +764,7 @@ class DynamicAgentWorker:
         self._tool_classes = tool_classes
         self._result_allowlists = result_allowlists
         self._bundle: LLMBundle | None = None
+        self._bundle_failures: dict[UUID, int] = {}
         if proactive_runtime is not None and scheduler is not None:
             proactive_runtime.set_scheduler(scheduler)
 
@@ -773,10 +855,7 @@ class DynamicAgentWorker:
         """Build a specialist tool service with base and owner MCP tools."""
         if self._tool_service is None:
             return None
-        tools_by_id = {
-            tool_id: self._specialist_registered(registered)
-            for tool_id, registered in self._tool_service.registry.tools.items()
-        }
+        tools_by_id = dict(self._tool_service.registry.tools)
         if self._mcp_manager is not None:
             try:
                 for registered in await build_owner_tools(self._mcp_manager, owner_id):
@@ -850,6 +929,7 @@ class DynamicAgentWorker:
         try:
             bundle = await self._resolve_bundle(owner_id)
         except ValueError:
+            self._bundle_failures.pop(owner_id, None)
             processed = await self._run_proactive_without_llm(owner_id)
             failed = await self._fail_unconfigured(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
@@ -860,18 +940,36 @@ class DynamicAgentWorker:
             ProviderUnavailable,
             OSError,
             SQLAlchemyError,
-        ):
-            logging.getLogger(__name__).warning(
-                "agent_worker_bundle_unavailable", exc_info=True
+        ) as exc:
+            failures, persistent = _next_bundle_failure(
+                self._bundle_failures, owner_id, exc
             )
+            logging.getLogger(__name__).warning(
+                "agent_worker_bundle_unavailable reason=%s error_type=%s failures=%s persistent=%s",
+                _bundle_failure_reason(exc),
+                type(exc).__name__,
+                failures,
+                "true" if persistent else "false",
+            )
+            if persistent:
+                failed = await _fail_pending_turns(
+                    self._chat_store,
+                    owner_id,
+                    code=_bundle_failure_code(exc),
+                )
+            else:
+                await _record_worker_blocked(self._chat_store)
+                failed = False
             processed = await self._run_proactive_without_llm(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
-            return processed or delivered
+            return processed or failed or delivered
         except Exception:
+            self._bundle_failures.pop(owner_id, None)
             logging.getLogger(__name__).exception("agent_worker_bundle_failed")
             processed = await self._run_proactive_without_llm(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
             return processed or delivered
+        self._bundle_failures.pop(owner_id, None)
 
         if self._scheduler is not None:
             try:
