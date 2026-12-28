@@ -27,6 +27,7 @@ from pda_security.tools import (
     RegisteredTool,
     ToolArguments,
     ToolCall,
+    ToolDefinition,
     ToolError,
     ToolUnavailable,
     Trace,
@@ -81,10 +82,204 @@ _WRITE_EFFECT_POLICY_NAMES: dict[Effect, frozenset[str]] = {
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]+")
 
+# Anchored sensitive-key matching shared by Main chat and specialist tools.
+# Substring matching on "token" would strip legitimate pagination/token-count
+# fields such as next_page_token, max_tokens, usage_tokens and prompt_tokens.
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_KEY_SEPARATOR = re.compile(r"[^a-z0-9]+")
+_EXACT_SENSITIVE_KEYS: frozenset[str] = frozenset(
+    {
+        "token",
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "apikey",
+        "api_key",
+        "privatekey",
+        "private_key",
+        "accesskey",
+        "access_key",
+        "secretkey",
+        "secret_key",
+        "authorization",
+        "proxy_authorization",
+        "cookie",
+        "cookies",
+        "set_cookie",
+        "credential",
+        "credentials",
+        "bearer",
+        "bearer_token",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "api_token",
+        "session_token",
+        "csrf_token",
+    }
+)
+_SENSITIVE_SEGMENTS: frozenset[str] = frozenset(
+    {
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "authorization",
+        "cookie",
+        "cookies",
+        "credential",
+        "credentials",
+    }
+)
+_SENSITIVE_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("api", "key"),
+        ("private", "key"),
+        ("secret", "key"),
+        ("access", "key"),
+        ("signing", "key"),
+        ("encryption", "key"),
+        ("auth", "key"),
+        ("master", "key"),
+    }
+)
+_SENSITIVE_TOKEN_PREFIXES: frozenset[str] = frozenset(
+    {
+        "access",
+        "refresh",
+        "id",
+        "auth",
+        "api",
+        "session",
+        "csrf",
+        "bearer",
+        "oauth",
+        "oauth2",
+        "personal",
+        "private",
+        "secret",
+        "service",
+        "user",
+        "client",
+        "signing",
+        "verification",
+        "activation",
+        "reset",
+        "recovery",
+    }
+)
+
+type ToolClassSource = Mapping[str, str] | Callable[[ToolDefinition], str | None]
+type ResultAllowlistSource = (
+    Mapping[str, Collection[str]]
+    | Callable[[ToolDefinition, str | None], Collection[str]]
+)
+
 type ReceiptCallback = Callable[[ToolReceipt], Awaitable[None] | None]
 type CheckpointCallback = Callable[[ToolCheckpoint], Awaitable[None] | None]
 type EmitCallback = Callable[[str], Awaitable[None] | None]
 type PrincipalRevalidator = Callable[[], Awaitable[Principal] | Principal]
+
+
+def _key_segments(key: str) -> tuple[str, ...]:
+    snake = _CAMEL_BOUNDARY.sub("_", key).replace("-", "_").lower()
+    return tuple(part for part in _KEY_SEPARATOR.split(snake) if part)
+
+
+def is_sensitive_key(key: str) -> bool:
+    """Return True for sensitive field names using anchored segment rules."""
+    segments = _key_segments(key)
+    if not segments:
+        return False
+    if "_".join(segments) in _EXACT_SENSITIVE_KEYS:
+        return True
+    if any(segment in _SENSITIVE_SEGMENTS for segment in segments):
+        return True
+    if any(
+        (segments[index], segments[index + 1]) in _SENSITIVE_PAIRS
+        for index in range(len(segments) - 1)
+    ):
+        return True
+    return (
+        len(segments) >= 2
+        and segments[-1] == "token"
+        and segments[-2] in _SENSITIVE_TOKEN_PREFIXES
+    )
+
+
+def strip_sensitive_keys(value: JsonValue) -> JsonValue:
+    """Recursively remove sensitive keys without mutating the input value."""
+    if isinstance(value, Mapping):
+        return {
+            key: strip_sensitive_keys(item)
+            for key, item in value.items()
+            if isinstance(key, str) and not is_sensitive_key(key)
+        }
+    if isinstance(value, list):
+        return [strip_sensitive_keys(item) for item in value]
+    return value
+
+
+def resolve_tool_class(
+    definition: ToolDefinition, tool_classes: ToolClassSource | None
+) -> str | None:
+    """Resolve a server-owned tool class from a mapping or policy callable."""
+    if tool_classes is None:
+        return None
+    if isinstance(tool_classes, Mapping):
+        return tool_classes.get(definition.tool_id)
+    return tool_classes(definition)
+
+
+def resolve_result_allowlist(
+    definition: ToolDefinition,
+    *,
+    tool_class: str | None,
+    alias: str | None,
+    result_allowlists: ResultAllowlistSource | None,
+) -> frozenset[str]:
+    """Resolve one tool's result allowlist; missing entries fail closed to empty.
+
+    Mapping lookup keys are unified across Main chat and specialist roles:
+    tool ID first, then tool class, then model-facing alias. A callable source
+    receives the full definition so server policy can fall back by effect.
+    """
+    if result_allowlists is None:
+        return frozenset()
+    if isinstance(result_allowlists, Mapping):
+        for key in (definition.tool_id, tool_class, alias):
+            if key is not None and key in result_allowlists:
+                return frozenset(result_allowlists[key])
+        return frozenset()
+    return frozenset(result_allowlists(definition, tool_class))
+
+
+def effect_policy_denial(manifest: AgentManifest, effect: Effect) -> str | None:
+    """Apply one manifest's effect policy to a tool effect."""
+    policy = manifest.effect_policy
+    if policy.mode == "deterministic":
+        return "effect_policy_denied"
+    names = (
+        frozenset({"read"})
+        if effect in READ_ONLY_EFFECTS
+        else _WRITE_EFFECT_POLICY_NAMES.get(effect, frozenset({"scoped_write"}))
+    )
+    decisions = {spec.decision for spec in policy.effects if spec.effect in names}
+    if "deny" in decisions:
+        return "effect_policy_denied"
+    if policy.mode in {"read_only", "proposal_only"}:
+        return None if effect in READ_ONLY_EFFECTS else "effect_policy_denied"
+    if effect in READ_ONLY_EFFECTS:
+        return None
+    if any(decision in {"allow", "confirm"} for decision in decisions):
+        return None
+    return "effect_policy_denied"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +289,7 @@ class RoleToolEntry:
     tool_class: str
     resource_id: str
     audit_namespace: Literal["tool", "widget"]
+    result_allowlist: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,8 +435,8 @@ class RoleToolBridge:
         manifest: AgentManifest,
         intake: IntakeMetadata,
         *,
-        tool_classes: Mapping[str, str],
-        result_allowlists: Mapping[str, Collection[str]] | None = None,
+        tool_classes: ToolClassSource,
+        result_allowlists: ResultAllowlistSource | None = None,
         principal: Principal | None = None,
         mode: Literal["enforce", "disabled"] | None = None,
         revalidate_principal: PrincipalRevalidator | None = None,
@@ -271,9 +467,12 @@ class RoleToolBridge:
         self.on_receipt = on_receipt
         self.on_checkpoint = on_checkpoint
         self.emit = emit
-        self.result_allowlists: dict[str, frozenset[str]] = {
-            key: frozenset(value) for key, value in (result_allowlists or {}).items()
-        }
+        self._result_allowlist_source = result_allowlists
+        self.result_allowlists: dict[str, frozenset[str]] = (
+            {key: frozenset(value) for key, value in result_allowlists.items()}
+            if isinstance(result_allowlists, Mapping)
+            else {}
+        )
         self.entries: dict[str, RoleToolEntry] = {}
         self.denied: dict[str, RoleToolDenial] = {}
         self._definitions: list[LLMToolDefinition] = []
@@ -289,32 +488,13 @@ class RoleToolBridge:
         return tuple(self._receipts)
 
     def _effect_policy_denial(self, effect: Effect) -> str | None:
-        policy = self.manifest.effect_policy
-        if policy.mode == "deterministic":
-            return "effect_policy_denied"
-        names = (
-            frozenset({"read"})
-            if effect in READ_ONLY_EFFECTS
-            else _WRITE_EFFECT_POLICY_NAMES.get(effect, frozenset({"scoped_write"}))
-        )
-        decisions = {spec.decision for spec in policy.effects if spec.effect in names}
-        if "deny" in decisions:
-            return "effect_policy_denied"
-        if policy.mode in {"read_only", "proposal_only"}:
-            return None if effect in READ_ONLY_EFFECTS else "effect_policy_denied"
-        # scoped_write: read-only effects remain available; writes require an
-        # explicit allow/confirm declaration in the manifest.
-        if effect in READ_ONLY_EFFECTS:
-            return None
-        if any(decision in {"allow", "confirm"} for decision in decisions):
-            return None
-        return "effect_policy_denied"
+        return effect_policy_denial(self.manifest, effect)
 
-    def _catalog(self, tool_classes: Mapping[str, str]) -> None:
+    def _catalog(self, tool_classes: ToolClassSource) -> None:
         for registered in self.service.registry.tools.values():
             definition = registered.definition
             alias = role_tool_alias(definition.tool_id)
-            tool_class = tool_classes.get(definition.tool_id)
+            tool_class = resolve_tool_class(definition, tool_classes)
             denial_code: str | None = None
             resource_id: str | None = None
             if definition.effect in IMMUTABLE_DENY:
@@ -370,6 +550,12 @@ class RoleToolBridge:
                 tool_class=tool_class,
                 resource_id=resource_id,
                 audit_namespace=definition.audit_namespace,
+                result_allowlist=resolve_result_allowlist(
+                    definition,
+                    tool_class=tool_class,
+                    alias=alias,
+                    result_allowlists=self._result_allowlist_source,
+                ),
             )
             self._definitions.append(
                 LLMToolDefinition(
@@ -568,11 +754,14 @@ class RoleToolBridge:
 
         if execution.status == "succeeded":
             result = execution.result if isinstance(execution.result, dict) else {}
-            digest = content_hash(result)
-            allowed = self.result_allowlists.get(entry.tool_id)
-            if allowed is None:
-                allowed = self.result_allowlists.get(entry.tool_class, frozenset())
-            redacted = redact_allowlisted(result, allowed)
+            redacted = cast(
+                dict[str, JsonValue],
+                strip_sensitive_keys(
+                    redact_allowlisted(result, entry.result_allowlist)
+                ),
+            )
+            # Never fingerprint or emit the unredacted raw result.
+            digest = content_hash(redacted)
             content = _success_content(call.name, redacted)
             receipt = ToolReceipt(
                 call_id=record.id,
@@ -613,10 +802,17 @@ __all__ = [
     "READ_ONLY_EFFECTS",
     "TOOL_ERROR_PREFIX",
     "UNTRUSTED_TOOL_RESULT_PREFIX",
+    "ResultAllowlistSource",
     "RoleToolBridge",
     "RoleToolDenial",
     "RoleToolEntry",
     "ToolCheckpoint",
+    "ToolClassSource",
     "ToolReceipt",
+    "effect_policy_denial",
+    "is_sensitive_key",
+    "resolve_result_allowlist",
+    "resolve_tool_class",
     "role_tool_alias",
+    "strip_sensitive_keys",
 ]

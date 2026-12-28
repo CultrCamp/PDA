@@ -158,7 +158,15 @@ from pda_providers.embedding import (
 from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
 from pda_scheduler import PriorityJobScheduler
-from pda_security.tools import Principal, ToolError, ToolRegistry
+from pda_security.tools import (
+    ALLOW,
+    IMMUTABLE_DENY,
+    Effect,
+    Principal,
+    ToolDefinition,
+    ToolError,
+    ToolRegistry,
+)
 from pda_worker.proactive import (
     BriefingItem,
     BriefingProvider,
@@ -171,6 +179,136 @@ from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedu
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
+
+# Server-owned specialist tool classes and result allowlists (FR-11/FR-16).
+_SERVER_EFFECT_TOOL_CLASSES: dict[Effect, str] = {
+    Effect.SERVER_READ: "server_read",
+    Effect.KNOWLEDGE_READ: "research_read",
+    Effect.WEB_SEARCH: "research_read",
+    Effect.WEATHER_READ: "research_read",
+    Effect.EMAIL_READ: "secretary_read",
+    Effect.CALENDAR_READ: "secretary_read",
+    Effect.TASK_READ: "secretary_read",
+    Effect.DOCUMENT_READ: "secretary_read",
+    Effect.SMART_HOME_READ: "secretary_read",
+    Effect.EMAIL_WRITE: "secretary_write",
+    Effect.CALENDAR_WRITE: "secretary_write",
+    Effect.TASK_WRITE: "secretary_write",
+    Effect.TASK_DELETE: "secretary_write",
+    Effect.REMINDER_WRITE: "secretary_write",
+    Effect.DOCUMENT_WRITE: "secretary_write",
+    Effect.SMART_HOME_WRITE: "secretary_write",
+    Effect.MESSAGE_SEND: "secretary_write",
+}
+_SERVER_WIDGET_RESULT_FIELDS: frozenset[str] = frozenset(
+    {"widget_id", "mode", "template_hash", "version", "rendered", "html"}
+)
+_SERVER_SAFE_RESULT_FIELDS: frozenset[str] = frozenset(
+    {
+        "state",
+        "status",
+        "ok",
+        "keep",
+        "visible",
+        "note",
+        "message",
+        "content",
+        "text",
+        "title",
+        "name",
+        "id",
+        "kind",
+        "mode",
+        "value",
+        "data",
+        "result",
+        "results",
+        "items",
+        "item",
+        "count",
+        "total",
+        "limit",
+        "offset",
+        "next_page_token",
+        "nextPageToken",
+        "page_token",
+        "max_tokens",
+        "maxTokens",
+        "usage_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "token_type",
+        "timestamp",
+        "observed_at",
+        "summary",
+        "answer_summary",
+        "source_refs",
+        "confidence",
+        "conflicts",
+        "start",
+        "end",
+        "timezone",
+        "all_day",
+        "description",
+        "html",
+        "url",
+        "uri",
+        "label",
+        "fields",
+        "rows",
+        "events",
+        "tasks",
+        "entries",
+        "pages",
+        "next",
+        "previous",
+        "truncated",
+        "rendered",
+        "widget_id",
+        "template_hash",
+        "version",
+        "resource",
+        "created",
+        "deleted",
+        "updated",
+        "at",
+        "at_utc",
+        "repeat",
+        "created_at",
+        "updated_at",
+        "date",
+        "weekday",
+        "weekday_name",
+        "base_date",
+        "days",
+        "utc",
+        "local",
+        "offset_seconds",
+        "epoch_seconds",
+    }
+)
+
+
+def server_tool_class(definition: ToolDefinition) -> str | None:
+    """Resolve the server-owned tool class for a specialist/Main tool."""
+    if definition.effect in IMMUTABLE_DENY:
+        return None
+    if definition.tool_id == "widget.render":
+        return "widget_render"
+    return _SERVER_EFFECT_TOOL_CLASSES.get(definition.effect)
+
+
+def server_result_allowlist(
+    definition: ToolDefinition, tool_class: str | None
+) -> frozenset[str]:
+    """Resolve the server-owned result allowlist; unknown tools fail closed."""
+    del tool_class
+    if definition.effect in IMMUTABLE_DENY or definition.effect not in ALLOW:
+        return frozenset()
+    if definition.tool_id == "widget.render":
+        return _SERVER_WIDGET_RESULT_FIELDS
+    return _SERVER_SAFE_RESULT_FIELDS
 
 
 @dataclass(frozen=True)
@@ -799,6 +937,8 @@ def create_server_app(
                 principal_mode=config.auth_mode,
                 scheduler=initial_scheduler,
                 proactive_runtime=proactive_runtime,
+                tool_classes=server_tool_class,
+                result_allowlists=server_result_allowlist,
             )
 
             last_cleanup = 0.0
@@ -1046,9 +1186,7 @@ class _SecureRotatingFileHandler(logging.handlers.RotatingFileHandler):
         super().doRollover()
         _restrict_log_permissions(Path(self.baseFilename), 0o600)
         for index in range(1, self.backupCount + 1):
-            _restrict_log_permissions(
-                Path(f"{self.baseFilename}.{index}"), 0o600
-            )
+            _restrict_log_permissions(Path(f"{self.baseFilename}.{index}"), 0o600)
 
 
 def _tighten_existing_log_directory(directory: Path) -> None:

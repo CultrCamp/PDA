@@ -54,6 +54,18 @@ class _FakeEmotionSource:
         return self.item
 
 
+class _BindingResolver:
+    def __init__(self, mapping: dict[tuple[UUID, UUID], UUID]) -> None:
+        self.mapping = mapping
+        self.calls: list[tuple[UUID, UUID]] = []
+
+    async def persona_for_character(
+        self, owner_id: UUID, character_id: UUID
+    ) -> UUID | None:
+        self.calls.append((owner_id, character_id))
+        return self.mapping.get((owner_id, character_id))
+
+
 def _metadata(
     *,
     role: AgentRole = AgentRole.MEMORY,
@@ -453,7 +465,8 @@ def test_emotion_engine_context_source_never_falls_back_to_owner_active_persona(
         store = InMemoryEmotionStore(persona_id=active_persona)
         store.set_persona(owner, active_persona)
         engine = EmotionEngine(store)
-        adapter = EmotionEngineContextSource(engine)
+        binding = _BindingResolver({(owner, character): active_persona})
+        adapter = EmotionEngineContextSource(engine, persona_binding=binding)
 
         # Without a persona scope the adapter fails closed even though the owner
         # has an active persona in the emotion store.
@@ -466,6 +479,17 @@ def test_emotion_engine_context_source_never_falls_back_to_owner_active_persona(
             )
         )
         assert without_persona is None
+
+        # Without a character/persona binding resolver the adapter fails closed.
+        no_binding = await EmotionEngineContextSource(engine).snapshot(
+            EmotionContextScope(
+                owner_id=owner,
+                role=AgentRole.EMOTION,
+                character_id=character,
+                persona_id=active_persona,
+            )
+        )
+        assert no_binding is None
 
         # A snapshot for a different persona is rejected.
         class _WrongPersonaEngine:
@@ -483,7 +507,10 @@ def test_emotion_engine_context_source_never_falls_back_to_owner_active_persona(
                 raise AssertionError("must not fall back to owner active persona")
 
         wrong = _WrongPersonaEngine()
-        wrong_adapter = EmotionEngineContextSource(cast("EmotionEngine", wrong))
+        wrong_binding = _BindingResolver({(owner, character): requested_persona})
+        wrong_adapter = EmotionEngineContextSource(
+            cast("EmotionEngine", wrong), persona_binding=wrong_binding
+        )
         mismatched = await wrong_adapter.snapshot(
             EmotionContextScope(
                 owner_id=owner,
@@ -508,6 +535,111 @@ def test_emotion_engine_context_source_never_falls_back_to_owner_active_persona(
         assert matched is not None
         assert matched.character_id == character
         assert matched.persona_id == active_persona
+        assert binding.calls[0] == (owner, character)
+
+    asyncio.run(exercise())
+
+
+def test_emotion_snapshot_rejects_persona_bound_to_another_character() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        other_owner = uuid4()
+        character = uuid4()
+        other_character = uuid4()
+        persona = uuid4()
+        other_persona = uuid4()
+        store = InMemoryEmotionStore(persona_id=other_persona)
+        engine = EmotionEngine(store)
+        binding = _BindingResolver(
+            {
+                (owner, character): persona,
+                (owner, other_character): other_persona,
+            }
+        )
+        source = EmotionEngineContextSource(engine, persona_binding=binding)
+
+        # A persona owned by another character is rejected even though the
+        # engine has a snapshot for that persona.
+        cross_character = await source.snapshot(
+            EmotionContextScope(
+                owner_id=owner,
+                role=AgentRole.EMOTION,
+                character_id=character,
+                persona_id=other_persona,
+            )
+        )
+        assert cross_character is None
+
+        # A mismatched owner cannot resolve the character binding.
+        wrong_owner = await source.snapshot(
+            EmotionContextScope(
+                owner_id=other_owner,
+                role=AgentRole.EMOTION,
+                character_id=character,
+                persona_id=persona,
+            )
+        )
+        assert wrong_owner is None
+
+        def intake(character_id: UUID, persona_id: UUID) -> IntakeMetadata:
+            return IntakeMetadata(
+                owner_id=owner,
+                job_id=uuid4(),
+                trace_id=uuid4(),
+                role=AgentRole.EMOTION,
+                source="user",
+                origin_character_id=character_id,
+                persona_id=persona_id,
+            )
+
+        # The assembler injects no emotion section when the source rejects it.
+        context = await ContextAssembler(
+            registry=AgentManifestRegistry.load_default(),
+            memory_source=_FakeMemorySource([]),
+            emotion_source=source,
+        ).assemble(intake(character, other_persona))
+        assert context.emotion.items == ()
+        assert context.render() == ""
+
+        # The correctly bound pair still yields a snapshot.
+        valid = await ContextAssembler(
+            registry=AgentManifestRegistry.load_default(),
+            memory_source=_FakeMemorySource([]),
+            emotion_source=source,
+        ).assemble(intake(other_character, other_persona))
+        assert len(valid.emotion.items) == 1
+
+    asyncio.run(exercise())
+
+
+def test_context_assembler_rejects_conflicting_expected_persona() -> None:
+    async def exercise() -> None:
+        character = uuid4()
+        metadata_persona = uuid4()
+        expected_persona = uuid4()
+        source = _FakeEmotionSource(
+            EmotionContextItem(
+                character_id=character,
+                persona_id=metadata_persona,
+                version=1,
+                emotion={"valence": 0.5},
+            )
+        )
+        assembler = ContextAssembler(
+            registry=AgentManifestRegistry.load_default(),
+            memory_source=_FakeMemorySource([]),
+            emotion_source=source,
+            expected_persona_id=expected_persona,
+        )
+        context = await assembler.assemble(
+            _metadata(
+                role=AgentRole.EMOTION,
+                origin_character_id=character,
+                persona_id=metadata_persona,
+            )
+        )
+        assert source.scopes == []
+        assert context.emotion.items == ()
 
     asyncio.run(exercise())
 

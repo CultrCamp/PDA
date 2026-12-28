@@ -13,6 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
+from pda_agent_runtime.specialist.adapters import PersonaBindingResolver
 from pda_agent_runtime.specialist.executor import (
     RoleExecutionResult,
     RoleExecutionStatus,
@@ -186,6 +187,7 @@ class SpecialistWorker:
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         tool_classes: Mapping[str, str] | None = None,
         result_allowlists: Mapping[str, Collection[str]] | None = None,
+        persona_binding: PersonaBindingResolver | None = None,
     ) -> None:
         self._scheduler = scheduler
         self._owner_id = owner_id
@@ -194,6 +196,7 @@ class SpecialistWorker:
         self._principal_mode = principal_mode
         self._tool_classes = dict(tool_classes or {})
         self._result_allowlists = result_allowlists
+        self._persona_binding = persona_binding
         self._worker_id = worker_id or f"specialist-{uuid4()}"
         self._runs = runs if runs is not None else _discover_runs(scheduler.repository)
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -343,7 +346,7 @@ class SpecialistWorker:
                 lease.job_id,
             )
 
-    def _build_request(self, job: Job, role: AgentRole) -> SpecialistRequest:
+    async def _build_request(self, job: Job, role: AgentRole) -> SpecialistRequest:
         payload = dict(job.payload)
         job_uuid = _parse_uuid(job.id) or uuid5(
             NAMESPACE_URL, f"pda:specialist-job:{job.id}"
@@ -356,6 +359,20 @@ class SpecialistWorker:
             trace_uuid = job_uuid
         temporary_value = payload.get("temporary")
         temporary = temporary_value if isinstance(temporary_value, bool) else False
+        origin_character_id = _parse_uuid(payload.get("origin_character_id"))
+        persona_id = _parse_uuid(payload.get("persona_id"))
+        if origin_character_id is not None and persona_id is not None:
+            bound_persona: UUID | None = None
+            if self._persona_binding is not None:
+                try:
+                    bound_persona = await self._persona_binding.persona_for_character(
+                        self._owner_id, origin_character_id
+                    )
+                except Exception:  # noqa: BLE001 - binding lookup fails closed.
+                    bound_persona = None
+            if bound_persona != persona_id:
+                logger.warning("specialist_persona_binding_rejected job_id=%s", job.id)
+                persona_id = None
         metadata = IntakeMetadata(
             owner_id=self._owner_id,
             job_id=job_uuid,
@@ -363,10 +380,10 @@ class SpecialistWorker:
             role=role,
             source="scheduler",
             temporary=temporary,
-            origin_character_id=_parse_uuid(payload.get("origin_character_id")),
+            origin_character_id=origin_character_id,
             bundle_version=_optional_text(payload.get("bundle_version")),
             generation_id=_optional_text(payload.get("generation_id")),
-            persona_id=_parse_uuid(payload.get("persona_id")),
+            persona_id=persona_id,
         )
         return SpecialistRequest(
             intake=metadata,
@@ -672,7 +689,7 @@ class SpecialistWorker:
             )
             lease_lost = False
         else:
-            request = self._build_request(job, role)
+            request = await self._build_request(job, role)
             result, lease_lost = await self._execute_with_renewal(
                 request, lease, run_id, manifest=manifest
             )

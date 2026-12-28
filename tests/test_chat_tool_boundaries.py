@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Collection, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
@@ -131,6 +132,7 @@ def _worker(
     max_model_steps: int = 4,
     max_tool_calls: int = 8,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
+    result_allowlists: Mapping[str, Collection[str]] | None = None,
 ) -> ChatWorker:
     gateway = LLMGateway(
         provider,
@@ -151,6 +153,7 @@ def _worker(
         tool_service=service,
         mcp_manager=manager,
         principal_mode=principal_mode,
+        result_allowlists=result_allowlists,
     )
 
 
@@ -1027,7 +1030,16 @@ def test_tool_result_and_description_instructions_cannot_change_policy(
         )
         claim = _claim(owner)
         store = _FakeStore(claim=claim, history=[("user", "상태")])
-        worker = _worker(tmp_path, owner, claim, store, provider, service, manager)
+        worker = _worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            service,
+            manager,
+            result_allowlists={"monitoring.status": {"state", "note"}},
+        )
 
         assert await worker.tick() is True
         first = provider.requests[0]
@@ -1113,6 +1125,64 @@ def test_disabled_mode_chat_principal_is_unauthenticated_and_audited_with_role_s
         assert all(audit.source == "agent" for audit in tool_store.audit)
         assert all(audit.actor_id is None for audit in tool_store.audit)
         assert store.finished == [("chat.completed", "확인했습니다.", None)]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("temporary", "expected"), [(True, "denied"), (False, "ok")])
+def test_main_chat_temporary_mode_denies_write_effects_but_fr16_allows_normal_writes(
+    tmp_path, temporary: bool, expected: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, Any]:
+            del arguments, trace
+            calls.append(True)
+            return {"ok": True}
+
+        write_tool = RegisteredTool(
+            ToolDefinition(
+                tool_id="cal.write",
+                effect=Effect.CALENDAR_WRITE,
+                argument_type=_ValueArguments,
+                roles=frozenset({"owner"}),
+                resources=frozenset({"tasks"}),
+            ),
+            invoke,
+        )
+        service, tool_store = _service(owner, extra=[write_tool])
+        alias = tool_alias("cal.write")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(id="call-1", name=alias, arguments='{"value":"x"}'),
+                    )
+                },
+                {"deltas": ("완료했습니다.",)},
+            ]
+        )
+        claim = replace(_claim(owner), temporary=temporary)
+        store = _FakeStore(claim=claim, history=[("user", "일정 등록")])
+        worker = _worker(tmp_path, owner, claim, store, provider, service)
+
+        assert await worker.tick() is True
+        tool_messages = [
+            message
+            for message in provider.requests[1].messages
+            if message.role == "tool"
+        ]
+        if expected == "denied":
+            assert '"code":"temporary_mode_denied"' in tool_messages[0].text
+            assert calls == []
+            denied = [audit for audit in tool_store.audit if audit.event == "denied"]
+            assert [audit.code for audit in denied] == ["temporary_mode_denied"]
+        else:
+            assert '"status":"succeeded"' in tool_messages[0].text
+            assert calls == [True]
+        assert store.finished == [("chat.completed", "완료했습니다.", None)]
 
     asyncio.run(exercise())
 
