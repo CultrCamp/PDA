@@ -6,6 +6,7 @@ import {
   groupByDate,
   presetDateRange,
   serverTimezoneLabel,
+  unconfirmedDateGroupLabel,
 } from "../src/dateGroups.ts";
 import { readConversationMessages, searchHistoryMessages } from "../src/chat.ts";
 
@@ -51,6 +52,41 @@ test("dateGroupLabel returns 날짜 없음 for missing data or invalid timezone/
   assert.equal(
     dateGroupLabel("2026-12-27T14:50:00Z", "Asia/Seoul", new Date("invalid")),
     "날짜 없음",
+  );
+});
+
+test("unconfirmed server timezone is distinct from missing timestamps", () => {
+  const now = new Date("2026-12-27T15:30:00Z");
+  assert.equal(unconfirmedDateGroupLabel("idle"), "날짜 확인 중");
+  assert.equal(unconfirmedDateGroupLabel("loading"), "날짜 확인 중");
+  assert.equal(unconfirmedDateGroupLabel("error"), "날짜 확인 불가");
+  assert.equal(unconfirmedDateGroupLabel("ready"), "날짜 확인 중");
+
+  assert.equal(
+    dateGroupLabel("2026-12-27T14:50:00Z", null, now, "날짜 확인 중"),
+    "날짜 확인 중",
+  );
+  assert.equal(
+    dateGroupLabel("2026-12-27T14:50:00Z", "Invalid/Zone", now, "날짜 확인 불가"),
+    "날짜 확인 불가",
+  );
+  // Missing or malformed timestamps stay "날짜 없음" even when the timezone is unconfirmed.
+  assert.equal(dateGroupLabel(null, null, now, "날짜 확인 중"), "날짜 없음");
+  assert.equal(dateGroupLabel(undefined, null, now, "날짜 확인 중"), "날짜 없음");
+  assert.equal(dateGroupLabel("not-a-date", null, now, "날짜 확인 중"), "날짜 없음");
+
+  const items = [
+    { id: "a", at: "2026-12-27T14:50:00Z" },
+    { id: "b", at: null },
+  ];
+  assert.deepEqual(
+    groupByDate(items, (item) => item.at, null, now, "날짜 확인 불가").map(
+      ([label, group]) => [label, group.map((item) => item.id)],
+    ),
+    [
+      ["날짜 확인 불가", ["a"]],
+      ["날짜 없음", ["b"]],
+    ],
   );
 });
 

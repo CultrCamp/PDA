@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -39,12 +40,16 @@ from pda_mcp.transports import (
 )
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
 from pda_notifications.channels.safe_destination import SafeDestinationValidator
+from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import LLMToolCall
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
     Principal,
+    RegisteredTool,
+    ToolArguments,
+    ToolDefinition,
     ToolError,
     ToolRegistry,
     Trace,
@@ -361,18 +366,30 @@ def test_disabled_integration_is_not_connected_and_fails_closed() -> None:
     asyncio.run(exercise())
 
 
-def test_stdio_cwd_and_http_auth_secrets_are_validated() -> None:
+def test_stdio_cwd_and_http_auth_secrets_are_validated(tmp_path) -> None:
     async def exercise() -> None:
-        manager = _manager()
+        allowed = tmp_path / "srv"
+        allowed.mkdir()
+        subdir = allowed / "sub"
+        subdir.mkdir()
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            command_allowlist=frozenset({"python"}),
+            cwd_allowlist=frozenset({str(allowed)}),
+            http_allowlist=frozenset({HTTP_HOST}),
+        )
         owner = uuid4()
         with pytest.raises(ValueError, match="cwd_not_allowed"):
-            await manager.register(owner, _stdio(cwd="/etc"))
+            await manager.register(owner, _stdio(cwd=str(tmp_path / "etc")))
         with pytest.raises(ValueError, match="auth_not_allowed"):
             await manager.register(owner, _stdio(auth_type="bearer", secret="x"))
-        local = await manager.register(owner, _stdio(cwd="/srv/mcp"))
-        assert local.cwd == "/srv/mcp"
+        local = await manager.register(owner, _stdio(cwd=str(subdir)))
+        assert local.cwd == str(subdir)
         with pytest.raises(ValueError, match="cwd_not_allowed"):
-            await manager.update(owner, local.id, IntegrationUpdate(cwd="/etc"))
+            await manager.update(
+                owner, local.id, IntegrationUpdate(cwd=str(tmp_path / "etc"))
+            )
 
         http = await manager.register(
             owner, _http(auth_type="bearer", secret="token-value")
@@ -1498,5 +1515,464 @@ def test_tool_service_marks_call_blocked_when_tool_disabled_before_dispatch() ->
         assert blocked
         assert blocked[-1].code == "tool_disabled"
         assert transport.calls == []
+
+    asyncio.run(exercise())
+
+
+class _TaskArguments(ToolArguments):
+    pass
+
+
+class _CountingIntegrationStore(InMemoryIntegrationStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+        self.fail_on_list_tools: BaseException | None = None
+        self.fail_on_get: BaseException | None = None
+        self._internal_get = False
+
+    async def list_integrations(self, owner_id):
+        self.calls.append("list_integrations")
+        return await super().list_integrations(owner_id)
+
+    async def get_integration(self, owner_id, integration_id):
+        if not self._internal_get:
+            self.calls.append("get_integration")
+        if self.fail_on_get is not None:
+            raise self.fail_on_get
+        return await super().get_integration(owner_id, integration_id)
+
+    async def list_tools(self, owner_id, integration_id):
+        self.calls.append("list_tools")
+        if self.fail_on_list_tools is not None:
+            raise self.fail_on_list_tools
+        self._internal_get = True
+        try:
+            return await super().list_tools(owner_id, integration_id)
+        finally:
+            self._internal_get = False
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_code"),
+    [
+        (IntegrationMissing("integration_missing"), "tool_disabled"),
+        (IntegrationUnavailable(), "integration_unavailable"),
+        (RuntimeError("integration store unavailable"), "tool_unavailable"),
+    ],
+)
+def test_catalog_revalidation_converts_store_failures_to_tool_errors(
+    failure: BaseException, expected_code: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        store = _CountingIntegrationStore()
+        transport = _TrackingTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={"status": {"ok": True}},
+        )
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        await manager.register(owner, _http("monitoring"))
+        registered = await build_owner_tools(manager, owner)
+        store.fail_on_list_tools = failure
+        with pytest.raises(ToolError) as excinfo:
+            await registered[0].revalidate()
+        assert excinfo.value.code == expected_code
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_code"),
+    [
+        (IntegrationUnavailable(), "integration_unavailable"),
+        (RuntimeError("revalidation exploded"), "tool_unavailable"),
+    ],
+)
+def test_tool_service_converts_revalidate_exceptions_to_tool_errors(
+    failure: Exception, expected_code: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, object]:
+            del arguments, trace
+            return {"ok": True}
+
+        async def revalidate() -> None:
+            raise failure
+
+        tool = RegisteredTool(
+            ToolDefinition(
+                tool_id="fixture",
+                effect=Effect.TASK_READ,
+                argument_type=_TaskArguments,
+                roles=frozenset({"owner"}),
+                resources=frozenset({"tasks"}),
+            ),
+            invoke,
+            revalidate=revalidate,
+        )
+        service = ToolService(MemoryToolStore(), ToolRegistry([tool]))
+        principal = _agent_principal(owner)
+        with pytest.raises(ToolError) as excinfo:
+            await service.prepare(
+                _reader(principal),
+                Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+                "fixture",
+                {"resource_id": "tasks"},
+                uuid4(),
+            )
+        assert excinfo.value.code == expected_code
+
+    asyncio.run(exercise())
+
+
+def test_tool_service_records_actual_post_claim_revalidation_code_in_audit() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        attempts = {"count": 0}
+        invoked: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, object]:
+            del arguments, trace
+            invoked.append(True)
+            return {"ok": True}
+
+        async def revalidate() -> None:
+            attempts["count"] += 1
+            if attempts["count"] >= 3:
+                raise ToolError("tool_definition_changed", 409)
+
+        tool = RegisteredTool(
+            ToolDefinition(
+                tool_id="fixture",
+                effect=Effect.TASK_READ,
+                argument_type=_TaskArguments,
+                roles=frozenset({"owner"}),
+                resources=frozenset({"tasks"}),
+            ),
+            invoke,
+            revalidate=revalidate,
+        )
+        tool_store = MemoryToolStore()
+        service = ToolService(tool_store, ToolRegistry([tool]))
+        principal = _agent_principal(owner)
+        reader = _reader(principal)
+        arguments: dict[str, JsonValue] = {"resource_id": "tasks"}
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "fixture",
+            arguments,
+            uuid4(),
+        )
+        with pytest.raises(ToolError) as excinfo:
+            await service.execute(reader, call.id, "fixture", arguments)
+        assert excinfo.value.code == "tool_definition_changed"
+        assert invoked == []
+        assert tool_store.calls[call.id].status == "blocked"
+        denied = [
+            audit
+            for audit in tool_store.audit
+            if audit.call_id == call.id and audit.event == "denied"
+        ]
+        assert denied
+        assert denied[-1].code == "tool_definition_changed"
+
+    asyncio.run(exercise())
+
+
+def test_revalidation_and_dispatch_ignore_non_definition_metadata_changes() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        store = _CountingIntegrationStore()
+        transport = _TrackingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ],
+            results={"status": {"ok": True}},
+        )
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            _http(
+                "monitoring", config_schema={"tool_effects": {"status": "server_read"}}
+            ),
+            source=IntegrationSource.BUNDLED,
+        )
+        original = (await store.list_tools(owner, integration.id))[0]
+        registered = await build_owner_tools(manager, owner)
+        relabeled = integration.model_copy(
+            update={
+                "label": "renamed",
+                "updated_at": integration.updated_at + timedelta(seconds=5),
+                "server_fingerprint": "fingerprint-2",
+                "widget_enabled": True,
+            }
+        )
+        await store.update_integration(relabeled)
+        await registered[0].revalidate()
+        result = await manager.call_tool(
+            owner,
+            integration.id,
+            "status",
+            {},
+            expected_integration=integration,
+            expected_tool=original,
+            expected_effect=Effect.SERVER_READ,
+        )
+        assert result == {"ok": True}
+        assert transport.calls == ["status"]
+
+    asyncio.run(exercise())
+
+
+def test_revalidation_normalizes_oauth_refreshed_secret_ref() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        store = _CountingIntegrationStore()
+        transport = _TrackingTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ],
+            results={"status": {"ok": True}},
+        )
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST, "auth.example.test"}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            _http(
+                "oauth",
+                auth_type="oauth2",
+                oauth2_flow="authorization_code",
+                oauth2_authorization_url="https://auth.example.test/authorize",
+                oauth2_token_url="https://auth.example.test/token",
+                oauth2_client_id="client-id",
+                config_schema={"tool_effects": {"status": "server_read"}},
+            ),
+            source=IntegrationSource.BUNDLED,
+        )
+        assert integration.secret_ref is None
+        original = (await store.list_tools(owner, integration.id))[0]
+        registered = await build_owner_tools(manager, owner)
+        refreshed = integration.model_copy(
+            update={
+                "secret_ref": f"secret://mcp/{integration.id}",
+                "updated_at": integration.updated_at + timedelta(seconds=5),
+            }
+        )
+        await store.update_integration(refreshed)
+        await registered[0].revalidate()
+        result = await manager.call_tool(
+            owner,
+            integration.id,
+            "status",
+            {},
+            expected_integration=integration,
+            expected_tool=original,
+            expected_effect=Effect.SERVER_READ,
+        )
+        assert result == {"ok": True}
+
+    asyncio.run(exercise())
+
+
+def test_catalog_revalidation_and_catalog_build_reuse_repository_snapshots() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        store = _CountingIntegrationStore()
+        transport = _TrackingTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={"status": {"ok": True}},
+        )
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            _http(
+                "monitoring", config_schema={"tool_effects": {"status": "server_read"}}
+            ),
+        )
+        store.calls.clear()
+        registered = await build_owner_tools(manager, owner)
+        assert store.calls == ["list_integrations", "list_tools"]
+        store.calls.clear()
+        await registered[0].revalidate()
+        assert store.calls == ["get_integration", "list_tools"]
+        store.calls.clear()
+        original = (await store.list_tools(owner, integration.id))[0]
+        store.calls.clear()
+        await manager.call_tool(
+            owner,
+            integration.id,
+            "status",
+            {},
+            expected_integration=integration,
+            expected_tool=original,
+            expected_effect=Effect.SERVER_READ,
+        )
+        assert store.calls == [
+            "get_integration",
+            "get_integration",
+            "list_tools",
+        ]
+
+    asyncio.run(exercise())
+
+
+def test_invalid_cwd_is_mapped_to_tool_error_at_precheck(tmp_path) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        workdir = allowed / "work"
+        workdir.mkdir()
+        store = _CountingIntegrationStore()
+        manager = MCPManager(
+            store,
+            command_allowlist=frozenset({"python"}),
+            cwd_allowlist=frozenset({str(allowed)}),
+        )
+
+        async def discover(integration, config):
+            del integration, config
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "schema_hash": "hash-1",
+                    "effect": "server_read",
+                }
+            ]
+
+        manager.discover = discover
+        integration = await manager.register(
+            owner,
+            _stdio("local", cwd=str(workdir)),
+            source=IntegrationSource.BUNDLED,
+        )
+        original = (await store.list_tools(owner, integration.id))[0]
+        registered = await build_owner_tools(manager, owner)
+        tool_store = MemoryToolStore()
+        service = ToolService(tool_store, ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        reader = _reader(principal)
+        arguments: dict[str, JsonValue] = {"resource_id": "local", "payload": {}}
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "local.status",
+            arguments,
+            uuid4(),
+        )
+        workdir.rmdir()
+        with pytest.raises(ToolError) as excinfo:
+            await service.execute(reader, call.id, "local.status", arguments)
+        assert excinfo.value.code == "cwd_not_allowed"
+        assert tool_store.calls[call.id].status == "ready"
+        denied = [
+            audit
+            for audit in tool_store.audit
+            if audit.call_id == call.id and audit.event == "denied"
+        ]
+        assert denied
+        assert denied[-1].code == "cwd_not_allowed"
+        assert store.calls.count("list_tools") >= 1
+        with pytest.raises(ToolError) as excinfo:
+            await manager.call_tool(
+                owner,
+                integration.id,
+                "status",
+                {},
+                expected_integration=integration,
+                expected_tool=original,
+                expected_effect=Effect.SERVER_READ,
+            )
+        assert excinfo.value.code == "cwd_not_allowed"
+
+    asyncio.run(exercise())
+
+
+class _BoomAfterDispatchTransport(MockMCPTransport):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.dispatched: list[str] = []
+
+    async def call_tool(
+        self, name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, object]:
+        del arguments
+        self.dispatched.append(name)
+        raise RuntimeError("boom")
+
+
+def test_post_dispatch_adapter_failure_remains_unknown_outcome() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _BoomAfterDispatchTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={},
+        )
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: transport,
+        )
+        await manager.register(
+            owner,
+            _http(
+                "monitoring",
+                config_schema={"tool_effects": {"status": "server_read"}},
+            ),
+        )
+        registered = await build_owner_tools(manager, owner)
+        tool_store = MemoryToolStore()
+        service = ToolService(tool_store, ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        reader = _reader(principal)
+        arguments: dict[str, JsonValue] = {"resource_id": "monitoring", "payload": {}}
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "monitoring.status",
+            arguments,
+            uuid4(),
+        )
+
+        receipt = await service.execute(reader, call.id, "monitoring.status", arguments)
+
+        assert transport.dispatched == ["status"]
+        assert receipt.status == "unknown"
+        assert receipt.error_code == "tool_adapter_failed"
+        assert tool_store.calls[call.id].status == "unknown"
+        assert not any(
+            audit.event == "denied" and audit.call_id == call.id
+            for audit in tool_store.audit
+        )
 
     asyncio.run(exercise())

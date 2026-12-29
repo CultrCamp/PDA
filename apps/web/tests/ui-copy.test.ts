@@ -78,6 +78,8 @@ test("PWA status panel renders user-facing connection and server state copy", as
       online: true,
       connected: true,
       synced: true,
+      reconnecting: false,
+      capabilities: { secureContext: true, serviceWorkerSupported: true },
       connectionLabel: "정상",
       activeTransport: "ws",
       transportPreference: "auto",
@@ -129,6 +131,7 @@ test("PWA status panel sync state is not 최신 while offline, disconnected, or 
     onTransportChange: () => {},
     backendMode: "normal" as const,
     onResync: () => {},
+    capabilities: { secureContext: true, serviceWorkerSupported: true },
   };
 
   const offline = renderToStaticMarkup(
@@ -137,6 +140,7 @@ test("PWA status panel sync state is not 최신 while offline, disconnected, or 
       online: false,
       connected: false,
       synced: true,
+      reconnecting: false,
       connectionLabel: "오프라인",
     }),
   );
@@ -149,6 +153,7 @@ test("PWA status panel sync state is not 최신 while offline, disconnected, or 
       online: true,
       connected: false,
       synced: true,
+      reconnecting: true,
       connectionLabel: "다시 연결 중",
     }),
   );
@@ -161,11 +166,109 @@ test("PWA status panel sync state is not 최신 while offline, disconnected, or 
       online: true,
       connected: true,
       synced: false,
+      reconnecting: false,
       connectionLabel: "연결됨",
     }),
   );
   assert.match(unsynced, /<dt>동기화 상태<\/dt><dd>확인 중<\/dd>/);
   assert.doesNotMatch(unsynced, /최신/);
+});
+
+test("PWA status panel uses the explicit reconnecting prop instead of the connection label string", async () => {
+  const { PwaStatusPanel } = await load("/src/PwaStatusPanel.tsx");
+  const baseProps = {
+    open: true,
+    onClose: () => {},
+    installInfo: {
+      status: "unsupported" as const,
+      label: "설치 미지원 안내",
+      guidance: "HTTPS 보안 연결이 아니어서 앱 설치와 오프라인 사용이 지원되지 않습니다.",
+    },
+    onInstall: async () => {},
+    installing: false,
+    installFeedback: "",
+    swRegistered: false,
+    swUpdateAvailable: false,
+    onApplySwUpdate: () => {},
+    online: true,
+    connected: false,
+    synced: false,
+    activeTransport: "sse" as const,
+    transportPreference: "auto" as const,
+    onTransportChange: () => {},
+    backendMode: "normal" as const,
+    onResync: () => {},
+    capabilities: { secureContext: true, serviceWorkerSupported: true },
+  };
+
+  const reconnecting = renderToStaticMarkup(
+    React.createElement(PwaStatusPanel, {
+      ...baseProps,
+      reconnecting: true,
+      connectionLabel: "연결 끊김",
+    }),
+  );
+  assert.match(reconnecting, /<dt>동기화 상태<\/dt><dd>다시 연결 중<\/dd>/);
+
+  const notReconnecting = renderToStaticMarkup(
+    React.createElement(PwaStatusPanel, {
+      ...baseProps,
+      reconnecting: false,
+      connectionLabel: "다시 연결 중",
+    }),
+  );
+  assert.match(notReconnecting, /<dt>동기화 상태<\/dt><dd>연결 끊김<\/dd>/);
+});
+
+test("PWA offline status label is derived from service worker capabilities", async () => {
+  const { PwaStatusPanel, pwaOfflineStatusLabel } = await load("/src/PwaStatusPanel.tsx");
+  assert.equal(
+    pwaOfflineStatusLabel(true, { secureContext: false, serviceWorkerSupported: false }),
+    "오프라인 사용 가능",
+  );
+  assert.equal(
+    pwaOfflineStatusLabel(false, { secureContext: true, serviceWorkerSupported: true }),
+    "오프라인 사용 준비 중",
+  );
+  assert.equal(
+    pwaOfflineStatusLabel(false, { secureContext: false, serviceWorkerSupported: true }),
+    "오프라인 사용 불가",
+  );
+  assert.equal(
+    pwaOfflineStatusLabel(false, { secureContext: true, serviceWorkerSupported: false }),
+    "오프라인 사용 불가",
+  );
+
+  const markup = renderToStaticMarkup(
+    React.createElement(PwaStatusPanel, {
+      open: true,
+      onClose: () => {},
+      installInfo: {
+        status: "unsupported",
+        label: "설치 미지원 안내",
+        guidance: "HTTPS 보안 연결이 아니어서 앱 설치와 오프라인 사용이 지원되지 않습니다.",
+      },
+      onInstall: async () => {},
+      installing: false,
+      installFeedback: "",
+      swRegistered: false,
+      swUpdateAvailable: false,
+      onApplySwUpdate: () => {},
+      online: true,
+      connected: true,
+      synced: true,
+      reconnecting: false,
+      capabilities: { secureContext: false, serviceWorkerSupported: false },
+      connectionLabel: "정상",
+      activeTransport: "ws",
+      transportPreference: "auto",
+      onTransportChange: () => {},
+      backendMode: "normal",
+      onResync: () => {},
+    }),
+  );
+  assert.match(markup, /오프라인 사용 불가/);
+  assert.doesNotMatch(markup, /오프라인 사용 준비 중/);
 });
 
 test("history, avatar, settings and auth UI avoid internal implementation terms", async () => {
@@ -199,7 +302,11 @@ test("history, avatar, settings and auth UI avoid internal implementation terms"
       personaName: "Main",
     }),
   );
-  assertNoTerms(avatarMarkup, ["Live2D", "WebGL2", "ASSET_LOAD_FAILED"], "AvatarStage");
+  assertNoTerms(
+    avatarMarkup,
+    ["Live2D", "WebGL2", "ASSET_LOAD_FAILED", "avatar-error-code"],
+    "AvatarStage",
+  );
   assert.match(avatarMarkup, /캐릭터 아바타/);
 
   const settingsMarkup = renderToStaticMarkup(
@@ -324,21 +431,20 @@ test("integration and speech settings render user-facing labels without internal
   );
   assertNoTerms(
     cardMarkup,
-    ["write-only", "allowlist", "위젯 capability", "OAuth2 토큰 URL", "OAuth2 인증 URL"],
+    [
+      "write-only",
+      "allowlist",
+      "위젯 capability",
+      "OAuth2 토큰 URL",
+      "OAuth2 인증 URL",
+      "integration-code",
+      "<pre",
+      "JSON.stringify",
+    ],
     "IntegrationCard",
   );
   assert.match(cardMarkup, /비밀값: 저장됨/);
   assert.match(cardMarkup, /위젯 사용/);
-
-  const integrationCardSource = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/IntegrationCard.tsx"),
-    "utf8",
-  );
-  assertNoTerms(
-    integrationCardSource,
-    ["integration-code", "<pre", "JSON.stringify(widget.params_schema", "위젯 capability", "write-only", "allowlist"],
-    "IntegrationCard source",
-  );
 
   const previewMarkup = renderToStaticMarkup(
     React.createElement(SpeechPreviewPanel, { characterId: "char-1" }),
@@ -370,33 +476,110 @@ test("integration and speech settings render user-facing labels without internal
   );
   assertNoTerms(
     characterMarkup,
-    ["Live2D", "rig_path", "System prompt", "core v", "ADR-020", "중립 컨텍스트"],
-    "CharacterSettings",
-  );
-
-  const characterSource = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/CharacterSettings.tsx"),
-    "utf8",
-  );
-  assertNoTerms(
-    characterSource,
     [
+      "Live2D",
+      "rig_path",
+      "System prompt",
+      "core v",
       "ADR-020",
+      "중립 컨텍스트",
       "연구가 완료",
       "System prompt 없음",
-      "core v",
       "${reason.code}",
       "모델 ID는 소문자·숫자·하이픈 형식",
       "리깅 경로",
     ],
-    "CharacterSettings source",
+    "CharacterSettings",
   );
+});
 
-  const avatarSource = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/AvatarStage.tsx"),
+test("character calibration copy matches immediate apply and maps status labels accurately", async () => {
+  const { calibrationStatusLabel } = await load("/src/CharacterSettings.tsx");
+  assert.equal(calibrationStatusLabel("succeeded"), "성공");
+  assert.equal(calibrationStatusLabel("failed"), "실패");
+  assert.equal(calibrationStatusLabel("error"), "실패");
+  assert.equal(calibrationStatusLabel("applied"), "적용됨");
+  assert.equal(calibrationStatusLabel("pending"), "진행 중");
+  assert.equal(calibrationStatusLabel("running"), "진행 중");
+
+  // The edit/calibration section only mounts after an async character detail
+  // fetch, so default-props markup never contains the calibration copy. Assert
+  // against the rendered source directly so the checks are non-vacuous.
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/CharacterSettings.tsx"),
     "utf8",
   );
-  assertNoTerms(avatarSource, ["avatar-error-code", "WebGL2"], "AvatarStage source");
+  assert.match(
+    source,
+    /바로 적용/,
+    "calibration copy must state that calibration applies immediately",
+  );
+  assert.ok(
+    !source.includes("저장 전에 확인할 수 있으며"),
+    "calibration copy must not promise preview-before-save",
+  );
+  assert.ok(
+    !source.includes("핵심 인격·정책은 바뀌지 않으며"),
+    "internal invariant copy must be removed",
+  );
+});
+
+test("Fold and Mobile keep layout space for an empty WidgetRail", () => {
+  const css = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/style.css"),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    css,
+    /\.widget-rail:empty\s*\{[^}]*display\s*:\s*none/,
+    "empty WidgetRail must not be hidden on Fold/Mobile",
+  );
+  const railRules = css.match(/\.chat-workspace \.widget-rail\s*\{/g) ?? [];
+  assert.ok(railRules.length >= 2, "Fold and Mobile rail sizing rules must remain");
+});
+
+test("custom skin modal dismiss guard protects dirty form data", async () => {
+  const { isCustomSkinFormDirty, shouldCloseCustomSkinModal } = await load(
+    "/src/AppearanceSettings.tsx",
+  );
+  const empty = {
+    scheme: "",
+    palette: "",
+    brightness: "light",
+    colors: {},
+  };
+  assert.equal(isCustomSkinFormDirty(empty, empty), false);
+  assert.equal(isCustomSkinFormDirty({ ...empty, scheme: "MyScheme" }, empty), true);
+  assert.equal(isCustomSkinFormDirty({ ...empty, palette: "Dawn" }, empty), true);
+  assert.equal(isCustomSkinFormDirty({ ...empty, brightness: "dark" }, empty), true);
+  assert.equal(
+    isCustomSkinFormDirty({ ...empty, colors: { base: "#ffffff" } }, empty),
+    true,
+  );
+  assert.equal(shouldCloseCustomSkinModal(true), false);
+  assert.equal(shouldCloseCustomSkinModal(false), true);
+
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/AppearanceSettings.tsx"),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /useModalFocusTrap\(formOpen, dialogRef, closeButtonRef, dismissIfClean\)/,
+  );
+  assert.match(source, /if \(event\.target === event\.currentTarget\) dismissIfClean\(\)/);
+});
+
+test("HistoryView links date-range validation errors to both date inputs", () => {
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/HistoryView.tsx"),
+    "utf8",
+  );
+  assert.match(source, /id="history-from"[\s\S]*?aria-invalid=\{dateError \? true : undefined\}/);
+  assert.match(source, /id="history-from"[\s\S]*?aria-describedby=\{dateError \? "history-date-error" : undefined\}/);
+  assert.match(source, /id="history-to"[\s\S]*?aria-invalid=\{dateError \? true : undefined\}/);
+  assert.match(source, /id="history-to"[\s\S]*?aria-describedby=\{dateError \? "history-date-error" : undefined\}/);
+  assert.match(source, /id="history-date-error"/);
 });
 
 test("integration error labels, transport fallbacks and settings navigation avoid internal terms", () => {

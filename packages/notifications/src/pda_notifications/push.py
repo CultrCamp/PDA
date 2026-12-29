@@ -31,6 +31,8 @@ from pda_notifications.webpush import (
 
 logger = logging.getLogger(__name__)
 
+_DNS_TRANSIENT_CODES = frozenset({"dns_resolution_failed", "dns_no_addresses"})
+
 
 @dataclass(frozen=True, slots=True)
 class SubscriptionKeys:
@@ -44,6 +46,7 @@ class PushOutcome:
     failed: int = 0
     deactivated: int = 0
     timeout: int = 0
+    transient: int = 0
 
 
 def _decode_b64url(value: str) -> bytes:
@@ -67,7 +70,13 @@ def build_subscription_keys(p256dh: str, auth: str) -> SubscriptionKeys:
 
 
 class PushDispatcher:
-    """Sends generic-payload Web Push notifications to active subscriptions."""
+    """Sends generic-payload Web Push notifications to active subscriptions.
+
+    Query strings are rejected by subscription validation and the destination
+    validator. VAPID ``aud`` is derived from the validated normalized
+    ``dest.url`` origin so explicit default ports and trailing dots match the
+    POST URL.
+    """
 
     def __init__(
         self,
@@ -116,47 +125,80 @@ class PushDispatcher:
             payload, separators=(",", ":"), ensure_ascii=False
         ).encode("utf-8")
 
-        sent = failed = deactivated = timeout = 0
-        for subscription in subscriptions:
-            result = await self._send_one(subscription, body_plaintext)
-            status, error = result
-            if status == "sent":
-                sent += 1
-                await self._service.record_subscription_success(
-                    owner_id, subscription.id
+        sent = failed = deactivated = timeout = transient = 0
+        clients: dict[tuple[str, int, str] | None, httpx2.AsyncClient] = {}
+        try:
+            for subscription in subscriptions:
+                result = await self._send_one(subscription, body_plaintext, clients)
+                status, error = result
+                if status == "sent":
+                    sent += 1
+                    await self._service.record_subscription_success(
+                        owner_id, subscription.id
+                    )
+                elif status == "rejected":
+                    failed += 1
+                    if error in {"gone", "not_found"}:
+                        deactivated += 1
+                else:
+                    failed += 1
+                    if status == "timeout":
+                        timeout += 1
+                    if error == "dns_resolution_failed":
+                        transient += 1
+                await self._service.record_delivery(
+                    owner_id,
+                    notification_id,
+                    channel="push",
+                    destination_ref=str(subscription.id),
+                    status=cast(DeliveryStatus, status),
+                    provider_id=subscription.device_id,
+                    error=error,
                 )
-            elif status == "rejected":
-                failed += 1
-                if error in {"gone", "not_found"}:
-                    deactivated += 1
-            else:
-                failed += 1
-                if status == "timeout":
-                    timeout += 1
-            await self._service.record_delivery(
-                owner_id,
-                notification_id,
-                channel="push",
-                destination_ref=str(subscription.id),
-                status=cast(DeliveryStatus, status),
-                provider_id=subscription.device_id,
-                error=error,
-            )
+        finally:
+            # Externally injected transports are owned by the caller and must
+            # stay open; internally created per-host clients are closed here.
+            for key, client in clients.items():
+                if key is not None:
+                    await client.aclose()
         return PushOutcome(
-            sent=sent, failed=failed, deactivated=deactivated, timeout=timeout
+            sent=sent,
+            failed=failed,
+            deactivated=deactivated,
+            timeout=timeout,
+            transient=transient,
         )
 
     async def _send_one(
         self,
         subscription: PushSubscription,
         plaintext: bytes,
+        clients: dict[tuple[str, int, str] | None, httpx2.AsyncClient],
     ) -> tuple[str, str | None]:
         assert self._vapid is not None
         try:
             dest = await self._validator.validate_url(
                 subscription.endpoint, allow_private_network=False
             )
-        except UnsafeDestinationError:
+        except UnsafeDestinationError as exc:
+            if exc.code in _DNS_TRANSIENT_CODES:
+                error = "dns_resolution_failed"
+                await self._service.record_subscription_failure(
+                    subscription.owner_id,
+                    subscription.id,
+                    status_code=None,
+                    error=error,
+                )
+                return "failed", error
+            await self._service.record_subscription_failure(
+                subscription.owner_id,
+                subscription.id,
+                status_code=None,
+                error="endpoint_blocked",
+            )
+            return "rejected", "endpoint_blocked"
+        destination_url = dest.url
+        if destination_url is None:
             await self._service.record_subscription_failure(
                 subscription.owner_id,
                 subscription.id,
@@ -168,7 +210,7 @@ class PushDispatcher:
             keys = build_subscription_keys(subscription.p256dh, subscription.auth)
             headers = build_vapid_headers(
                 self._vapid,
-                endpoint=subscription.endpoint,
+                endpoint=destination_url,
                 subject=self._subject,
             )
             headers = {
@@ -190,29 +232,35 @@ class PushDispatcher:
             )
             return "rejected", "invalid_subscription"
 
-        transport = self._transport
-        if transport is None:
-            transport = PinnedTransport(
-                pinned_ip=dest.pinned_ip,
-                host=dest.host,
-                port=dest.port,
-            )
-        destination_url = dest.url
-        assert destination_url is not None
-
-        try:
-            async with httpx2.AsyncClient(
+        client_key: tuple[str, int, str] | None = (
+            None
+            if self._transport is not None
+            else (dest.host, dest.port, dest.pinned_ip)
+        )
+        client = clients.get(client_key)
+        if client is None:
+            transport = self._transport
+            if transport is None:
+                transport = PinnedTransport(
+                    pinned_ip=dest.pinned_ip,
+                    host=dest.host,
+                    port=dest.port,
+                )
+            client = httpx2.AsyncClient(
                 transport=transport,
                 timeout=self._timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
-            ) as client:
-                response = await client.post(
-                    destination_url,
-                    headers=headers,
-                    content=body,
-                    follow_redirects=False,
-                )
+            )
+            clients[client_key] = client
+
+        try:
+            response = await client.post(
+                destination_url,
+                headers=headers,
+                content=body,
+                follow_redirects=False,
+            )
         except httpx2.TimeoutException:
             await self._service.record_subscription_failure(
                 subscription.owner_id,

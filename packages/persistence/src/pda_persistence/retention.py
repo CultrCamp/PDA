@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -69,6 +69,20 @@ class RetentionStore(Protocol):
     ) -> RetentionPolicy: ...
 
 
+@runtime_checkable
+class RecalculatingRetentionStore(Protocol):
+    async def set_and_recalculate(
+        self,
+        owner_id: UUID,
+        *,
+        retention_days: int,
+        archive_days: int | None,
+        expected_version: int,
+        now: datetime,
+        recalculate: Callable[[RetentionPolicy], Awaitable[object]] | None = None,
+    ) -> RetentionPolicy: ...
+
+
 def default_policy(owner_id: UUID) -> RetentionPolicy:
     return RetentionPolicy(
         owner_id=owner_id,
@@ -98,6 +112,25 @@ class InMemoryRetentionStore:
         expected_version: int,
         now: datetime,
     ) -> RetentionPolicy:
+        return await self.set_and_recalculate(
+            owner_id,
+            retention_days=retention_days,
+            archive_days=archive_days,
+            expected_version=expected_version,
+            now=now,
+        )
+
+    async def set_and_recalculate(
+        self,
+        owner_id: UUID,
+        *,
+        retention_days: int,
+        archive_days: int | None,
+        expected_version: int,
+        now: datetime,
+        recalculate: Callable[[RetentionPolicy], Awaitable[object]] | None = None,
+    ) -> RetentionPolicy:
+        """Persist the policy only after recalculation succeeds under the lock."""
         async with self._lock:
             current = self._policies.get(owner_id, default_policy(owner_id))
             if current.version != expected_version:
@@ -109,6 +142,8 @@ class InMemoryRetentionStore:
                 version=current.version + 1,
                 updated_at=now,
             )
+            if recalculate is not None:
+                await recalculate(updated)
             self._policies[owner_id] = updated
             return updated
 
@@ -247,6 +282,28 @@ class RetentionService:
         now: datetime | None = None,
     ) -> RetentionPolicy:
         timestamp = now if now is not None else datetime.now(UTC)
+        recalculate = getattr(self._repository, "recalculate_expiry", None)
+        if getattr(self._store, "recalculates_expiry", False) or not callable(
+            recalculate
+        ):
+            return await self._store.set(
+                owner_id,
+                retention_days=retention_days,
+                archive_days=archive_days,
+                expected_version=expected_version,
+                now=timestamp,
+            )
+        if isinstance(self._store, RecalculatingRetentionStore):
+            return await self._store.set_and_recalculate(
+                owner_id,
+                retention_days=retention_days,
+                archive_days=archive_days,
+                expected_version=expected_version,
+                now=timestamp,
+                recalculate=lambda policy: recalculate(
+                    owner_id, policy.retention_days, timestamp
+                ),
+            )
         policy = await self._store.set(
             owner_id,
             retention_days=retention_days,
@@ -254,8 +311,5 @@ class RetentionService:
             expected_version=expected_version,
             now=timestamp,
         )
-        if not getattr(self._store, "recalculates_expiry", False):
-            recalculate = getattr(self._repository, "recalculate_expiry", None)
-            if callable(recalculate):
-                await recalculate(owner_id, policy.retention_days, timestamp)
+        await recalculate(owner_id, policy.retention_days, timestamp)
         return policy

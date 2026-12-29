@@ -290,14 +290,36 @@ class MemoryEngineContextSource:
         return tuple(items)
 
 
-class EmotionEngineContextSource:
-    """Read-only emotion snapshot adapter with explicit character/persona ids."""
+class PersonaBindingResolver(Protocol):
+    """Server lookup that binds one character to its owner's persona."""
 
-    def __init__(self, engine: EmotionEngine) -> None:
+    async def persona_for_character(
+        self, owner_id: UUID, character_id: UUID
+    ) -> UUID | None: ...
+
+
+class EmotionEngineContextSource:
+    """Read-only emotion snapshot adapter with verified character/persona binding."""
+
+    def __init__(
+        self,
+        engine: EmotionEngine,
+        *,
+        persona_binding: PersonaBindingResolver | None = None,
+    ) -> None:
         self.engine = engine
+        self.persona_binding = persona_binding
 
     async def snapshot(self, scope: EmotionContextScope) -> EmotionContextItem | None:
-        if scope.persona_id is None:
+        if scope.persona_id is None or self.persona_binding is None:
+            return None
+        try:
+            bound_persona = await self.persona_binding.persona_for_character(
+                scope.owner_id, scope.character_id
+            )
+        except Exception:  # noqa: BLE001 - binding lookup fails closed.
+            return None
+        if bound_persona is None or bound_persona != scope.persona_id:
             return None
         snapshot = await self.engine.snapshot(scope.persona_id)
         if snapshot is None or snapshot.persona_id != scope.persona_id:
@@ -319,4 +341,5 @@ __all__ = [
     "EmotionRoleAdapter",
     "MemoryEngineContextSource",
     "MemoryRoleAdapter",
+    "PersonaBindingResolver",
 ]

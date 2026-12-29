@@ -18,7 +18,9 @@ max_tokens: 3072
 max_tool_calls: 12
 effect_policy:
   mode: scoped_write
-  effects: []
+  effects:
+    - effect: scoped_write
+      decision: allow
 retry_rules:
   max_attempts: 2
   base_delay_ms: 500

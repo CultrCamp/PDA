@@ -24,6 +24,51 @@ export interface ApplyEventResult {
   readonly streamId: string;
 }
 
+/**
+ * Coalesces message catch-up requests while keeping the full-sync requirement
+ * armed until a current request succeeds. Failures and superseded in-flight
+ * requests can therefore never lose pruned-gap recovery.
+ */
+export class MessageCatchUpCoordinator {
+  private pendingFullSync = false;
+  private currentGeneration = 0;
+
+  request(fullSync: boolean): number {
+    this.pendingFullSync = this.pendingFullSync || fullSync;
+    this.currentGeneration += 1;
+    return this.currentGeneration;
+  }
+
+  begin(): { readonly generation: number; readonly fullSync: boolean } {
+    return { generation: this.currentGeneration, fullSync: this.pendingFullSync };
+  }
+
+  succeed(generation: number): boolean {
+    if (generation !== this.currentGeneration) return false;
+    this.pendingFullSync = false;
+    return true;
+  }
+
+  fail(generation: number, fullSync: boolean): boolean {
+    if (fullSync) this.pendingFullSync = true;
+    return generation === this.currentGeneration;
+  }
+
+  get fullSyncPending(): boolean {
+    return this.pendingFullSync;
+  }
+}
+
+/** Ignores empty completed-turn snapshots that would render an empty reply bubble. */
+export function completedTurnSnapshot(
+  turnId: string,
+  text: string,
+  widgetParts: readonly WidgetPart[],
+): { readonly turnId: string; readonly text: string; readonly widgetParts: readonly WidgetPart[] } | null {
+  if (text.trim().length === 0 && widgetParts.length === 0) return null;
+  return { turnId, text, widgetParts };
+}
+
 const MAX_SEEN_IDS = 4000;
 
 /**
@@ -328,7 +373,41 @@ export interface RealtimeConnectionOptions {
   readonly onEvent: (event: ChatEvent) => void;
   readonly onSpeech?: (event: SpeechEvent) => void;
   readonly onOwnerEvent?: (event: OwnerEvent) => void;
-  readonly onError: (detail: { transport: RealtimeTransport; policyClosed: boolean }) => void;
+  readonly onError: (detail: {
+    transport: RealtimeTransport;
+    policyClosed: boolean;
+    closed?: boolean;
+  }) => void;
+}
+
+/** Only 401/403 SSE responses are permanent auth failures; 5xx/network are transient. */
+export function isSseAuthFailureStatus(status: number | null | undefined): boolean {
+  return status === 401 || status === 403;
+}
+
+/**
+ * EventSource hides the HTTP status and closes on 5xx/502 as well as 401/403.
+ * Probe response headers so transient server errors keep speech generation open.
+ */
+async function probeSseStatus(url: string): Promise<number | null> {
+  if (typeof fetch !== "function") return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: "text/event-stream" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    const status = response.status;
+    void response.body?.cancel().catch(() => {});
+    return status;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
 }
 
 export interface RealtimeConnectionHandle {
@@ -388,8 +467,20 @@ export function connectRealtimeStream(
     };
     source.onerror = () => {
       if (closed) return;
-      const terminal = source?.readyState === EventSource.CLOSED;
-      options.onError({ transport: "sse", policyClosed: terminal });
+      if (source?.readyState !== EventSource.CLOSED) {
+        // EventSource reconnects automatically while CONNECTING.
+        options.onError({ transport: "sse", policyClosed: false, closed: false });
+        return;
+      }
+      const erroredSource = source;
+      void probeSseStatus(url).then((status) => {
+        if (closed || source !== erroredSource) return;
+        options.onError({
+          transport: "sse",
+          policyClosed: isSseAuthFailureStatus(status),
+          closed: true,
+        });
+      });
     };
   };
 
@@ -397,7 +488,7 @@ export function connectRealtimeStream(
     if (closed) return;
     if (typeof WebSocket === "undefined") {
       if (options.preference === "auto") openSse(true);
-      else options.onError({ transport: "ws", policyClosed: true });
+      else options.onError({ transport: "ws", policyClosed: true, closed: true });
       return;
     }
     let opened = false;
@@ -426,7 +517,7 @@ export function connectRealtimeStream(
         openSse(true);
         return;
       }
-      options.onError({ transport: "ws", policyClosed: event.code === 1008 });
+      options.onError({ transport: "ws", policyClosed: event.code === 1008, closed: true });
     };
   };
 

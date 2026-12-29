@@ -3,13 +3,16 @@ import json
 import secrets
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import httpx2
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from connection_fields import postgres_fields, redis_fields
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.provider_router import UsageRecord
@@ -17,6 +20,8 @@ from pda_api.decision_runtime import DecisionProviderRuntime
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
+from pda_api.server import ROOT, create_server_app
+from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.providers import (
     InMemoryProviderStore,
     ProviderCreateRecord,
@@ -227,6 +232,7 @@ def _make_app(
     owner_id: UUID,
     transport: httpx2.AsyncBaseTransport | None = None,
     validator: SafeDestinationValidator | None = None,
+    allow_private_network: bool = False,
 ) -> tuple[FastAPI, InMemoryProviderStore, Path]:
     async def authorize(request) -> UUID:
         if request.headers.get("x-test-auth") != "owner":
@@ -244,7 +250,10 @@ def _make_app(
         authorize=authorize,
         origin=ORIGIN,
         store=store,
-        settings=ProviderAPISettings(slot_root=slot_root),
+        settings=ProviderAPISettings(
+            slot_root=slot_root,
+            allow_private_network=allow_private_network,
+        ),
         transport=transport,
     )
     if validator is not None:
@@ -1352,6 +1361,164 @@ def test_decision_provider_test_rejects_persisted_private_endpoint(
             assert calls == []
 
     asyncio.run(run())
+
+
+def test_server_config_and_provider_settings_default_to_private_network_blocked() -> (
+    None
+):
+    from pda_persistence.env_config import ServerEnvConfig
+
+    base = {
+        "postgres_host": "db.example.test",
+        "postgres_database": "app",
+        "postgres_username": "u",
+    }
+    assert ServerEnvConfig.model_validate(base).allow_private_network is False
+    assert (
+        ServerEnvConfig.model_validate(
+            {**base, "allow_private_network": True}
+        ).allow_private_network
+        is True
+    )
+    assert ProviderAPISettings().allow_private_network is False
+
+
+def test_decision_provider_private_network_opt_in_enables_create_test_and_call(
+    tmp_path: Path,
+) -> None:
+    from pda_decision_providers.model import (
+        CanonicalDecisionRequest,
+        DecisionOutcome,
+        DecisionSubject,
+        DecisionTarget,
+    )
+
+    async def run() -> None:
+        owner = uuid4()
+        calls: list[tuple[str, str]] = []
+
+        async def upstream(request: httpx2.Request) -> httpx2.Response:
+            calls.append((request.method, str(request.url)))
+            if request.method == "GET":
+                return httpx2.Response(200, json={"status": "ok"})
+            return httpx2.Response(
+                200,
+                json={
+                    "decision_id": "dec-private-1",
+                    "model_version": "1.0.0",
+                    "outcome": "BLOCK",
+                    "score": 0.9,
+                    "reasons": [{"code": "PRIVATE_RULE", "description": "blocked"}],
+                },
+            )
+
+        app, _store, _ = _make_app(
+            tmp_path,
+            owner_id=owner,
+            transport=httpx2.MockTransport(upstream),
+            allow_private_network=True,
+        )
+        assert app.state.decision_runtime.allow_private_network is True
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "decision-private",
+                    "adapter_type": "rest_decisions_v1",
+                    "endpoint": "https://10.0.0.1",
+                    "decision_options": {"path": "/v1/decisions"},
+                },
+            )
+            assert created.status_code == 201, created.text
+            provider_id = created.json()["id"]
+
+            tested = await client.post(
+                f"/api/v1/providers/{provider_id}/test", headers=headers
+            )
+            assert tested.status_code == 200, tested.text
+            assert tested.json()["status"] == "ok"
+
+            response = await app.state.decision_runtime.client.evaluate(
+                CanonicalDecisionRequest(
+                    target=DecisionTarget(
+                        provider_id="decision-private",
+                        model_id="private-model",
+                        model_version="1.0.0",
+                    ),
+                    subject=DecisionSubject(
+                        entity_type="mcp_item", entity_id="private-1"
+                    ),
+                    features={"riskScore": 0.9},
+                    request_id="req-private",
+                    trace_id="trace-private",
+                    idempotency_key="idem-private",
+                )
+            )
+            assert response.outcome is DecisionOutcome.BLOCK
+            assert response.provider_id == "decision-private"
+
+        assert calls == [
+            ("GET", "https://10.0.0.1"),
+            ("POST", "https://10.0.0.1/v1/decisions:evaluate"),
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("allow_private_network", [False, True])
+def test_server_wiring_passes_allow_private_network_to_mcp_and_providers(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_private_network: bool,
+) -> None:
+    import pda_api.server as server_module
+    from pda_mcp.manager import MCPManager
+
+    captured: list[dict[str, object]] = []
+    sentinel = object()
+
+    def fake_build_transport(integration: object, **kwargs: object) -> object:
+        del integration
+        captured.append(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(server_module, "build_transport", fake_build_transport)
+    config = ServerEnvConfig.model_validate(
+        {
+            **postgres_fields(postgres_dsn),
+            **redis_fields(fake_redis_url),
+            "origin": "https://testserver",
+            "timezone": "UTC",
+            "chat_keys_ref": tmp_path / "chat-keys.json",
+            "provider_keys_ref": tmp_path / "provider-keys.json",
+            "provider_slot_root": tmp_path / "slots",
+            "mcp_schedule_data_dir": tmp_path / "schedule",
+            "vapid_keys_ref": tmp_path / "vapid-keys.json",
+            "allow_private_network": allow_private_network,
+        }
+    )
+    app = create_server_app(
+        config,
+        migrations_dir=ROOT / "migrations",
+        config_path=tmp_path / "config.yaml",
+    )
+    with TestClient(app, base_url="https://testserver"):
+        assert (
+            app.state.providers_settings.allow_private_network is allow_private_network
+        )
+        assert app.state.decision_runtime.allow_private_network is allow_private_network
+        manager = cast(MCPManager, app.state.mcp_manager)
+        assert manager._allow_private_network is allow_private_network
+        assert manager.transport_factory is not None
+        result = manager.transport_factory(cast(Any, object()), None)
+        assert result is sentinel
+        assert captured[-1]["allow_private_network"] is allow_private_network
 
 
 def test_decision_provider_health_path_round_trips_and_validates(

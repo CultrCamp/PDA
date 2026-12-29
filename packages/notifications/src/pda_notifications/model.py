@@ -87,7 +87,12 @@ def _is_numeric_ipv4_host(host: str) -> bool:
 
 
 def validate_push_endpoint(value: str) -> str:
-    """Structurally validate a Web Push endpoint before it is stored or used."""
+    """Structurally validate a Web Push endpoint before it is stored or used.
+
+    Query strings and fragments are rejected so the stored capability URL has a
+    single unambiguous HTTPS origin/path for destination validation and VAPID
+    ``aud`` derivation.
+    """
     if any(
         ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F or ord(ch) > 0x7E
         for ch in value

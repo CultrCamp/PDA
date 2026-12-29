@@ -5,6 +5,7 @@ import asyncio
 import datetime
 import ipaddress
 import logging
+import logging.handlers
 import os
 import secrets
 import time
@@ -95,6 +96,8 @@ from pda_persistence.db import (
 )
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
+    DEFAULT_LOG_BACKUP_COUNT,
+    DEFAULT_LOG_MAX_BYTES,
     DEFAULT_ORIGIN,
     ServerEnvConfig,
     build_redis_client,
@@ -154,7 +157,16 @@ from pda_providers.embedding import (
 from pda_providers.llm import LLMEndpointBlocked
 from pda_providers.request_queues import request_queue_for_source
 from pda_scheduler import PriorityJobScheduler
-from pda_security.tools import Principal, ToolError, ToolRegistry
+from pda_security.tools import (
+    ALLOW,
+    IMMUTABLE_DENY,
+    Effect,
+    Principal,
+    ToolDefinition,
+    ToolError,
+    ToolRegistry,
+)
+from pda_worker.chat_tools import WIDGET_RESULT_FIELDS
 from pda_worker.proactive import (
     BriefingItem,
     BriefingProvider,
@@ -167,6 +179,132 @@ from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedu
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
+
+# Server-owned specialist tool classes and result allowlists (FR-11/FR-16).
+_SERVER_EFFECT_TOOL_CLASSES: dict[Effect, str] = {
+    Effect.SERVER_READ: "server_read",
+    Effect.KNOWLEDGE_READ: "research_read",
+    Effect.WEB_SEARCH: "research_read",
+    Effect.WEATHER_READ: "research_read",
+    Effect.EMAIL_READ: "secretary_read",
+    Effect.CALENDAR_READ: "secretary_read",
+    Effect.TASK_READ: "secretary_read",
+    Effect.DOCUMENT_READ: "secretary_read",
+    Effect.SMART_HOME_READ: "secretary_read",
+    Effect.EMAIL_WRITE: "secretary_write",
+    Effect.CALENDAR_WRITE: "secretary_write",
+    Effect.TASK_WRITE: "secretary_write",
+    Effect.TASK_DELETE: "secretary_write",
+    Effect.REMINDER_WRITE: "secretary_write",
+    Effect.DOCUMENT_WRITE: "secretary_write",
+    Effect.SMART_HOME_WRITE: "secretary_write",
+    Effect.MESSAGE_SEND: "secretary_write",
+}
+_SERVER_SAFE_RESULT_FIELDS: frozenset[str] = frozenset(
+    {
+        "state",
+        "status",
+        "ok",
+        "keep",
+        "visible",
+        "note",
+        "message",
+        "content",
+        "text",
+        "title",
+        "name",
+        "id",
+        "kind",
+        "mode",
+        "value",
+        "data",
+        "result",
+        "results",
+        "items",
+        "item",
+        "count",
+        "total",
+        "limit",
+        "offset",
+        "next_page_token",
+        "nextPageToken",
+        "page_token",
+        "max_tokens",
+        "maxTokens",
+        "usage_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "token_type",
+        "timestamp",
+        "observed_at",
+        "summary",
+        "answer_summary",
+        "source_refs",
+        "confidence",
+        "conflicts",
+        "start",
+        "end",
+        "timezone",
+        "all_day",
+        "description",
+        "html",
+        "url",
+        "uri",
+        "label",
+        "fields",
+        "rows",
+        "events",
+        "tasks",
+        "entries",
+        "pages",
+        "next",
+        "previous",
+        "truncated",
+        "rendered",
+        "widget_id",
+        "template_hash",
+        "version",
+        "resource",
+        "created",
+        "deleted",
+        "updated",
+        "at",
+        "at_utc",
+        "repeat",
+        "created_at",
+        "updated_at",
+        "date",
+        "weekday",
+        "weekday_name",
+        "base_date",
+        "days",
+        "utc",
+        "local",
+        "offset_seconds",
+        "epoch_seconds",
+    }
+)
+
+
+def server_tool_class(definition: ToolDefinition) -> str | None:
+    """Resolve the server-owned tool class for a specialist/Main tool."""
+    if definition.effect in IMMUTABLE_DENY:
+        return None
+    if definition.tool_id == "widget.render":
+        return "widget_render"
+    return _SERVER_EFFECT_TOOL_CLASSES.get(definition.effect)
+
+
+def server_result_allowlist(
+    definition: ToolDefinition, _tool_class: str | None
+) -> frozenset[str]:
+    """Resolve the server-owned result allowlist; unknown tools fail closed."""
+    if definition.effect in IMMUTABLE_DENY or definition.effect not in ALLOW:
+        return frozenset()
+    if definition.tool_id == "widget.render":
+        return WIDGET_RESULT_FIELDS
+    return _SERVER_SAFE_RESULT_FIELDS
 
 
 @dataclass(frozen=True)
@@ -487,6 +625,7 @@ def create_server_app(
                 cwd_allowlist=mcp_cwd_allowlist,
                 http_allowlist=frozenset(config.mcp_http_allowlist),
                 max_concurrency=config.mcp_max_concurrency,
+                allow_private_network=config.allow_private_network,
                 transport_factory=lambda integration, secret: build_transport(
                     integration,
                     command_allowlist=command_allowlist,
@@ -494,6 +633,7 @@ def create_server_app(
                     secret=secret,
                     timeout=config.mcp_timeout_seconds,
                     max_concurrency=config.mcp_max_concurrency,
+                    allow_private_network=config.allow_private_network,
                 ),
             )
             widget_engine = WidgetEngine(integration_store)
@@ -674,7 +814,8 @@ def create_server_app(
                     provider_service = ProviderService(
                         provider_store,
                         settings=ProviderAPISettings(
-                            slot_root=config.provider_slot_root
+                            slot_root=config.provider_slot_root,
+                            allow_private_network=config.allow_private_network,
                         ),
                     )
                     try:
@@ -795,6 +936,8 @@ def create_server_app(
                 principal_mode=config.auth_mode,
                 scheduler=initial_scheduler,
                 proactive_runtime=proactive_runtime,
+                tool_classes=server_tool_class,
+                result_allowlists=server_result_allowlist,
             )
 
             last_cleanup = 0.0
@@ -950,7 +1093,10 @@ def create_server_app(
     install_providers(
         app,
         store=None,
-        settings=ProviderAPISettings(slot_root=config.provider_slot_root),
+        settings=ProviderAPISettings(
+            slot_root=config.provider_slot_root,
+            allow_private_network=config.allow_private_network,
+        ),
         transport=None,
     )
     install_setup(
@@ -1012,7 +1158,66 @@ _QUIET_LOGGERS = ("aiosqlite",)
 _log_file_handler: logging.FileHandler | None = None
 
 
-def _configure_logging(*, debug: bool, log_file: Path | None = None) -> None:
+def _restrict_log_permissions(path: Path, mode: int) -> None:
+    if os.name != "posix":
+        return
+    with suppress(OSError):
+        os.chmod(path, mode)
+
+
+class _SecureRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """Size-rotating log handler that keeps files owner-only on POSIX."""
+
+    def _open(self):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        descriptor = os.open(self.baseFilename, flags, 0o600)
+        try:
+            stream = os.fdopen(
+                descriptor,
+                self.mode,
+                encoding=self.encoding,
+                errors=self.errors,
+            )
+        except BaseException:
+            os.close(descriptor)
+            raise
+        _restrict_log_permissions(Path(self.baseFilename), 0o600)
+        return stream
+
+    def doRollover(self) -> None:
+        super().doRollover()
+        _restrict_log_permissions(Path(self.baseFilename), 0o600)
+        for index in range(1, self.backupCount + 1):
+            _restrict_log_permissions(Path(f"{self.baseFilename}.{index}"), 0o600)
+
+
+def _prepare_log_path(target: Path) -> None:
+    parent = target.parent
+    missing_parents: list[Path] = []
+    cursor = parent
+    while not cursor.exists():
+        missing_parents.append(cursor)
+        if cursor.parent == cursor:
+            break
+        cursor = cursor.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if target.is_dir():
+        raise IsADirectoryError(str(target))
+    # Only directories this server created are tightened; pre-existing parent
+    # directories keep their operator-managed permissions.
+    for directory in reversed(missing_parents):
+        _restrict_log_permissions(directory, 0o700)
+    if target.exists():
+        _restrict_log_permissions(target, 0o600)
+
+
+def _configure_logging(
+    *,
+    debug: bool,
+    log_file: Path | None = None,
+    log_max_bytes: int = DEFAULT_LOG_MAX_BYTES,
+    log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
+) -> None:
     global _log_file_handler
     level = logging.DEBUG if debug else logging.INFO
     logging.basicConfig(level=level, format=_LOG_FORMAT)
@@ -1025,8 +1230,17 @@ def _configure_logging(*, debug: bool, log_file: Path | None = None) -> None:
     if log_file is None:
         return
     target = log_file.expanduser().resolve()
+    max_bytes = log_max_bytes if log_max_bytes > 0 else DEFAULT_LOG_MAX_BYTES
+    backup_count = max(log_backup_count, 0)
     current = _log_file_handler
-    if current is not None and current.baseFilename == str(target):
+    if (
+        current is not None
+        and current.baseFilename == str(target)
+        and isinstance(current, _SecureRotatingFileHandler)
+        and current.maxBytes == max_bytes
+        and current.backupCount == backup_count
+    ):
+        _restrict_log_permissions(target, 0o600)
         current.setLevel(level)
         return
     if current is not None:
@@ -1034,8 +1248,13 @@ def _configure_logging(*, debug: bool, log_file: Path | None = None) -> None:
         current.close()
         _log_file_handler = None
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(target, encoding="utf-8")
+        _prepare_log_path(target)
+        handler = _SecureRotatingFileHandler(
+            target,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
     except OSError as exc:
         root.warning(
             "log_file_unavailable path=%s error=%s", target.name, type(exc).__name__
@@ -1080,7 +1299,12 @@ def create_server_app_from_config() -> FastAPI:
     install = load_boot_install_config(yaml_path)
     if install is None:
         return create_bootstrap_setup_app(config_path=yaml_path)
-    _configure_logging(debug=install.server.debug, log_file=install.server.log_file)
+    _configure_logging(
+        debug=install.server.debug,
+        log_file=install.server.log_file,
+        log_max_bytes=install.server.log_max_bytes,
+        log_backup_count=install.server.log_backup_count,
+    )
     return create_server_app(
         install.server,
         config_path=yaml_path,
@@ -1142,9 +1366,12 @@ def main(argv: list[str] | None = None) -> None:
             continue
         config = install.server
         debug = config.debug
-        _configure_logging(debug=debug, log_file=config.log_file)
         host, port = _listen_address(config.origin)
         if debug:
+            # The reloader parent must not open the log file: the spawned
+            # factory child owns the rotating handler. Two processes rotating
+            # the same file fails on Windows (WinError 32).
+            _configure_logging(debug=debug)
             os.environ[CONFIG_FILE_ENV] = str(yaml_path)
             uvicorn.run(
                 "pda_api.server:create_server_app_from_config",
@@ -1171,6 +1398,12 @@ def main(argv: list[str] | None = None) -> None:
                 ],
             )
             return
+        _configure_logging(
+            debug=debug,
+            log_file=config.log_file,
+            log_max_bytes=config.log_max_bytes,
+            log_backup_count=config.log_backup_count,
+        )
         app = create_server_app(
             config,
             config_path=yaml_path,

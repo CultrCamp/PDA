@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+import tracemalloc
 from uuid import uuid4
 
 import pytest
@@ -18,11 +19,14 @@ from pda_mcp.model import (
 )
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.widgets import (
+    MAX_LOOP_ITERATIONS,
     RenderedWidget,
     WidgetEngine,
     WidgetRenderArguments,
     WidgetRenderError,
     WidgetRequest,
+    _environment,
+    _LoopBudget,
     build_widget_render_tool,
     render_declarative,
     render_template,
@@ -33,6 +37,37 @@ from pda_security.service import ToolService
 from pda_security.tools import Principal, ToolRegistry, Trace
 
 HTTP_HOST = "mcp.example.test"
+
+
+def _assert_render_error_with_small_peak(
+    template: str,
+    code: str,
+    *,
+    data: dict[str, object] | None = None,
+    peak_limit: int = 4_000_000,
+) -> None:
+    tracemalloc.start()
+    try:
+        with pytest.raises(WidgetRenderError, match=code):
+            render_template(template, data or {})
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < peak_limit
+
+
+def _assert_render_too_large_with_small_peak(
+    template: str, *, peak_limit: int = 4_000_000
+) -> None:
+    _assert_render_error_with_small_peak(
+        template, "render_too_large", peak_limit=peak_limit
+    )
+
+
+def _render_binop(operator: str, left: object, right: object) -> object:
+    budget = _LoopBudget(MAX_LOOP_ITERATIONS)
+    env = _environment(budget)
+    return env.call_binop(None, operator, left, right)  # type: ignore[arg-type]
 
 
 def _manager(store: InMemoryIntegrationStore) -> MCPManager:
@@ -301,6 +336,241 @@ def test_template_multiplication_is_bounded_before_allocating() -> None:
     assert time.monotonic() - started < 0.5
 
 
+def test_bytes_and_bytearray_multiplication_is_bounded_before_allocating() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_too_large_with_small_peak("{{ ('a'.encode()) * 20000000 }}")
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        _render_binop("*", bytearray(b"a"), 20_000_000)
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_string_and_bytes_methods_are_bounded_before_allocating() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_too_large_with_small_peak(
+        "{{ ('a' * 4000).replace('a', 'b' * 4000) }}"
+    )
+    _assert_render_too_large_with_small_peak(
+        "{{ ('a' * 4000)|replace('a', 'b' * 4000) }}"
+    )
+    _assert_render_too_large_with_small_peak("{{ ('a' * 16000).join(['b'] * 1000) }}")
+    _assert_render_too_large_with_small_peak("{{ (['b'] * 1000)|join('a' * 16000) }}")
+    _assert_render_too_large_with_small_peak(
+        "{{ (('a' * 4000).encode()).replace('a'.encode(), ('b' * 4000).encode()) }}"
+    )
+    _assert_render_too_large_with_small_peak(
+        "{{ (('a' * 16000).encode()).join(['b'.encode()] * 1000) }}"
+    )
+    assert (
+        render_template("{{ 'a-b'.replace('-', '+') }} {{ '-'.join(['a', 'b']) }}", {})
+        == "a+b a-b"
+    )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_bytes_percent_format_is_bounded_before_allocating() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_too_large_with_small_peak("{{ ('%20000000d'.encode()) % 1 }}")
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_join_rejects_nested_container_repr_amplification() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_too_large_with_small_peak("{{ ([['a' * 50] * 500] * 200)|join }}")
+    _assert_render_too_large_with_small_peak("{{ ([['a'] * 5000] * 5000)|join }}")
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_join_attribute_resolution_is_bounded_before_allocating() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_error_with_small_peak(
+        "{{ (items * 1000)|join(',', attribute='x') }}",
+        "render_too_large",
+        data={"items": [{"x": "a" * 16000}]},
+    )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_replace_filter_precheck_matches_escaping_and_bytes_normalization() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_too_large_with_small_peak(
+        "{{ ('&' * 3000)|replace('amp', ('b' * 3000)|safe) }}"
+    )
+    _assert_render_too_large_with_small_peak(
+        "{{ (('a' * 4000).encode())|replace('a', 'b' * 4000) }}"
+    )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_replace_filter_keyword_arguments_are_bounded_before_allocating() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_too_large_with_small_peak(
+        "{{ ('a'|center(3000))|replace(old=' ', new='b'|center(3000)) }}"
+    )
+    _assert_render_too_large_with_small_peak(
+        "{{ ('a'|center(16000))|replace(old=' ', new='b'|center(16000)) }}"
+    )
+    _assert_render_too_large_with_small_peak(
+        "{{ ['a'*4000]|map('replace', old='a', new='b'*4000)|first }}"
+    )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_format_filter_keyword_mapping_values_are_bounded() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_too_large_with_small_peak(
+        "{{ '%s'|format(x=([['a' * 50] * 500] * 200)) }}"
+    )
+    _assert_render_too_large_with_small_peak(
+        "{{ '%s'|format(x=([['a'] * 5000] * 5000)) }}"
+    )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_join_materializes_mixed_type_iterators_without_truncation() -> None:
+    assert (
+        render_template(
+            "{{ values.values()|join(',') }}",
+            {"values": {"a": "x", "b": 1, "c": "y"}},
+        )
+        == "x,1,y"
+    )
+    assert render_template("{{ ['a', 1, 'b']|join(',') }}", {}) == "a,1,b"
+    assert (
+        render_template(
+            "{{ ','.join(values.values()) }}",
+            {"values": {"a": "x", "b": "y"}},
+        )
+        == "x,y"
+    )
+
+
+def test_int_to_bytes_is_blocked_before_allocation() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    _assert_render_error_with_small_peak("{{ (1).to_bytes(10) }}", "render_failed")
+    _assert_render_error_with_small_peak(
+        "{{ (1).to_bytes(2000000000) }}", "render_failed"
+    )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_concat_operator_and_tilde_reject_oversized_intermediates() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set x = 'a' * 16000 %}{% set y = x ~ x %}{{ y|length }}", {}
+        )
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set x = 'a' * 16000 %}{% set y = x + x %}{{ y|length }}", {}
+        )
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set x = 'a' * 16000 %}{% set y = x.encode() + x.encode() %}"
+            "{{ y|length }}",
+            {},
+        )
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set a = [1] * 3000 %}{% set b = [1] * 3000 %}"
+            "{% set c = a + b %}{{ c|length }}",
+            {},
+        )
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set a = (1,) * 3000 %}{% set b = (2,) * 3000 %}"
+            "{% set c = a + b %}{{ c|length }}",
+            {},
+        )
+    with pytest.raises(WidgetRenderError, match="render_too_large"):
+        render_template(
+            "{% set ns = namespace(x='a') %}{% for i in range(20) %}"
+            "{% set ns.x = ns.x ~ ns.x %}{% endfor %}{{ ns.x|length }}",
+            {},
+        )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
+def test_concat_preserves_autoescape_and_safe_values() -> None:
+    assert (
+        render_template("<p>{{ a ~ b }}</p>", {"a": "<b>", "b": "x"})
+        == "<p>&lt;b&gt;x</p>"
+    )
+    assert (
+        render_template("<p>{{ a + b }}</p>", {"a": "<b>", "b": "x"})
+        == "<p>&lt;b&gt;x</p>"
+    )
+    assert render_template("{{ 1 + 2 }}", {}) == "3"
+    assert render_template("{{ [1, 2] + [3] }}", {}) == "[1, 2, 3]"
+    safe = render_template("<p>{{ (a|safe) ~ b }}</p>", {"a": "<b>", "b": "<i>"})
+    assert "<b>&lt;i&gt;" in safe
+    assert "<i>" not in safe
+
+
+def test_loop_budget_counts_for_iterations_not_range_calls() -> None:
+    assert render_template("{% for i in range(5000) %}{% endfor %}", {}) == ""
+    assert render_template("{% for c in 'a' * 5000 %}{% endfor %}", {}) == ""
+    assert (
+        render_template(
+            "{% for i in range(100) %}{% for j in range(49) %}{% endfor %}{% endfor %}",
+            {},
+        )
+        == ""
+    )
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template("{% for c in 'a' * 5001 %}{% endfor %}", {})
+    with pytest.raises(WidgetRenderError, match="render_loop_limit"):
+        render_template(
+            "{% for i in range(100) %}{% for j in range(50) %}{% endfor %}{% endfor %}",
+            {},
+        )
+
+
+def test_loop_budget_cancel_stops_cooperative_checks() -> None:
+    budget = _LoopBudget(MAX_LOOP_ITERATIONS, time.monotonic() + 60)
+    budget.cancel()
+    with pytest.raises(WidgetRenderError, match="render_timeout"):
+        budget.check_deadline()
+    with pytest.raises(WidgetRenderError, match="render_timeout"):
+        budget.tick()
+    with pytest.raises(WidgetRenderError, match="render_timeout"):
+        budget.tick_call()
+
+
+def test_timeout_cancels_runaway_concat_loop_promptly() -> None:
+    before = set(threading.enumerate())
+    started = time.monotonic()
+    with pytest.raises(WidgetRenderError, match="render_timeout"):
+        render_template(
+            "{% set s = 'x' * 1000 %}"
+            "{% for c in 'a' * 16000 %}{% set t = s ~ s %}{% endfor %}",
+            {},
+            timeout=0.01,
+            loop_limit=100_000,
+        )
+    assert time.monotonic() - started < 0.5
+    _assert_no_lingering_threads(before)
+
+
 def test_recursive_for_loop_is_rejected() -> None:
     with pytest.raises(WidgetRenderError, match="template_unsafe"):
         render_template(
@@ -400,6 +670,10 @@ def test_internal_bounded_iter_filter_reference_is_rejected() -> None:
         render_template("{% filter __pda_bounded_iter__ %}x{% endfilter %}", {})
     with pytest.raises(WidgetRenderError, match="template_unsafe"):
         render_template("{% set __pda_bounded_iter__ = 1 %}", {})
+    with pytest.raises(WidgetRenderError, match="template_unsafe"):
+        render_template("{{ 'x'|__pda_bounded_concat__ }}", {})
+    with pytest.raises(WidgetRenderError, match="template_unsafe"):
+        render_template("{% set __pda_bounded_concat__ = 1 %}", {})
 
 
 def test_dict_items_loop_does_not_double_tick() -> None:

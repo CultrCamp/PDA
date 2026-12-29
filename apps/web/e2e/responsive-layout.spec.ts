@@ -6,9 +6,10 @@ import {
   prepareOwnerAndProvider,
   seedAgenticJob,
   startRealServerHarness,
+  startScriptedProvider,
   stopRealServerHarness,
 } from "./real-server";
-import type { RealServerMeta } from "./real-server";
+import type { RealServerMeta, ScriptedProvider } from "./real-server";
 
 async function expectNoHorizontalOverflow(page: Page) {
   const overflow = await page.evaluate(
@@ -122,6 +123,105 @@ test("Fold layout keeps history and inbox columns readable and pads job lists", 
       );
     }
   } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
+test("Fold and Mobile keep an empty WidgetRail and scroll WidgetRail independently (US-14.14, US-14.16)", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  let scripted: ScriptedProvider | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    scripted = await startScriptedProvider();
+    await prepareOwnerAndProvider(page, meta, { endpoint: scripted.endpoint });
+
+    for (const viewport of [
+      { label: "Fold", width: 1024, height: 768 },
+      { label: "Mobile", width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto(`${meta.origin}/app`);
+      await expect(
+        page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
+      ).toHaveText(/정상/, { timeout: 20_000 });
+
+      // US-14.14: an empty WidgetRail keeps its layout space on Fold/Mobile.
+      const rail = page.locator(".widget-rail");
+      await expect(rail).toHaveCount(1);
+      await expect(rail.locator(".widget-frame")).toHaveCount(0);
+      const emptyContract = await rail.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          display: style.display,
+          width: rect.width,
+          overflowY: style.overflowY,
+        };
+      });
+      expect(emptyContract.display, viewport.label).not.toBe("none");
+      expect(emptyContract.width, viewport.label).toBeGreaterThan(0);
+      expect(emptyContract.overflowY, viewport.label).toBe("auto");
+
+      // US-14.16: widgets render in the rail and scroll independently of chat/page.
+      await page.getByRole("textbox", { name: "메시지" }).fill("/widget");
+      await page.getByRole("button", { name: "전송", exact: true }).click();
+      await expect(rail.locator(".widget-frame")).toHaveCount(2, { timeout: 20_000 });
+      const scrollContract = await page.evaluate(() => {
+        const railElement = document.querySelector<HTMLElement>(".widget-rail");
+        const drawer = document.querySelector<HTMLElement>(".chat-drawer");
+        if (!railElement || !drawer) throw new Error("WidgetRail or chat drawer is missing");
+        return {
+          railOverflow: getComputedStyle(railElement).overflowY,
+          drawerOverflow: getComputedStyle(drawer).overflowY,
+          railScrollHeight: railElement.scrollHeight,
+          railClientHeight: railElement.clientHeight,
+          railScrollTop: railElement.scrollTop,
+          drawerScrollTop: drawer.scrollTop,
+          pageScrollTop: window.scrollY,
+        };
+      });
+      expect(scrollContract.railOverflow, viewport.label).toBe("auto");
+      expect(scrollContract.drawerOverflow, viewport.label).toBe("auto");
+      expect(scrollContract.railScrollHeight, viewport.label).toBeGreaterThan(
+        scrollContract.railClientHeight,
+      );
+      await rail.evaluate((element) => {
+        element.scrollTop = 120;
+      });
+      await expect
+        .poll(async () => rail.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(0);
+      const afterScroll = await page.evaluate(() => {
+        const drawer = document.querySelector<HTMLElement>(".chat-drawer");
+        if (!drawer) throw new Error("Chat drawer is missing");
+        return { drawerScrollTop: drawer.scrollTop, pageScrollTop: window.scrollY };
+      });
+      expect(afterScroll.drawerScrollTop, viewport.label).toBe(scrollContract.drawerScrollTop);
+      expect(afterScroll.pageScrollTop, viewport.label).toBe(scrollContract.pageScrollTop);
+
+      // Archive the active conversation so the next form factor starts empty.
+      const active = await apiRequest<{ id: string }>(
+        page,
+        "/api/v1/conversations/active",
+      );
+      expect(active.status).toBe(200);
+      const archived = await apiRequest(
+        page,
+        `/api/v1/conversations/${encodeURIComponent(active.body.id)}/archive`,
+        { method: "POST" },
+      );
+      expect(archived.status).toBe(200);
+    }
+  } finally {
+    scripted?.stop();
     if (child !== undefined && meta !== undefined) {
       stopRealServerHarness(child, meta.workdir);
     }

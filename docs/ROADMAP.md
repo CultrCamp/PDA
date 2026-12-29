@@ -121,3 +121,10 @@ Phase 2/3의 감정·기억 구현과 독립적으로 캐릭터 구성 등록을
 - Migration/rollback: DB·설정·프로세스 변경 없음. 문서 diff를 되돌려 롤백할 수 있다.
 - 미완료 및 다음 과제: 기존 런타임의 확인 토큰·상태·차단 경로와 정상/비상 schema의 호환 이행, 회귀 검증은 별도 구현이 필요하다. 문서 변경으로 제품 Phase나 관련 기능 이슈를 완료 처리하지 않는다.
 - develop 병합 충돌 해결: 공식 명칭 `캐릭터 카드`, 호환 저장 필드 `system_prompt`, 중립 모델의 성격 말투·말하기 스타일 입력 채우기 설명을 보존했다. 새 인계 문서의 확인 대기 조건도 제거했다. 최신 develop 대비 변경은 Markdown 22개이며 애플리케이션 코드는 동일하다. 문서 링크·앵커·fence·JSON 예제·충돌 마커·이전 운영 확인 상태 식별자·개인정보 검사를 통과했다.
+
+## 2026-12-27~29 변경 및 검증 기록
+
+- 범위: ADR-033(서버 전역 IANA 타임존)과 #223(대화 이력 날짜 그룹·기간 필터의 서버 타임존 경계), ADR-038·US-14(WidgetRail 전용 위젯 표시와 placement 제거), US-15(메일 MCP 설정·추가와 다중 활성화), US-16(첨부 동의 체크박스 제거와 파일 선택 즉시 첨부), #371(`server.log_file` 설정과 슬롯 조회 로그·연결 폭주 수정), Alembic 마이그레이션 `0036_chat_submission_receipt`, `0037_chat_submission_tombstone`, `0038_drop_widget_placement`, `0039_chat_outbox_stream_seq`, `0040_memory_encryption`을 기록한다.
+- 검증 근거: ADR-038에 기록된 2026-12-28 프론트엔드 단위·타입·린트·빌드·E2E 및 위젯·마이그레이션 Python 테스트 결과, #223의 API 경계·실제 서버 기반 Playwright E2E 검증, `tests/test_migrations.py`의 0036~0040 업그레이드·다운그레이드 왕복을 따른다. 이 기록은 각 Phase의 exit criteria 충족이나 완료 선언을 뜻하지 않는다.
+- 보안/리뷰 후속: #385는 POSIX에서 `server.log_file`과 부모 디렉터리를 `0600`/`0700`으로 생성·보정하고 Windows ACL 한계를 테스트에서 제외한다. #404는 `server.log_max_bytes`·`server.log_backup_count` 크기 기반 회전·보존 정책과 운영 문서를 추가한다. 검증은 `uv run --offline pytest tests/test_server_logging.py tests/test_server_env.py -q`(18 passed, Windows에서 POSIX 권한 테스트 2 skipped), `uv run --offline ruff check apps/api/src/pda_api/server.py packages/persistence/src/pda_persistence/env_config.py tests/test_server_logging.py tests/test_server_env.py`, `uv run --offline ty check apps/api/src/pda_api/server.py packages/persistence/src/pda_persistence/env_config.py` 결과를 따른다. 실제 POSIX 권한과 Windows ACL은 별도 환경에서 확인해야 한다.
+- 갱신 정책: ROADMAP은 기능·설계·마이그레이션·보안 변경이 통합 브랜치에 반영될 때 변경 범위, 검증 명령·결과, 미검증 항목을 해당 날짜 절에 기록한다. Phase 완료 표시는 exit criteria의 검증 증거가 확보될 때만 갱신한다.

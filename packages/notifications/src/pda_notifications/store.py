@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Protocol
-from uuid import UUID, uuid4
+from typing import Protocol, runtime_checkable
+from uuid import UUID, uuid4, uuid7
 
 from pda_notifications.channels.config import (
     ChannelAuditEntry,
@@ -129,6 +129,18 @@ class NotificationStore(Protocol):
         deactivate: bool,
         now: datetime,
     ) -> PushSubscription: ...
+
+
+@runtime_checkable
+class QuietDeferralStore(Protocol):
+    async def list_quiet_deferred_tasks(self, now: datetime) -> list[DeliveryTask]: ...
+
+    async def wake_quiet_deferred_tasks(
+        self,
+        now: datetime,
+        *,
+        task_ids: set[UUID] | None = None,
+    ) -> list[DeliveryTask]: ...
 
 
 class InMemoryNotificationStore:
@@ -549,7 +561,7 @@ class InMemoryNotificationStore:
             if existing is not None:
                 return existing, False
         task = DeliveryTask(
-            id=uuid4(),
+            id=uuid7(),
             notification_id=spec.notification_id,
             owner_id=spec.owner_id,
             channel=spec.channel,
@@ -608,12 +620,50 @@ class InMemoryNotificationStore:
                 key=lambda task: (
                     task.next_attempt_at,
                     task.created_at,
-                    str(task.id),
+                    task.id,
                 )
             )
             if limit is not None:
                 candidates = candidates[: max(0, limit)]
             return [task.id for task in candidates]
+
+    async def list_quiet_deferred_tasks(self, now: datetime) -> list[DeliveryTask]:
+        """List pending tasks waiting on a future quiet-hours wake time."""
+        async with self._lock:
+            return [
+                task
+                for task in self._tasks.values()
+                if task.state == "pending"
+                and task.next_attempt_at > now
+                and task.expires_at > now
+                and task.attempt_count < task.max_attempts
+                and task.last_error_code in (None, "quiet_hours_deferred")
+            ]
+
+    async def wake_quiet_deferred_tasks(
+        self,
+        now: datetime,
+        *,
+        task_ids: set[UUID] | None = None,
+    ) -> list[DeliveryTask]:
+        """Make waiting quiet-hours tasks due now for early policy re-evaluation."""
+        async with self._lock:
+            updated_tasks: list[DeliveryTask] = []
+            for task in list(self._tasks.values()):
+                if (
+                    task.state == "pending"
+                    and task.next_attempt_at > now
+                    and task.expires_at > now
+                    and task.attempt_count < task.max_attempts
+                    and task.last_error_code in (None, "quiet_hours_deferred")
+                    and (task_ids is None or task.id in task_ids)
+                ):
+                    updated = task.model_copy(
+                        update={"next_attempt_at": now, "updated_at": now}
+                    )
+                    self._tasks[task.id] = updated
+                    updated_tasks.append(updated)
+            return updated_tasks
 
     async def claim_due_task_by_id(
         self,

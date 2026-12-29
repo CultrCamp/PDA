@@ -15,7 +15,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from pda_mcp.model import WidgetMode
+from pda_mcp.model import Effect, IntegrationTool, WidgetMode
 from pda_memory import normalize_content
 from pda_persistence.alembic_runner import (
     MigrationError,
@@ -76,6 +76,8 @@ EXPECTED_ORDER = [
     "0038_drop_widget_placement.sql",
     "0039_chat_outbox_stream_seq.sql",
     "0040_memory_encryption.sql",
+    "0041_integration_tool_effect_default.sql",
+    "0042_chat_submission_backfill.sql",
 ]
 
 
@@ -2094,6 +2096,29 @@ def test_memory_encryption_migration_requires_cipher_for_legacy_rows(
             with pytest.raises(RuntimeError, match="encryption key"):
                 await apply_migrations(postgres_dsn)
             assert await current_revision(postgres_dsn) == "d9e3a5f7b2c4"
+            async with engine.connect() as connection:
+                memory_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'memory'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                plaintext = (
+                    (await connection.execute(text("SELECT content FROM memory")))
+                    .scalars()
+                    .all()
+                )
+            assert "content_cipher" not in memory_columns
+            assert "key_version" not in memory_columns
+            assert "normalized_content_hash" not in memory_columns
+            assert plaintext == ["Legacy synthetic secret"]
         finally:
             await engine.dispose()
 
@@ -2381,3 +2406,431 @@ def test_memory_encryption_migration_encrypts_legacy_rows_and_rolls_back(
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+def test_chat_submission_backfill_migration_backfills_legacy_chat_jobs(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        persona_id = uuid4()
+        first_conversation = uuid4()
+        second_conversation = uuid4()
+        first_turn = uuid4()
+        second_turn = uuid4()
+        duplicate_turn = uuid4()
+        first_key = uuid4()
+        second_key = uuid4()
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "d4a1e7c9b2f3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("INSERT INTO owner (id) VALUES (:owner)"),
+                    {"owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO persona (id, owner_id, name, core_version) "
+                        "VALUES (:persona, :owner, 'Main', 1)"
+                    ),
+                    {"persona": persona_id, "owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO conversation "
+                        "(id, owner_id, persona_id, active) VALUES "
+                        "(:first, :owner, :persona, true), "
+                        "(:second, :owner, :persona, false)"
+                    ),
+                    {
+                        "first": first_conversation,
+                        "second": second_conversation,
+                        "owner": owner_id,
+                        "persona": persona_id,
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO chat_job "
+                        "(id, conversation_id, input_sequence, idempotency_key, "
+                        "trace_id, state, created_at) VALUES "
+                        "(:first_turn, :first_conversation, 1, :first_key, "
+                        ":trace, 'succeeded', '2026-01-01T00:00:00Z'), "
+                        "(:second_turn, :second_conversation, 1, :second_key, "
+                        ":trace, 'succeeded', '2026-01-02T00:00:00Z'), "
+                        "(:duplicate_turn, :second_conversation, 2, :first_key, "
+                        ":trace, 'succeeded', '2026-01-03T00:00:00Z')"
+                    ),
+                    {
+                        "first_turn": first_turn,
+                        "second_turn": second_turn,
+                        "duplicate_turn": duplicate_turn,
+                        "first_conversation": first_conversation,
+                        "second_conversation": second_conversation,
+                        "first_key": first_key,
+                        "second_key": second_key,
+                        "trace": uuid4(),
+                    },
+                )
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "e5b1d7f3a9c2")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                rows = {
+                    row.idempotency_key: row
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT idempotency_key, conversation_id, turn_id, "
+                                "request_hash FROM chat_submission "
+                                "WHERE owner_id = :owner"
+                            ),
+                            {"owner": owner_id},
+                        )
+                    ).all()
+                }
+            assert set(rows) == {first_key, second_key}
+            assert rows[first_key].conversation_id == first_conversation
+            assert rows[first_key].turn_id == first_turn
+            assert bytes(rows[first_key].request_hash) == b""
+            assert rows[second_key].conversation_id == second_conversation
+            assert rows[second_key].turn_id == second_turn
+            assert bytes(rows[second_key].request_hash) == b""
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.connect() as connection:
+                count = (
+                    await connection.execute(
+                        text(
+                            "SELECT count(*) FROM chat_submission "
+                            "WHERE owner_id = :owner"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).scalar_one()
+            assert count == 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_chat_submission_backfill_migration_preserves_receipts_and_downgrades(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        persona_id = uuid4()
+        conversation_id = uuid4()
+        legacy_turn = uuid4()
+        existing_turn = uuid4()
+        tombstone_turn = uuid4()
+        legacy_key = uuid4()
+        existing_key = uuid4()
+        tombstone_key = uuid4()
+        existing_hash = b"r" * 32
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "c4e8b2a6f1d3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("INSERT INTO owner (id) VALUES (:owner)"),
+                    {"owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO persona (id, owner_id, name, core_version) "
+                        "VALUES (:persona, :owner, 'Main', 1)"
+                    ),
+                    {"persona": persona_id, "owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO conversation "
+                        "(id, owner_id, persona_id, active) "
+                        "VALUES (:conversation, :owner, :persona, true)"
+                    ),
+                    {
+                        "conversation": conversation_id,
+                        "owner": owner_id,
+                        "persona": persona_id,
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO chat_job "
+                        "(id, conversation_id, input_sequence, idempotency_key, "
+                        "trace_id, state) VALUES "
+                        "(:legacy_turn, :conversation, 1, :legacy_key, :trace, "
+                        "'succeeded'), "
+                        "(:existing_turn, :conversation, 2, :existing_key, :trace, "
+                        "'succeeded'), "
+                        "(:tombstone_turn, :conversation, 3, :tombstone_key, :trace, "
+                        "'succeeded')"
+                    ),
+                    {
+                        "legacy_turn": legacy_turn,
+                        "existing_turn": existing_turn,
+                        "tombstone_turn": tombstone_turn,
+                        "conversation": conversation_id,
+                        "legacy_key": legacy_key,
+                        "existing_key": existing_key,
+                        "tombstone_key": tombstone_key,
+                        "trace": uuid4(),
+                    },
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO chat_submission "
+                        "(owner_id, idempotency_key, conversation_id, turn_id, "
+                        "request_hash) VALUES "
+                        "(:owner, :existing_key, :conversation, :existing_turn, "
+                        ":existing_hash), "
+                        "(:owner, :tombstone_key, NULL, NULL, ''::bytea)"
+                    ),
+                    {
+                        "owner": owner_id,
+                        "existing_key": existing_key,
+                        "conversation": conversation_id,
+                        "existing_turn": existing_turn,
+                        "existing_hash": existing_hash,
+                        "tombstone_key": tombstone_key,
+                    },
+                )
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.connect() as connection:
+                rows = {
+                    row.idempotency_key: row
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT idempotency_key, conversation_id, turn_id, "
+                                "request_hash FROM chat_submission "
+                                "WHERE owner_id = :owner"
+                            ),
+                            {"owner": owner_id},
+                        )
+                    ).all()
+                }
+            assert set(rows) == {legacy_key, existing_key, tombstone_key}
+            assert rows[legacy_key].conversation_id == conversation_id
+            assert rows[legacy_key].turn_id == legacy_turn
+            assert bytes(rows[legacy_key].request_hash) == b""
+            assert rows[existing_key].conversation_id == conversation_id
+            assert rows[existing_key].turn_id == existing_turn
+            assert bytes(rows[existing_key].request_hash) == existing_hash
+            assert rows[tombstone_key].conversation_id is None
+            assert rows[tombstone_key].turn_id is None
+            assert bytes(rows[tombstone_key].request_hash) == b""
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "c4e8b2a6f1d3")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                rows = {
+                    row.idempotency_key: row
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT idempotency_key, conversation_id, turn_id, "
+                                "request_hash FROM chat_submission "
+                                "WHERE owner_id = :owner"
+                            ),
+                            {"owner": owner_id},
+                        )
+                    ).all()
+                }
+            assert set(rows) == {existing_key, tombstone_key}
+            assert rows[tombstone_key].turn_id is None
+            assert bytes(rows[existing_key].request_hash) == existing_hash
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_integration_tool_effect_default_matches_model_and_migrates(
+    postgres_dsn: str,
+) -> None:
+    model_default = IntegrationTool.model_fields["effect"].default
+    assert model_default is Effect.SERVER_WRITE
+    schema_default = metadata.tables["integration_tool"].c.effect.server_default
+    assert schema_default is not None
+    assert "server_write" in str(schema_default.arg)
+
+    async def exercise() -> None:
+        owner_id = uuid4()
+        integration_id = uuid4()
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "c4e8b2a6f1d3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("INSERT INTO owner (id) VALUES (:owner)"),
+                    {"owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration "
+                        "(id, owner_id, label, kind, endpoint, created_at, "
+                        "updated_at) VALUES (:integration, :owner, 'legacy', "
+                        "'mcp_http', 'https://mcp.example.test/mcp', now(), now())"
+                    ),
+                    {"integration": integration_id, "owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration_tool "
+                        "(integration_id, name, effect) VALUES "
+                        "(:integration, 'legacy_read', 'server_read')"
+                    ),
+                    {"integration": integration_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration_tool (integration_id, name) "
+                        "VALUES (:integration, 'default_row')"
+                    ),
+                    {"integration": integration_id},
+                )
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.begin() as connection:
+                column_default = (
+                    await connection.execute(
+                        text(
+                            "SELECT column_default FROM information_schema.columns "
+                            "WHERE table_schema = 'public' "
+                            "AND table_name = 'integration_tool' "
+                            "AND column_name = 'effect'"
+                        )
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration_tool (integration_id, name) "
+                        "VALUES (:integration, 'new_row')"
+                    ),
+                    {"integration": integration_id},
+                )
+                effects = {
+                    row.name: row.effect
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT name, effect FROM integration_tool "
+                                "WHERE integration_id = :integration"
+                            ),
+                            {"integration": integration_id},
+                        )
+                    ).all()
+                }
+            assert "server_write" in column_default
+            assert "server_read" not in column_default
+            assert effects == {
+                "legacy_read": "server_read",
+                "default_row": "server_read",
+                "new_row": "server_write",
+            }
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "c4e8b2a6f1d3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                downgraded_default = (
+                    await connection.execute(
+                        text(
+                            "SELECT column_default FROM information_schema.columns "
+                            "WHERE table_schema = 'public' "
+                            "AND table_name = 'integration_tool' "
+                            "AND column_name = 'effect'"
+                        )
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration_tool (integration_id, name) "
+                        "VALUES (:integration, 'downgraded_row')"
+                    ),
+                    {"integration": integration_id},
+                )
+                downgraded_effect = (
+                    await connection.execute(
+                        text(
+                            "SELECT effect FROM integration_tool "
+                            "WHERE integration_id = :integration "
+                            "AND name = 'downgraded_row'"
+                        ),
+                        {"integration": integration_id},
+                    )
+                ).scalar_one()
+            assert "server_read" in downgraded_default
+            assert "server_write" not in downgraded_default
+            assert downgraded_effect == "server_read"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_data_model_matches_schema_and_migration_defaults() -> None:
+    from pathlib import Path
+
+    text_doc = (
+        Path(__file__).resolve().parents[1] / "docs" / "DATA_MODEL.md"
+    ).read_text(encoding="utf-8")
+    lines = {
+        line.split("|", 2)[1].strip(): line
+        for line in text_doc.splitlines()
+        if line.startswith("| ")
+    }
+    memory_line = lines["memory"]
+    memory_revision_line = lines["memory_revision"]
+    chat_outbox_line = lines["chat_outbox"]
+    integration_tool_line = lines["integration_tool"]
+
+    assert "content_cipher" in memory_line
+    assert "key_version" in memory_line
+    assert "normalized_content_hash" in memory_line
+    assert "(status = 'deleted') = (content_cipher IS NULL)" in memory_line
+    assert "content_cipher" in memory_revision_line
+    assert "key_version" in memory_revision_line
+    assert "stream_id" in chat_outbox_line
+    assert "seq" in chat_outbox_line
+    assert "index(stream_id, seq)" in chat_outbox_line
+    assert "server_write" in integration_tool_line
+    assert "server_read" in integration_tool_line
+
+    memory = metadata.tables["memory"]
+    assert {"content_cipher", "key_version", "normalized_content_hash"} <= set(
+        memory.c.keys()
+    )
+    assert "content" not in memory.c
+    assert "normalized_content" not in memory.c
+    assert "key_version" in metadata.tables["memory_revision"].c
+    outbox_indexes = {
+        index.name: [column.name for column in index.columns]
+        for index in metadata.tables["chat_outbox"].indexes
+    }
+    assert outbox_indexes["chat_outbox_stream_seq"] == ["stream_id", "seq"]

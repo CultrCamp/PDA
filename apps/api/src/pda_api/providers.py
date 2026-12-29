@@ -208,7 +208,10 @@ def install_providers(
     app.state.providers_store = store
     app.state.providers_settings = cfg
     app.state.providers_transport = transport
-    app.state.decision_runtime = DecisionProviderRuntime(transport=transport)
+    app.state.decision_runtime = DecisionProviderRuntime(
+        transport=transport,
+        allow_private_network=cfg.allow_private_network,
+    )
 
     def _service(request: Request) -> ProviderService:
         repo = getattr(request.app.state, "providers_store", None)
@@ -223,6 +226,7 @@ def install_providers(
             settings=effective_cfg,
             transport=getattr(request.app.state, "providers_transport", None),
             decision_runtime=getattr(request.app.state, "decision_runtime", None),
+            allow_private_network=effective_cfg.allow_private_network,
         )
 
     async def owner(request: Request) -> UUID:

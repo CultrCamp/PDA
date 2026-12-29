@@ -18,14 +18,20 @@ function parseIsoDateParts(value: string): IsoDateParts | null {
   };
 }
 
+export function unconfirmedDateGroupLabel(status: string): string {
+  return status === "error" ? "날짜 확인 불가" : "날짜 확인 중";
+}
+
 export function dateGroupLabel(
   iso: string | null | undefined,
   timeZone: string | null | undefined,
   now: Date = new Date(),
+  unconfirmedTimezoneLabel: string = "날짜 없음",
 ): string {
   if (!iso) return "날짜 없음";
   if (Number.isNaN(now.getTime())) return "날짜 없음";
-  if (!normalizeTimezoneCandidate(timeZone)) return "날짜 없음";
+  if (Number.isNaN(Date.parse(iso))) return "날짜 없음";
+  if (!normalizeTimezoneCandidate(timeZone)) return unconfirmedTimezoneLabel;
   const itemDate = formatIsoDateInZone(iso, timeZone);
   const todayDate = formatIsoDateInZone(now.toISOString(), timeZone);
   if (!itemDate || !todayDate) return "날짜 없음";
@@ -57,10 +63,11 @@ export function groupByDate<T>(
   dateOf: (item: T) => string | null | undefined,
   timeZone: string | null | undefined,
   now: Date = new Date(),
+  unconfirmedTimezoneLabel: string = "날짜 없음",
 ): Array<[string, T[]]> {
   const groups = new Map<string, T[]>();
   for (const item of items) {
-    const label = dateGroupLabel(dateOf(item), timeZone, now);
+    const label = dateGroupLabel(dateOf(item), timeZone, now, unconfirmedTimezoneLabel);
     const list = groups.get(label) ?? [];
     list.push(item);
     groups.set(label, list);

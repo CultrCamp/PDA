@@ -13,6 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
+from pda_agent_runtime.specialist.adapters import PersonaBindingResolver
 from pda_agent_runtime.specialist.executor import (
     RoleExecutionResult,
     RoleExecutionStatus,
@@ -28,6 +29,8 @@ from pda_agents import (
     UnknownAgentRole,
     coerce_role,
 )
+from pda_mcp.model import MCPServerUnavailable
+from pda_persistence.integrations import IntegrationUnavailable
 from pda_scheduler import (
     AgentRunStart,
     AgentRunStatus,
@@ -42,6 +45,7 @@ from pda_scheduler import (
     effective_priority,
 )
 from pda_security.service import ToolService
+from pda_security.tools import ToolError
 from pda_worker.reconciler import SlotInspector
 
 logger = logging.getLogger(__name__)
@@ -85,6 +89,10 @@ RETRYABLE_ERROR_CODES: frozenset[str] = frozenset(
         "llm_unavailable",
         "timeout",
         "rate_limited",
+        "integration_unavailable",
+        "tool_unavailable",
+        "tool_storage_unavailable",
+        "transport_unavailable",
     }
 )
 
@@ -142,6 +150,16 @@ def _optional_text(value: object) -> str | None:
     return None
 
 
+def _failed_result(request: SpecialistRequest, error_code: str) -> RoleExecutionResult:
+    return RoleExecutionResult(
+        status=RoleExecutionStatus.FAILED,
+        role=request.intake.role,
+        error_code=error_code,
+        usage=request.usage,
+        checkpoint_ref=request.checkpoint_ref,
+    )
+
+
 def _role_payload(role: AgentRole, payload: Mapping[str, object]) -> dict[str, object]:
     """Strip intake-only keys that the strict role input schema would reject.
 
@@ -179,6 +197,7 @@ class SpecialistWorker:
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         tool_classes: Mapping[str, str] | None = None,
         result_allowlists: Mapping[str, Collection[str]] | None = None,
+        persona_binding: PersonaBindingResolver | None = None,
     ) -> None:
         self._scheduler = scheduler
         self._owner_id = owner_id
@@ -187,6 +206,7 @@ class SpecialistWorker:
         self._principal_mode = principal_mode
         self._tool_classes = dict(tool_classes or {})
         self._result_allowlists = result_allowlists
+        self._persona_binding = persona_binding
         self._worker_id = worker_id or f"specialist-{uuid4()}"
         self._runs = runs if runs is not None else _discover_runs(scheduler.repository)
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -336,7 +356,7 @@ class SpecialistWorker:
                 lease.job_id,
             )
 
-    def _build_request(self, job: Job, role: AgentRole) -> SpecialistRequest:
+    async def _build_request(self, job: Job, role: AgentRole) -> SpecialistRequest:
         payload = dict(job.payload)
         job_uuid = _parse_uuid(job.id) or uuid5(
             NAMESPACE_URL, f"pda:specialist-job:{job.id}"
@@ -349,6 +369,20 @@ class SpecialistWorker:
             trace_uuid = job_uuid
         temporary_value = payload.get("temporary")
         temporary = temporary_value if isinstance(temporary_value, bool) else False
+        origin_character_id = _parse_uuid(payload.get("origin_character_id"))
+        persona_id = _parse_uuid(payload.get("persona_id"))
+        if origin_character_id is not None and persona_id is not None:
+            bound_persona: UUID | None = None
+            if self._persona_binding is not None:
+                try:
+                    bound_persona = await self._persona_binding.persona_for_character(
+                        self._owner_id, origin_character_id
+                    )
+                except Exception:  # noqa: BLE001 - binding lookup fails closed.
+                    bound_persona = None
+            if bound_persona != persona_id:
+                logger.warning("specialist_persona_binding_rejected job_id=%s", job.id)
+                persona_id = None
         metadata = IntakeMetadata(
             owner_id=self._owner_id,
             job_id=job_uuid,
@@ -356,10 +390,10 @@ class SpecialistWorker:
             role=role,
             source="scheduler",
             temporary=temporary,
-            origin_character_id=_parse_uuid(payload.get("origin_character_id")),
+            origin_character_id=origin_character_id,
             bundle_version=_optional_text(payload.get("bundle_version")),
             generation_id=_optional_text(payload.get("generation_id")),
-            persona_id=_parse_uuid(payload.get("persona_id")),
+            persona_id=persona_id,
         )
         return SpecialistRequest(
             intake=metadata,
@@ -484,28 +518,20 @@ class SpecialistWorker:
         except asyncio.CancelledError:
             raise
         except LLMGatewayBusy:
-            return RoleExecutionResult(
-                status=RoleExecutionStatus.FAILED,
-                role=request.intake.role,
-                error_code="provider_busy",
-                usage=request.usage,
-                checkpoint_ref=request.checkpoint_ref,
-                llm_called=False,
-                llm_failed=False,
-            )
+            return _failed_result(request, "provider_busy")
+        except ToolError as exc:
+            return _failed_result(request, exc.code)
+        except MCPServerUnavailable as exc:
+            return _failed_result(request, exc.code)
+        except IntegrationUnavailable:
+            return _failed_result(request, "integration_unavailable")
         except Exception:
             logger.exception(
                 "specialist_execution_failed job_id=%s role=%s",
                 request.intake.job_id,
                 request.intake.role.value,
             )
-            return RoleExecutionResult(
-                status=RoleExecutionStatus.FAILED,
-                role=request.intake.role,
-                error_code="specialist_execution_error",
-                usage=request.usage,
-                checkpoint_ref=request.checkpoint_ref,
-            )
+            return _failed_result(request, "specialist_execution_error")
 
     async def _renew_loop(
         self,
@@ -573,16 +599,7 @@ class SpecialistWorker:
                 request.intake.job_id,
                 request.intake.role.value,
             )
-            return (
-                RoleExecutionResult(
-                    status=RoleExecutionStatus.FAILED,
-                    role=request.intake.role,
-                    error_code="tool_bridge_failed",
-                    usage=request.usage,
-                    checkpoint_ref=request.checkpoint_ref,
-                ),
-                False,
-            )
+            return _failed_result(request, "tool_bridge_failed"), False
         if tools is not None:
             kwargs["tools"] = tools
         stop = asyncio.Event()
@@ -599,16 +616,7 @@ class SpecialistWorker:
                 execute_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await execute_task
-                return (
-                    RoleExecutionResult(
-                        status=RoleExecutionStatus.FAILED,
-                        role=request.intake.role,
-                        error_code="lease_lost",
-                        usage=request.usage,
-                        checkpoint_ref=request.checkpoint_ref,
-                    ),
-                    True,
-                )
+                return _failed_result(request, "lease_lost"), True
             result = execute_task.result()
             return result, False
         except asyncio.CancelledError:
@@ -641,7 +649,7 @@ class SpecialistWorker:
             )
             lease_lost = False
         else:
-            request = self._build_request(job, role)
+            request = await self._build_request(job, role)
             result, lease_lost = await self._execute_with_renewal(
                 request, lease, run_id, manifest=manifest
             )

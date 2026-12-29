@@ -128,6 +128,7 @@ class ProviderValidationError(ValueError):
 @dataclass(frozen=True, slots=True)
 class ProviderAPISettings:
     slot_root: Path | None = None
+    allow_private_network: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -47,9 +47,15 @@ from pda_mcp.oauth import (
     serialize_secret_blob,
 )
 from pda_mcp.templates import validate_widget_spec
-from pda_mcp.transports import MCPTransport, TransportUnavailable, build_transport
+from pda_mcp.transports import (
+    MCPTransport,
+    TransportUnavailable,
+    build_transport,
+    validate_cwd_registration,
+    validate_cwd_runtime,
+)
 from pda_security.safe_destination import SafeDestinationValidator
-from pda_security.tools import Effect, ToolError
+from pda_security.tools import Effect, ToolError, unavailable_tool_error
 
 type ToolDiscovery = Callable[[Integration, object], Awaitable[list[dict[str, object]]]]
 type WidgetDiscovery = Callable[
@@ -153,6 +159,66 @@ class ToolDefinitionChanged(MCPServerUnavailable, ToolError):
         ToolError.__init__(self, "tool_definition_changed", 409)
 
 
+def _normalized_secret_ref(integration: Integration) -> str | None:
+    """Treat legacy/absent and canonical OAuth secret refs as equivalent.
+
+    OAuth refresh and legacy backfill may populate ``secret_ref`` without
+    changing tool behavior; any non-canonical reference still differs.
+    """
+    if integration.secret_ref is None:
+        return None
+    if integration.secret_ref == f"secret://mcp/{integration.id}":
+        return None
+    return integration.secret_ref
+
+
+def _integration_definition_signature(integration: Integration) -> tuple[object, ...]:
+    """Stable definition-relevant fields for revalidation comparisons.
+
+    Excludes metadata such as ``label``, timestamps, server fingerprint and
+    widget capability that do not alter tool execution or authorization.
+    """
+    return (
+        integration.id,
+        integration.owner_id,
+        integration.kind,
+        integration.source,
+        integration.endpoint,
+        integration.command,
+        integration.args,
+        integration.cwd,
+        integration.auth_type,
+        integration.auth_header,
+        integration.auth_query_param,
+        integration.oauth2_flow,
+        integration.oauth2_authorization_url,
+        integration.oauth2_token_url,
+        integration.oauth2_client_id,
+        integration.oauth2_scope,
+        integration.enabled,
+        integration.config_schema,
+        _normalized_secret_ref(integration),
+    )
+
+
+def integration_definition_changed(expected: Integration, current: Integration) -> bool:
+    return _integration_definition_signature(expected) != (
+        _integration_definition_signature(current)
+    )
+
+
+def tool_definition_changed(
+    expected: IntegrationTool, current: IntegrationTool
+) -> bool:
+    return (
+        current.integration_id != expected.integration_id
+        or current.name != expected.name
+        or current.schema_hash != expected.schema_hash
+        or current.description != expected.description
+        or current.effect != expected.effect
+    )
+
+
 class MCPManager:
     """One manager for every data-source MCP; widget capability is a flag (ADR-016)."""
 
@@ -199,14 +265,7 @@ class MCPManager:
         self._oauth_states = PendingOAuthStore()
 
     async def _transport(self, integration: Integration) -> MCPTransport | None:
-        self._check_transport(
-            integration.kind,
-            integration.endpoint,
-            integration.command,
-            integration.cwd,
-            integration.auth_type,
-            integration.oauth2_token_url,
-        )
+        self.validate_transport(integration)
         if self.transport_factory is None:
             return None
         secret = await self.repository.get_secret(integration.owner_id, integration.id)
@@ -216,10 +275,27 @@ class MCPManager:
             and integration.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
         ):
             secret = await self._refresh_oauth_secret(integration, secret)
-        value = self.transport_factory(integration, secret)
-        if inspect.isawaitable(value):
-            return await value
-        return value
+        try:
+            value = self.transport_factory(integration, secret)
+            if inspect.isawaitable(value):
+                return await value
+            return value
+        except TransportUnavailable:
+            raise
+        except ValueError as exc:
+            raise TransportUnavailable(str(exc) or "transport_unavailable") from exc
+
+    def validate_transport(self, integration: Integration) -> None:
+        """Re-check transport allowlists and cwd at call/pre-check time."""
+        self._check_transport(
+            integration.kind,
+            integration.endpoint,
+            integration.command,
+            integration.cwd,
+            integration.auth_type,
+            integration.oauth2_token_url,
+            cwd_validator=validate_cwd_runtime,
+        )
 
     async def _refresh_oauth_secret(
         self, integration: Integration, secret: str | None
@@ -284,11 +360,26 @@ class MCPManager:
         expected_tool: IntegrationTool | None = None,
         expected_effect: Effect | None = None,
     ) -> dict[str, object]:
-        """Invoke one tool on an active integration; fail closed when disabled."""
-        integration = await self.repository.get_integration(owner_id, integration_id)
+        """Invoke one tool on an active integration; fail closed when disabled.
+
+        Pre-dispatch failures (repository, integration state, transport setup)
+        become ``ToolError`` because no external effect occurred. Exceptions
+        raised by ``transport.call_tool`` are left untouched so the tool service
+        records an unknown outcome after dispatch.
+        """
+        try:
+            integration = await self.repository.get_integration(
+                owner_id, integration_id
+            )
+        except IntegrationMissing:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+            raise unavailable_tool_error(exc) from None
         if not integration.enabled:
             raise MCPServerUnavailable("integration_disabled")
-        if expected_integration is not None and integration != expected_integration:
+        if expected_integration is not None and integration_definition_changed(
+            expected_integration, integration
+        ):
             raise MCPServerUnavailable("integration_changed")
         if expected_tool is not None and (
             expected_tool.integration_id != integration_id or expected_tool.name != name
@@ -301,25 +392,36 @@ class MCPManager:
             self._slots[integration_id] = slots
         queued = slots.locked()
         async with slots:
-            if queued:
-                integration = await self._recheck_integration(
+            try:
+                if queued:
+                    integration = await self._recheck_integration(
+                        owner_id, integration_id, integration
+                    )
+                try:
+                    transport = await self._transport(integration)
+                except IntegrationTransportDenied as exc:
+                    raise ToolError(exc.code, 403) from None
+                except TransportUnavailable as exc:
+                    raise ToolError(str(exc) or "tool_unavailable", 503) from None
+                if transport is None:
+                    raise ToolError("tool_unavailable", 503)
+                # Re-check after transport preparation (e.g. OAuth token refresh)
+                # and immediately before dispatch so concurrent mutation fails
+                # closed.
+                integration, tools = await self._recheck_snapshot(
                     owner_id, integration_id, integration
                 )
-            transport = await self._transport(integration)
-            if transport is None:
-                raise MCPServerUnavailable("transport_unavailable")
-            # Re-check after transport preparation (e.g. OAuth token refresh)
-            # and immediately before dispatch so concurrent mutation fails closed.
-            integration = await self._recheck_integration(
-                owner_id, integration_id, integration
-            )
-            await self._check_tool_snapshot(
-                owner_id,
-                integration,
-                name,
-                expected_tool=expected_tool,
-                expected_effect=expected_effect,
-            )
+                self._check_tool_snapshot(
+                    integration,
+                    tools,
+                    name,
+                    expected_tool=expected_tool,
+                    expected_effect=expected_effect,
+                )
+            except ToolError, MCPServerUnavailable, IntegrationMissing:
+                raise
+            except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+                raise unavailable_tool_error(exc) from None
             try:
                 return await transport.call_tool(name, arguments)
             except TransportUnavailable as exc:
@@ -337,28 +439,40 @@ class MCPManager:
             raise MCPServerUnavailable("integration_disabled") from None
         if not current.enabled:
             raise MCPServerUnavailable("integration_disabled")
-        # OAuth refresh may legitimately persist a new secret_ref/updated_at.
-        normalized = current.model_copy(
-            update={
-                "secret_ref": previous.secret_ref,
-                "updated_at": previous.updated_at,
-            }
-        )
-        if normalized != previous:
+        if integration_definition_changed(previous, current):
             raise MCPServerUnavailable("integration_changed")
         return current
 
-    async def _check_tool_snapshot(
+    async def _recheck_snapshot(
         self,
         owner_id: UUID,
+        integration_id: UUID,
+        previous: Integration,
+    ) -> tuple[Integration, list[IntegrationTool]]:
+        try:
+            current = await self.repository.get_integration(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        if not current.enabled:
+            raise MCPServerUnavailable("integration_disabled")
+        if integration_definition_changed(previous, current):
+            raise MCPServerUnavailable("integration_changed")
+        try:
+            tools = await self.repository.list_tools(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        return current, tools
+
+    def _check_tool_snapshot(
+        self,
         integration: Integration,
+        tools: list[IntegrationTool],
         name: str,
         *,
         expected_tool: IntegrationTool | None,
         expected_effect: Effect | None,
     ) -> None:
         """Re-check stored tool state immediately before the transport call."""
-        tools = await self.repository.list_tools(owner_id, integration.id)
         current = next((item for item in tools if item.name == name), None)
         if current is None:
             # Legacy direct transport calls with no stored tool metadata remain
@@ -368,12 +482,8 @@ class MCPManager:
             return
         if not current.enabled:
             raise ToolDisabled()
-        if expected_tool is not None and (
-            current.integration_id != expected_tool.integration_id
-            or current.name != expected_tool.name
-            or current.schema_hash != expected_tool.schema_hash
-            or current.description != expected_tool.description
-            or current.effect != expected_tool.effect
+        if expected_tool is not None and tool_definition_changed(
+            expected_tool, current
         ):
             raise ToolDefinitionChanged()
         if expected_tool is not None or expected_effect is not None:
@@ -400,12 +510,19 @@ class MCPManager:
         cwd: str | None = None,
         auth_type: MCPServerAuthType = MCPServerAuthType.NONE,
         oauth2_token_url: str | None = None,
+        *,
+        cwd_validator: Callable[
+            [str, frozenset[str]], None
+        ] = validate_cwd_registration,
     ) -> None:
         if kind is IntegrationKind.MCP_STDIO:
             if command is None or command not in self.command_allowlist:
                 raise IntegrationTransportDenied("command_not_allowed")
-            if cwd is not None and cwd not in self.cwd_allowlist:
-                raise IntegrationTransportDenied("cwd_not_allowed")
+            if cwd is not None:
+                try:
+                    cwd_validator(cwd, self.cwd_allowlist)
+                except ValueError:
+                    raise IntegrationTransportDenied("cwd_not_allowed") from None
             if auth_type is not MCPServerAuthType.NONE:
                 raise IntegrationTransportDenied("auth_not_allowed")
         elif kind is IntegrationKind.MCP_HTTP:
@@ -740,13 +857,26 @@ class MCPManager:
         await self._refresh(integration)
         return integration
 
+    async def snapshot(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> tuple[Integration, list[IntegrationTool]]:
+        """Fetch one integration and its tool snapshot with minimal reads."""
+        integration = await self.repository.get_integration(owner_id, integration_id)
+        if not integration.enabled:
+            return integration, []
+        tools = await self.repository.list_tools(owner_id, integration_id)
+        return integration, tools
+
+    async def tools_for(self, integration: Integration) -> list[IntegrationTool]:
+        if not integration.enabled:
+            return []
+        return await self.repository.list_tools(integration.owner_id, integration.id)
+
     async def list_tools(
         self, owner_id: UUID, integration_id: UUID
     ) -> list[IntegrationTool]:
-        integration = await self.repository.get_integration(owner_id, integration_id)
-        if not integration.enabled:
-            return []
-        return await self.repository.list_tools(owner_id, integration_id)
+        _, tools = await self.snapshot(owner_id, integration_id)
+        return tools
 
     async def list_widgets(
         self, owner_id: UUID, integration_id: UUID

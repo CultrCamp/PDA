@@ -354,6 +354,47 @@ def test_delivery_task_enqueue_claim_complete_and_leases(postgres_dsn: str) -> N
     asyncio.run(_exercise_tasks(postgres_dsn))
 
 
+def test_delivery_task_due_ordering_matches_in_memory_criteria(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_due_ordering(postgres_dsn))
+
+
+async def _exercise_due_ordering(dsn: str) -> None:
+    async with _env(dsn) as (store, _sessions, owner_id, now):
+        notification, _ = await store.create(owner_id, _notification(), now)
+        tied = []
+        for index in range(4):
+            task, _ = await store.enqueue_task(
+                _spec(
+                    notification.id,
+                    owner_id,
+                    "webhook",
+                    f"webhook:tied-{index}",
+                    now,
+                ),
+                now,
+            )
+            tied.append(task)
+        later, _ = await store.enqueue_task(
+            _spec(
+                notification.id,
+                owner_id,
+                "webhook",
+                "webhook:later-created",
+                now,
+            ),
+            now + timedelta(seconds=1),
+        )
+        due_ids = await store.list_due_task_ids(now, limit=3)
+        assert due_ids == [task.id for task in tied[:3]]
+        assert later.id not in due_ids
+        assert await store.list_due_task_ids(now) == [
+            *[task.id for task in tied],
+            later.id,
+        ]
+
+
 async def _exercise_tasks(dsn: str) -> None:
     async with _env(dsn) as (store, _sessions, owner_id, now):
         notification, _ = await store.create(owner_id, _notification(), now)

@@ -61,6 +61,8 @@ uv run --locked ruff format --check apps/api apps/worker packages tests deploy
 uv run --locked ty check apps/api apps/worker packages tests deploy
 ```
 
+`ty check` baseline with the locked toolchain (`ty 1.5.0`): `uv run --locked ty check apps packages` reports 0 production diagnostics, while `uv run --locked ty check apps packages tests` currently reports 133 test-only diagnostics in existing tests. Production code must stay at 0 diagnostics, and new or changed tests must not increase the test-only count; reduce the existing test baseline separately instead of weakening production types.
+
 ### Run the API server
 
 The server reads its configuration from the versioned install YAML (`deploy/config.yaml` by default). Select another file with `--config <path>` or the `PDA_CONFIG_FILE` environment variable; this is the only environment variable the service reads. The server does not load `.env` files or apply other environment overrides. When the YAML is missing, the server starts in initial setup mode and serves `/setup`, where the Setup Token, PostgreSQL/Redis individual connection fields, server origin, and timezone are entered before the server saves the install YAML and restarts automatically. When the YAML exists, first start creates local TLS certificates and key rings and applies pending migrations. When no owner exists yet, it prints a one-time setup token to standard output as `setup_token=<token>` and does not write a token file. PostgreSQL and Redis connections use individual fields (host/port/database/username/password); DSN/URL strings are not accepted. `server.postgres_host`, `server.postgres_database`, and `server.postgres_username` are required in the YAML and `server.origin` must be a canonical HTTPS origin. The initial setup page is `https://localhost:9444/setup` for the default origin.
@@ -111,17 +113,24 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | No | Web Push key pair path |
 | `vapid_subject` | `mailto:owner@example.invalid` | No | VAPID contact subject |
 | `debug` | `false` | No | Reload and debug logging |
-| `log_file` | — | No | Log file path; when set, logs are appended to this file |
+| `log_file` | — | No | Log file path; when set, logs are appended to this file with size-based rotation |
+| `log_max_bytes` | `10485760` (10 MiB) | No | Maximum log file size in bytes before rotation (1024–1073741824) |
+| `log_backup_count` | `5` | No | Number of rotated files kept as `<log_file>.1` … `<log_file>.N` (0–100) |
 | `chat_logging` | `false` | No | Log raw chat request/response text |
 | `llm_timeout_seconds` | `60` | No | LLM request timeout |
 | `llm_connect_timeout_seconds` | `10` | No | LLM connection timeout |
 | `tool_call_ttl` | `300` | No | Tool call authorization lifetime |
 | `tool_timeout_seconds` | `10` | No | Tool execution timeout |
 | `ephemeral_ttl_seconds` | `1800` | No | Ephemeral conversation TTL |
+| `allow_private_network` | `false` | No | Allow private/LAN/loopback endpoints for MCP HTTP and decision-provider requests (weakens SSRF protection) |
 
 Additional `server` fields: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
 
 `mcp_schedule_data_dir` is the local directory where the bundled schedule MCP stores events, VTODOs, and reminders as one JSON file per resource (`<resource>.json`). Relative paths resolve from the server working directory, and the directory must be a writable persistent volume. Schedule contents are stored without application encryption, so restrict directory permissions and include the directory in backups.
+
+`log_file` resolves relative to the server working directory. On POSIX, the server sets parent directories it newly creates to `0700`, leaves pre-existing parent directories' permissions unchanged, and creates or tightens the log file to `0600`, including rotated files (`<log_file>.1` … `<log_file>.N`). Logs are appended across restarts and rotate when a file reaches `log_max_bytes`; `log_backup_count` older files are kept before the oldest is discarded, bounding retained log storage to roughly `(log_backup_count + 1) × log_max_bytes`. On Windows, POSIX mode bits are not applied and access follows the inherited NTFS ACLs of the target directory. Use a dedicated log directory owned by the service user rather than a shared location such as `/tmp`; pre-existing parent directories are never chmodded, so restrict their permissions separately. If the path cannot be opened, the server emits a `log_file_unavailable` warning on the standard log stream and continues without the file handler.
+
+`allow_private_network` defaults to `false`: MCP HTTP transports and decision-provider endpoints (including decision providers applied from the install YAML) reject loopback, private, link-local, and other non-public destinations. Set it to `true` only when the owner explicitly trusts private/LAN endpoints such as a home MCP server. Enabling it disables private-address blocking for those server-side requests and weakens SSRF protection, so register only trusted endpoints. Web Push and notification channel destination validation keep their own per-channel settings.
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 

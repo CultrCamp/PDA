@@ -181,7 +181,15 @@ class ContextAssembler:
             )
 
         emotion_section = ContextSection(kind="emotion")
-        expected_persona = metadata.persona_id or self.expected_persona_id
+        if (
+            metadata.persona_id is not None
+            and self.expected_persona_id is not None
+            and metadata.persona_id != self.expected_persona_id
+        ):
+            # Conflicting server-fixed and intake persona ids fail closed.
+            expected_persona = None
+        else:
+            expected_persona = metadata.persona_id or self.expected_persona_id
         if (
             self.emotion_source is not None
             and character_scope_allowed
@@ -197,6 +205,8 @@ class ContextAssembler:
                 temporary=metadata.temporary,
             )
             snapshot = await self.emotion_source.snapshot(scope)
+            # The source must verify owner/character/persona binding before
+            # returning a snapshot; re-check the fixed intake identifiers here.
             if (
                 snapshot is not None
                 and snapshot.character_id == metadata.origin_character_id

@@ -684,7 +684,7 @@ def create_app(
     install_jobs(app, owner)
     install_diagnostics(app, owner)
     install_server_timezone(app, owner)
-    install_runtime_info(app)
+    install_runtime_info(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)

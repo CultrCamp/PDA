@@ -17,6 +17,7 @@ from pydantic import JsonValue
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.specialist.tools import is_sensitive_key
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
@@ -264,6 +265,7 @@ def test_main_chat_turn_executes_enabled_mcp_tool_and_returns_final_answer(
             widget_engine=widget_engine,
             tool_service=service,
             mcp_manager=manager,
+            result_allowlists={"monitoring.status": {"state"}},
         )
 
         with caplog.at_level(logging.INFO):
@@ -437,6 +439,10 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
             owner,
             tool_service=service,
             mcp_manager=manager,
+            result_allowlists={
+                "monitoring.status_a": {"state"},
+                "monitoring.status_b": {"state"},
+            },
         )
 
         assert await worker.tick() is True
@@ -847,6 +853,38 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
     asyncio.run(exercise())
 
 
+def test_chat_worker_finishes_failed_turn_when_tool_error_escapes(tmp_path) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+
+        class _EscapingToolErrorProvider:
+            async def capabilities(self) -> LLMCapabilities:
+                return LLMCapabilities(frozenset({MODEL}))
+
+            async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+                del request
+                if False:
+                    yield LLMCompleted(uuid4())
+                raise ToolError("tool_unavailable", 503)
+
+            async def cancel(self, request_id: UUID) -> CancelResult:
+                del request_id
+                return CancelResult.UNCONFIRMED
+
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(_gateway(tmp_path, owner, _EscapingToolErrorProvider()), MODEL),
+            owner,
+        )
+
+        assert await worker.tick() is True
+        assert store.finished == [("chat.failed", None, "tool_unavailable")]
+
+    asyncio.run(exercise())
+
+
 def test_chat_tool_session_applies_result_allowlist_and_fails_closed() -> None:
     async def exercise() -> None:
         owner = uuid4()
@@ -973,6 +1011,18 @@ def test_main_chat_default_tool_result_redacts_secret_keys_before_model(
             owner,
             tool_service=service,
             mcp_manager=manager,
+            result_allowlists={
+                "monitoring.status": {
+                    "state",
+                    "nested",
+                    "keep",
+                    "items",
+                    "ok",
+                    "token",
+                    "password",
+                    "secret",
+                }
+            },
         )
 
         assert await worker.tick() is True
@@ -993,6 +1043,129 @@ def test_main_chat_default_tool_result_redacts_secret_keys_before_model(
         assert '"password"' not in text
         assert '"secret"' not in text
         assert store.finished == [("chat.completed", "완료했습니다.", None)]
+
+    asyncio.run(exercise())
+
+
+def test_sensitive_key_matching_is_anchored_and_preserves_pagination_fields() -> None:
+    sensitive = (
+        "token",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "api_token",
+        "session_token",
+        "csrf_token",
+        "bearer_token",
+        "accessToken",
+        "refreshToken",
+        "secret",
+        "client_secret",
+        "clientSecret",
+        "password",
+        "passwd",
+        "api_key",
+        "apiKey",
+        "x-api-key",
+        "private_key",
+        "authorization",
+        "cookie",
+        "set_cookie",
+        "set-cookie",
+        "credential",
+        "credentials",
+    )
+    safe = (
+        "next_page_token",
+        "nextPageToken",
+        "max_tokens",
+        "maxTokens",
+        "usage_tokens",
+        "page_token",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "token_type",
+        "token_count",
+        "tokens",
+        "monkey",
+        "secretary",
+    )
+    for key in sensitive:
+        assert is_sensitive_key(key), key
+    for key in safe:
+        assert not is_sensitive_key(key), key
+
+
+def test_chat_tool_session_defaults_to_fail_closed_when_allowlist_missing() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        raw_result: dict[str, JsonValue] = {
+            "state": "ok",
+            "next_page_token": "p2",
+            "max_tokens": 10,
+            "token": "secret-token",
+        }
+
+        async def invoke(
+            arguments: ToolArguments, trace: Trace
+        ) -> dict[str, JsonValue]:
+            del arguments, trace
+            return dict(raw_result)
+
+        tool = RegisteredTool(
+            ToolDefinition(
+                tool_id="fixture",
+                effect=Effect.TASK_READ,
+                argument_type=_ValueArguments,
+                roles=frozenset({"owner"}),
+                resources=frozenset({"tasks"}),
+            ),
+            invoke,
+        )
+        service = ToolService(MemoryToolStore(), ToolRegistry([tool]))
+        principal = Principal(
+            owner_id=owner,
+            session_id=None,
+            mode="enforce",
+            authenticated=True,
+            role="owner",
+            source="agent",
+        )
+        call = LLMToolCall(
+            id="call-1", name=tool_alias("fixture"), arguments='{"value":"x"}'
+        )
+        fail_closed = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert fail_closed is not None
+        content = await fail_closed.execute(call, request_id=uuid4())
+        payload = json.loads(content[len(UNTRUSTED_RESULT_PREFIX) :])
+        assert payload["result"] == {}
+
+        allowlisted = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            result_allowlists={
+                "fixture": {"state", "next_page_token", "max_tokens", "token"}
+            },
+        )
+        assert allowlisted is not None
+        content2 = await allowlisted.execute(call, request_id=uuid4())
+        payload2 = json.loads(content2[len(UNTRUSTED_RESULT_PREFIX) :])
+        assert payload2["result"] == {
+            "state": "ok",
+            "next_page_token": "p2",
+            "max_tokens": 10,
+        }
 
     asyncio.run(exercise())
 

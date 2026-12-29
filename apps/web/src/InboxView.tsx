@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatRequestError } from "./chat.ts";
-import { groupByDate } from "./dateGroups";
+import { groupByDate, unconfirmedDateGroupLabel } from "./dateGroups";
 import { linkClickHandler, navigateTo } from "./navigation.ts";
-import { useDisplayTimezone } from "./ServerTimezoneContext";
-import { formatDateTimeInZone, formatTimeInZone } from "./serverTimezoneFormat";
+import { TimezoneUnconfirmedNotice, useServerTimezone } from "./ServerTimezoneContext";
+import {
+  formatDateTimeInZone,
+  formatTimeInZone,
+  isTimezoneUnconfirmed,
+  resolveDisplayTimezone,
+} from "./serverTimezoneFormat";
 import {
   ackNotification,
   describeError,
@@ -103,7 +108,12 @@ export function InboxView({
   backendMode = "unknown",
   syncRevision = 0,
 }: InboxViewProps) {
-  const timeZone = useDisplayTimezone();
+  const { state: timezoneState, refresh: refreshTimezone } = useServerTimezone();
+  const timeZone = resolveDisplayTimezone(timezoneState);
+  const timezoneUnconfirmed = isTimezoneUnconfirmed(timezoneState);
+  const unconfirmedLabel = timezoneUnconfirmed
+    ? unconfirmedDateGroupLabel(timezoneState.status)
+    : "날짜 없음";
   const [items, setItems] = useState<Notification[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [severityFilter, setSeverityFilter] = useState<Severity | "">("");
@@ -331,8 +341,15 @@ export function InboxView({
     [ackFilter, items, readFilter, severityFilter],
   );
   const groups = useMemo(
-    () => groupByDate(filtered, (item) => item.created_at, timeZone),
-    [filtered, timeZone],
+    () =>
+      groupByDate(
+        filtered,
+        (item) => item.created_at,
+        timeZone,
+        new Date(),
+        unconfirmedLabel,
+      ),
+    [filtered, timeZone, unconfirmedLabel],
   );
   const unackedCritical = useMemo(
     () => items.filter((item) => item.severity === "CRITICAL" && item.status !== "acked").length,
@@ -394,6 +411,10 @@ export function InboxView({
         </div>
       </header>
 
+      <TimezoneUnconfirmedNotice
+        state={timezoneState}
+        onRetry={() => void refreshTimezone()}
+      />
       {!online && (
         <div className="state-banner state-banner-stale" role="alert">
           <span>서버에 연결할 수 없습니다. 연결이 복구되면 알림을 다시 불러옵니다.</span>

@@ -147,6 +147,13 @@ class ToolUnavailable(ToolError):
         super().__init__("tool_storage_unavailable", 503)
 
 
+def unavailable_tool_error(exc: Exception) -> ToolError:
+    """Classify an unavailable-store failure as an actionable tool error."""
+    if type(exc).__name__ == "IntegrationUnavailable":
+        return ToolError("integration_unavailable", 503)
+    return ToolError("tool_unavailable", 503)
+
+
 # ADR-017: technical errors report cause and remedy instead of approval waits.
 # The work-order list is covered plus additional codes the ToolService can raise,
 # so every ToolError surfaces an actionable Korean message.
@@ -170,6 +177,12 @@ TOOL_ERROR_MESSAGES: dict[str, str] = {
     "legacy_approval_record_obsolete": "과거 승인 대기 호출은 더 이상 실행할 수 없습니다. 새 호출을 생성해 주세요.",
     "policy_changed": "도구 정책이 변경되었습니다. 새 호출을 생성해 주세요.",
     "tool_definition_changed": "도구 정의가 변경되었습니다. 새 호출을 생성해 주세요.",
+    "integration_changed": "MCP 통합 설정이 변경되었습니다. 새 호출을 생성해 주세요.",
+    "integration_unavailable": "MCP 통합 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    "tool_unavailable": "도구를 지금 실행할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    "transport_unavailable": "MCP 전송 연결을 사용할 수 없습니다. 통합 상태를 확인해 주세요.",
+    "cwd_not_allowed": "허용되지 않은 작업 디렉터리입니다. MCP 작업 디렉터리 설정을 확인해 주세요.",
+    "command_not_allowed": "허용되지 않은 MCP 명령입니다. 명령 허용 목록을 확인해 주세요.",
     "invalid_arguments": "도구 인수 형식이 올바르지 않습니다. 인수 스키마를 확인해 주세요.",
     "unknown_tool": "등록되지 않은 도구입니다. 도구 ID를 확인해 주세요.",
     "tool_storage_unavailable": "도구 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",

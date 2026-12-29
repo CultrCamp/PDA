@@ -10,7 +10,8 @@ import {
 import type { ReactNode } from "react";
 import { readServerTimezone, ServerTimezoneRequestError } from "./serverTimezoneApi";
 import type { ServerTimezoneView } from "./serverTimezoneApi";
-import { resolveDisplayTimezone } from "./serverTimezoneFormat.ts";
+import { isTimezoneUnconfirmed, resolveDisplayTimezone } from "./serverTimezoneFormat.ts";
+import { Button } from "./ui/primitives";
 
 export type ServerTimezoneStatus =
   | "idle"
@@ -188,4 +189,34 @@ export function useServerTimezone(): ServerTimezoneContextValue {
 export function useDisplayTimezone(): string | null {
   const { state } = useServerTimezone();
   return resolveDisplayTimezone(state);
+}
+
+/**
+ * Explicit loading/error state for an unconfirmed server timezone.
+ * Authenticated screens never fall back to the browser timezone.
+ */
+export function TimezoneUnconfirmedNotice({
+  state,
+  onRetry,
+}: {
+  state: ServerTimezoneState;
+  onRetry: () => void;
+}) {
+  if (!isTimezoneUnconfirmed(state)) return null;
+  const failed = state.status === "error" || state.status === "ready";
+  if (failed) {
+    return (
+      <div className="state-banner state-banner-stale" role="alert">
+        <span>{state.error ?? "서버 시간대를 불러올 수 없습니다."}</span>
+        <Button size="sm" onClick={onRetry}>
+          시간대 다시 불러오기
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <p className="state-banner state-banner-stale" role="status">
+      서버 시간대를 확인하는 중입니다.
+    </p>
+  );
 }

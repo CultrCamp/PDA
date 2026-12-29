@@ -9,12 +9,19 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from pda_mcp.manager import MCPManager, classify_tool_effect
+from pda_mcp.manager import (
+    MCPManager,
+    classify_tool_effect,
+    integration_definition_changed,
+    tool_definition_changed,
+)
 from pda_mcp.model import (
     Integration,
     IntegrationKind,
     IntegrationMissing,
     IntegrationTool,
+    IntegrationTransportDenied,
+    MCPServerUnavailable,
 )
 from pda_mcp.registry import MCPToolArguments
 from pda_security.tools import (
@@ -24,6 +31,7 @@ from pda_security.tools import (
     ToolDefinition,
     ToolError,
     Trace,
+    unavailable_tool_error,
     valid_identifier,
 )
 
@@ -57,15 +65,30 @@ def _invoke(
     async def call(arguments: ToolArguments, trace: Trace) -> dict[str, Any]:
         del trace
         payload = getattr(arguments, "payload", None) or {}
-        result = await manager.call_tool(
-            owner_id,
-            integration.id,
-            item.name,
-            payload,
-            expected_integration=integration,
-            expected_tool=item,
-            expected_effect=effective_effect,
-        )
+        try:
+            result = await manager.call_tool(
+                owner_id,
+                integration.id,
+                item.name,
+                payload,
+                expected_integration=integration,
+                expected_tool=item,
+                expected_effect=effective_effect,
+            )
+        except IntegrationMissing:
+            raise ToolError("tool_disabled", 403) from None
+        except ToolError:
+            raise
+        except MCPServerUnavailable as exc:
+            if exc.code == "integration_disabled":
+                raise ToolError("tool_disabled", 403) from None
+            if exc.code == "integration_changed":
+                raise ToolError("integration_changed", 409) from None
+            if exc.code == "oauth_token_refresh_failed":
+                raise ToolError("integration_unavailable", 503) from None
+            # Post-dispatch transport failures must keep unknown-outcome
+            # semantics; ToolService records them as tool_adapter_failed.
+            raise
         return dict(result)
 
     return call
@@ -80,24 +103,28 @@ def _revalidate(
 ) -> Callable[[], Awaitable[None]]:
     async def check() -> None:
         try:
-            current_integration = await manager.get(owner_id, integration.id)
+            current_integration, tools = await manager.snapshot(
+                owner_id, integration.id
+            )
         except IntegrationMissing:
             raise ToolError("tool_disabled", 403) from None
+        except ToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - store outage fails closed as tool error.
+            raise unavailable_tool_error(exc) from None
         if not current_integration.enabled:
             raise ToolError("tool_disabled", 403)
-        if current_integration != integration:
+        if integration_definition_changed(integration, current_integration):
             raise ToolError("tool_definition_changed", 409)
-        tools = await manager.list_tools(owner_id, integration.id)
+        try:
+            manager.validate_transport(current_integration)
+        except IntegrationTransportDenied as exc:
+            raise ToolError(exc.code, 403) from None
         current = next((tool for tool in tools if tool.name == item.name), None)
         if current is None or not current.enabled:
             raise ToolError("tool_disabled", 403)
-        if (
-            current.integration_id != item.integration_id
-            or current.name != item.name
-            or current.schema_hash != item.schema_hash
-            or current.description != item.description
-            or current.effect != item.effect
-            or classify_tool_effect(current_integration, current.name, current.effect)
+        if tool_definition_changed(item, current) or (
+            classify_tool_effect(current_integration, current.name, current.effect)
             != effective_effect
         ):
             raise ToolError("tool_definition_changed", 409)
@@ -122,7 +149,7 @@ async def build_owner_tools(
     for integration in await manager.list_integrations(owner_id):
         if not integration.enabled or _is_source_profile(integration):
             continue
-        tools = await manager.list_tools(owner_id, integration.id)
+        tools = await manager.tools_for(integration)
         for item in tools:
             if not item.enabled:
                 continue

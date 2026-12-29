@@ -95,8 +95,9 @@ function failureMessage(reason: unknown): string {
     : "설정을 불러오지 못했습니다.";
 }
 
-function calibrationStatusLabel(status: string): string {
+export function calibrationStatusLabel(status: string): string {
   if (status === "applied") return "적용됨";
+  if (status === "succeeded") return "성공";
   if (status === "failed" || status === "error") return "실패";
   if (status === "pending" || status === "running") return "진행 중";
   return "처리됨";
@@ -652,7 +653,7 @@ export function CharacterSettings() {
           <Button type="submit" variant="primary" size="sm" hug disabled={locked}>{busy ? "저장 중…" : "성격 설정 저장"}</Button>
           <p className="provider-meta">저장한 설정은 다음 대화부터 사용됩니다. 대기·실행 중인 대화가 있으면 종료 후 저장해 주세요. 캐릭터 카드로 채운 값은 저장 전에 확인·수정할 수 있습니다.</p>
           <Button type="button" size="sm" hug disabled={locked || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? "보정 중…" : "성격 말투 보정 실행"}</Button>
-          <p className="provider-meta">현재 설정을 바탕으로 성격 말투를 제안합니다. 저장 전에 확인할 수 있으며, 실패하면 기존 설정을 유지합니다.</p>
+          <p className="provider-meta">현재 설정을 바탕으로 성격 말투를 보정해 바로 적용합니다. 실패하면 기존 설정을 유지합니다.</p>
           {feedback && <p role="status">{feedback}</p>}
         </form>
         <section className="character-create-form" aria-label="성격 변화 이력">
@@ -668,7 +669,6 @@ export function CharacterSettings() {
               <label>격식<input type="number" min={0} max={1} step={0.05} disabled={locked} value={editFormality} onChange={(e) => setEditFormality(Number(e.target.value))} /></label>
             </div>
             <Button type="submit" variant="primary" size="sm" hug disabled={locked}>성격 변화 저장 (현재 v{traitsState.version})</Button>
-            <p className="provider-meta">핵심 인격·정책은 바뀌지 않으며 일반 대화 경험에서 말투·취향·습관·관계 표현만 한도 내에서 점진적으로 변합니다.</p>
           </form>}
           <h4>변화 이력</h4>
           <ul>{traitsHistory.map((item) => <li key={item.version}>v{item.version} · {item.editor} · {item.reason || "사유 없음"} · 태그 {item.traits.tone_tags.join(", ") || "없음"} · 취향 {item.traits.tastes.join(", ") || "없음"} · 습관 {item.traits.habits.join(", ") || "없음"} <Button type="button" variant="ghost" size="sm" disabled={busy || !traitsState || item.version === traitsState.version} onClick={() => void restoreTraits(item.version)}>이 버전 복원</Button></li>)}</ul>

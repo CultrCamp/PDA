@@ -78,6 +78,7 @@ const {
   utcOffsetLabel,
   SERVER_TIME_PLACEHOLDER,
   resolveDisplayTimezone,
+  isTimezoneUnconfirmed,
   formatDateTimeInZone,
   formatTimeInZone,
   formatIsoDateInZone,
@@ -88,6 +89,7 @@ const {
     state: DisplayTimezoneState,
     browserTimezone?: string | null,
   ) => string | null;
+  isTimezoneUnconfirmed: (state: DisplayTimezoneState) => boolean;
   formatDateTimeInZone: (
     iso: string | null | undefined,
     timeZone: string | null | undefined,
@@ -324,6 +326,38 @@ test("resolveDisplayTimezone uses only the server timezone outside unavailable m
       `status ${status} must not fall back to the browser timezone`,
     );
   }
+});
+
+test("isTimezoneUnconfirmed distinguishes pending/error lookups from a known or unavailable zone", () => {
+  assert.equal(isTimezoneUnconfirmed({ status: "idle", timezone: null }), true);
+  assert.equal(isTimezoneUnconfirmed({ status: "loading", timezone: null }), true);
+  assert.equal(isTimezoneUnconfirmed({ status: "error", timezone: null }), true);
+  assert.equal(isTimezoneUnconfirmed({ status: "error", timezone: "Asia/Seoul" }), false);
+  assert.equal(isTimezoneUnconfirmed({ status: "ready", timezone: "Asia/Seoul" }), false);
+  assert.equal(isTimezoneUnconfirmed({ status: "ready", timezone: "Mars/Phobos" }), true);
+  // Unavailable mode has an explicit neutral display timezone, not an unconfirmed state.
+  assert.equal(isTimezoneUnconfirmed({ status: "unavailable", timezone: null }), false);
+});
+
+test("timezone lookup failure recovers after retry", () => {
+  const failed = serverTimezoneReducer(initialServerTimezoneState("authenticated"), {
+    type: "failed",
+    message: "서버에 연결할 수 없습니다.",
+  });
+  assert.equal(failed.status, "error");
+  const retrying = serverTimezoneReducer(failed, { type: "loading" });
+  assert.equal(retrying.status, "loading");
+  assert.equal(retrying.error, null);
+  const recovered = serverTimezoneReducer(retrying, {
+    type: "loaded",
+    view: { timezone: "Asia/Seoul", version: 1 },
+  });
+  assert.deepEqual(recovered, {
+    status: "ready",
+    timezone: "Asia/Seoul",
+    version: 1,
+    error: null,
+  });
 });
 
 test("resolveDisplayTimezone falls back to browser or UTC only when unavailable", () => {

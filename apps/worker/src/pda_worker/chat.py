@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import math
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -9,7 +9,12 @@ from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
 from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta
+from pda_agent_runtime.specialist.tools import (
+    ResultAllowlistSource,
+    ToolClassSource,
+)
 from pda_agent_runtime.tool_loop import ToolLoopError
+from pda_agents import AgentManifest, AgentManifestRegistry, AgentRole
 from pda_attachments import (
     DEFAULT_LIMITS,
     AttachmentContextItem,
@@ -149,7 +154,9 @@ class ChatWorker:
         frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
-        result_allowlists: Mapping[str, Collection[str]] | None = None,
+        result_allowlists: ResultAllowlistSource | None = None,
+        manifest: AgentManifest | None = None,
+        tool_classes: ToolClassSource | None = None,
     ) -> None:
         self._store = store
         self._main = main
@@ -170,6 +177,10 @@ class ChatWorker:
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
         self._result_allowlists = result_allowlists
+        self._manifest = manifest or AgentManifestRegistry.load_default().get(
+            AgentRole.MAIN
+        )
+        self._tool_classes = tool_classes
         if (
             not math.isfinite(lease_renew_interval_seconds)
             or not 0 < lease_renew_interval_seconds <= 2
@@ -264,8 +275,14 @@ class ChatWorker:
                 await self._apply_emotion(claim, history, reply)
                 await self._apply_memory(claim, history, reply)
                 await self._apply_personality(claim, history, reply)
-        except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
-            code = _reply_failure_code(exc)
+        except (
+            LLMProviderError,
+            LLMGatewayBusy,
+            ValueError,
+            ToolLoopError,
+            ToolError,
+        ) as exc:
+            code = exc.code if isinstance(exc, ToolError) else _reply_failure_code(exc)
             logging.getLogger(__name__).warning(
                 "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
                 code,
@@ -320,6 +337,9 @@ class ChatWorker:
                 widget_engine=self._widget_engine,
                 result_allowlists=self._result_allowlists,
                 revalidate_principal=revalidate_principal,
+                manifest=self._manifest,
+                tool_classes=self._tool_classes,
+                temporary=claim.temporary,
             )
         except Exception:  # noqa: BLE001 - catalog failure falls back to no tools.
             logger.warning(

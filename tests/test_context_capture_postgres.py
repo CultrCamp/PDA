@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 from fastapi import Request
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from pda_agent_runtime.llm_gateway import LLMGateway
@@ -3103,6 +3103,211 @@ def test_capture_soft_delete_helpers_are_idempotent_and_handle_empty_turns(
                         character_id=None,
                         now=second_now,
                     )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_soft_delete_captures_clears_recalled_memory_ids(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_id = uuid4()
+            await _insert_owner(sessions, owner_id)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            store = PostgresContextCapture(sessions, cipher)
+            base = datetime(2026, 12, 26, 8, 30, tzinfo=UTC)
+            conversation_step = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base,
+                memory_ids=(uuid4(),),
+            )
+            memory_step = _step(
+                owner_id,
+                stream_id=uuid4(),
+                started_at=base + timedelta(seconds=1),
+                memory_ids=(uuid4(),),
+            )
+            await store.record(conversation_step)
+            await store.record(memory_step)
+
+            now = base + timedelta(minutes=1)
+            async with sessions() as session, session.begin():
+                assert (
+                    await soft_delete_captures_for_conversation(
+                        session,
+                        owner_id=owner_id,
+                        conversation_id=conversation_step.stream_id,
+                        now=now,
+                    )
+                    == 1
+                )
+                assert (
+                    await soft_delete_captures_for_memory(
+                        session,
+                        owner_id=owner_id,
+                        memory_id=memory_step.recalled_memory_ids[0],
+                        scope_kind="character",
+                        character_id=memory_step.character_id,
+                        now=now,
+                    )
+                    == 1
+                )
+
+            async with sessions() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(
+                                context_capture.c.id,
+                                context_capture.c.deleted_at,
+                                context_capture.c.components_cipher,
+                                context_capture.c.recalled_memory_ids,
+                            ).where(context_capture.c.owner_id == owner_id)
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            by_id = {row["id"]: row for row in rows}
+            for step in (conversation_step, memory_step):
+                row = by_id[step.id]
+                assert row["deleted_at"] == now
+                assert row["components_cipher"] == b""
+                assert row["recalled_memory_ids"] == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_context_capture_eviction_is_scoped_to_recording_owner(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn)
+        engine = create_engine(
+            postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+        )
+        sessions = create_sessionmaker(engine)
+        try:
+            owner_a = uuid4()
+            owner_b = uuid4()
+            await _insert_owner(sessions, owner_a)
+            cipher = ChatCipher({1: token_bytes(32)}, active_version=1)
+            components = _components(
+                uuid4(),
+                [
+                    (
+                        "messages",
+                        "conversation_history",
+                        "O" * 100,
+                        {"turn_id": "t", "message_index": 0},
+                    )
+                ],
+            )
+            payload_size = prepare_capture_payload(
+                components, step_max_bytes=4096
+            ).stored_bytes
+            assert payload_size >= 64
+            store = PostgresContextCapture(
+                sessions,
+                cipher,
+                step_max_bytes=payload_size,
+                total_max_bytes=payload_size * 2,
+            )
+            base = datetime(2026, 12, 27, 4, 30, tzinfo=UTC)
+            b_first = _step(owner_b, started_at=base, components=components)
+            b_second = _step(
+                owner_b,
+                started_at=base + timedelta(seconds=1),
+                components=components,
+            )
+            # Seed captures for a second owner id; the product enforces a
+            # single owner row, so bypass the owner foreign key while seeding.
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    text("ALTER TABLE context_capture DISABLE TRIGGER ALL")
+                )
+            try:
+                await store.record(b_first)
+                await store.record(b_second)
+            finally:
+                async with sessions() as session, session.begin():
+                    await session.execute(
+                        text("ALTER TABLE context_capture ENABLE TRIGGER ALL")
+                    )
+
+            a_first = _step(
+                owner_a,
+                started_at=base + timedelta(seconds=2),
+                components=components,
+            )
+            await store.record(a_first)
+            async with sessions() as session:
+                owner_b_ids = (
+                    (
+                        await session.execute(
+                            select(context_capture.c.id).where(
+                                context_capture.c.owner_id == owner_b
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert set(owner_b_ids) == {b_first.id, b_second.id}
+
+            a_second = _step(
+                owner_a,
+                started_at=base + timedelta(seconds=3),
+                components=components,
+            )
+            a_third = _step(
+                owner_a,
+                started_at=base + timedelta(seconds=4),
+                components=components,
+            )
+            await store.record(a_second)
+            await store.record(a_third)
+            async with sessions() as session:
+                owner_a_ids = (
+                    (
+                        await session.execute(
+                            select(context_capture.c.id).where(
+                                context_capture.c.owner_id == owner_a
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                owner_b_ids = (
+                    (
+                        await session.execute(
+                            select(context_capture.c.id).where(
+                                context_capture.c.owner_id == owner_b
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert set(owner_a_ids) == {a_second.id, a_third.id}
+            assert set(owner_b_ids) == {b_first.id, b_second.id}
+            tombstones = await _capture_tombstones(
+                sessions,
+                [b_first.id, b_second.id, a_first.id, a_second.id, a_third.id],
+            )
+            assert set(tombstones) == {a_first.id}
         finally:
             await engine.dispose()
 

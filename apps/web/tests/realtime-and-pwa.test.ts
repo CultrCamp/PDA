@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  MessageCatchUpCoordinator,
   RealtimeEventTracker,
   applyTurnLifecycle,
   buildRealtimeUrl,
+  completedTurnSnapshot,
+  connectRealtimeStream,
   eventsCatchUpFailureNeedsFullSync,
   eventsCatchUpNeedsFullSync,
   mergeMessages,
   messageCatchUpCursor,
   shouldRetryAfterOnline,
   shouldScheduleReconnectAfterLoadFailure,
+  streamErrorFinalizesSpeech,
   turnStateForLifecycleEvent,
 } from "../src/realtime.ts";
 import {
@@ -167,6 +171,171 @@ test("message catch-up uses the tail cursor for pending states instead of full h
   assert.equal(messageCatchUpCursor(pending, false), 5);
   assert.equal(messageCatchUpCursor(pending, true), 0);
   assert.equal(messageCatchUpCursor([], false), 0);
+});
+
+test("message catch-up keeps full sync armed across failures and superseded requests", () => {
+  const coordinator = new MessageCatchUpCoordinator();
+
+  // A failed full sync is re-armed so the next catch-up still performs a full sync.
+  coordinator.request(true);
+  const firstRun = coordinator.begin();
+  assert.equal(firstRun.fullSync, true);
+  assert.equal(coordinator.fail(firstRun.generation, firstRun.fullSync), true);
+  assert.equal(coordinator.fullSyncPending, true);
+
+  coordinator.request(false);
+  const retryRun = coordinator.begin();
+  assert.equal(retryRun.fullSync, true, "failure must re-arm the full sync flag");
+  assert.equal(coordinator.succeed(retryRun.generation), true);
+  assert.equal(coordinator.fullSyncPending, false);
+
+  // An in-flight full sync superseded by an incremental catch-up is still performed.
+  coordinator.request(true);
+  const supersededRun = coordinator.begin();
+  coordinator.request(false);
+  const supersedingRun = coordinator.begin();
+  assert.equal(supersedingRun.fullSync, true, "supersede must not drop the full sync flag");
+  assert.equal(
+    coordinator.succeed(supersededRun.generation),
+    false,
+    "a superseded response is discarded",
+  );
+  assert.equal(coordinator.fullSyncPending, true);
+  assert.equal(coordinator.succeed(supersedingRun.generation), true);
+  assert.equal(coordinator.fullSyncPending, false);
+
+  // A stale failure from a superseded request must not report as current.
+  coordinator.request(true);
+  const staleRun = coordinator.begin();
+  coordinator.request(false);
+  const currentRun = coordinator.begin();
+  assert.equal(coordinator.fail(staleRun.generation, staleRun.fullSync), false);
+  assert.equal(coordinator.fullSyncPending, true);
+  assert.equal(coordinator.succeed(currentRun.generation), true);
+});
+
+test("completed turn snapshots without text or widget parts do not render an empty reply", () => {
+  assert.equal(completedTurnSnapshot("turn-1", "", []), null);
+  assert.equal(completedTurnSnapshot("turn-1", "   ", []), null);
+
+  const withText = completedTurnSnapshot("turn-1", "답변", []);
+  assert.deepEqual(withText, { turnId: "turn-1", text: "답변", widgetParts: [] });
+
+  const widget = {
+    type: "widget" as const,
+    widget_id: "card",
+    mode: "template" as const,
+    html: "<p>ok</p>",
+    template_hash: "a".repeat(64),
+    widget_version: 1,
+  };
+  const withWidget = completedTurnSnapshot("turn-1", "", [widget]);
+  assert.ok(withWidget);
+  assert.equal(withWidget.widgetParts.length, 1);
+});
+
+test("SSE errors distinguish auth failures from 5xx/network so speech generation survives", async () => {
+  type Listener = ((event: { data: string }) => void) | null;
+  const sources: FakeEventSource[] = [];
+  class FakeEventSource {
+    static readonly CONNECTING = 0;
+    static readonly CLOSED = 2;
+    onopen: (() => void) | null = null;
+    onmessage: Listener = null;
+    onerror: (() => void) | null = null;
+    readyState = 0;
+    closed = false;
+    url: string;
+    constructor(url: string) {
+      this.url = url;
+      sources.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const globals = globalThis as Record<string, unknown>;
+  const previousEventSource = globals.EventSource;
+  const previousWindow = globals.window;
+  const previousFetch = globals.fetch;
+  globals.EventSource = FakeEventSource;
+  globals.window = { location: { protocol: "https:", host: "testserver" } };
+  globals.fetch = async () => ({ status: 503, body: null });
+  const errors: Array<{ transport: string; policyClosed: boolean; closed?: boolean }> = [];
+  const handle = connectRealtimeStream({
+    preference: "sse",
+    getAfterSeq: () => 1,
+    onOpen: () => {},
+    onEvent: () => {},
+    onError: (detail) => errors.push(detail),
+  });
+  const source = sources[0];
+  try {
+    assert.ok(source);
+    assert.equal(source.url, "/api/v1/events/stream?after=1");
+
+    // 5xx is transient: speech generation must stay open for reconnect.
+    source.readyState = FakeEventSource.CLOSED;
+    source.onerror?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(errors.at(-1), {
+      transport: "sse",
+      policyClosed: false,
+      closed: true,
+    });
+    assert.equal(streamErrorFinalizesSpeech(errors.at(-1)!.policyClosed), false);
+
+    globals.fetch = async () => ({ status: 502, body: null });
+    source.onerror?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(errors.at(-1), {
+      transport: "sse",
+      policyClosed: false,
+      closed: true,
+    });
+
+    // Network failure is also transient.
+    globals.fetch = async () => {
+      throw new TypeError("network down");
+    };
+    source.onerror?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(errors.at(-1), {
+      transport: "sse",
+      policyClosed: false,
+      closed: true,
+    });
+
+    // 401/403 are auth errors and may finalize the speech generation.
+    for (const status of [401, 403]) {
+      globals.fetch = async () => ({ status, body: null });
+      source.onerror?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.deepEqual(errors.at(-1), {
+        transport: "sse",
+        policyClosed: true,
+        closed: true,
+      });
+      assert.equal(streamErrorFinalizesSpeech(errors.at(-1)!.policyClosed), true);
+    }
+
+    // CONNECTING errors rely on EventSource auto-reconnect and stay transient.
+    source.readyState = FakeEventSource.CONNECTING;
+    source.onerror?.();
+    assert.deepEqual(errors.at(-1), {
+      transport: "sse",
+      policyClosed: false,
+      closed: false,
+    });
+  } finally {
+    handle.close();
+    if (previousEventSource === undefined) delete globals.EventSource;
+    else globals.EventSource = previousEventSource;
+    if (previousWindow === undefined) delete globals.window;
+    else globals.window = previousWindow;
+    if (previousFetch === undefined) delete globals.fetch;
+    else globals.fetch = previousFetch;
+  }
 });
 
 test("turn lifecycle events update local message state and preserve fresher state during merge", () => {

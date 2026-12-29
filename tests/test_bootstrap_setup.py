@@ -30,6 +30,21 @@ from timezone_cases import INVALID_TIMEZONE_ERROR, INVALID_TIMEZONES
 
 ORIGIN = "https://testserver"
 SECRET = "sk-bootstrap-provider-secret-never-exposed"
+SETUP_TOKEN_EXPIRED_MESSAGE = (
+    "Setup Token이 만료되었습니다. 서버를 다시 시작해 새 Setup Token을 발급받아 주세요."
+)
+
+
+class _FakeTime:
+    def __init__(self) -> None:
+        self.monotonic_value = 1000.0
+        self.wall_value = 1_700_000_000.0
+
+    def monotonic(self) -> float:
+        return self.monotonic_value
+
+    def time(self) -> float:
+        return self.wall_value
 
 
 def _app(
@@ -113,13 +128,59 @@ def test_bootstrap_token_expiry_rejects_validate_and_complete(
             "/api/v1/setup/bootstrap/validate", headers=headers, json=body
         )
         assert validated.status_code == 401
-        assert validated.json()["code"] == "setup_token_invalid"
+        assert validated.json()["code"] == "setup_token_expired"
+        assert validated.json()["message"] == SETUP_TOKEN_EXPIRED_MESSAGE
 
         completed = client.post(
             "/api/v1/setup/bootstrap/complete", headers=headers, json=body
         )
         assert completed.status_code == 401
-        assert completed.json()["code"] == "setup_token_invalid"
+        assert completed.json()["code"] == "setup_token_expired"
+        assert completed.json()["message"] == SETUP_TOKEN_EXPIRED_MESSAGE
+    assert not config_path.exists()
+
+
+def test_bootstrap_status_reports_expired_token_and_guidance(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, _, _ = _app(tmp_path, capsys, token_ttl_seconds=0)
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        response = client.get("/api/v1/setup/bootstrap/status")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["required"] is True
+        assert payload["token_expired"] is True
+        assert payload["token_guidance"] == SETUP_TOKEN_EXPIRED_MESSAGE
+
+
+def test_bootstrap_token_ttl_uses_monotonic_clock_not_wall_clock(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = _FakeTime()
+    monkeypatch.setattr(bootstrap_setup, "time", clock)
+    app, config_path, token = _app(tmp_path, capsys, token_ttl_seconds=60)
+    body = _input(postgres_dsn, fake_redis_url)
+    headers = {"X-Setup-Token": token}
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        clock.wall_value += 10_000
+        still_valid = client.post(
+            "/api/v1/setup/bootstrap/validate", headers=headers, json=body
+        )
+        assert still_valid.status_code == 200
+        assert still_valid.json() == {"valid": True, "errors": []}
+
+        clock.monotonic_value += 61
+        expired = client.post(
+            "/api/v1/setup/bootstrap/validate", headers=headers, json=body
+        )
+        assert expired.status_code == 401
+        assert expired.json()["code"] == "setup_token_expired"
+        assert expired.json()["message"] == SETUP_TOKEN_EXPIRED_MESSAGE
     assert not config_path.exists()
 
 
@@ -128,6 +189,7 @@ def test_bootstrap_token_expiry_rejects_validate_and_complete(
     [
         ("https://evil.example.test", {}),
         ("http://localhost:9444", {}),
+        ("https://127.0.0.1:9999", {}),
         ("https://localhost:9444", {"Origin": "https://evil.example.test"}),
         ("https://localhost:9444", {"Sec-Fetch-Site": "cross-site"}),
         ("https://localhost:9444", {"Sec-Fetch-Site": "same-site"}),
@@ -155,7 +217,12 @@ def test_bootstrap_rejects_boundary_violation(
     assert not config_path.exists()
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    ["https://localhost:9444", "https://127.0.0.1:9444"],
+)
 def test_bootstrap_allows_matching_boundary_headers(
+    base_url: str,
     tmp_path: Path,
     postgres_dsn: str,
     fake_redis_url: str,
@@ -165,10 +232,10 @@ def test_bootstrap_allows_matching_boundary_headers(
     body = _input(postgres_dsn, fake_redis_url)
     headers = {
         "X-Setup-Token": token,
-        "Origin": "https://localhost:9444",
+        "Origin": base_url,
         "Sec-Fetch-Site": "same-origin",
     }
-    with TestClient(app, base_url="https://localhost:9444") as client:
+    with TestClient(app, base_url=base_url) as client:
         validated = client.post(
             "/api/v1/setup/bootstrap/validate", headers=headers, json=body
         )
@@ -188,13 +255,14 @@ def test_bootstrap_complete_is_atomic_one_time(
         tmp_path, capsys, on_saved=lambda: saved.append(True)
     )
     first_started = threading.Event()
+    release_first = threading.Event()
     real_validate = bootstrap_setup.validate_server_connection
     validate_calls: list[object] = []
 
     async def slow_validate(server, body):
         validate_calls.append(body)
         first_started.set()
-        await asyncio.sleep(0.2)
+        await asyncio.to_thread(release_first.wait, 10)
         return await real_validate(server, body)
 
     real_write = bootstrap_setup.write_install_config
@@ -218,17 +286,21 @@ def test_bootstrap_complete_is_atomic_one_time(
             headers=headers,
             json=body,
         )
-        assert first_started.wait(timeout=5)
-        second = pool.submit(
-            client.post,
-            "/api/v1/setup/bootstrap/complete",
-            headers=headers,
-            json=body,
-        )
-        responses = [first.result(timeout=10), second.result(timeout=10)]
+        try:
+            assert first_started.wait(timeout=5)
+            second = pool.submit(
+                client.post,
+                "/api/v1/setup/bootstrap/complete",
+                headers=headers,
+                json=body,
+            )
+            conflict = second.result(timeout=10)
+        finally:
+            release_first.set()
+        completed = first.result(timeout=10)
 
-    assert sorted(response.status_code for response in responses) == [200, 409]
-    conflict = next(response for response in responses if response.status_code == 409)
+    assert completed.status_code == 200
+    assert conflict.status_code == 409
     assert conflict.json()["code"] == "setup_in_progress"
     assert len(validate_calls) == 1
     assert write_calls == [config_path]
@@ -293,6 +365,8 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
             "timezone": "Asia/Seoul",
             "auth_mode": "enforce",
         }
+        assert payload["token_expired"] is False
+        assert payload["token_guidance"] is None
         assert token not in status.text
 
         missing = client.post("/api/v1/setup/bootstrap/validate", json=body)

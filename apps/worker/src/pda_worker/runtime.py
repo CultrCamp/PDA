@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
@@ -29,8 +29,16 @@ from pda_agent_runtime.provider_router import (
     compute_key_scope_hash,
 )
 from pda_agent_runtime.specialist.executor import RoleExecutor
+from pda_agent_runtime.specialist.tools import (
+    ResultAllowlistSource,
+    ToolClassSource,
+    resolve_result_allowlist,
+    resolve_tool_class,
+    role_tool_alias,
+)
 from pda_agents import SPECIALIST_ROLES, AgentRole
 from pda_emotion import EmotionEngine
+from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import WidgetEngine
 from pda_memory import MemoryEngine, PersonalityEngine
@@ -55,6 +63,7 @@ from pda_providers.vision import (
 )
 from pda_scheduler import Priority, PriorityJobScheduler
 from pda_security.service import ToolService
+from pda_security.tools import RegisteredTool, ToolRegistry
 from pda_worker.chat import ChatWorker, FrameContextResolver
 from pda_worker.proactive import ProactiveRuntime, ProactiveSpecialistExecutor
 from pda_worker.reconciler import SlotReconciler
@@ -64,6 +73,72 @@ from pda_worker.specialist import (
     SpecialistWorker,
     run_sync,
 )
+
+BUNDLE_FAILURE_THRESHOLD = 3
+
+
+def _bundle_failure_reason(exc: Exception) -> str:
+    if isinstance(exc, LLMSlotUnavailable):
+        return "slot_unavailable"
+    if isinstance(exc, LLMEndpointBlocked):
+        return "endpoint_blocked"
+    if isinstance(exc, ProviderUnavailable):
+        return "provider_unavailable"
+    if isinstance(exc, SQLAlchemyError):
+        return "database_error"
+    if isinstance(exc, OSError):
+        return "os_error"
+    return "bundle_error"
+
+
+def _bundle_failure_code(exc: Exception) -> str:
+    if isinstance(exc, LLMEndpointBlocked):
+        return "endpoint_blocked"
+    return "provider_unavailable"
+
+
+def _next_bundle_failure(
+    failures: dict[UUID, int], owner_id: UUID, exc: Exception
+) -> tuple[int, bool]:
+    count = failures.get(owner_id, 0) + 1
+    failures[owner_id] = count
+    persistent = (
+        isinstance(exc, LLMEndpointBlocked) or count >= BUNDLE_FAILURE_THRESHOLD
+    )
+    return count, persistent
+
+
+async def _record_worker_blocked(chat_store: PostgresChat) -> None:
+    worker_id = uuid4()
+    async with chat_store.worker_lock() as acquired:
+        if not acquired:
+            return
+        await chat_store.record_worker_heartbeat(worker_id, "blocked")
+
+
+async def _fail_pending_turns(
+    chat_store: PostgresChat, owner_id: UUID, *, code: str
+) -> bool:
+    """Fail queued turns under a blocked heartbeat until the queue is empty."""
+    worker_id = uuid4()
+    async with chat_store.worker_lock() as acquired:
+        if not acquired:
+            return False
+        await chat_store.record_worker_heartbeat(worker_id, "blocked")
+        failed = False
+        while True:
+            claim = await chat_store.claim(owner_id, worker_id)
+            if claim is None:
+                break
+            await chat_store.finish(claim, "chat.failed", code=code)
+            logging.getLogger(__name__).warning(
+                "chat_failed code=%s trace_id=%s job_id=%s",
+                code,
+                claim.turn.trace_id,
+                claim.turn.id,
+            )
+            failed = True
+        return failed
 
 
 class ProviderRuntimeConfig(BaseModel):
@@ -543,11 +618,9 @@ class DynamicProviderChatWorker:
         self._chat_logging = chat_logging
         self._capture_writer = capture_writer
         self._result_allowlists = result_allowlists
+        self._bundle_failures: dict[UUID, int] = {}
 
     async def tick_owner(self, owner_id: UUID) -> bool:
-        import logging
-        from uuid import uuid4
-
         try:
             router = await build_router_from_provider_store(
                 self._provider_store,
@@ -560,6 +633,7 @@ class DynamicProviderChatWorker:
                 capture_writer=self._capture_writer,
             )
         except ValueError:
+            self._bundle_failures.pop(owner_id, None)
             # No LLM provider/model configured yet: keep heartbeat ready and fail any pending turn explicitly.
             worker_id = uuid4()
             async with self._chat_store.worker_lock() as acquired:
@@ -584,14 +658,30 @@ class DynamicProviderChatWorker:
             ProviderUnavailable,
             OSError,
             SQLAlchemyError,
-        ):
-            logging.getLogger(__name__).warning(
-                "chat_worker_bundle_unavailable", exc_info=True
+        ) as exc:
+            failures, persistent = _next_bundle_failure(
+                self._bundle_failures, owner_id, exc
             )
+            logging.getLogger(__name__).warning(
+                "chat_worker_bundle_unavailable reason=%s error_type=%s failures=%s persistent=%s",
+                _bundle_failure_reason(exc),
+                type(exc).__name__,
+                failures,
+                "true" if persistent else "false",
+            )
+            if persistent:
+                return await _fail_pending_turns(
+                    self._chat_store,
+                    owner_id,
+                    code=_bundle_failure_code(exc),
+                )
+            await _record_worker_blocked(self._chat_store)
             return False
         except Exception:
+            self._bundle_failures.pop(owner_id, None)
             logging.getLogger(__name__).exception("chat_worker_bundle_failed")
             return False
+        self._bundle_failures.pop(owner_id, None)
         vision = await build_vision_from_provider_store(
             self._provider_store,
             owner_id,
@@ -646,8 +736,8 @@ class DynamicAgentWorker:
         agent_runs: AgentRunRecorder | None = None,
         specialist_worker_id: str | None = None,
         proactive_runtime: ProactiveRuntime | None = None,
-        tool_classes: Mapping[str, str] | None = None,
-        result_allowlists: Mapping[str, Collection[str]] | None = None,
+        tool_classes: ToolClassSource | None = None,
+        result_allowlists: ResultAllowlistSource | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -671,9 +761,10 @@ class DynamicAgentWorker:
         self._agent_runs = agent_runs
         self._specialist_worker_id = specialist_worker_id or f"specialist-{uuid4()}"
         self._proactive_runtime = proactive_runtime
-        self._tool_classes = dict(tool_classes or {})
+        self._tool_classes = tool_classes
         self._result_allowlists = result_allowlists
         self._bundle: LLMBundle | None = None
+        self._bundle_failures: dict[UUID, int] = {}
         if proactive_runtime is not None and scheduler is not None:
             proactive_runtime.set_scheduler(scheduler)
 
@@ -749,11 +840,74 @@ class DynamicAgentWorker:
             logging.getLogger(__name__).exception("proactive_delivery_tick_failed")
             return False
 
+    @staticmethod
+    def _specialist_registered(registered: RegisteredTool) -> RegisteredTool:
+        """Allow manifest-scoped specialist roles to use owner-scoped tools."""
+        if "owner" not in registered.definition.roles:
+            return registered
+        roles = registered.definition.roles | {role.value for role in SPECIALIST_ROLES}
+        return replace(
+            registered,
+            definition=registered.definition.model_copy(update={"roles": roles}),
+        )
+
+    async def _owner_tool_service(self, owner_id: UUID) -> ToolService | None:
+        """Build a specialist tool service with base and owner MCP tools."""
+        if self._tool_service is None:
+            return None
+        tools_by_id = dict(self._tool_service.registry.tools)
+        if self._mcp_manager is not None:
+            try:
+                for registered in await build_owner_tools(self._mcp_manager, owner_id):
+                    tools_by_id.setdefault(
+                        registered.definition.tool_id,
+                        self._specialist_registered(registered),
+                    )
+            except Exception:  # catalog outage fails closed to base tools.
+                logging.getLogger(__name__).warning(
+                    "agent_worker_tool_catalog_failed", exc_info=True
+                )
+        return ToolService(
+            self._tool_service.repository,
+            ToolRegistry(list(tools_by_id.values())),
+            ttl=self._tool_service.ttl,
+            timeout=self._tool_service.timeout,
+            policy=self._tool_service.policy,
+            mail_send=self._tool_service.mail_send,
+        )
+
+    def _concrete_tool_policy(
+        self, service: ToolService | None
+    ) -> tuple[dict[str, str], dict[str, frozenset[str]] | None]:
+        """Resolve server policy sources into concrete maps for SpecialistWorker."""
+        if service is None:
+            return {}, None
+        tool_classes: dict[str, str] = {}
+        result_allowlists: dict[str, frozenset[str]] = {}
+        for tool_id, registered in service.registry.tools.items():
+            definition = registered.definition
+            tool_class = resolve_tool_class(definition, self._tool_classes)
+            if tool_class is not None:
+                tool_classes[tool_id] = tool_class
+            allowed = resolve_result_allowlist(
+                definition,
+                tool_class=tool_class,
+                alias=role_tool_alias(tool_id),
+                result_allowlists=self._result_allowlists,
+            )
+            if self._result_allowlists is not None:
+                result_allowlists[tool_id] = allowed
+        return (
+            tool_classes,
+            result_allowlists if self._result_allowlists is not None else None,
+        )
+
     async def _run_proactive_without_llm(self, owner_id: UUID) -> bool:
         runtime = self._proactive_runtime
         scheduler = self._scheduler
         if runtime is None or scheduler is None:
             return False
+        tool_classes, result_allowlists = self._concrete_tool_policy(self._tool_service)
         worker = SpecialistWorker(
             scheduler,
             owner_id,
@@ -764,8 +918,8 @@ class DynamicAgentWorker:
             kinds={AgentRole.PROACTIVE.value},
             tool_service=self._tool_service,
             principal_mode=self._principal_mode,
-            tool_classes=self._tool_classes,
-            result_allowlists=self._result_allowlists,
+            tool_classes=tool_classes,
+            result_allowlists=result_allowlists,
         )
         processed = await worker.tick()
         return processed
@@ -775,6 +929,7 @@ class DynamicAgentWorker:
         try:
             bundle = await self._resolve_bundle(owner_id)
         except ValueError:
+            self._bundle_failures.pop(owner_id, None)
             processed = await self._run_proactive_without_llm(owner_id)
             failed = await self._fail_unconfigured(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
@@ -785,18 +940,36 @@ class DynamicAgentWorker:
             ProviderUnavailable,
             OSError,
             SQLAlchemyError,
-        ):
-            logging.getLogger(__name__).warning(
-                "agent_worker_bundle_unavailable", exc_info=True
+        ) as exc:
+            failures, persistent = _next_bundle_failure(
+                self._bundle_failures, owner_id, exc
             )
+            logging.getLogger(__name__).warning(
+                "agent_worker_bundle_unavailable reason=%s error_type=%s failures=%s persistent=%s",
+                _bundle_failure_reason(exc),
+                type(exc).__name__,
+                failures,
+                "true" if persistent else "false",
+            )
+            if persistent:
+                failed = await _fail_pending_turns(
+                    self._chat_store,
+                    owner_id,
+                    code=_bundle_failure_code(exc),
+                )
+            else:
+                await _record_worker_blocked(self._chat_store)
+                failed = False
             processed = await self._run_proactive_without_llm(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
-            return processed or delivered
+            return processed or failed or delivered
         except Exception:
+            self._bundle_failures.pop(owner_id, None)
             logging.getLogger(__name__).exception("agent_worker_bundle_failed")
             processed = await self._run_proactive_without_llm(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
             return processed or delivered
+        self._bundle_failures.pop(owner_id, None)
 
         if self._scheduler is not None:
             try:
@@ -828,10 +1001,15 @@ class DynamicAgentWorker:
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
             result_allowlists=self._result_allowlists,
+            tool_classes=self._tool_classes,
         )
         specialist_worker: SpecialistWorker | None = None
         if self._scheduler is not None:
             scheduler = self._scheduler
+            specialist_service = await self._owner_tool_service(owner_id)
+            specialist_classes, specialist_allowlists = self._concrete_tool_policy(
+                specialist_service
+            )
             executor: SpecialistExecutor = (
                 self._specialist_factory(bundle)
                 if self._specialist_factory is not None
@@ -871,10 +1049,10 @@ class DynamicAgentWorker:
                     SPECIALIST_ROLES if self._proactive_runtime is not None else None
                 ),
                 slot_stores=bundle.slot_stores,
-                tool_service=self._tool_service,
+                tool_service=specialist_service,
                 principal_mode=self._principal_mode,
-                tool_classes=self._tool_classes,
-                result_allowlists=self._result_allowlists,
+                tool_classes=specialist_classes,
+                result_allowlists=specialist_allowlists,
             )
             holder[0] = specialist_worker
 

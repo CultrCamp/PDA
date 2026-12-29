@@ -147,6 +147,64 @@ def test_retention_service_updates_and_delegates_recalculation() -> None:
     asyncio.run(run())
 
 
+def test_retention_service_rolls_back_in_memory_policy_when_recalculation_fails() -> (
+    None
+):
+    owner_id = uuid4()
+    other_owner = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+
+    class _FailingRetentionChat(_RetentionChat):
+        async def recalculate_expiry(
+            self, owner_id: UUID, retention_days: int, now: datetime
+        ) -> int:
+            del owner_id, retention_days, now
+            raise RuntimeError("recalculation failed")
+
+    async def run() -> None:
+        store = InMemoryRetentionStore()
+        service = RetentionService(store, _FailingRetentionChat())
+        initial = await store.set(
+            owner_id,
+            retention_days=7,
+            archive_days=14,
+            expected_version=0,
+            now=now,
+        )
+        assert initial.version == 1
+
+        with pytest.raises(RuntimeError, match="recalculation failed"):
+            await service.update_policy(
+                owner_id,
+                retention_days=21,
+                archive_days=None,
+                expected_version=1,
+                now=now,
+            )
+
+        policy = await service.get_policy(owner_id)
+        assert policy.version == 1
+        assert policy.retention_days == 7
+        assert policy.archive_days == 14
+        assert policy.updated_at == now
+
+        with pytest.raises(RuntimeError, match="recalculation failed"):
+            await service.update_policy(
+                other_owner,
+                retention_days=21,
+                archive_days=None,
+                expected_version=0,
+                now=now,
+            )
+        default = await service.get_policy(other_owner)
+        assert default.version == 0
+        assert default.retention_days == DEFAULT_RETENTION_DAYS
+        assert default.archive_days is None
+        assert default.updated_at is None
+
+    asyncio.run(run())
+
+
 def test_retention_setting_endpoint_reports_scope_notes_and_recalculates_expiry() -> (
     None
 ):

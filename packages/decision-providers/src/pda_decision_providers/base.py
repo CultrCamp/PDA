@@ -49,6 +49,10 @@ from pda_request_queue import RequestQueue, RequestQueueFull
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_BUFFER_SECONDS = 0.02
+# Health probes include DNS validation, TLS handshake and HTTP, so they need a
+# dedicated budget rather than the tiny per-decision call timeout.
+_MIN_HEALTH_TIMEOUT_SECONDS = 2.0
+_MAX_HEALTH_TIMEOUT_SECONDS = 10.0
 _RETRYABLE = frozenset(
     {
         DecisionErrorCode.PROVIDER_UNAVAILABLE,
@@ -339,7 +343,10 @@ class BaseDecisionProvider(ABC):
     ) -> ProviderHealthStatus:
         headers = {"Accept": "application/json"}
         headers.update(auth_headers(self._auth))
-        timeout = min(timeout_ms / 1000, 10.0)
+        timeout = min(
+            max(timeout_ms / 1000, _MIN_HEALTH_TIMEOUT_SECONDS),
+            _MAX_HEALTH_TIMEOUT_SECONDS,
+        )
         root = base_url.rstrip("/")
         target = f"{root}{health_path}" if health_path else root
         try:
@@ -373,7 +380,9 @@ class BaseDecisionProvider(ABC):
             raise DecisionProviderUnavailable(
                 f"Decision provider returned HTTP {status_code}"
             )
-        healthy = 200 <= status_code < 300 or (
+        # Redirects are never followed (clients set follow_redirects=False), so
+        # a 3xx response still proves the configured endpoint is reachable.
+        healthy = 200 <= status_code < 400 or (
             allow_method_not_allowed and status_code == 405
         )
         return ProviderHealthStatus(provider_id=self.provider_id, healthy=healthy)

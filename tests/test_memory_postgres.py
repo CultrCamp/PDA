@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -20,17 +21,32 @@ from pda_memory import (
 from pda_memory.model import MemoryAccessScope
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.db import create_engine, create_sessionmaker
-from pda_persistence.memory import PostgresMemoryStore, memory_aad
+from pda_persistence.memory import (
+    PostgresMemoryStore,
+    memory_aad,
+    normalized_content_hash,
+)
 from pda_persistence.schema import (
     auth_audit,
     character_bundle,
     conversation,
+    memory,
     outbox,
     owner,
     persona,
     persona_traits,
 )
 from pda_persistence.settings import ChatCipher
+
+
+class _CountingCipher(ChatCipher):
+    def __init__(self, keys: dict[int, bytes], active_version: int) -> None:
+        super().__init__(keys, active_version)
+        self.decrypt_calls = 0
+
+    def decrypt(self, content: bytes, version: int, binding: bytes) -> str:
+        self.decrypt_calls += 1
+        return super().decrypt(content, version, binding)
 
 
 def test_postgres_memory_round_trip_scope_merge_tombstone_export(
@@ -1186,5 +1202,243 @@ async def _exercise_memory_delete_scrub(dsn: str) -> None:
         assert recreated.memory is not None
         assert recreated.memory.id == memory_id
         assert recreated.memory.content == ""
+    finally:
+        await db_engine.dispose()
+
+
+def _memory_row(
+    *,
+    owner_id,
+    memory_id,
+    revision_id,
+    content: str,
+    content_cipher: bytes,
+    key_version: int,
+    updated_at: datetime,
+    importance: float = 0.5,
+    pinned: bool = False,
+) -> dict:
+    return {
+        "id": memory_id,
+        "owner_id": owner_id,
+        "scope_kind": "owner_shared",
+        "character_id": None,
+        "area": "personal",
+        "type": "semantic",
+        "layer": "long_term",
+        "content_cipher": content_cipher,
+        "key_version": key_version,
+        "normalized_content_hash": normalized_content_hash(content),
+        "fact_kind": "explicit",
+        "confidence": 0.9,
+        "importance": importance,
+        "pinned": pinned,
+        "status": "active",
+        "current_revision_id": revision_id,
+        "version": 1,
+        "created_at": updated_at,
+        "updated_at": updated_at,
+    }
+
+
+def test_postgres_memory_list_bounds_decryption_by_limit_and_batches(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_memory_list_batching(postgres_dsn))
+
+
+async def _exercise_memory_list_batching(dsn: str) -> None:
+    cipher = _CountingCipher({1: bytes(range(32))}, 1)
+    assert await apply_migrations(dsn, Path("migrations"), cipher=cipher) != []
+    owner_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    db_engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        total = 120
+        entries = [
+            {
+                "id": uuid4(),
+                "revision_id": uuid4(),
+                "pinned": False,
+                "importance": round(((index * 13) % 11) / 10, 1),
+                "updated_at": now + timedelta(seconds=index),
+            }
+            for index in range(total)
+        ]
+        entries.sort(
+            key=lambda item: (
+                not item["pinned"],
+                -item["importance"],
+                -item["updated_at"].timestamp(),
+                str(item["id"]),
+            )
+        )
+        for rank, entry in enumerate(entries):
+            content = f"Record {rank:03d} synthetic memory"
+            if rank in (5, 6, 7):
+                content += " latertoken"
+            entry["content"] = content
+        rows = []
+        for entry in entries:
+            content_cipher, key_version = cipher.encrypt(
+                entry["content"],
+                memory_aad("memory", owner_id, entry["id"]),
+            )
+            rows.append(
+                _memory_row(
+                    owner_id=owner_id,
+                    memory_id=entry["id"],
+                    revision_id=entry["revision_id"],
+                    content=entry["content"],
+                    content_cipher=content_cipher,
+                    key_version=key_version,
+                    updated_at=entry["updated_at"],
+                    importance=entry["importance"],
+                    pinned=entry["pinned"],
+                )
+            )
+        async with sessions() as session, session.begin():
+            await session.execute(memory.insert(), rows)
+        store = PostgresMemoryStore(sessions, cipher)
+        expected_contents = [entry["content"] for entry in entries]
+
+        cipher.decrypt_calls = 0
+        listed = await store.list_records(
+            owner_id,
+            MemoryQuery(limit=5),
+            allowed_character_id=None,
+            now=now,
+        )
+        assert [item.content for item in listed] == expected_contents[:5]
+        assert cipher.decrypt_calls == 5
+
+        cipher.decrypt_calls = 0
+        searched = await store.list_records(
+            owner_id,
+            MemoryQuery(query="LATERTOKEN", limit=2),
+            allowed_character_id=None,
+            now=now,
+        )
+        assert [item.content for item in searched] == expected_contents[5:7]
+        assert cipher.decrypt_calls == 7
+        assert cipher.decrypt_calls < total
+    finally:
+        await db_engine.dispose()
+
+
+def test_postgres_memory_list_isolates_corrupt_rows(
+    postgres_dsn: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    asyncio.run(_exercise_memory_list_corrupt_rows(postgres_dsn, caplog))
+
+
+async def _exercise_memory_list_corrupt_rows(
+    dsn: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    cipher = _CountingCipher({1: bytes(range(32))}, 1)
+    assert await apply_migrations(dsn, Path("migrations"), cipher=cipher) != []
+    owner_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    db_engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(db_engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        rows = []
+        valid_contents: dict[int, str] = {}
+        for index in range(6):
+            content = f"Valid memory {index}"
+            if index in (2, 4):
+                content += " needle"
+            valid_contents[index] = content
+            memory_id, revision_id = uuid4(), uuid4()
+            content_cipher, key_version = cipher.encrypt(
+                content, memory_aad("memory", owner_id, memory_id)
+            )
+            rows.append(
+                _memory_row(
+                    owner_id=owner_id,
+                    memory_id=memory_id,
+                    revision_id=revision_id,
+                    content=content,
+                    content_cipher=content_cipher,
+                    key_version=key_version,
+                    updated_at=now + timedelta(seconds=index),
+                )
+            )
+        corrupt_key_id = uuid4()
+        corrupt_key_cipher, _ = cipher.encrypt(
+            "Corrupt key version needle",
+            memory_aad("memory", owner_id, corrupt_key_id),
+        )
+        rows.append(
+            _memory_row(
+                owner_id=owner_id,
+                memory_id=corrupt_key_id,
+                revision_id=uuid4(),
+                content="Corrupt key version needle",
+                content_cipher=corrupt_key_cipher,
+                key_version=99,
+                updated_at=now + timedelta(seconds=10),
+            )
+        )
+        corrupt_cipher_id = uuid4()
+        rows.append(
+            _memory_row(
+                owner_id=owner_id,
+                memory_id=corrupt_cipher_id,
+                revision_id=uuid4(),
+                content="Corrupt ciphertext needle",
+                content_cipher=bytes(64),
+                key_version=1,
+                updated_at=now + timedelta(seconds=9),
+            )
+        )
+        async with sessions() as session, session.begin():
+            await session.execute(memory.insert(), rows)
+        store = PostgresMemoryStore(sessions, cipher)
+
+        cipher.decrypt_calls = 0
+        listed = await store.list_records(
+            owner_id,
+            MemoryQuery(limit=3),
+            allowed_character_id=None,
+            now=now,
+        )
+        assert [item.content for item in listed] == [
+            valid_contents[5],
+            valid_contents[4],
+            valid_contents[3],
+        ]
+        assert cipher.decrypt_calls == 5
+        warnings = [
+            record
+            for record in caplog.records
+            if record.name == "pda_persistence.memory"
+        ]
+        assert len(warnings) == 2
+        assert any(str(corrupt_key_id) in record.getMessage() for record in warnings)
+        assert any(str(corrupt_cipher_id) in record.getMessage() for record in warnings)
+
+        caplog.clear()
+        cipher.decrypt_calls = 0
+        searched = await store.list_records(
+            owner_id,
+            MemoryQuery(query="NEEDLE", limit=1),
+            allowed_character_id=None,
+            now=now,
+        )
+        assert [item.content for item in searched] == [valid_contents[4]]
+        assert cipher.decrypt_calls == 4
+        warnings = [
+            record
+            for record in caplog.records
+            if record.name == "pda_persistence.memory"
+        ]
+        assert len(warnings) == 2
     finally:
         await db_engine.dispose()

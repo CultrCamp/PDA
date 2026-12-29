@@ -866,45 +866,65 @@ async def _exercise_submit_rechecks_active(dsn: str) -> None:
         owner_id, chat, store, legacy, _first, second = await _seed_characters(
             sessions, cipher
         )
-        await store.activate(
-            owner_id,
-            second.id,
-            CharacterActivate(expected_version=1, expected_epoch=1),
-            idempotency_key=uuid4(),
-            trace_id=uuid4(),
+        gate = asyncio.Event()
+
+        async def activate_second() -> ActiveCharacterState:
+            await gate.wait()
+            return await store.activate(
+                owner_id,
+                second.id,
+                CharacterActivate(expected_version=1, expected_epoch=1),
+                idempotency_key=uuid4(),
+                trace_id=uuid4(),
+            )
+
+        async def submit_turn():
+            await gate.wait()
+            return await chat.submit(owner_id, uuid4(), "After switch", uuid4())
+
+        activate_task = asyncio.create_task(activate_second())
+        submit_task = asyncio.create_task(submit_turn())
+        gate.set()
+        switched, turn = await asyncio.wait_for(
+            asyncio.gather(activate_task, submit_task), timeout=10
         )
+        assert switched.character.id == second.id
         new_active = await chat.active(owner_id)
         assert new_active.id != legacy.id
-        original_active = chat._active
-        calls = {"count": 0}
-
-        async def stale_then_fresh(session, owner_id_arg):
-            calls["count"] += 1
-            if calls["count"] == 1:
-                # Simulate the stale read a concurrent switch would cause:
-                # the previously active conversation is now inactive in the DB.
-                return legacy
-            return await original_active(session, owner_id_arg)
-
-        chat._active = stale_then_fresh  # type: ignore[method-assign]
-        turn = await chat.submit(owner_id, uuid4(), "After switch", uuid4())
-        assert calls["count"] >= 2
-        assert turn.conversation_id == new_active.id
 
         async with sessions() as session:
             new_jobs = (
-                await session.execute(
-                    select(chat_job.c.id).where(
-                        chat_job.c.conversation_id == new_active.id
+                (
+                    await session.execute(
+                        select(chat_job).where(
+                            chat_job.c.conversation_id == new_active.id
+                        )
                     )
                 )
-            ).all()
+                .mappings()
+                .all()
+            )
             old_jobs = (
-                await session.execute(
-                    select(chat_job.c.id).where(chat_job.c.conversation_id == legacy.id)
+                (
+                    await session.execute(
+                        select(chat_job).where(chat_job.c.conversation_id == legacy.id)
+                    )
                 )
-            ).all()
-            assert len(new_jobs) == 1
+                .mappings()
+                .all()
+            )
+        # The concurrent switch and submit serialize atomically: a turn either
+        # lands on the newly active conversation or is cancelled on the old one.
+        if turn.conversation_id == legacy.id:
+            assert [row["id"] for row in old_jobs] == [turn.id]
+            assert old_jobs[0]["state"] == "cancelled"
+            assert old_jobs[0]["checkpoint"] == "terminal"
+            assert old_jobs[0]["error_code"] == "character_switched"
+            assert new_jobs == []
+        else:
+            assert turn.conversation_id == new_active.id
+            assert [row["id"] for row in new_jobs] == [turn.id]
+            assert new_jobs[0]["state"] == "queued"
             assert old_jobs == []
     finally:
         await engine.dispose()

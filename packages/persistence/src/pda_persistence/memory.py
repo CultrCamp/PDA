@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -40,6 +41,8 @@ from pda_persistence.schema import (
     outbox,
 )
 from pda_persistence.settings import ChatCipher
+
+logger = logging.getLogger(__name__)
 
 
 def memory_aad(
@@ -146,6 +149,28 @@ class PostgresMemoryStore:
             row["key_version"],
             memory_aad("memory", row["owner_id"], row["id"]),
         )
+
+    def _list_content_from_row(self, row) -> str | None:
+        cipher_bytes = row["content_cipher"]
+        reason: str | None = None
+        if cipher_bytes is None:
+            if row["status"] == "deleted":
+                return ""
+            reason = "missing_content_cipher"
+        elif row["key_version"] is None:
+            reason = "missing_key_version"
+        else:
+            try:
+                return self._content_from_row(row)
+            except MemoryUnavailable:
+                reason = "decryption_failed"
+        logger.warning(
+            "memory_record_undecryptable memory_id=%s owner_id=%s reason=%s",
+            row["id"],
+            row["owner_id"],
+            reason,
+        )
+        return None
 
     def _revision_from_row(
         self,
@@ -776,30 +801,45 @@ class PostgresMemoryStore:
             conditions.append(
                 memory.c.valid_to.is_(None) | (memory.c.valid_to >= query.valid_at)
             )
+        needle = query.query.casefold() if query.query else None
+        batch_size = query.limit
+        selected: list[tuple[Any, str]] = []
         async with self._connection() as session:
-            rows = (
-                (await session.execute(select(memory).where(*conditions)))
-                .mappings()
-                .all()
-            )
-            decrypted = [(row, self._content_from_row(row)) for row in rows]
-            if query.query:
-                needle = query.query.casefold()
-                decrypted = [
-                    (row, content)
-                    for row, content in decrypted
-                    if needle in content.casefold()
-                ]
-            decrypted.sort(
-                key=lambda item: (
-                    not item[0]["pinned"],
-                    -float(item[0]["importance"]),
-                    -item[0]["updated_at"].timestamp(),
-                    str(item[0]["id"]),
+            offset = 0
+            while len(selected) < query.limit:
+                rows = (
+                    (
+                        await session.execute(
+                            select(memory)
+                            .where(*conditions)
+                            .order_by(
+                                memory.c.pinned.desc(),
+                                memory.c.importance.desc(),
+                                memory.c.updated_at.desc(),
+                                memory.c.id.asc(),
+                            )
+                            .offset(offset)
+                            .limit(batch_size)
+                        )
+                    )
+                    .mappings()
+                    .all()
                 )
-            )
-            decrypted = decrypted[: query.limit]
-            selected_rows = [row for row, _ in decrypted]
+                if not rows:
+                    break
+                offset += len(rows)
+                for row in rows:
+                    content = self._list_content_from_row(row)
+                    if content is None:
+                        continue
+                    if needle is not None and needle not in content.casefold():
+                        continue
+                    selected.append((row, content))
+                    if len(selected) >= query.limit:
+                        break
+                if len(rows) < batch_size:
+                    break
+            selected_rows = [row for row, _ in selected]
             sources = await self._sources(
                 session, [row["current_revision_id"] for row in selected_rows]
             )
@@ -809,7 +849,7 @@ class PostgresMemoryStore:
                 sources.get(row["current_revision_id"], ()),
                 content=content,
             )
-            for row, content in decrypted
+            for row, content in selected
         ]
 
     async def touch(

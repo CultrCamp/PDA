@@ -4,6 +4,8 @@ input_schema: LLMRequest
 output_schema: LLMTextDelta | LLMToolCallDelta | LLMCompleted
 allowed_tool_classes:
   - server_read
+  - secretary_read
+  - secretary_write
   - widget_render
   - specialist_dispatch
   - user_action_proposal

@@ -15,7 +15,7 @@ import shutil
 import signal
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -54,8 +54,50 @@ async def _read_bounded(response: httpx2.Response, max_response_bytes: int) -> b
     return bytes(body)
 
 
-def _validate_cwd(cwd: str, cwd_allowlist: frozenset[str]) -> None:
-    path = Path(cwd)
+def _lexically_within(path: str, root: str) -> bool:
+    normalized_path = os.path.normcase(os.path.normpath(path))
+    normalized_root = os.path.normcase(os.path.normpath(root))
+    if normalized_path == normalized_root:
+        return True
+    if not normalized_root.endswith(os.sep):
+        normalized_root += os.sep
+    return normalized_path.startswith(normalized_root)
+
+
+def _cwd_path(cwd: str) -> Path:
+    if not cwd or "\x00" in cwd:
+        raise ValueError("cwd_not_allowed")
+    return Path(cwd)
+
+
+def _require_allowlisted(
+    cwd_allowlist: frozenset[str],
+    is_within: Callable[[str], bool],
+) -> None:
+    if cwd_allowlist and not any(is_within(root) for root in cwd_allowlist):
+        raise ValueError("cwd_not_allowed")
+
+
+def validate_cwd_registration(cwd: str, cwd_allowlist: frozenset[str]) -> None:
+    """Validate a STDIO working directory when an integration is configured.
+
+    Enforces allowlist root containment lexically so configured
+    platform-agnostic paths (for example ``/srv/mcp`` on Windows) remain
+    registrable; call-time still requires the directory to exist.
+    """
+    path = _cwd_path(cwd)
+    if not path.is_absolute() and not cwd.startswith(("/", "\\")):
+        raise ValueError("cwd_not_allowed")
+    _require_allowlisted(cwd_allowlist, lambda root: _lexically_within(cwd, root))
+
+
+def validate_cwd_runtime(cwd: str, cwd_allowlist: frozenset[str]) -> None:
+    """Validate a STDIO working directory at call time.
+
+    The directory must exist, resolve without symlinks, and be an absolute real
+    directory inside an allowlisted root.
+    """
+    path = _cwd_path(cwd)
     if not path.is_absolute():
         raise ValueError("cwd_not_allowed")
     try:
@@ -67,15 +109,15 @@ def _validate_cwd(cwd: str, cwd_allowlist: frozenset[str]) -> None:
     absolute = Path(os.path.abspath(cwd))
     if os.path.normcase(str(resolved)) != os.path.normcase(str(absolute)):
         raise ValueError("cwd_not_allowed")
-    if cwd_allowlist:
-        for root in cwd_allowlist:
-            try:
-                allowed = Path(root).resolve(strict=True)
-            except OSError:
-                continue
-            if resolved.is_relative_to(allowed):
-                return
-        raise ValueError("cwd_not_allowed")
+
+    def resolved_within(root: str) -> bool:
+        try:
+            allowed = Path(root).resolve(strict=True)
+        except OSError:
+            return False
+        return resolved.is_relative_to(allowed)
+
+    _require_allowlisted(cwd_allowlist, resolved_within)
 
 
 def _with_query_param(endpoint: str, name: str, value: str) -> str:
@@ -192,6 +234,7 @@ class StreamableHttpTransport:
             return self._transport
         return PinnedTransport(
             pinned_ip=destination.pinned_ip,
+            addresses=destination.addresses,
             host=destination.host,
             port=destination.port,
         )
@@ -398,7 +441,7 @@ class StdioTransport:
         if max_response_bytes < 1:
             raise ValueError("invalid_response_limit")
         if integration.cwd is not None:
-            _validate_cwd(integration.cwd, cwd_allowlist)
+            validate_cwd_runtime(integration.cwd, cwd_allowlist)
         self.command = integration.command
         self.args = list(integration.args)
         self.cwd = integration.cwd
@@ -415,18 +458,19 @@ class StdioTransport:
             stdout = b""
             try:
                 env = self._environment(home)
-                kwargs: dict[str, object] = {
-                    "stdin": asyncio.subprocess.PIPE,
-                    "stdout": asyncio.subprocess.PIPE,
-                    "stderr": asyncio.subprocess.DEVNULL,
-                    "cwd": self.cwd,
-                    "env": env,
-                }
+                options: dict[str, Any] = {}
                 if os.name != "nt":
-                    kwargs["start_new_session"] = True
+                    options["start_new_session"] = True
                 try:
                     process = await asyncio.create_subprocess_exec(
-                        self.command, *self.args, **kwargs
+                        self.command,
+                        *self.args,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                        cwd=self.cwd,
+                        env=env,
+                        **options,
                     )
                 except OSError as exc:
                     raise TransportUnavailable("transport_unavailable") from exc
@@ -599,4 +643,6 @@ __all__ = [
     "TransportTimeout",
     "TransportUnavailable",
     "build_transport",
+    "validate_cwd_registration",
+    "validate_cwd_runtime",
 ]

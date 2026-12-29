@@ -315,7 +315,11 @@ async def _soft_delete_captures(
                     context_capture.c.deleted_at.is_(None),
                     match,
                 )
-                .values(deleted_at=now, components_cipher=b"")
+                .values(
+                    deleted_at=now,
+                    components_cipher=b"",
+                    recalled_memory_ids=[],
+                )
                 .returning(context_capture.c.id, context_capture.c.character_id)
             )
         )
@@ -767,7 +771,10 @@ class PostgresContextCapture:
             total = await session.scalar(
                 select(
                     func.coalesce(func.sum(context_capture.c.stored_bytes), 0)
-                ).where(context_capture.c.deleted_at.is_(None))
+                ).where(
+                    context_capture.c.owner_id == step.owner_id,
+                    context_capture.c.deleted_at.is_(None),
+                )
             )
             excess = int(total or 0) - self._total_max_bytes
             if excess > 0:
@@ -778,6 +785,7 @@ class PostgresContextCapture:
                             context_capture.c.stored_bytes,
                         )
                         .where(
+                            context_capture.c.owner_id == step.owner_id,
                             context_capture.c.deleted_at.is_(None),
                             context_capture.c.id != step.id,
                             context_capture.c.capture_status == "captured",

@@ -35,6 +35,11 @@ from pda_persistence.settings import ChatCipher
 DEFAULT_ORIGIN = "https://localhost:9444"
 DEFAULT_TIMEZONE = "Asia/Seoul"
 MAX_TIMEZONE_LENGTH = 64
+DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
+MIN_LOG_MAX_BYTES = 1024
+MAX_LOG_MAX_BYTES = 1024 * 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 5
+MAX_LOG_BACKUP_COUNT = 100
 
 
 def validate_canonical_origin(value: str) -> str:
@@ -144,6 +149,9 @@ class ServerEnvConfig(BaseModel):
     llm_timeout_seconds: PositiveFloat = 60.0
     llm_connect_timeout_seconds: PositiveFloat = 10.0
     llm_include_stream_usage: bool = True
+    # Explicit opt-in for private/LAN decision provider and MCP HTTP endpoints.
+    # Default remains fail-closed (private-network destinations are blocked).
+    allow_private_network: bool = False
 
     tool_call_ttl: PositiveInt = 300
     tool_timeout_seconds: PositiveFloat = 10.0
@@ -170,6 +178,12 @@ class ServerEnvConfig(BaseModel):
     chat_logging: bool = False
     debug: bool = False
     log_file: Path | None = None
+    log_max_bytes: Annotated[int, Field(ge=MIN_LOG_MAX_BYTES, le=MAX_LOG_MAX_BYTES)] = (
+        DEFAULT_LOG_MAX_BYTES
+    )
+    log_backup_count: Annotated[int, Field(ge=0, le=MAX_LOG_BACKUP_COUNT)] = (
+        DEFAULT_LOG_BACKUP_COUNT
+    )
 
     context_capture_step_max_bytes: Annotated[
         int, Field(ge=MIN_CAPTURE_MAX_BYTES, le=MAX_CAPTURE_MAX_BYTES)

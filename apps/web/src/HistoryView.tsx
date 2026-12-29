@@ -19,13 +19,19 @@ import { MobileTopBar } from "./ui/shell";
 import { AttachmentChip } from "./ui/AttachmentChip";
 import { Badge, Button, CompanionAvatar } from "./ui/primitives";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
-import { useDisplayTimezone } from "./ServerTimezoneContext";
-import { formatDateTimeInZone, SERVER_TIME_PLACEHOLDER } from "./serverTimezoneFormat";
+import { TimezoneUnconfirmedNotice, useServerTimezone } from "./ServerTimezoneContext";
+import {
+  formatDateTimeInZone,
+  isTimezoneUnconfirmed,
+  resolveDisplayTimezone,
+  SERVER_TIME_PLACEHOLDER,
+} from "./serverTimezoneFormat";
 import {
   conversationTtl,
   groupByDate,
   presetDateRange,
   serverTimezoneLabel,
+  unconfirmedDateGroupLabel,
 } from "./dateGroups";
 import type { HistoryDatePreset } from "./dateGroups";
 import { historyLoadKey } from "./historyLoad";
@@ -60,7 +66,12 @@ export function HistoryView({
   backendMode,
   onReturnToActive,
 }: HistoryViewProps) {
-  const timeZone = useDisplayTimezone();
+  const { state: timezoneState, refresh: refreshTimezone } = useServerTimezone();
+  const timeZone = resolveDisplayTimezone(timezoneState);
+  const timezoneUnconfirmed = isTimezoneUnconfirmed(timezoneState);
+  const unconfirmedLabel = timezoneUnconfirmed
+    ? unconfirmedDateGroupLabel(timezoneState.status)
+    : "날짜 없음";
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [characters, setCharacters] = useState<CharacterBundle[]>([]);
   const [characterFilter, setCharacterFilter] = useState("");
@@ -74,6 +85,7 @@ export function HistoryView({
   const [query, setQuery] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
+  const [dateError, setDateError] = useState("");
   const [appliedFilters, setAppliedFilters] = useState<{
     q: string;
     from_date: string;
@@ -269,10 +281,10 @@ export function HistoryView({
   function handleFilterSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (fromDate && toDate && fromDate > toDate) {
-      setStatus("error");
-      setErrorMessage("시작 날짜는 종료 날짜보다 늦을 수 없습니다.");
+      setDateError("시작 날짜는 종료 날짜보다 늦을 수 없습니다.");
       return;
     }
+    setDateError("");
     setAppliedFilters({ q: query.trim(), from_date: fromDate, to_date: toDate });
   }
 
@@ -280,6 +292,7 @@ export function HistoryView({
     setQuery("");
     setFromDate("");
     setToDate("");
+    setDateError("");
     setPreset("all");
     setCharacterFilter("");
     setAppliedFilters({ q: "", from_date: "", to_date: "" });
@@ -287,6 +300,7 @@ export function HistoryView({
 
   function applyPreset(next: HistoryDatePreset) {
     setPreset(next);
+    setDateError("");
     if (next === "custom") return;
     const range = presetDateRange(next, timeZone);
     setFromDate(range.from);
@@ -321,12 +335,25 @@ export function HistoryView({
   );
   const conversationGroups = useMemo(
     () =>
-      groupByDate(visibleConversations, (conv) => conv.last_activity ?? conv.created_at, timeZone),
-    [visibleConversations, timeZone],
+      groupByDate(
+        visibleConversations,
+        (conv) => conv.last_activity ?? conv.created_at,
+        timeZone,
+        new Date(),
+        unconfirmedLabel,
+      ),
+    [visibleConversations, timeZone, unconfirmedLabel],
   );
   const messageGroups = useMemo(
-    () => groupByDate(visibleMessages, (message) => message.created_at, timeZone),
-    [visibleMessages, timeZone],
+    () =>
+      groupByDate(
+        visibleMessages,
+        (message) => message.created_at,
+        timeZone,
+        new Date(),
+        unconfirmedLabel,
+      ),
+    [visibleMessages, timeZone, unconfirmedLabel],
   );
   const sourcesByConversation = useMemo(() => {
     const map = new Map<string, { widgets: number; attachments: number }>();
@@ -417,6 +444,10 @@ export function HistoryView({
           {feedback}
         </p>
       )}
+      <TimezoneUnconfirmedNotice
+        state={timezoneState}
+        onRetry={() => void refreshTimezone()}
+      />
       {backendMode === "degraded" && (
         <p className="state-banner state-banner-degraded" role="alert">
           응답이 지연될 수 있습니다. 이력 조회는 계속 사용할 수 있으며, 문제가 지속되면 새로고침해 주세요.
@@ -513,8 +544,11 @@ export function HistoryView({
                   id="history-from"
                   type="date"
                   value={fromDate}
+                  aria-invalid={dateError ? true : undefined}
+                  aria-describedby={dateError ? "history-date-error" : undefined}
                   onChange={(event) => {
                     setPreset("custom");
+                    setDateError("");
                     setFromDate(event.target.value);
                   }}
                 />
@@ -525,12 +559,20 @@ export function HistoryView({
                   id="history-to"
                   type="date"
                   value={toDate}
+                  aria-invalid={dateError ? true : undefined}
+                  aria-describedby={dateError ? "history-date-error" : undefined}
                   onChange={(event) => {
                     setPreset("custom");
+                    setDateError("");
                     setToDate(event.target.value);
                   }}
                 />
               </div>
+              {dateError && (
+                <p id="history-date-error" className="provider-meta" role="alert">
+                  {dateError}
+                </p>
+              )}
               <p className="provider-meta">{serverTimezoneLabel(timeZone)}</p>
             </div>
           </form>

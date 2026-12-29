@@ -1,9 +1,13 @@
 """Synthetic-only entry points for isolated Compose and integration tests."""
 
 import asyncio
+import json
 import os
+import sys
+import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import compare_digest
 from uuid import UUID, uuid4
@@ -41,6 +45,89 @@ from pda_providers.mock_llm import MockLLMProvider
 from pda_worker.chat import ChatWorker
 
 MODEL = "mock-text"
+BACKUP_PROMPT = "지난주 서버 백업 상태 알려줘"
+BACKUP_REPLY = "지난주 백업은 정상 완료되었고 체크섬도 일치했습니다."
+PROVIDER_MODELS = (
+    "synthetic-chat",
+    "synthetic-vision",
+    "compat-gpt-mini",
+    "compat-llama-70b",
+)
+
+
+def scenario_deltas(scenario: str) -> tuple[str, ...]:
+    if scenario == "/math":
+        return (
+            "리만 제타 함수는 ",
+            "$\\zeta(s)=\\sum_{n=1}^{\\infty} n^{-s}$",
+            " 로 정의됩니다. ",
+            "$$\\zeta(2)=\\frac{\\pi^2}{6}$$",
+            " 로 알려져 있습니다.",
+        )
+    if scenario == "/slow":
+        return ("응답 중… ",) * 18
+    if scenario == "/delayed":
+        return ("지연 응답입니다.",)
+    if scenario == "/widget":
+        return (
+            '{"version":1,"chat":"위젯 응답","voice":"위젯 응답","parts":[',
+            '{"type":"text","text":"위젯 응답"},',
+            (
+                '{"type":"widget","mode":"generated","template":'
+                '"<p class=\\"inline-widget\\">{{ value }}</p>",'
+                '"data":{"value":"위젯 데이터"}},'
+            ),
+            (
+                '{"type":"widget","mode":"generated","template":'
+                '"<p class=\\"screen-widget\\">{{ value }}</p>",'
+                '"data":{"value":"전용 화면 데이터"}}]}'
+            ),
+        )
+    if scenario == "/widget-single":
+        return (
+            '{"version":1,"chat":"단일 위젯 응답","voice":"단일 위젯 응답","parts":[',
+            '{"type":"text","text":"단일 위젯 응답"},',
+            (
+                '{"type":"widget","mode":"generated","template":'
+                '"<p class=\\"single-widget\\">{{ value }}</p>",'
+                '"data":{"value":"단일 위젯 데이터"}}]}'
+            ),
+        )
+    if scenario == "/widget-legacy":
+        return (
+            '{"version":1,"chat":"레거시 위젯 응답","voice":"레거시 위젯 응답","parts":[',
+            '{"type":"text","text":"레거시 위젯 응답"},',
+            (
+                '{"type":"widget","mode":"generated","placement":"inline",'
+                '"template":"<p class=\\"legacy-inline-widget\\">{{ value }}</p>",'
+                '"data":{"value":"레거시 인라인 데이터"}},'
+            ),
+            (
+                '{"type":"widget","mode":"generated","placement":"screen",'
+                '"template":"<p class=\\"legacy-screen-widget\\">{{ value }}</p>",'
+                '"data":{"value":"레거시 화면 데이터"}}]}'
+            ),
+        )
+    if scenario == "/widget-slow":
+        slow_chunks = ("느린 위젯 응답 ",) * 18
+        slow_text = "".join(slow_chunks)
+        # Streams a slow JSON envelope containing a widget part; the server emits
+        # the widget only on successful completion, never for a cancelled turn.
+        return (
+            '{"version":1,"parts":[',
+            (
+                '{"type":"widget","mode":"generated","template":'
+                '"<p class=\\"slow-widget\\">{{ value }}</p>",'
+                '"data":{"value":"느린 위젯 데이터"}},'
+            ),
+            f'{{"type":"text","text":"{slow_text}"}}],',
+            '"chat":"',
+            *slow_chunks,
+            f'","voice":"{slow_text}"}}',
+        )
+    if scenario == BACKUP_PROMPT:
+        return (BACKUP_REPLY,)
+    return ("모의 응답입니다. ", "메시지를 받았어요.")
 
 
 class SmokeProvider:
@@ -52,75 +139,9 @@ class SmokeProvider:
 
     async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
         scenario = request.messages[-1].text
-        if scenario == "/math":
-            deltas = (
-                "리만 제타 함수는 ",
-                "$\\zeta(s)=\\sum_{n=1}^{\\infty} n^{-s}$",
-                " 로 정의됩니다. ",
-                "$$\\zeta(2)=\\frac{\\pi^2}{6}$$",
-                " 로 알려져 있습니다.",
-            )
-        elif scenario == "/slow":
-            deltas = ("응답 중… ",) * 18
-        elif scenario == "/delayed":
+        if scenario == "/delayed":
             await asyncio.sleep(1.5)
-            deltas = ("지연 응답입니다.",)
-        elif scenario == "/widget":
-            deltas = (
-                '{"version":1,"chat":"위젯 응답","voice":"위젯 응답","parts":[',
-                '{"type":"text","text":"위젯 응답"},',
-                (
-                    '{"type":"widget","mode":"generated","template":'
-                    '"<p class=\\"inline-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"위젯 데이터"}},'
-                ),
-                (
-                    '{"type":"widget","mode":"generated","template":'
-                    '"<p class=\\"screen-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"전용 화면 데이터"}}]}'
-                ),
-            )
-        elif scenario == "/widget-single":
-            deltas = (
-                '{"version":1,"chat":"단일 위젯 응답","voice":"단일 위젯 응답","parts":[',
-                '{"type":"text","text":"단일 위젯 응답"},',
-                (
-                    '{"type":"widget","mode":"generated","template":'
-                    '"<p class=\\"single-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"단일 위젯 데이터"}}]}'
-                ),
-            )
-        elif scenario == "/widget-legacy":
-            deltas = (
-                '{"version":1,"chat":"레거시 위젯 응답","voice":"레거시 위젯 응답","parts":[',
-                '{"type":"text","text":"레거시 위젯 응답"},',
-                (
-                    '{"type":"widget","mode":"generated","placement":"inline",'
-                    '"template":"<p class=\\"legacy-inline-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"레거시 인라인 데이터"}},'
-                ),
-                (
-                    '{"type":"widget","mode":"generated","placement":"screen",'
-                    '"template":"<p class=\\"legacy-screen-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"레거시 화면 데이터"}}]}'
-                ),
-            )
-        elif scenario == "/widget-slow":
-            slow_chunks = ("느린 위젯 응답 ",) * 14
-            slow_text = "".join(slow_chunks)
-            deltas = (
-                '{"version":1,"chat":"',
-                *slow_chunks,
-                f'","voice":"{slow_text}","parts":[',
-                f'{{"type":"text","text":"{slow_text}"}},',
-                (
-                    '{"type":"widget","mode":"generated","template":'
-                    '"<p class=\\"slow-widget\\">{{ value }}</p>",'
-                    '"data":{"value":"느린 위젯 데이터"}}]}'
-                ),
-            )
-        else:
-            deltas = ("모의 응답입니다. ", "메시지를 받았어요.")
+        deltas = scenario_deltas(scenario)
         provider = MockLLMProvider(
             model=MODEL,
             deltas=deltas,
@@ -133,7 +154,7 @@ class SmokeProvider:
                     await asyncio.sleep(0.13)
                     yield event
         finally:
-            del self._requests[request.request_id]
+            self._requests.pop(request.request_id, None)
 
     async def cancel(self, request_id: UUID) -> CancelResult:
         provider = self._requests.get(request_id)
@@ -290,7 +311,150 @@ async def run_worker() -> None:
         await engine.dispose()
 
 
-if __name__ == "__main__":
-    import sys
+class _ProviderHandler(BaseHTTPRequestHandler):
+    """Loopback OpenAI-compatible provider for browser E2E scripted scenarios."""
 
-    asyncio.run(seed(read_settings()) if sys.argv[1:] == ["seed"] else run_worker())
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: object) -> None:
+        del format, args
+
+    def _send_json(self, status: int, payload: dict[str, object]) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self) -> bytes:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def do_GET(self) -> None:
+        if self.path == "/v1/models":
+            self._send_json(
+                200,
+                {
+                    "object": "list",
+                    "data": [
+                        {"id": model, "object": "model"} for model in PROVIDER_MODELS
+                    ],
+                },
+            )
+            return
+        self._send_json(404, {"error": {"message": "not found"}})
+
+    def do_POST(self) -> None:
+        raw = self._read_body()
+        if self.path == "/v1/chat/completions":
+            self._chat_completions(raw)
+            return
+        if self.path == "/v1/audio/transcriptions":
+            self._send_json(200, {"text": "합성 음성 입력"})
+            return
+        if self.path == "/v1/audio/speech":
+            body = b"\x01\x00" * 2400
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/pcm")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/v1/decisions" or self.path.startswith("/v1/decisions"):
+            self._send_json(200, {"decision": "allow"})
+            return
+        self._send_json(404, {"error": {"message": "not found"}})
+
+    def _chat_completions(self, raw: bytes) -> None:
+        try:
+            payload = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            self._send_json(400, {"error": {"message": "invalid json"}})
+            return
+        messages = payload.get("messages") if isinstance(payload, dict) else None
+        scenario = ""
+        if isinstance(messages, list):
+            for message in reversed(messages):
+                if isinstance(message, dict) and message.get("role") == "user":
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        scenario = content
+                        break
+        if BACKUP_PROMPT in scenario:
+            scenario = BACKUP_PROMPT
+        if scenario == "/fail":
+            self._send_json(
+                429,
+                {"error": {"code": "rate_limit_exceeded", "message": "rate limited"}},
+            )
+            return
+        if scenario == "/delayed":
+            time.sleep(1.5)
+        deltas = scenario_deltas(scenario)
+        model = payload.get("model") if isinstance(payload, dict) else None
+        model_name = model if isinstance(model, str) else "synthetic-chat"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        try:
+            for delta in deltas:
+                chunk = {
+                    "id": "chatcmpl-chat-fixture",
+                    "object": "chat.completion.chunk",
+                    "model": model_name,
+                    "choices": [
+                        {"index": 0, "delta": {"content": delta}, "finish_reason": None}
+                    ],
+                }
+                self.wfile.write(
+                    ("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode(
+                        "utf-8"
+                    )
+                )
+                self.wfile.flush()
+                time.sleep(0.13)
+            final = {
+                "id": "chatcmpl-chat-fixture",
+                "object": "chat.completion.chunk",
+                "model": model_name,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
+            self.wfile.write(
+                ("data: " + json.dumps(final, ensure_ascii=False) + "\n\n").encode(
+                    "utf-8"
+                )
+            )
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except BrokenPipeError, ConnectionResetError, OSError:
+            return
+
+
+def run_provider_server() -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ProviderHandler)
+    server.daemon_threads = True
+    port = int(server.server_address[1])
+    print(f"chat_fixture_provider=http://127.0.0.1:{port}/v1", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["seed"]:
+        asyncio.run(seed(read_settings()))
+    elif sys.argv[1:] == ["provider"]:
+        run_provider_server()
+    else:
+        asyncio.run(run_worker())

@@ -25,6 +25,7 @@ from pda_persistence.resources import open_chat
 from pda_persistence.schema import (
     chat_job,
     chat_submission,
+    message,
     owner,
     worker_heartbeat,
 )
@@ -319,6 +320,113 @@ def test_postgres_chat_submission_receipt_survives_conversation_delete(
     postgres_dsn: str,
 ) -> None:
     asyncio.run(_exercise_submission_receipt(postgres_dsn))
+
+
+def test_legacy_chat_job_tombstone_blocks_resurrection_after_conversation_delete(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(
+        _exercise_legacy_chat_job_tombstone(postgres_dsn, backfill_receipt=False)
+    )
+
+
+def test_backfilled_legacy_receipt_replays_and_blocks_resurrection(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(
+        _exercise_legacy_chat_job_tombstone(postgres_dsn, backfill_receipt=True)
+    )
+
+
+async def _exercise_legacy_chat_job_tombstone(
+    dsn: str, *, backfill_receipt: bool
+) -> None:
+    assert await apply_migrations(dsn, MIGRATIONS_DIR) == [head_revision()]
+    owner_id = uuid4()
+    cipher = ChatCipher({1: b"x" * 32}, 1)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(owner.insert().values(id=owner_id))
+        chat = PostgresChat(sessions, cipher)
+        conversation = await chat.ensure_owner_conversation(owner_id)
+
+        legacy_key = uuid4()
+        legacy_turn_id = uuid4()
+        legacy_text = "synthetic legacy turn"
+        async with sessions() as session, session.begin():
+            await session.execute(
+                chat_job.insert().values(
+                    id=legacy_turn_id,
+                    conversation_id=conversation.id,
+                    input_sequence=1,
+                    idempotency_key=legacy_key,
+                    trace_id=uuid4(),
+                    state="cancelled",
+                    checkpoint="terminal",
+                )
+            )
+            message_id = uuid4()
+            content, key_version = cipher.encrypt(legacy_text, message_id.bytes)
+            await session.execute(
+                message.insert().values(
+                    id=message_id,
+                    conversation_id=conversation.id,
+                    turn_id=legacy_turn_id,
+                    sequence=1,
+                    role="user",
+                    content_cipher=content,
+                    key_version=key_version,
+                )
+            )
+            if backfill_receipt:
+                # Simulate a receipt backfilled by migration 0036/0042 for a
+                # pre-0036 legacy chat_job: empty request_hash sentinel.
+                await session.execute(
+                    chat_submission.insert().values(
+                        owner_id=owner_id,
+                        idempotency_key=legacy_key,
+                        conversation_id=conversation.id,
+                        turn_id=legacy_turn_id,
+                        request_hash=b"",
+                    )
+                )
+        if backfill_receipt:
+            replay = await chat.submit(owner_id, legacy_key, legacy_text, uuid4())
+            assert replay.id == legacy_turn_id
+            with pytest.raises(ChatConflict):
+                await chat.submit(owner_id, legacy_key, "changed legacy", uuid4())
+
+        await chat.delete_conversation(owner_id, conversation.id, datetime.now(UTC))
+        with pytest.raises(ChatConflict):
+            await chat.submit(owner_id, legacy_key, legacy_text, uuid4())
+        async with sessions() as session:
+            jobs = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(chat_job)
+                    .where(chat_job.c.idempotency_key == legacy_key)
+                )
+            ).scalar_one()
+            receipt = (
+                (
+                    await session.execute(
+                        select(chat_submission).where(
+                            chat_submission.c.owner_id == owner_id,
+                            chat_submission.c.idempotency_key == legacy_key,
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert jobs == 0
+        assert bytes(receipt["request_hash"]) == b""
+        assert receipt["conversation_id"] is None
+        assert receipt["turn_id"] is None
+    finally:
+        await engine.dispose()
 
 
 async def _exercise_submission_receipt(dsn: str) -> None:

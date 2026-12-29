@@ -539,17 +539,26 @@ async def validate_host(
 
 
 class PinnedNetworkBackend(httpcore2.AsyncNetworkBackend):
-    """Connects TCP only to the pre-validated pinned IP for one destination."""
+    """Connects TCP only to pre-validated pinned IPs for one destination."""
 
     def __init__(
         self,
         *,
-        pinned_ip: str,
+        pinned_ip: str | None = None,
+        addresses: Iterable[str] | None = None,
         expected_host: str,
         expected_port: int,
         inner: httpcore2.AsyncNetworkBackend | None = None,
     ) -> None:
-        self._pinned_ip = pinned_ip
+        candidates: list[str] = []
+        if pinned_ip is not None:
+            candidates.append(pinned_ip)
+        if addresses is not None:
+            candidates.extend(addresses)
+        deduped = tuple(dict.fromkeys(candidates))
+        if not deduped:
+            raise ValueError("pinned destination requires at least one address")
+        self._addresses = deduped
         self._expected_host = expected_host.strip().lower().rstrip(".")
         self._expected_port = expected_port
         self._inner = inner or httpcore2.AutoBackend()
@@ -567,20 +576,32 @@ class PinnedNetworkBackend(httpcore2.AsyncNetworkBackend):
             raise httpcore2.ConnectError(
                 "connection target does not match pinned destination"
             )
-        return await self._inner.connect_tcp(
-            self._pinned_ip,
-            port,
-            timeout=timeout,
-            local_address=local_address,
-            socket_options=socket_options,
-        )
+        last_error: Exception | None = None
+        for address in self._addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    address,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (
+                httpcore2.ConnectError,
+                httpcore2.ConnectTimeout,
+                OSError,
+                TimeoutError,
+            ) as exc:
+                last_error = exc
+        assert last_error is not None
+        raise last_error
 
     async def sleep(self, seconds: float) -> None:
         await self._inner.sleep(seconds)
 
 
 class PinnedTransport(httpx2.AsyncHTTPTransport):
-    """httpx2 transport whose TCP connection is pinned to a validated IP."""
+    """httpx2 transport whose TCP connection is pinned to validated IPs."""
 
     def __init__(
         self,
@@ -588,6 +609,7 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
         pinned_ip: str,
         host: str,
         port: int,
+        addresses: Iterable[str] | None = None,
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         super().__init__(verify=True, trust_env=False)
@@ -599,6 +621,7 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
             http2=False,
             network_backend=PinnedNetworkBackend(
                 pinned_ip=pinned_ip,
+                addresses=addresses,
                 expected_host=host,
                 expected_port=port,
             ),

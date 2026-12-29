@@ -23,6 +23,7 @@ from pda_agents import (
     EffectPolicySpec,
     EffectSpec,
 )
+from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import LLMToolCall
 from pda_security.service import ToolService
@@ -35,6 +36,7 @@ from pda_security.tools import (
     ToolDefinition,
     ToolRegistry,
     Trace,
+    content_hash,
 )
 
 
@@ -376,6 +378,105 @@ def test_success_result_is_allowlisted_and_wrapped_as_untrusted() -> None:
     asyncio.run(exercise())
 
 
+def test_bridge_strips_sensitive_keys_before_digest_and_content() -> None:
+    async def exercise() -> None:
+        raw_result: dict[str, JsonValue] = {
+            "ok": True,
+            "visible": "hello",
+            "token": "top-secret-token",
+            "access_token": "top-secret-access",
+            "next_page_token": "page-2",
+            "max_tokens": 128,
+            "usage_tokens": 42,
+            "nested": {
+                "keep": "x",
+                "api_key": "top-secret-key",
+                "accessToken": "camel-secret",
+                "nextPageToken": "camel-page",
+            },
+        }
+        registered, _ = _registered("cal.read", Effect.CALENDAR_READ, result=raw_result)
+        service, store = _service([registered])
+        receipts: list[ToolReceipt] = []
+
+        async def on_receipt(receipt: ToolReceipt) -> None:
+            receipts.append(receipt)
+
+        bridge = RoleToolBridge(
+            service,
+            _manifest(AgentRole.SECRETARY),
+            _intake(AgentRole.SECRETARY),
+            tool_classes={"cal.read": "secretary_read"},
+            result_allowlists={
+                "cal.read": {
+                    "ok",
+                    "visible",
+                    "token",
+                    "access_token",
+                    "next_page_token",
+                    "max_tokens",
+                    "usage_tokens",
+                    "nested",
+                    "keep",
+                    "api_key",
+                    "accessToken",
+                    "nextPageToken",
+                }
+            },
+            on_receipt=on_receipt,
+        )
+
+        content = await bridge.execute(
+            _call(role_tool_alias("cal.read")), request_id=uuid4(), step_index=0
+        )
+        payload = json.loads(content[len(UNTRUSTED_TOOL_RESULT_PREFIX) :])
+        expected = {
+            "ok": True,
+            "visible": "hello",
+            "next_page_token": "page-2",
+            "max_tokens": 128,
+            "usage_tokens": 42,
+            "nested": {"keep": "x", "nextPageToken": "camel-page"},
+        }
+        assert payload["result"] == expected
+        for leaked in (
+            "top-secret-token",
+            "top-secret-access",
+            "top-secret-key",
+            "camel-secret",
+        ):
+            assert leaked not in content
+        assert receipts[0].result_sha256 == content_hash(expected)
+        assert receipts[0].result_sha256 != content_hash(raw_result)
+        assert store.audit[-1].event == "succeeded"
+
+    asyncio.run(exercise())
+
+
+def test_bridge_allowlist_lookup_accepts_tool_class_key() -> None:
+    async def exercise() -> None:
+        registered, _ = _registered(
+            "cal.read",
+            Effect.CALENDAR_READ,
+            result={"ok": True, "visible": "hello", "drop": "x"},
+        )
+        service, _ = _service([registered])
+        bridge = RoleToolBridge(
+            service,
+            _manifest(AgentRole.SECRETARY),
+            _intake(AgentRole.SECRETARY),
+            tool_classes={"cal.read": "secretary_read"},
+            result_allowlists={"secretary_read": {"ok"}},
+        )
+        content = await bridge.execute(
+            _call(role_tool_alias("cal.read")), request_id=uuid4(), step_index=0
+        )
+        payload = json.loads(content[len(UNTRUSTED_TOOL_RESULT_PREFIX) :])
+        assert payload["result"] == {"ok": True}
+
+    asyncio.run(exercise())
+
+
 def test_oversized_result_returns_compact_digest_metadata_only() -> None:
     async def exercise() -> None:
         registered, _ = _registered(
@@ -559,12 +660,23 @@ def test_temporary_mode_blocks_persistent_write_effects() -> None:
     asyncio.run(exercise())
 
 
+def test_secretary_manifest_declares_scoped_write_allow_effect() -> None:
+    manifest = _manifest(AgentRole.SECRETARY)
+    assert manifest.effect_policy.mode == "scoped_write"
+    assert [
+        (spec.effect, spec.decision) for spec in manifest.effect_policy.effects
+    ] == [("scoped_write", "allow")]
+
+
 def test_scoped_write_with_empty_effects_denies_writes_fail_closed() -> None:
     async def exercise() -> None:
         read_tool, read_calls = _registered("cal.read", Effect.CALENDAR_READ)
         write_tool, write_calls = _registered("cal.write", Effect.CALENDAR_WRITE)
         service, store = _service([read_tool, write_tool])
-        manifest = _manifest(AgentRole.SECRETARY)
+        manifest = _manifest(
+            AgentRole.SECRETARY,
+            effect_policy=EffectPolicySpec(mode="scoped_write", effects=()),
+        )
         assert manifest.effect_policy.mode == "scoped_write"
         assert manifest.effect_policy.effects == ()
         bridge = RoleToolBridge(
@@ -704,3 +816,46 @@ def test_bridge_principal_authenticated_flag_follows_principal_mode() -> None:
     assert enforce.principal.authenticated is True
     assert disabled.principal.mode == "disabled"
     assert disabled.principal.authenticated is False
+
+
+def test_bridge_returns_bounded_error_when_revalidation_store_unavailable() -> None:
+    async def exercise() -> None:
+        calls: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, object]:
+            del arguments, trace
+            calls.append(True)
+            return {"ok": True}
+
+        async def revalidate() -> None:
+            raise IntegrationUnavailable()
+
+        registered = RegisteredTool(
+            ToolDefinition(
+                tool_id="cal.read",
+                effect=Effect.CALENDAR_READ,
+                argument_type=_ValueArguments,
+                roles=frozenset({"secretary"}),
+                resources=frozenset({"cal-1"}),
+            ),
+            invoke,
+            revalidate=revalidate,
+        )
+        service, store = _service([registered])
+        bridge = RoleToolBridge(
+            service,
+            _manifest(AgentRole.SECRETARY),
+            _intake(AgentRole.SECRETARY),
+            tool_classes={"cal.read": "secretary_read"},
+        )
+
+        content = await bridge.execute(
+            _call(role_tool_alias("cal.read")), request_id=uuid4(), step_index=0
+        )
+
+        assert '"code":"integration_unavailable"' in content
+        assert calls == []
+        denied = [audit for audit in store.audit if audit.event == "denied"]
+        assert any(audit.code == "integration_unavailable" for audit in denied)
+
+    asyncio.run(exercise())

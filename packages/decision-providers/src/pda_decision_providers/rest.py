@@ -160,6 +160,7 @@ class RestDecisionProvider(BaseDecisionProvider):
             pinned_ip=destination.pinned_ip,
             host=destination.host,
             port=destination.port,
+            addresses=destination.addresses,
             ssl_context=self._tls,
         )
 

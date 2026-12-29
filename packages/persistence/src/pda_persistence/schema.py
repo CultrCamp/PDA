@@ -2626,7 +2626,7 @@ integration_tool = Table(
     Column("name", Text, primary_key=True),
     Column("description", Text, nullable=False, server_default=text("''")),
     Column("schema_hash", Text, nullable=False, server_default=text("''")),
-    Column("effect", Text, nullable=False, server_default=text("'server_read'")),
+    Column("effect", Text, nullable=False, server_default=text("'server_write'")),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
     CheckConstraint("length(name) > 0", name="integration_tool_name_check"),
     CheckConstraint("length(effect) > 0", name="integration_tool_effect_check"),
