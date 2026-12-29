@@ -2408,7 +2408,7 @@ def test_memory_encryption_migration_encrypts_legacy_rows_and_rolls_back(
     asyncio.run(exercise())
 
 
-def test_chat_submission_receipt_migration_backfills_legacy_chat_jobs(
+def test_chat_submission_backfill_migration_backfills_legacy_chat_jobs(
     postgres_dsn: str,
 ) -> None:
     async def exercise() -> None:
@@ -2479,7 +2479,7 @@ def test_chat_submission_receipt_migration_backfills_legacy_chat_jobs(
                 )
             async with engine.connect() as connection:
                 await connection.run_sync(
-                    lambda sync: _upgrade_to(sync, "f9c2e4a7b1d3")
+                    lambda sync: _upgrade_to(sync, "e5b1d7f3a9c2")
                 )
                 await connection.commit()
             async with engine.connect() as connection:

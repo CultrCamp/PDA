@@ -8,7 +8,6 @@ import logging
 import logging.handlers
 import os
 import secrets
-import stat
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
@@ -167,6 +166,7 @@ from pda_security.tools import (
     ToolError,
     ToolRegistry,
 )
+from pda_worker.chat_tools import WIDGET_RESULT_FIELDS
 from pda_worker.proactive import (
     BriefingItem,
     BriefingProvider,
@@ -200,9 +200,6 @@ _SERVER_EFFECT_TOOL_CLASSES: dict[Effect, str] = {
     Effect.SMART_HOME_WRITE: "secretary_write",
     Effect.MESSAGE_SEND: "secretary_write",
 }
-_SERVER_WIDGET_RESULT_FIELDS: frozenset[str] = frozenset(
-    {"widget_id", "mode", "template_hash", "version", "rendered", "html"}
-)
 _SERVER_SAFE_RESULT_FIELDS: frozenset[str] = frozenset(
     {
         "state",
@@ -300,14 +297,13 @@ def server_tool_class(definition: ToolDefinition) -> str | None:
 
 
 def server_result_allowlist(
-    definition: ToolDefinition, tool_class: str | None
+    definition: ToolDefinition, _tool_class: str | None
 ) -> frozenset[str]:
     """Resolve the server-owned result allowlist; unknown tools fail closed."""
-    del tool_class
     if definition.effect in IMMUTABLE_DENY or definition.effect not in ALLOW:
         return frozenset()
     if definition.tool_id == "widget.render":
-        return _SERVER_WIDGET_RESULT_FIELDS
+        return WIDGET_RESULT_FIELDS
     return _SERVER_SAFE_RESULT_FIELDS
 
 
@@ -1195,34 +1191,22 @@ class _SecureRotatingFileHandler(logging.handlers.RotatingFileHandler):
             _restrict_log_permissions(Path(f"{self.baseFilename}.{index}"), 0o600)
 
 
-def _tighten_existing_log_directory(directory: Path) -> None:
-    if os.name != "posix":
-        return
-    try:
-        mode = directory.stat().st_mode
-    except OSError:
-        return
-    if mode & (stat.S_ISVTX | stat.S_IWOTH):
-        logger.warning(
-            "log_directory_permissions_skipped path=%s sticky=%s world_writable=%s",
-            directory.name,
-            bool(mode & stat.S_ISVTX),
-            bool(mode & stat.S_IWOTH),
-        )
-        return
-    _restrict_log_permissions(directory, 0o700)
-
-
 def _prepare_log_path(target: Path) -> None:
     parent = target.parent
-    parent_created = not parent.exists()
+    missing_parents: list[Path] = []
+    cursor = parent
+    while not cursor.exists():
+        missing_parents.append(cursor)
+        if cursor.parent == cursor:
+            break
+        cursor = cursor.parent
     parent.mkdir(parents=True, exist_ok=True)
     if target.is_dir():
         raise IsADirectoryError(str(target))
-    if parent_created:
-        _restrict_log_permissions(parent, 0o700)
-    else:
-        _tighten_existing_log_directory(parent)
+    # Only directories this server created are tightened; pre-existing parent
+    # directories keep their operator-managed permissions.
+    for directory in reversed(missing_parents):
+        _restrict_log_permissions(directory, 0o700)
     if target.exists():
         _restrict_log_permissions(target, 0o600)
 
@@ -1256,7 +1240,6 @@ def _configure_logging(
         and current.maxBytes == max_bytes
         and current.backupCount == backup_count
     ):
-        _tighten_existing_log_directory(target.parent)
         _restrict_log_permissions(target, 0o600)
         current.setLevel(level)
         return

@@ -17,6 +17,7 @@ from pydantic import JsonValue
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.specialist.tools import is_sensitive_key
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
@@ -59,7 +60,6 @@ from pda_worker.chat_tools import (
     MAX_TOOL_DESCRIPTION_CHARS,
     UNTRUSTED_DESCRIPTION_PREFIX,
     UNTRUSTED_RESULT_PREFIX,
-    _is_sensitive_key,
     build_chat_tool_session,
     tool_alias,
 )
@@ -1093,9 +1093,9 @@ def test_sensitive_key_matching_is_anchored_and_preserves_pagination_fields() ->
         "secretary",
     )
     for key in sensitive:
-        assert _is_sensitive_key(key), key
+        assert is_sensitive_key(key), key
     for key in safe:
-        assert not _is_sensitive_key(key), key
+        assert not is_sensitive_key(key), key
 
 
 def test_chat_tool_session_defaults_to_fail_closed_when_allowlist_missing() -> None:

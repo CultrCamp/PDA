@@ -147,6 +147,13 @@ class ToolUnavailable(ToolError):
         super().__init__("tool_storage_unavailable", 503)
 
 
+def unavailable_tool_error(exc: Exception) -> ToolError:
+    """Classify an unavailable-store failure as an actionable tool error."""
+    if type(exc).__name__ == "IntegrationUnavailable":
+        return ToolError("integration_unavailable", 503)
+    return ToolError("tool_unavailable", 503)
+
+
 # ADR-017: technical errors report cause and remedy instead of approval waits.
 # The work-order list is covered plus additional codes the ToolService can raise,
 # so every ToolError surfaces an actionable Korean message.

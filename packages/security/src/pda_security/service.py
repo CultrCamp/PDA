@@ -23,13 +23,8 @@ from pda_security.tools import (
     Trace,
     canonical,
     content_hash,
+    unavailable_tool_error,
 )
-
-
-def _revalidate_tool_error(exc: Exception) -> ToolError:
-    if type(exc).__name__ == "IntegrationUnavailable":
-        return ToolError("integration_unavailable", 503)
-    return ToolError("tool_unavailable", 503)
 
 
 class ToolService:
@@ -82,7 +77,7 @@ class ToolService:
             except ToolError:
                 raise
             except Exception as exc:  # noqa: BLE001 - revalidator outage fails closed.
-                raise _revalidate_tool_error(exc) from None
+                raise unavailable_tool_error(exc) from None
         decision = await self.policy.evaluate_async(
             tool.definition, validated, principal, mail_send=self.mail_send
         )

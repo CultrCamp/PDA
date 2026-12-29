@@ -468,11 +468,6 @@ class RoleToolBridge:
         self.on_checkpoint = on_checkpoint
         self.emit = emit
         self._result_allowlist_source = result_allowlists
-        self.result_allowlists: dict[str, frozenset[str]] = (
-            {key: frozenset(value) for key, value in result_allowlists.items()}
-            if isinstance(result_allowlists, Mapping)
-            else {}
-        )
         self.entries: dict[str, RoleToolEntry] = {}
         self.denied: dict[str, RoleToolDenial] = {}
         self._definitions: list[LLMToolDefinition] = []

@@ -51,10 +51,11 @@ from pda_mcp.transports import (
     MCPTransport,
     TransportUnavailable,
     build_transport,
-    validate_cwd,
+    validate_cwd_registration,
+    validate_cwd_runtime,
 )
 from pda_security.safe_destination import SafeDestinationValidator
-from pda_security.tools import Effect, ToolError
+from pda_security.tools import Effect, ToolError, unavailable_tool_error
 
 type ToolDiscovery = Callable[[Integration, object], Awaitable[list[dict[str, object]]]]
 type WidgetDiscovery = Callable[
@@ -218,13 +219,6 @@ def tool_definition_changed(
     )
 
 
-def _pre_dispatch_tool_error(exc: Exception) -> ToolError:
-    """Classify a pre-dispatch failure where no external effect occurred."""
-    if type(exc).__name__ == "IntegrationUnavailable":
-        return ToolError("integration_unavailable", 503)
-    return ToolError("tool_unavailable", 503)
-
-
 class MCPManager:
     """One manager for every data-source MCP; widget capability is a flag (ADR-016)."""
 
@@ -300,7 +294,7 @@ class MCPManager:
             integration.cwd,
             integration.auth_type,
             integration.oauth2_token_url,
-            strict_cwd=True,
+            cwd_validator=validate_cwd_runtime,
         )
 
     async def _refresh_oauth_secret(
@@ -380,7 +374,7 @@ class MCPManager:
         except IntegrationMissing:
             raise
         except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
-            raise _pre_dispatch_tool_error(exc) from None
+            raise unavailable_tool_error(exc) from None
         if not integration.enabled:
             raise MCPServerUnavailable("integration_disabled")
         if expected_integration is not None and integration_definition_changed(
@@ -427,7 +421,7 @@ class MCPManager:
             except ToolError, MCPServerUnavailable, IntegrationMissing:
                 raise
             except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
-                raise _pre_dispatch_tool_error(exc) from None
+                raise unavailable_tool_error(exc) from None
             try:
                 return await transport.call_tool(name, arguments)
             except TransportUnavailable as exc:
@@ -517,14 +511,16 @@ class MCPManager:
         auth_type: MCPServerAuthType = MCPServerAuthType.NONE,
         oauth2_token_url: str | None = None,
         *,
-        strict_cwd: bool = False,
+        cwd_validator: Callable[
+            [str, frozenset[str]], None
+        ] = validate_cwd_registration,
     ) -> None:
         if kind is IntegrationKind.MCP_STDIO:
             if command is None or command not in self.command_allowlist:
                 raise IntegrationTransportDenied("command_not_allowed")
             if cwd is not None:
                 try:
-                    validate_cwd(cwd, self.cwd_allowlist, strict=strict_cwd)
+                    cwd_validator(cwd, self.cwd_allowlist)
                 except ValueError:
                     raise IntegrationTransportDenied("cwd_not_allowed") from None
             if auth_type is not MCPServerAuthType.NONE:

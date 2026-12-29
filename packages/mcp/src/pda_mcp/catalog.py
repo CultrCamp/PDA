@@ -31,6 +31,7 @@ from pda_security.tools import (
     ToolDefinition,
     ToolError,
     Trace,
+    unavailable_tool_error,
     valid_identifier,
 )
 
@@ -52,12 +53,6 @@ def _is_source_profile(integration: Integration) -> bool:
         "pda-source",
         "pda-source.exe",
     }
-
-
-def _unavailable_error(exc: Exception) -> ToolError:
-    if type(exc).__name__ == "IntegrationUnavailable":
-        return ToolError("integration_unavailable", 503)
-    return ToolError("tool_unavailable", 503)
 
 
 def _invoke(
@@ -116,7 +111,7 @@ def _revalidate(
         except ToolError:
             raise
         except Exception as exc:  # noqa: BLE001 - store outage fails closed as tool error.
-            raise _unavailable_error(exc) from None
+            raise unavailable_tool_error(exc) from None
         if not current_integration.enabled:
             raise ToolError("tool_disabled", 403)
         if integration_definition_changed(integration, current_integration):

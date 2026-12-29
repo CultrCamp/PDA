@@ -2130,7 +2130,9 @@ def test_specialist_worker_wires_role_tool_bridge_with_effect_policy() -> None:
         assert (
             bridge.denied[role_tool_alias("cal.write")].code == "effect_policy_denied"
         )
-        assert bridge.result_allowlists["web.search"] == frozenset({"content"})
+        assert bridge.entries[role_tool_alias("web.search")].result_allowlist == (
+            frozenset({"content"})
+        )
 
     asyncio.run(exercise())
 
@@ -2548,7 +2550,9 @@ def test_dynamic_agent_worker_wires_tools_to_specialist_worker() -> None:
         assert role_tool_alias("web.search") in {
             definition.name for definition in bridge.definitions
         }
-        assert bridge.result_allowlists["web.search"] == frozenset({"content"})
+        assert bridge.entries[role_tool_alias("web.search")].result_allowlist == (
+            frozenset({"content"})
+        )
         await worker.aclose()
 
     asyncio.run(exercise())

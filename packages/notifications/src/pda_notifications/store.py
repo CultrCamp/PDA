@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid4, uuid7
 
 from pda_notifications.channels.config import (
@@ -129,6 +129,18 @@ class NotificationStore(Protocol):
         deactivate: bool,
         now: datetime,
     ) -> PushSubscription: ...
+
+
+@runtime_checkable
+class QuietDeferralStore(Protocol):
+    async def list_quiet_deferred_tasks(self, now: datetime) -> list[DeliveryTask]: ...
+
+    async def wake_quiet_deferred_tasks(
+        self,
+        now: datetime,
+        *,
+        task_ids: set[UUID] | None = None,
+    ) -> list[DeliveryTask]: ...
 
 
 class InMemoryNotificationStore:

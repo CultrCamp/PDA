@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -66,6 +66,20 @@ class RetentionStore(Protocol):
         archive_days: int | None,
         expected_version: int,
         now: datetime,
+    ) -> RetentionPolicy: ...
+
+
+@runtime_checkable
+class RecalculatingRetentionStore(Protocol):
+    async def set_and_recalculate(
+        self,
+        owner_id: UUID,
+        *,
+        retention_days: int,
+        archive_days: int | None,
+        expected_version: int,
+        now: datetime,
+        recalculate: Callable[[RetentionPolicy], Awaitable[object]] | None = None,
     ) -> RetentionPolicy: ...
 
 
@@ -279,9 +293,8 @@ class RetentionService:
                 expected_version=expected_version,
                 now=timestamp,
             )
-        set_and_recalculate = getattr(self._store, "set_and_recalculate", None)
-        if callable(set_and_recalculate):
-            return await set_and_recalculate(
+        if isinstance(self._store, RecalculatingRetentionStore):
+            return await self._store.set_and_recalculate(
                 owner_id,
                 retention_days=retention_days,
                 archive_days=archive_days,

@@ -43,9 +43,9 @@ from pda_notifications.policy import (
     NotificationPolicy,
     Severity,
     TimezoneSource,
-    _resolve_tz,
     decide_routing,
     quiet_hours_end,
+    resolve_tz,
 )
 from pda_notifications.service import NotificationService
 
@@ -243,7 +243,7 @@ class NotificationDeliveryOrchestrator:
     def quiet_hours_signature(self) -> tuple[NotificationPolicy, str | None]:
         """Snapshot policy and resolved timezone to detect quiet-hours changes."""
         policy = self._current_policy()
-        timezone = _resolve_tz(self._plan_timezone())
+        timezone = resolve_tz(self._plan_timezone())
         return policy, str(timezone) if timezone is not None else None
 
     def _kinds_after_push(

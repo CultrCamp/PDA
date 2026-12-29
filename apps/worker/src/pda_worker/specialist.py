@@ -150,6 +150,16 @@ def _optional_text(value: object) -> str | None:
     return None
 
 
+def _failed_result(request: SpecialistRequest, error_code: str) -> RoleExecutionResult:
+    return RoleExecutionResult(
+        status=RoleExecutionStatus.FAILED,
+        role=request.intake.role,
+        error_code=error_code,
+        usage=request.usage,
+        checkpoint_ref=request.checkpoint_ref,
+    )
+
+
 def _role_payload(role: AgentRole, payload: Mapping[str, object]) -> dict[str, object]:
     """Strip intake-only keys that the strict role input schema would reject.
 
@@ -508,52 +518,20 @@ class SpecialistWorker:
         except asyncio.CancelledError:
             raise
         except LLMGatewayBusy:
-            return RoleExecutionResult(
-                status=RoleExecutionStatus.FAILED,
-                role=request.intake.role,
-                error_code="provider_busy",
-                usage=request.usage,
-                checkpoint_ref=request.checkpoint_ref,
-                llm_called=False,
-                llm_failed=False,
-            )
+            return _failed_result(request, "provider_busy")
         except ToolError as exc:
-            return RoleExecutionResult(
-                status=RoleExecutionStatus.FAILED,
-                role=request.intake.role,
-                error_code=exc.code,
-                usage=request.usage,
-                checkpoint_ref=request.checkpoint_ref,
-            )
+            return _failed_result(request, exc.code)
         except MCPServerUnavailable as exc:
-            return RoleExecutionResult(
-                status=RoleExecutionStatus.FAILED,
-                role=request.intake.role,
-                error_code=exc.code,
-                usage=request.usage,
-                checkpoint_ref=request.checkpoint_ref,
-            )
+            return _failed_result(request, exc.code)
         except IntegrationUnavailable:
-            return RoleExecutionResult(
-                status=RoleExecutionStatus.FAILED,
-                role=request.intake.role,
-                error_code="integration_unavailable",
-                usage=request.usage,
-                checkpoint_ref=request.checkpoint_ref,
-            )
+            return _failed_result(request, "integration_unavailable")
         except Exception:
             logger.exception(
                 "specialist_execution_failed job_id=%s role=%s",
                 request.intake.job_id,
                 request.intake.role.value,
             )
-            return RoleExecutionResult(
-                status=RoleExecutionStatus.FAILED,
-                role=request.intake.role,
-                error_code="specialist_execution_error",
-                usage=request.usage,
-                checkpoint_ref=request.checkpoint_ref,
-            )
+            return _failed_result(request, "specialist_execution_error")
 
     async def _renew_loop(
         self,
@@ -621,16 +599,7 @@ class SpecialistWorker:
                 request.intake.job_id,
                 request.intake.role.value,
             )
-            return (
-                RoleExecutionResult(
-                    status=RoleExecutionStatus.FAILED,
-                    role=request.intake.role,
-                    error_code="tool_bridge_failed",
-                    usage=request.usage,
-                    checkpoint_ref=request.checkpoint_ref,
-                ),
-                False,
-            )
+            return _failed_result(request, "tool_bridge_failed"), False
         if tools is not None:
             kwargs["tools"] = tools
         stop = asyncio.Event()
@@ -647,16 +616,7 @@ class SpecialistWorker:
                 execute_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await execute_task
-                return (
-                    RoleExecutionResult(
-                        status=RoleExecutionStatus.FAILED,
-                        role=request.intake.role,
-                        error_code="lease_lost",
-                        usage=request.usage,
-                        checkpoint_ref=request.checkpoint_ref,
-                    ),
-                    True,
-                )
+                return _failed_result(request, "lease_lost"), True
             result = execute_task.result()
             return result, False
         except asyncio.CancelledError:

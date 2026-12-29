@@ -37,7 +37,7 @@ from pda_notifications.model import (
     Notification,
     NotificationCreate,
 )
-from pda_notifications.policy import NotificationPolicy, TimezoneSource, _resolve_tz
+from pda_notifications.policy import NotificationPolicy, TimezoneSource, resolve_tz
 from pda_notifications.proactive import (
     ProactiveResolution,
     ProactiveResolutionCode,
@@ -52,7 +52,11 @@ from pda_notifications.proactive_store import (
 )
 from pda_notifications.push import PushDispatcher, PushOutcome
 from pda_notifications.service import NotificationService
-from pda_notifications.store import NotificationLeaseLost, NotificationMissing
+from pda_notifications.store import (
+    NotificationLeaseLost,
+    NotificationMissing,
+    QuietDeferralStore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -149,11 +153,9 @@ class NotifyWorker:
         )
 
     async def _reevaluate_quiet_deferred_tasks(self, now: datetime) -> None:
-        list_deferred = getattr(self._store, "list_quiet_deferred_tasks", None)
-        wake = getattr(self._store, "wake_quiet_deferred_tasks", None)
-        if list_deferred is None or wake is None:
+        if not isinstance(self._store, QuietDeferralStore):
             return
-        waiting = await list_deferred(now)
+        waiting = await self._store.list_quiet_deferred_tasks(now)
         if not waiting:
             return
         due_ids: set[UUID] = set()
@@ -170,7 +172,7 @@ class NotifyWorker:
             if new_end is None or new_end < task.next_attempt_at:
                 due_ids.add(task.id)
         if due_ids:
-            await wake(now, task_ids=due_ids)
+            await self._store.wake_quiet_deferred_tasks(now, task_ids=due_ids)
 
     async def tick(self, limit: int | None = None) -> TickResult:
         start_now = self._now()
@@ -306,7 +308,7 @@ class NotifyWorker:
                         task.owner_id, task.notification_id
                     )
                 push_sent = int(outcome.sent)
-                transient_failed = int(getattr(outcome, "transient", 0))
+                transient_failed = int(outcome.transient)
                 if push_sent <= 0:
                     error_code = (
                         "dns_resolution_failed"
@@ -635,7 +637,7 @@ class ProactiveNotificationWorker:
         return moment.astimezone(UTC)
 
     def _day_bounds(self, now: datetime) -> tuple[datetime, datetime]:
-        tz = _resolve_tz(self._timezone) or UTC
+        tz = resolve_tz(self._timezone) or UTC
         local_now = now.astimezone(tz)
         start_local = datetime.combine(local_now.date(), time(0, 0), tzinfo=tz)
         end_local = datetime.combine(

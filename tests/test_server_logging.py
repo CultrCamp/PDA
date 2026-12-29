@@ -175,7 +175,7 @@ def test_configure_logging_creates_owner_only_log_file_and_directory_on_posix(
 
 
 @POSIX_ONLY
-def test_configure_logging_tightens_existing_log_file_and_directory_on_posix(
+def test_configure_logging_tightens_existing_log_file_without_chmodding_parent_on_posix(
     tmp_path: Path, isolated_root_logger: logging.Logger
 ) -> None:
     directory = tmp_path / "logs"
@@ -188,7 +188,7 @@ def test_configure_logging_tightens_existing_log_file_and_directory_on_posix(
     _configure_logging(debug=False, log_file=target)
 
     assert _mode(target) == 0o600
-    assert _mode(directory) == 0o700
+    assert _mode(directory) == 0o755
     logging.getLogger("pda_test").warning("append-marker")
     handler = server_module._log_file_handler
     assert handler is not None
@@ -199,11 +199,10 @@ def test_configure_logging_tightens_existing_log_file_and_directory_on_posix(
 
 
 @POSIX_ONLY
-@pytest.mark.parametrize("directory_mode", [0o1755, 0o777, 0o1777])
-def test_configure_logging_skips_shared_parent_directory_chmod_on_posix(
+@pytest.mark.parametrize("directory_mode", [0o755, 0o1755, 0o777, 0o1777])
+def test_configure_logging_preserves_existing_parent_directory_permissions_on_posix(
     tmp_path: Path,
     isolated_root_logger: logging.Logger,
-    caplog: pytest.LogCaptureFixture,
     directory_mode: int,
 ) -> None:
     directory = tmp_path / "shared-logs"
@@ -211,13 +210,11 @@ def test_configure_logging_skips_shared_parent_directory_chmod_on_posix(
     directory.chmod(directory_mode)
     target = directory / "server.log"
 
-    with caplog.at_level(logging.WARNING):
-        _configure_logging(debug=False, log_file=target)
+    _configure_logging(debug=False, log_file=target)
 
     assert _mode(directory) == directory_mode
     assert target.is_file()
     assert _mode(target) == 0o600
-    assert "log_directory_permissions_skipped" in caplog.text
 
 
 def test_debug_reload_parent_skips_file_handler_and_factory_child_owns_it(

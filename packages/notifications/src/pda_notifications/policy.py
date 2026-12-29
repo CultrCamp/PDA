@@ -34,14 +34,18 @@ _ROUTING: dict[Severity, tuple[tuple[Channel, ...], bool, bool, int | None]] = {
 _DEFAULT_QUIET_EXEMPT: frozenset[Severity] = frozenset({"CRITICAL", "HIGH"})
 
 
-def _resolve_tz(timezone: TimezoneSource) -> tzinfo | None:
+def resolve_tz(timezone: TimezoneSource) -> tzinfo | None:
     if timezone is None:
         return None
     if isinstance(timezone, str):
         return ZoneInfo(timezone)
     if isinstance(timezone, tzinfo):
         return timezone
-    return _resolve_tz(timezone())
+    return resolve_tz(timezone())
+
+
+# Backwards-compatible private alias for existing callers.
+_resolve_tz = resolve_tz
 
 
 class QuietHours(BaseModel):
@@ -58,7 +62,7 @@ class QuietHours(BaseModel):
             return False
         if self.start == self.end:
             return False
-        tz = _resolve_tz(timezone)
+        tz = resolve_tz(timezone)
         if tz is None:
             current = moment.timetz().replace(tzinfo=None)
         else:
@@ -82,7 +86,7 @@ def quiet_hours_end(
     instant = moment.astimezone(UTC)
     if not quiet_hours.enabled or quiet_hours.start == quiet_hours.end:
         return instant
-    tz = _resolve_tz(timezone) or moment.tzinfo
+    tz = resolve_tz(timezone) or moment.tzinfo
     local_date = moment.astimezone(tz).date()
     for offset in range(3):
         day = local_date + timedelta(days=offset)

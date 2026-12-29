@@ -18,9 +18,16 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Issue #381: databases that applied 0036 before its backfill still hold
-    # legacy chat_job rows without receipts. Backfill them with the empty
-    # request_hash sentinel, preserving existing receipts and tombstones.
+    # Issue #381: databases that applied 0036 still hold legacy chat_job rows
+    # without receipts. Backfill them with the empty request_hash sentinel,
+    # preserving existing receipts and tombstones.
+    #
+    # chat_submission's PK is (owner_id, idempotency_key), while a legacy
+    # chat_job idempotency key may repeat across conversations/turns for the
+    # same owner. DISTINCT ON picks the earliest job per (owner, key) so the
+    # insert cannot violate the PK. Any remaining legacy keys are still
+    # covered because delete_conversation writes tombstones for all leftover
+    # legacy keys, not only the receipt's turn_id.
     op.execute(
         sa.text(
             "INSERT INTO chat_submission "
