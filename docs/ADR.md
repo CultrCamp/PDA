@@ -42,6 +42,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-036](adrs/ADR-036.md) | 인증 상태의 정규화된 PostgreSQL 저장소 (제안) | FR-12/26/27, NFR-15 |
 | [ADR-037](adrs/ADR-037.md) | 디바이스 소유 증명과 인증 보증 수준 (제안) | FR-12/26/27, NFR-15 |
 | [ADR-038](adrs/ADR-038.md) | WidgetRail 전용 위젯 표시와 placement 제거 | FR-06/11/13 |
+| [ADR-039](adrs/ADR-039.md) | MCP HTTP endpoint allowlist 제거와 즉시 사용 | FR-11/16 |
 
 ## 상태와 번호
 

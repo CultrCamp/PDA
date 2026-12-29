@@ -153,6 +153,34 @@ def test_install_config_loads_capture_retention_defaults_on_existing_yaml(
     assert load_install_config(round_trip) == loaded
 
 
+def test_install_config_ignores_removed_mcp_http_allowlist_on_existing_yaml(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "legacy.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "server": {
+                    "postgres_host": "db.example.test",
+                    "postgres_database": "pda",
+                    "postgres_username": "owner",
+                    "mcp_http_allowlist": ["mcp.example.test"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_install_config(path)
+    assert loaded.server.postgres_host == "db.example.test"
+
+    rewritten = tmp_path / "rewritten.yaml"
+    write_install_config(rewritten, loaded)
+    raw = yaml.safe_load(rewritten.read_text(encoding="utf-8"))
+    assert "mcp_http_allowlist" not in raw["server"]
+
+
 def test_install_config_capture_retention_custom_values_round_trip(
     tmp_path: Path,
 ) -> None:

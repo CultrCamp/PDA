@@ -71,7 +71,7 @@ def _render_binop(operator: str, left: object, right: object) -> object:
 
 
 def _manager(store: InMemoryIntegrationStore) -> MCPManager:
-    manager = MCPManager(store, http_allowlist=frozenset({HTTP_HOST}))
+    manager = MCPManager(store)
 
     async def discover(integration, config):
         return [{"name": "status"}]

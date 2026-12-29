@@ -2285,7 +2285,6 @@ def _server_mcp_manager(owner: UUID) -> tuple[MCPManager, MockMCPTransport]:
     )
     manager = MCPManager(
         InMemoryIntegrationStore(),
-        http_allowlist=frozenset({"mcp.example.test"}),
         transport_factory=lambda _, _secret: transport,
     )
     return manager, transport

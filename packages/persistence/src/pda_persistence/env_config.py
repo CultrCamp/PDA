@@ -157,8 +157,8 @@ class ServerEnvConfig(BaseModel):
     tool_timeout_seconds: PositiveFloat = 10.0
     ephemeral_ttl_seconds: PositiveInt = 1800
 
-    # ADR-016: fail-closed allowlists for data-source MCP transports.
-    mcp_http_allowlist: tuple[str, ...] = ()
+    # ADR-016/ADR-030/ADR-039: fail-closed sandbox allowlists for STDIO MCP.
+    # MCP HTTP endpoints use HTTPS + SSRF destination validation instead.
     mcp_command_allowlist: tuple[str, ...] = ()
     mcp_cwd_allowlist: tuple[str, ...] = ()
     mcp_timeout_seconds: PositiveFloat = 10.0

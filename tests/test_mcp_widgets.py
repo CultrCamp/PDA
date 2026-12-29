@@ -29,7 +29,6 @@ HTTP_HOST = "mcp.example.test"
 def _manager() -> MCPManager:
     return MCPManager(
         InMemoryIntegrationStore(),
-        http_allowlist=frozenset({HTTP_HOST}),
     )
 
 
@@ -188,7 +187,7 @@ def test_invalid_discovered_widget_is_rejected_and_not_cached() -> None:
 def test_discovered_template_with_concat_and_full_loop_budget_renders() -> None:
     async def exercise() -> None:
         store = InMemoryIntegrationStore()
-        manager = MCPManager(store, http_allowlist=frozenset({HTTP_HOST}))
+        manager = MCPManager(store)
         owner = uuid4()
 
         async def discover(integration, config):

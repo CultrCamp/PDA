@@ -94,7 +94,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 | Character Speech | 표현력·따뜻함·장난기·절제·속도·비언어 발성 빈도/종류별 OFF, 감정별 보정, 주/대체 바인딩, 고급 매핑 | 모델 독립 항목과 검증된 선언형 매핑, 원문 보존·DSP 기본 OFF·손실/필수 조건, 즉시 적용·선택적 미리 듣기, 일반 수정은 다음 발화 |
 | Speech Evaluation | 같은 음성/문장의 기본 TTS·캐릭터 기본·캐릭터+감정/의도를 무작위 순서로 블라인드 비교, 한국어/한영 혼용·숫자·약어 | 사용자 캐릭터성 판단·자연스러움/의미 보존, 지연 구간별 p50/p95·실험 버전·비용, 미검증 표시; 파일럿 후 합격 수치 확정 |
 | Providers | OpenAI-compatible 소스, 독립 CSI TTS 소스, Decision Provider(REST `/v1/decisions`·SystemOne `/typesafe/v1/systemone`) 등록(endpoint/write-only 키), AI 기능(LLM/STT/TTS/Embedding/Vision)별 모델 선택, capability test, fallback, Unlimited/Soft/Hard 및 단위 | 비밀 write-only, 명시적 테스트, 1-request 슬롯 상태·운영자 해제(검색/날씨는 MCP, 알림은 서버 설정 파일로 분리). Decision Provider 연결 검사는 어댑터 설정 검증과 Base URL 연결 확인이며 판정 평가 호출은 아니다 |
-| Integrations | 데이터소스별 MCP(일반/번들 구분), STDIO/HTTP/Native, endpoint/command/작업 디렉터리 allowlist(서버 설정, 화면은 안내와 거부 오류 표시), write-only 비밀값 입력과 인증 방식(none/Bearer/Header/Query/OAuth2 Client Credentials·Authorization Code), enabled, widget_enabled, tools·위젯 템플릿/가이드라인. 번들 MCP(시계·달력·일정)는 기본 제공·등록 불필요, 활성/비활성만 | 등록→발견→활성화→즉시 사용; 비밀값은 저장 후 미표시; 비활성 시 위젯 capability 잠금; widget ON/OFF와 자동 반영된 템플릿/가이드라인·도구 권한 요약 표시; OAuth2 Authorization Code 인증 시작·콜백 결과 안내; loading/empty/error/denied/stale/degraded 상태; 번들 MCP는 기본 목록에 표시 |
+| Integrations | 데이터소스별 MCP(일반/번들 구분), STDIO/HTTP/Native, command/작업 디렉터리 allowlist(서버 설정, 화면은 안내와 거부 오류 표시), MCP HTTP endpoint·OAuth2 토큰 URL은 HTTPS와 SSRF 목적지 검증(사설 주소는 `server.allow_private_network` 명시 설정 시 허용), write-only 비밀값 입력과 인증 방식(none/Bearer/Header/Query/OAuth2 Client Credentials·Authorization Code), enabled, widget_enabled, tools·위젯 템플릿/가이드라인. 번들 MCP(시계·달력·일정)는 기본 제공·등록 불필요, 활성/비활성만 | 등록→발견→활성화→즉시 사용; 비밀값은 저장 후 미표시; 비활성 시 위젯 capability 잠금; widget ON/OFF와 자동 반영된 템플릿/가이드라인·도구 권한 요약 표시; OAuth2 Authorization Code 인증 시작·콜백 결과 안내; loading/empty/error/denied/stale/degraded 상태; 번들 MCP는 기본 목록에 표시 |
 | Permissions | role/tool/resource/policy | 상위 DENY 잠금, effect/감사 로그 |
 | Monitoring | target, type, labels, interval, threshold, deps, SSH 제한 template | 연결 검사 결과·마지막 시각, 상태 변경 도구 제공 금지 |
 | Automation | schedule/timezone, events, quiet hours, priorities, caps | 다음 실행 시간, 반복/중지, 재알림 |
@@ -130,7 +130,7 @@ Normal/SFW 모드는 `ChatTopBar`에서 전환하고 기기별로 저장한다. 
 11. 작업: 채팅 또는 폼으로 작업 정의·트리거·권한·예산 설정→활성화→수동·스케줄·이벤트 트리거→durable job 실행→도구 호출마다 auto-permission 판정과 이유 기록→단계 건너뛰기·일회성 승인은 인박스·채팅·타임라인에서 응답→마일스톤·완료 시 장기기억 저장과 보고→타임라인·알림으로 확인.
 
 12. 일반 설정을 가져올 때는 버전과 호환성을 검사하고 비밀값을 가린 변경 내역을 보여 준다. 적용 결과와 오류를 표시하며 설치용 YAML 및 개인 백업과 구분한다([#35](https://github.com/CultrCamp/PDA/issues/35)).
-13. MCP 연동([#182](https://github.com/CultrCamp/PDA/issues/182)): 전송 방식·인증·비밀값 입력으로 등록→도구 발견→활성화→도구·위젯 확인→사용. OAuth2 Authorization Code는 인증 시작→IdP 콜백→토큰 저장→도구 재발견. 발견 실패·allowlist 거부·인증 필요는 원인을 구분해 표시하고 저장된 통합은 유지한다.
+13. MCP 연동([#182](https://github.com/CultrCamp/PDA/issues/182)): 전송 방식·인증·비밀값 입력으로 등록→도구 발견→활성화→도구·위젯 확인→사용. OAuth2 Authorization Code는 인증 시작→IdP 콜백→토큰 저장→도구 재발견. 발견 실패·주소 형식(HTTPS) 오류·인증 필요는 원인을 구분해 표시하고 저장된 통합은 유지한다.
 
 ## 6. UI 상태 및 접근성
 모든 비동기 기능은 loading/success/empty/error/permission denied/stale/degraded 상태를 제공. `WidgetRail`의 위젯 part는 렌더 완료 전까지 로딩 상태를 표시하고 렌더 실패·타임아웃 시 위젯을 생략한 텍스트만 표시한다. 음성 없이 모든 기능 접근 가능. 키보드 탐색, focus, 명도 대비, 버튼 레이블, 모션 감소와 음소거 지원. 스트리밍 partial과 최종을 명확히 구분, 연결 끊김 시 재접속·재생/재실행 중복 방지.

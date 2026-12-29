@@ -764,7 +764,7 @@ sequenceDiagram
 | 외부 비밀 | Provider API Key, MCP Secret·OAuth, 메일 비밀번호, OIDC client secret | 저장 자격 증명 관리 | FR-12.75, FR-12.120 |
 | 데이터 내보내기 | 디버그 콘텍스트 내보내기, 기억·설정·개인정보 내보내기 | 민감 데이터 암호화·운영 로그 제한 | FR-12.75 |
 | 파괴적 삭제 | 기억·대화 전체 삭제, 캐릭터 경험 삭제, 백업 복원·초기화 | 데이터 삭제·보존 정책 | FR-12.75 |
-| 보안 경계 | Origin·네트워크 allowlist, MCP 명령/HTTP allowlist, Cloudflare Access 경계 변경 | 외부/내부 경계·SSRF 제한 | FR-12.75 |
+| 보안 경계 | Origin·네트워크 allowlist, MCP 명령/작업 디렉터리 allowlist, Cloudflare Access 경계 변경 | 외부/내부 경계·SSRF 제한 | FR-12.75 |
 
 - Step-up은 최근 WebAuthn UV를 요구한다. 디바이스 소유 증명·장기 세션·신뢰 디바이스는 UV를 대체하지 않는다.
 - Step-up Challenge는 세션·디바이스·대상 동작·origin에 바인딩하고 단일 사용·짧은 TTL을 적용한다. UV 누락·실패·만료·재전송은 거부한다.

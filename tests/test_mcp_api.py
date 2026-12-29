@@ -33,7 +33,6 @@ def _app_with_store(
     store = InMemoryIntegrationStore()
     manager = MCPManager(
         store,
-        http_allowlist=frozenset({HTTP_HOST, "auth.example.test"}),
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
     )
@@ -189,16 +188,25 @@ def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() ->
     asyncio.run(render_plain_and_legacy())
 
 
-def test_integration_rejects_disallowed_transport_and_duplicate_label() -> None:
+def test_integration_accepts_public_https_endpoint_and_rejects_non_https() -> None:
     client, _owner = _app()
     with client:
-        bad = client.post(
+        rejected = client.post(
             "/api/v1/integrations",
-            json=_http_body(endpoint="https://evil.example.test/mcp"),
+            json=_http_body(label="insecure", endpoint="http://evil.example.test/mcp"),
             headers=_headers(client),
         )
-        assert bad.status_code == 422
-        assert bad.json()["code"] == "endpoint_not_allowed"
+        assert rejected.status_code == 422
+        assert rejected.json()["code"] == "endpoint_not_allowed"
+        arbitrary = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="arbitrary", endpoint="https://other.example.test/mcp"
+            ),
+            headers=_headers(client),
+        )
+        assert arbitrary.status_code == 201
+        assert arbitrary.json()["endpoint"] == "https://other.example.test/mcp"
         first = client.post(
             "/api/v1/integrations", json=_http_body(), headers=_headers(client)
         )
@@ -258,20 +266,32 @@ def test_http_auth_secret_is_write_only_and_validated() -> None:
         )
         assert patched_secret.status_code == 200
         assert rotated not in patched_secret.text
-        # OAuth2 token URL must pass the endpoint allowlist.
+        # OAuth2 token URL must be HTTPS; any public HTTPS host is accepted.
+        insecure_oauth = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="oauth-insecure",
+                auth_type="oauth2",
+                secret="client-secret",
+                oauth2_token_url="http://auth.example.test/token",
+                oauth2_client_id="client-id",
+            ),
+            headers=_headers(client),
+        )
+        assert insecure_oauth.status_code == 422
         oauth = client.post(
             "/api/v1/integrations",
             json=_http_body(
                 label="oauth",
                 auth_type="oauth2",
                 secret="client-secret",
-                oauth2_token_url="https://evil.example.test/token",
+                oauth2_token_url="https://auth.example.test/token",
                 oauth2_client_id="client-id",
             ),
             headers=_headers(client),
         )
-        assert oauth.status_code == 422
-        assert oauth.json()["code"] == "endpoint_not_allowed"
+        assert oauth.status_code == 201
+        assert oauth.json()["oauth2_token_url"] == "https://auth.example.test/token"
 
 
 def test_oauth2_authorization_code_start_and_invalid_callback() -> None:

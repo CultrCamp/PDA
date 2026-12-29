@@ -174,7 +174,7 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   integration_label_conflict: "같은 이름의 MCP 통합이 이미 있습니다.",
   command_not_allowed: "STDIO 실행 명령을 사용할 수 없습니다. 서버 설정을 확인해 주세요.",
   cwd_not_allowed: "STDIO 작업 디렉터리를 사용할 수 없습니다. 서버 설정을 확인해 주세요.",
-  endpoint_not_allowed: "MCP 서버 주소를 사용할 수 없습니다. HTTPS 주소인지 서버 설정을 확인해 주세요.",
+  endpoint_not_allowed: "MCP 서버 주소를 사용할 수 없습니다. HTTPS 주소인지 확인해 주세요.",
   auth_not_allowed: "MCP HTTP 통합에만 인증을 설정할 수 있습니다.",
   secret_required: "인증 방식에 필요한 비밀값을 입력해 주세요.",
   auth_header_required: "인증 헤더 이름을 확인해 주세요.",

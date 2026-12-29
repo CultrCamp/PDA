@@ -24,7 +24,6 @@ from pda_worker.sources import (
 async def setup_source(name: str, results: dict):
     manager = MCPManager(
         InMemoryIntegrationStore(),
-        http_allowlist=frozenset({"source.test"}),
         transport_factory=lambda _, _secret: MockMCPTransport(
             tools=[{"name": name}], results=results
         ),
