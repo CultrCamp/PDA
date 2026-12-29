@@ -1,5 +1,5 @@
 # AGENTS.md
-PDA 구현 에이전트 지침 | v1.3 / 2026-12-25
+PDA 구현 에이전트 지침 | v1.4 / 2026-12-29
 
 ## 0. 작업 환경 초기화 및 docs/agents 지침 준수 (필수)
 
@@ -9,7 +9,7 @@ PDA 구현 에이전트 지침 | v1.3 / 2026-12-25
 2. `git submodule status --recursive`로 서브모듈 상태를 확인한다.
 3. 초기화되지 않은 서브모듈이 있으면
    `git submodule update --init --recursive`를 실행한다.
-4. `docs/agents/general/README.md`, `docs/agents/general/requirements-traceability.md` 및 관련 지침을 읽는다.
+4. `docs/agents/general/README.md`, `docs/agents/general/workflow.md`, `docs/agents/general/requirements-traceability.md` 및 관련 지침을 읽는다.
 5. 소스코드 분석이 필요한 작업이라면 Serena를 초기화한다.
 
 `docs/agents/general/`은 Git 서브모듈이다.
@@ -518,6 +518,24 @@ Personality 추가 지시: #56은 System prompt의 베이스 저장·조회·대
 - **기존 연결 점검·정리**: 중복 방지 등으로 기존 이슈를 연결할 때도 마일스톤을 확인한다. 하위 이슈를 다른 부모로 재연결할 때는 기존 부모에 남은 다른 하위 이슈도 모두 점검하고, 마일스톤이 다른 하위 이슈는 부모 관계를 해제한 뒤 보고한다.
 - **실측 검증**: 하위 이슈 연결·해제·재연결 후에는 `gh issue view <부모> --json subIssues`와 각 하위 이슈의 `milestone`·`parent`를 조회해 마일스톤 불일치가 남지 않았는지 확인한다.
 
+### 1.3. 작업 완결성, 이슈 분해 및 작업 관리 (필수)
+
+이 절의 규칙은 `docs/agents/general/`의 관련 세부 지침과 함께 적용하는 최상위 운영 규칙이다. 기존 지침의 의미를 축소하지 않으며, 충돌 시 §0의 규칙에 따라 임의로 판단하지 않고 사용자에게 확인한다.
+
+- **표준 작업 절차**: 모든 작업에 [표준 작업 수행 절차](docs/agents/general/workflow.md)를 적용한다. 단순 작업은 작업 규모에 비례해 절차를 간소화할 수 있으나 요구사항 충족과 결과 검증 의무는 생략할 수 없다.
+- **작업 분해 의무**: 복합 요구사항은 구현에 착수하기 전에 [이슈 분해](docs/agents/general/issue-decomposition.md)의 기준과 절차에 따라 독립적으로 구현·검증 가능한 이슈로 분해한다. 상위 이슈는 모든 하위 이슈 완료와 통합 검증 전까지 완료하지 않는다.
+- **이슈 크기 판단**: 이슈 생성, 작업 계획 수립, 구현 착수 및 범위 변경 시 [이슈 크기 판단](docs/agents/general/issue-sizing.md)의 18개 항목 체크리스트(SIZE-01~SIZE-18)를 적용하고 결과를 기록한다. `UNKNOWN`을 `PASS`로 간주하지 않으며, 필수 항목이 `FAIL`이면 분해 또는 작업 범위를 재설정한다.
+- **말단 이슈 크기 원칙**: 실제 구현을 수행하는 말단 이슈는 XS 또는 S 크기를 원칙으로 한다. M은 추가 분해가 응집도·원자성·시스템 정합성을 훼손하는 경우에만 판단 근거를 기록해 허용한다. L 및 XL 크기 이슈에 직접 구현을 착수하지 않는다.
+- **이슈 작성·요구사항 추적**: 이슈는 [이슈 관리](docs/agents/general/issue-management.md)의 작성 규격을 따르고, [요구사항 추적과 최초 설치 검증](docs/agents/general/requirements-traceability.md)에 따라 승인 요구사항 → 이슈 → 구현 → 검증 증거를 연결한다. 승인 없이 요구사항을 축소·생략·대체하지 않는다.
+- **작업 상태 관리**: 복합 작업은 [작업 상태 관리](docs/agents/general/task-management.md)에 따라 작업 목록과 상태(`PENDING`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED`)를 대화 컨텍스트 밖에 지속적으로 기록한다. 구현 완료와 검증 완료를 구분한다.
+- **컨텍스트 및 작업 연속성**: [컨텍스트 및 작업 연속성](docs/agents/general/context-management.md)에 따라 컨텍스트 압축·세션 종료·에이전트 교체·작업 위임 이후에도 요구사항, 이슈 상태, 작업 기록, 관련 문서 및 실제 Git diff를 확인해 미완료 작업부터 재개한다. 이전 완료 선언을 검증 없이 신뢰하지 않는다.
+- **영향 범위 및 위험 분석**: 변경 전 [영향 범위 및 위험 분석](docs/agents/general/impact-analysis.md)으로 영향 범위와 회귀 위험을 검토한다.
+- **검증 기반 완료**: [검증 및 완료 조건](docs/agents/general/verification.md)의 완료 조건(Definition of Done)을 모두 충족하고 검증 증거를 확보한 경우에만 완료를 선언한다. 구현 여부나 주관적 판단으로 완료를 선언하지 않으며, 검증할 수 없는 작업은 완료 처리하지 않는다.
+- **최초 요구사항 최종 대조**: 완료 전 최초 사용자 요청·승인 요구사항과 실제 변경사항·검증 결과를 대조한다.
+- **실패·미검증·차단 명시**: [실패 및 장애 처리](docs/agents/general/failure-handling.md)에 따라 실패한 검증, 실행하지 않은 검증, 차단 사항을 숨기지 않고 원인·영향 범위·후속 조치를 명시한다.
+
+작업 단계별 참조: 작업 계획·분해는 `issue-decomposition.md`, `issue-sizing.md`, `issue-management.md`; 작업 상태·재개는 `task-management.md`, `context-management.md`; 변경 전 검토는 `impact-analysis.md`; 검증·완료는 `verification.md`; 실패·차단은 `failure-handling.md`; 전체 절차는 `workflow.md`를 따른다.
+
 ## 2. 저장소 경계
 ```text
 ai-companion/
@@ -588,7 +606,7 @@ ai-companion/
 - E2E는 sandbox services/mock 기반. 실제 제공자/디바이스/ARM64 검증이 안 된 항목은 pending으로 표시.
 
 ## 6. 변경 제출 형식
-작업마다 변경 요약, 대응 FR/ADR, 테스트 명령과 결과, migration/rollback, 미검증/한계, 다음 과제를 기록한다. 특이 위험이나 요구사항 변경은 사용자의 지시를 ADR에 기록한다. 단계 완료 시 ROADMAP.md exit criteria 검증. 사용자가 요청한 계획 범위를 임의로 확대하지 않는다.
+작업마다 변경 요약, 대응 FR/ADR, 테스트 명령과 결과, migration/rollback, 미검증/한계, 다음 과제를 기록한다. 특이 위험이나 요구사항 변경은 사용자의 지시를 ADR에 기록한다. 단계 완료 시 ROADMAP.md exit criteria 검증. 사용자가 요청한 계획 범위를 임의로 확대하지 않는다. 완료 판정과 미검증·차단 사항 보고는 [검증 및 완료 조건](docs/agents/general/verification.md)과 [실패 및 장애 처리](docs/agents/general/failure-handling.md)를 따른다.
 
 - 작업에 해당하는 [GitHub 이슈](docs/agents/issue-tracker.md)의 인수 기준을 확인한다. 작업을 마친 뒤 각 기준의 충족 여부를 검증하고, 충족이 확인된 항목만 이슈 본문의 체크박스를 `- [x]`로 갱신한다. 미충족 또는 미검증 항목은 `- [ ]`로 두고 사유를 작업 요약에 기록한다. 해당 작업의 인수 기준을 모두 충족하고 체크박스를 갱신한 뒤 완료를 보고한다.
 
