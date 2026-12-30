@@ -44,6 +44,7 @@ from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import LLMToolCall
+from pda_security.safe_destination import UnsafeDestinationError
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
@@ -351,9 +352,9 @@ def test_widget_discovery_failure_or_unsupported_does_not_block_registration(
         manager.discover_widgets = mixed_widgets
         with caplog.at_level(logging.WARNING):
             second = await manager.register(owner, _http("mixed"))
-        assert [item.widget_id for item in await manager.list_widgets(owner, second.id)] == [
-            "good-card"
-        ]
+        assert [
+            item.widget_id for item in await manager.list_widgets(owner, second.id)
+        ] == ["good-card"]
         warnings = [
             record.getMessage()
             for record in caplog.records
@@ -474,6 +475,36 @@ def test_disabled_integration_is_not_connected_and_fails_closed() -> None:
         )
         assert enabled.enabled is True
         assert connected == ["monitoring"]
+
+    asyncio.run(exercise())
+
+
+def test_refresh_failure_logs_underlying_transport_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        manager = _manager()
+        owner = uuid4()
+
+        async def discover(integration, config):
+            del integration, config
+            raise TransportUnavailable(
+                "endpoint_not_allowed"
+            ) from UnsafeDestinationError("private_network_blocked")
+
+        manager.discover = discover
+        with (
+            caplog.at_level(logging.WARNING, logger="pda_mcp.manager"),
+            pytest.raises(MCPServerUnavailable, match="discovery_failed"),
+        ):
+            await manager.register(owner, _http("blocked"))
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "blocked refresh failed" in message
+            and "code=endpoint_not_allowed" in message
+            and "cause=private_network_blocked" in message
+            for message in messages
+        )
 
     asyncio.run(exercise())
 

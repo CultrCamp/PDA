@@ -956,6 +956,24 @@ class MCPManager:
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code is None and isinstance(exc, TransportUnavailable):
+                code = str(exc)
+            if not code:
+                code = type(exc).__name__
+            cause = exc.__cause__
+            cause_code = (
+                getattr(cause, "code", None) or type(cause).__name__
+                if cause is not None
+                else ""
+            )
+            logger.warning(
+                "%s refresh failed integration_id=%s code=%s cause=%s",
+                integration.label,
+                integration.id,
+                str(code)[:128],
+                str(cause_code)[:128],
+            )
             raise MCPServerUnavailable("discovery_failed") from exc
         tools: list[IntegrationTool] = []
         rejected_schemas: set[str] = set()
