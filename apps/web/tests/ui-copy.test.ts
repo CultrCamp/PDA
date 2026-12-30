@@ -550,6 +550,33 @@ test("Fold and Mobile keep layout space for an empty WidgetRail", () => {
   assert.ok(railRules.length >= 2, "Fold and Mobile rail sizing rules must remain");
 });
 
+test("Mobile stage fills the workspace and the conversation sheet is translucent and resizable", () => {
+  const css = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/style.css"),
+    "utf8",
+  );
+  assert.match(
+    css,
+    /\.companion-stage\s*\{[^}]*flex:\s*1/,
+    "Mobile Live2D stage must fill the workspace down to the bottom navigation bar",
+  );
+  assert.doesNotMatch(
+    css,
+    /\.companion-stage\s*\{[^}]*height:\s*(?:272|140)px/,
+    "Mobile Live2D stage must not keep the old fixed hero height",
+  );
+  assert.match(
+    css,
+    /\.chat-workspace \.chat-pane\s*\{[^}]*color-mix\(in srgb, var\(--color-base\) 70%, transparent\)/,
+    "Mobile conversation sheet surface must be 70% opaque",
+  );
+  assert.match(
+    css,
+    /\.chat-workspace \.chat-sheet-handle\s*\{[^}]*touch-action:\s*none/,
+    "Mobile conversation sheet must expose a drag handle",
+  );
+});
+
 test("custom skin modal dismiss guard protects dirty form data", async () => {
   const { isCustomSkinFormDirty, shouldCloseCustomSkinModal } = await load(
     "/src/AppearanceSettings.tsx",

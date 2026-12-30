@@ -29,6 +29,7 @@ import type {
 import { canAttachMore, validateAttachmentFile } from "./attachments.ts";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessages } from "./ChatMessages";
+import { ChatSheetHandle } from "./ChatSheetHandle";
 import { previousAssistantReply, turnOutcome } from "./chatTurn.ts";
 import { WidgetScreen } from "./MessageContent";
 import {
@@ -214,6 +215,8 @@ export function App() {
   const [captureGaze, setCaptureGaze] = useState<GazePoint | null>(null);
   const [lastStoppedCaptureKind, setLastStoppedCaptureKind] = useState<CaptureKind | null>(null);
   const captureVideoRef = useRef<HTMLVideoElement>(null);
+  const chatWorkspaceRef = useRef<HTMLDivElement>(null);
+  const chatPaneRef = useRef<HTMLDivElement>(null);
   const capture = useCaptureController({
     videoRef: captureVideoRef,
     conversationId: conversation?.id ?? null,
@@ -1664,7 +1667,7 @@ export function App() {
               </div>
             )}
 
-            <div className="chat-workspace" data-mode={chatMode}>
+            <div className="chat-workspace" data-mode={chatMode} ref={chatWorkspaceRef}>
               {isSpeechEnabledMode(chatMode) && (
                 <section className="companion-stage" aria-label="캐릭터 스테이지">
                   <AvatarStage
@@ -1678,7 +1681,12 @@ export function App() {
                   />
                 </section>
               )}
-              <div className="chat-pane">
+              <div className="chat-pane" ref={chatPaneRef}>
+                <ChatSheetHandle
+                  workspaceRef={chatWorkspaceRef}
+                  paneRef={chatPaneRef}
+                  enabled={isSpeechEnabledMode(chatMode)}
+                />
                 <header className="drawer-header">
                   <div className="drawer-title-group">
                     <h2>대화</h2>
