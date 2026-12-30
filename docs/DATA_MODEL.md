@@ -81,6 +81,8 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 
 인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표의 인증 DDL은 Alembic `0044_normalized_auth_schema`(revision `c4a9e2f7b1d6`)로 작성하며, OIDC `auth_identity`·`oidc_provider` 테이블은 #461 범위로 보류한다.
 
+정규화 인증 저장소 연산은 세 계약 슬라이스로 나뉜다. `auth_sessions.py`는 `auth_session`과 `session_token` 패밀리(현재 토큰, Grace 이전 토큰, 폐기)를, `auth_credentials.py`는 Challenge·Passkey credential·복구 코드·Setup Token·rate-limit 시도를, `auth_devices.py`는 Owner·`auth_meta`·`auth_audit`·`auth_revocation` 폐기 원장과 Device·Device Key를 다룬다. 각 슬라이스는 PostgreSQL 연산과 동일한 계약의 인메모리 구현을 제공하며(운영 대체 아님), 모든 시간 비교는 호출자가 전달한 UTC 시각을 사용하고 저장소 오류는 `AuthUnavailable`로 변환한다.
+
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |
 |---|---|
