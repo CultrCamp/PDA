@@ -2,7 +2,7 @@
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — "ModelContextProtocole 최신 표준을 정확히 구현하도록 @to-spec 문서 업데이트한다." 앞선 MCP HTTP 진단에서 PDA 클라이언트가 비표준 메시지 형식으로 `tools/list`를 보내고 JSON-RPC 오류를 빈 도구 목록으로 해석하는 문제가 확인됐다.
 - **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md), [ADR-025](adrs/ADR-025.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-042](adrs/ADR-042.md), [ADR-043](adrs/ADR-043.md), [ADR-044](adrs/ADR-044.md), [US-17](user_story/US-17.md), [US-20](user_story/US-20.md), [US-23](user_story/US-23.md), [US-24](user_story/US-24.md)
-- **상태**: 구현·검증 완료(2026-12-30, #437·#438~#447). 검증 결과와 미검증 항목은 [작업 기록](work-orders/mcp-protocol-standard/README.md)을 따른다. DB 스키마·마이그레이션·YAML 설정 변경은 없다.
+- **상태**: 구현 완료 · 표적 통합 검증 통과 (브라우저 E2E·실제 외부 MCP·ARM64 미검증)(2026-12-30, #437·#438~#447). 검증 결과와 미검증 항목은 [작업 기록](work-orders/mcp-protocol-standard/README.md)을 따른다. DB 스키마·마이그레이션·YAML 설정 변경은 없다.
 
 ## Problem Statement
 
