@@ -25,6 +25,7 @@
 | [US-19](user_story/US-19.md) | FileStorageProvider와 첨부 저장 전환 | [FileStorageProvider와 영속 파일 저장소 스펙](file-storage-provider-spec.md) · 2026-12-30 사용자 지시 | [FR-17](srs/FR-17.md), [FR-24/25/26](srs/FR-24-25-26.md), [ADR-017](adrs/ADR-017.md), [ADR-026](adrs/ADR-026.md), [ADR-041](adrs/ADR-041.md) |
 | [US-20](user_story/US-20.md) | MCP 스키마 검증과 중립 모델 위젯 매칭 | [MCP 스키마 검증과 중립 모델 위젯 매칭 스펙](mcp-schema-widget-spec.md) · 2026-12-29 사용자 지시 · 2026-12-30 추가 지시 | [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [ADR-015](adrs/ADR-015.md), [ADR-016](adrs/ADR-016.md), [ADR-019](adrs/ADR-019.md), [ADR-038](adrs/ADR-038.md), [ADR-042](adrs/ADR-042.md) |
 | [US-21](user_story/US-21.md) | MCP HTTP 사설·루프백 주소 허용과 즉시 사용 | [MCP HTTP 사설·루프백 주소 허용 스펙](mcp-private-network-trust-spec.md) · 2026-12-30 사용자 지시 | [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-017](adrs/ADR-017.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-041](adrs/ADR-041.md), [ADR-043](adrs/ADR-043.md) |
+| [US-22](user_story/US-22.md) | MCP 2026-07-28 표준 프로토콜 구현과 레거시 호환 | [MCP 2026-07-28 표준 프로토콜 구현 스펙](mcp-protocol-standard-spec.md) · 2026-12-30 사용자 지시 | [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md), [ADR-025](adrs/ADR-025.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-042](adrs/ADR-042.md), [ADR-043](adrs/ADR-043.md), [ADR-044](adrs/ADR-044.md) |
 
 ## 번호와 추적
 

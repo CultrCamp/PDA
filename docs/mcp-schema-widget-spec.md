@@ -38,7 +38,7 @@ MCP 등록·업데이트·재발견(refresh) 때 도구별 `inputSchema`(필수)
 - **스키마 검증과 경계**: MCP가 보낸 스키마는 불신 데이터다. JSON 객체이고 `type`이 `"object"`인지, 크기와 깊이가 상한 안인지 검사한다. 원격 `$ref`와 네트워크 참조는 허용하지 않고 같은 스키마 안의 로컬 참조만 지원한다. 스키마가 잘못되었거나 상한을 넘으면 그 도구는 모델에 노출하지 않고 직접 호출도 거부한다(`tool_schema_invalid`). 한 도구의 스키마 오류 때문에 같은 연동의 다른 도구 발견이 실패하지 않는다. JSON Schema 검증은 프로젝트 의존성 정책(라이선스·ARM64·최소 의존성)을 통과한 검증기를 쓰고 검증 시간·크기 상한을 둔다.
 - **모델 호출 인수**: MCP 도구의 모델 노출 파라미터(`LLMToolDefinition.parameters`)는 저장된 `inputSchema`다. 기존의 범용 `payload` 봉투는 없앤다. `resource_id`는 계속 서버가 주입하고 모델이 보낸 `resource_id`는 거부한다. Main 프롬프트는 도구 인수를 제공된 `inputSchema`에 맞춰야 한다고 명시한다. `widget.render` 같은 서버 native 도구의 스키마는 바꾸지 않는다.
 - **인수 검증**: `ToolService`의 준비(prepare)와 실행(execute) 단계에서 모델 인수를 `inputSchema`로 검증한다. 실패하면 `invalid_arguments`로 거부하고 MCP 도구를 호출하지 않으며 감사에 남긴다. 준비 이후 스키마나 도구 정의가 바뀌면 기존처럼 `tool_definition_changed`로 실행을 거부한다. 인수 해시는 검증된 인수를 기준으로 계산한다. 인수 크기 상한(현재 16KB)은 유지한다.
-- **출력 검증**: `outputSchema`가 있는 도구는 실행 결과의 구조화 결과 객체(전송 계층이 돌려준 결과 dict, 표준 MCP의 `structuredContent`에 해당)를 `outputSchema`로 검증한다. 통과한 결과만 정상 결과로 모델과 위젯 경로에 넘긴다. 실패하면 `tool_output_invalid` 도구 오류로 처리하고 자동 재시도하지 않으며, 결과를 검증된 데이터나 위젯 데이터로 넘기지 않는다. 감사에는 오류 코드와 결과 해시만 남기고 원문은 남기지 않는다. 쓰기 효과가 있는 도구는 기존 불명확 결과 규칙(자동 재실행 금지)을 유지한다. `outputSchema`가 없는 도구는 출력 검증을 하지 않고 기존처럼 불신 데이터로만 다룬다.
+- **출력 검증**: `outputSchema`가 있는 도구는 실행 결과의 표준 MCP `structuredContent`(전송 계층이 정규화한 구조화 결과)를 `outputSchema`로 검증한다. 통과한 결과만 정상 결과로 모델과 위젯 경로에 넘긴다. 실패하면 `tool_output_invalid` 도구 오류로 처리하고 자동 재시도하지 않으며, 결과를 검증된 데이터나 위젯 데이터로 넘기지 않는다. 감사에는 오류 코드와 결과 해시만 남기고 원문은 남기지 않는다. 쓰기 효과가 있는 도구는 기존 불명확 결과 규칙(자동 재실행 금지)을 유지한다. `outputSchema`가 없는 도구는 출력 검증을 하지 않고 기존처럼 불신 데이터로만 다룬다.
 - **중립 모델 위젯 생성**: `outputSchema`가 있는 도구마다 중립 모델이 Jinja2 위젯 템플릿을 만든다. 입력은 도구 이름·설명·`inputSchema`·`outputSchema`다. 도구 설명과 스키마는 불신 데이터로 표시하고 그 안의 지시를 따르지 않게 한다. 호출은 기존 등록 LLM을 단일 Gateway/router/슬롯으로 쓰되 현재 캐릭터 페르소나·대화 이력·기억·감정/성격 엔진·도구를 컨텍스트에 넣지 않은 중립 컨텍스트다(ADR-013/020과 #12 계약의 중립 호출 방식). 프롬프트는 버전·역할·입출력 스키마 manifest를 가진 파일로 관리한다. 출력은 `template` 하나만 담은 엄격한 JSON이고 길이 상한을 둔다. 생성된 템플릿은 기존 위젯 템플릿 검증(샌드박스 파싱, 크기 상한)을 통과해야 저장한다.
 - **생성 시점과 실패 처리**: 등록·업데이트 refresh에서 도구와 스키마를 저장한 뒤, `outputSchema`가 있고 스키마·설명 지문이 바뀌었거나 매칭 위젯이 없는 도구에 대해 생성을 시도한다. 생성은 최선 노력(best-effort)이며 기존 timeout·취소·사용량/비용 정책을 따른다. Gateway가 바쁘거나 LLM을 쓸 수 없거나 생성·검증이 실패해도 MCP 등록·업데이트와 도구 사용은 실패하지 않고 계속된다. 이 경우 위젯은 없고 해당 도구 출력은 불신 데이터로 취급한다. 다음 등록·업데이트·refresh에서 다시 시도한다. 주기적 백그라운드 재생성은 두지 않는다. 생성 시도와 결과(성공/실패 코드, 스키마·템플릿 해시, 사용량)를 감사에 기록하고 원문·비밀은 남기지 않는다.
 - **1:1 매칭 저장**: 중립 모델이 만든 위젯은 `widget_registry`에 저장하되 도구와 1:1로 묶는다. `widget_registry`에 `tool_name`(nullable, 연동 내 unique), `origin`(`mcp`/`neutral`), `schema_fingerprint`를 추가한다. 생성 위젯은 `origin=neutral`, `mode=template`, 도구에서 결정적으로 파생한 `widget_id`, 도구당 최대 1개다. 스키마나 설명이 바뀌면 기존 매칭 위젯을 새 템플릿으로 교체하고 버전을 올린다. 새 템플릿 생성·검증이 실패하면 낡은 매칭 위젯을 제거해 오래된 템플릿이 쓰이지 않게 한다. 도구나 연동이 삭제되면 매칭 위젯도 삭제한다. MCP가 `widgets/list`로 제공하는 기존 위젯은 `origin=mcp`, `tool_name` 없음으로 저장한다. 중립 생성 위젯과 MCP 제공 위젯 모두 별도 capability 플래그 없이 자동으로 발견·저장된다. 비활성 연동의 도구는 노출되지 않으므로 위젯도 쓰이지 않는다.
@@ -58,7 +58,7 @@ MCP 등록·업데이트·재발견(refresh) 때 도구별 `inputSchema`(필수)
 
 ## Out of Scope
 
-- 표준 MCP JSON-RPC 전송(initialize 핸드셰이크, SSE, `Mcp-Session-Id` 등) 호환 작업.
+- 표준 MCP JSON-RPC 전송(initialize 핸드셰이크, SSE, `Mcp-Session-Id` 등) 호환 작업은 [MCP 2026-07-28 표준 프로토콜 구현 스펙](mcp-protocol-standard-spec.md)과 [ADR-044](adrs/ADR-044.md)에서 다룬다.
 - 새 MCP 데이터소스 추가, 메일 MCP 위젯 제공, 소스 프로필 MCP의 `outputSchema` 추가.
 - 마이그레이션 downgrade에서 과거 `widget_enabled` 값 복원. 컬럼만 기본값으로 되살린다.
 - 위젯 상호작용(버튼·모달), WidgetRail 레이아웃·디자인, sanitize·CSP·샌드박스 정책 변경.

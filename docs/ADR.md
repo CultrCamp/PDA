@@ -47,6 +47,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-041](adrs/ADR-041.md) | FileStorageProvider와 영속 파일 저장소 설정 | FR-17/24~26 |
 | [ADR-042](adrs/ADR-042.md) | MCP 스키마 검증과 자동 위젯 매칭 | FR-06/11/13, NFR-05/10/13 |
 | [ADR-043](adrs/ADR-043.md) | MCP HTTP 사설·루프백 주소 신뢰와 allow_private_network 의존 제거 | FR-11/16 |
+| [ADR-044](adrs/ADR-044.md) | MCP 2026-07-28 표준 프로토콜 구현과 레거시 폴백 | FR-11 |
 
 ## 상태와 번호
 

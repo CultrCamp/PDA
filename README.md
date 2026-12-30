@@ -134,6 +134,8 @@ Additional `server` fields: `redis_key_prefix`, `redis_channel_prefix`, `auth_id
 
 MCP HTTP endpoints and OAuth2 token URLs must use HTTPS and pass SSRF destination validation. Public HTTPS hosts can be registered without a separate hostname allowlist; the former `mcp_http_allowlist` server field was removed (ADR-039) and any remaining key in an existing install YAML is ignored on load and dropped on the next save. STDIO `mcp_command_allowlist` and `mcp_cwd_allowlist` remain as sandbox allowlists.
 
+MCP clients and servers speak MCP 2026-07-28 and fall back automatically to the legacy `initialize` handshake for older servers. The client sends per-request `_meta` and Streamable HTTP headers, accepts JSON or SSE responses, and uses newline-delimited JSON-RPC over a persistent STDIO process. No install YAML or database migration is required (ADR-044).
+
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 
 Key ring, VAPID, and provider key files are created on first start with `0600` permissions and excluded from git. Never commit real credentials or personal data.

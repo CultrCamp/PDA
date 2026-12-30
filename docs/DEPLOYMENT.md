@@ -90,6 +90,8 @@ providers: []
 
 **MCP HTTP endpoint allowlist 제거와 사설·루프백 주소 신뢰(ADR-039, ADR-043):** MCP HTTP endpoint와 OAuth2 토큰 URL에는 별도 hostname allowlist를 두지 않습니다. HTTPS 형식과 SSRF 목적지 검증을 통과하면 공인 HTTPS 주소는 등록 후 즉시 사용할 수 있고, 사설·루프백 주소는 `server.allow_private_network` 설정 없이 허용됩니다. metadata·link-local·unspecified·multicast·reserved 주소는 계속 차단하고 TLS 인증서 검증·리다이렉트 금지·DNS pinning을 유지합니다. 이전 설치 YAML에 남아 있는 `server.mcp_http_allowlist`는 하위 호환을 위해 읽을 때 무시되고 다음 저장 시 제거됩니다. STDIO `server.mcp_command_allowlist`·`server.mcp_cwd_allowlist`는 유지됩니다.
 
+**MCP 프로토콜 표준과 역프록시 요구사항(ADR-044):** PDA의 MCP 클라이언트·서버는 MCP 2026-07-28 표준을 사용하고 레거시 `initialize` 핸드셰이크 서버와 자동으로 호환합니다. MCP HTTP를 중계하는 역프록시·게이트웨이는 POST 본문과 함께 `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` 헤더와 레거시 `Mcp-Session-Id` 헤더를 전달해야 하며, `Accept` 헤더를 `application/json`과 `text/event-stream` 모두 유지해야 합니다. SSE 응답을 버퍼링하지 않도록 `X-Accel-Buffering: no` 같은 프록시 설정을 적용합니다. 설치 YAML·DB 스키마·마이그레이션 변경은 없습니다.
+
 1. 서버를 지정한 파일로 시작한다. 우선순위는 `--config` 인자 > `PDA_CONFIG_FILE` 환경변수 > 기본값 `deploy/config.yaml`이다.
    ```bash
    uv run --locked python -m pda_api.server --config deploy/config.yaml
