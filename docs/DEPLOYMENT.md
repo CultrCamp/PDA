@@ -88,6 +88,8 @@ providers: []
 
 **사설 네트워크 허용(`server.allow_private_network`):** 기본값은 `false`이며, 이 경우 MCP HTTP 전송과 Decision Provider 엔드포인트(설치용 YAML로 적용하는 Decision Provider 포함)는 loopback·사설·링크 로컬 등 비공개 네트워크 주소를 SSRF 방지 정책으로 차단합니다. 집 안 LAN의 MCP 서버처럼 운영자가 신뢰하는 사설 엔드포인트를 명시적으로 사용할 때만 `true`로 설정합니다. 이 값을 켜면 해당 서버 발 요청의 사설 주소 차단이 해제되어 SSRF 보호가 약화되므로 신뢰할 수 있는 엔드포인트만 등록하고 외부에 노출하지 않아야 합니다. Web Push와 알림 채널의 대상 검증은 채널별 `allow_private_network` 설정을 따릅니다.
 
+**MCP HTTP endpoint allowlist 제거(ADR-039):** MCP HTTP endpoint와 OAuth2 토큰 URL에는 별도 hostname allowlist를 두지 않습니다. HTTPS 형식과 SSRF 목적지 검증을 통과하면 공인 HTTPS 주소는 등록 후 즉시 사용할 수 있고, 사설·루프백 주소는 `server.allow_private_network: true`를 명시한 경우에만 허용됩니다. 이전 설치 YAML에 남아 있는 `server.mcp_http_allowlist`는 하위 호환을 위해 읽을 때 무시되고 다음 저장 시 제거됩니다. STDIO `server.mcp_command_allowlist`·`server.mcp_cwd_allowlist`는 유지됩니다.
+
 1. 서버를 지정한 파일로 시작한다. 우선순위는 `--config` 인자 > `PDA_CONFIG_FILE` 환경변수 > 기본값 `deploy/config.yaml`이다.
    ```bash
    uv run --locked python -m pda_api.server --config deploy/config.yaml

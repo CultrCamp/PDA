@@ -50,7 +50,6 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                 store,
                 command_allowlist=frozenset({"python"}),
                 cwd_allowlist=frozenset({"/srv/mcp"}),
-                http_allowlist=frozenset({"mcp.example.test", "auth.example.test"}),
             )
 
             async def discover(integration, config):
@@ -168,7 +167,7 @@ def test_postgres_list_tools_clamps_and_skips_legacy_rows(
             cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
             store = PostgresIntegrationStore(sessions, cipher)
             owner_a = await _owner(sessions)
-            manager = MCPManager(store, http_allowlist=frozenset({"mcp.example.test"}))
+            manager = MCPManager(store)
 
             async def discover(integration, config):
                 return []

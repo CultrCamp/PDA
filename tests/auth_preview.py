@@ -130,7 +130,6 @@ def preview():
         mcp_store,
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
-        http_allowlist=frozenset({"mcp.example.test"}),
     )
     mcp_manager.discover = mcp_discover
     mcp_manager.discover_widgets = mcp_widgets

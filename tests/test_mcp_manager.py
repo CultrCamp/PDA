@@ -80,7 +80,6 @@ def _manager() -> MCPManager:
         InMemoryIntegrationStore(),
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
-        http_allowlist=frozenset({HTTP_HOST}),
     )
 
 
@@ -320,7 +319,7 @@ def test_widget_discovery_accepts_plain_and_legacy_placement_definitions() -> No
     asyncio.run(exercise())
 
 
-def test_registration_validates_transport_allowlist_and_removal_is_isolated() -> None:
+def test_registration_validates_stdio_allowlist_and_removal_is_isolated() -> None:
     async def exercise() -> None:
         manager = _manager()
         owner = uuid4()
@@ -328,8 +327,13 @@ def test_registration_validates_transport_allowlist_and_removal_is_isolated() ->
             await manager.register(owner, _stdio(command="rm"))
         with pytest.raises(ValueError, match="endpoint_not_allowed"):
             await manager.register(
-                owner, _http(endpoint="https://evil.example.test/mcp")
+                owner, _http(endpoint="http://evil.example.test/mcp")
             )
+        arbitrary = await manager.register(
+            owner, _http("arbitrary", endpoint="https://other.example.test/mcp")
+        )
+        assert arbitrary.endpoint == "https://other.example.test/mcp"
+        await manager.remove(owner, arbitrary.id)
         first = await manager.register(owner, _http("monitoring"))
         second = await manager.register(owner, _stdio("local"))
         await manager.remove(owner, first.id)
@@ -377,7 +381,6 @@ def test_stdio_cwd_and_http_auth_secrets_are_validated(tmp_path) -> None:
             store,
             command_allowlist=frozenset({"python"}),
             cwd_allowlist=frozenset({str(allowed)}),
-            http_allowlist=frozenset({HTTP_HOST}),
         )
         owner = uuid4()
         with pytest.raises(ValueError, match="cwd_not_allowed"):
@@ -400,17 +403,17 @@ def test_stdio_cwd_and_http_auth_secrets_are_validated(tmp_path) -> None:
         assert await manager.repository.get_secret(owner, http.id) == "token-value"
         with pytest.raises(ValueError, match="secret_required"):
             await manager.update(owner, http.id, IntegrationUpdate(clear_secret=True))
-        with pytest.raises(ValueError, match="endpoint_not_allowed"):
-            await manager.register(
-                owner,
-                _http(
-                    "oauth",
-                    auth_type="oauth2",
-                    secret="client-secret",
-                    oauth2_token_url="https://evil.example.test/token",
-                    oauth2_client_id="client-id",
-                ),
-            )
+        oauth = await manager.register(
+            owner,
+            _http(
+                "oauth",
+                auth_type="oauth2",
+                secret="client-secret",
+                oauth2_token_url="https://auth.example.test/token",
+                oauth2_client_id="client-id",
+            ),
+        )
+        assert oauth.oauth2_token_url == "https://auth.example.test/token"
         await manager.remove(owner, http.id)
         assert await manager.repository.get_secret(owner, http.id) is None
 
@@ -451,7 +454,6 @@ def test_oauth2_authorization_code_flow_starts_completes_and_refreshes() -> None
 
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({"mcp.example.test", "auth.example.test"}),
             transport_factory=transport_factory,
             oauth_http_transport=httpx2.MockTransport(handler),
             validator=_public_validator(),
@@ -535,7 +537,6 @@ def test_oauth_token_exchange_and_refresh_reject_private_resolution() -> None:
         store = InMemoryIntegrationStore()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({"mcp.example.test", "auth.example.test"}),
             transport_factory=lambda integration, secret: MockMCPTransport(
                 tools=[{"name": "status"}]
             ),
@@ -591,7 +592,6 @@ def test_secret_rotation_rolls_back_when_integration_update_fails() -> None:
         store = FailingUpdateStore()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
         )
         owner = uuid4()
         created = await manager.register(
@@ -684,7 +684,6 @@ def test_untrusted_user_mcp_metadata_cannot_downgrade_effect() -> None:
         )
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         integration = await manager.register(
@@ -765,7 +764,6 @@ def test_stale_stored_server_read_is_recomputed_for_user_integration() -> None:
         owner = uuid4()
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MockMCPTransport(
                 tools=[{"name": "stale"}]
             ),
@@ -823,7 +821,6 @@ def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
         )
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         integration = await manager.register(
@@ -926,7 +923,6 @@ def test_bundled_source_preserves_effects_and_defaults_missing_to_deny() -> None
         )
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         integration = await manager.register(
@@ -992,7 +988,6 @@ def _bundled_status_manager() -> tuple[
     )
     manager = MCPManager(
         InMemoryIntegrationStore(),
-        http_allowlist=frozenset({HTTP_HOST}),
         transport_factory=lambda _, _secret: transport,
     )
     return manager, transport, _http("monitoring")
@@ -1105,7 +1100,6 @@ def test_bundled_integration_transport_change_downgrades_source_to_user() -> Non
     async def exercise() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST, "other.example.test"}),
         )
         owner = uuid4()
         created = await manager.register(
@@ -1133,7 +1127,6 @@ def test_default_transport_factory_forwards_validator_and_private_flag() -> None
         validator = _mapped_validator({HTTP_HOST: {"10.0.0.1"}})
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             validator=validator,
         )
         created = await manager.register(owner, _http("monitoring", enabled=False))
@@ -1148,7 +1141,6 @@ def test_default_transport_factory_forwards_validator_and_private_flag() -> None
         allowed_validator = _mapped_validator({HTTP_HOST: {"10.0.0.1"}})
         allowed = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             validator=allowed_validator,
             allow_private_network=True,
         )
@@ -1197,7 +1189,6 @@ def test_queued_call_rechecks_tool_snapshot_after_slot_release() -> None:
         store = InMemoryIntegrationStore()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
             max_concurrency=1,
         )
@@ -1283,7 +1274,6 @@ def test_call_tool_rechecks_tool_snapshot_after_transport_preparation() -> None:
 
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=transport_factory,
         )
         manager.discover = discover
@@ -1338,7 +1328,6 @@ def test_call_tool_rejects_integration_mutation_after_catalog_snapshot(
 
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         manager.discover = discover
@@ -1418,7 +1407,6 @@ def test_call_tool_rechecks_integration_after_transport_preparation(
 
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=transport_factory,
         )
         manager.discover = discover
@@ -1479,7 +1467,6 @@ def test_tool_service_marks_call_blocked_when_tool_disabled_before_dispatch() ->
 
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=transport_factory,
         )
         manager.discover = discover
@@ -1573,7 +1560,6 @@ def test_catalog_revalidation_converts_store_failures_to_tool_errors(
         )
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         await manager.register(owner, _http("monitoring"))
@@ -1704,7 +1690,6 @@ def test_revalidation_and_dispatch_ignore_non_definition_metadata_changes() -> N
         )
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         integration = await manager.register(
@@ -1758,7 +1743,6 @@ def test_revalidation_normalizes_oauth_refreshed_secret_ref() -> None:
         )
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST, "auth.example.test"}),
             transport_factory=lambda _, _secret: transport,
         )
         integration = await manager.register(
@@ -1809,7 +1793,6 @@ def test_catalog_revalidation_and_catalog_build_reuse_repository_snapshots() -> 
         )
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         integration = await manager.register(
@@ -1940,7 +1923,6 @@ def test_post_dispatch_adapter_failure_remains_unknown_outcome() -> None:
         )
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: transport,
         )
         await manager.register(

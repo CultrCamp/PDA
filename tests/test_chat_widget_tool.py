@@ -48,7 +48,6 @@ async def _widget_manager(
     )
     manager = MCPManager(
         integrations,
-        http_allowlist=frozenset({"mcp.example.test"}),
         transport_factory=lambda _, _secret: transport,
     )
     await manager.register(

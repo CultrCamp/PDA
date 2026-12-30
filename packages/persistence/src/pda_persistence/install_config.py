@@ -166,6 +166,22 @@ def render_install_yaml(config: InstallConfig) -> str:
     )
 
 
+_LEGACY_SERVER_KEYS = frozenset({"mcp_http_allowlist"})
+
+
+def _without_legacy_server_keys(raw: dict[str, object]) -> dict[str, object]:
+    """Drop removed server keys so existing install YAML keeps loading (ADR-039)."""
+    server = raw.get("server")
+    if not isinstance(server, dict):
+        return raw
+    if not any(key in server for key in _LEGACY_SERVER_KEYS):
+        return raw
+    cleaned = {
+        key: value for key, value in server.items() if key not in _LEGACY_SERVER_KEYS
+    }
+    return {**raw, "server": cleaned}
+
+
 def load_install_config(path: Path) -> InstallConfig:
     try:
         text = path.read_text(encoding="utf-8")
@@ -210,7 +226,7 @@ def load_install_config(path: Path) -> InstallConfig:
             ],
         )
     try:
-        return InstallConfig.model_validate(raw)
+        return InstallConfig.model_validate(_without_legacy_server_keys(raw))
     except ValidationError as exc:
         raise InstallConfigError(
             "invalid_config",

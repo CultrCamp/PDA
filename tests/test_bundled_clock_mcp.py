@@ -175,7 +175,6 @@ def test_clock_widget_capability_renders_registered_template() -> None:
         server = _clock()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MemoryBundledClient(server),
         )
         owner = uuid4()
@@ -216,7 +215,6 @@ def test_clock_tools_run_through_policy_audit_and_idempotency_wrapper() -> None:
         owner = uuid4()
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MemoryBundledClient(_clock()),
         )
         await manager.register(
@@ -315,7 +313,6 @@ def test_clock_http_transport_exposes_schemas_and_blocks_disabled_tools() -> Non
         app = StreamableHttpApp(_clock())
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda item, secret: build_transport(
                 item,
                 command_allowlist=frozenset(),
@@ -379,7 +376,6 @@ def test_clock_transport_timeout_is_enforced_by_the_manager() -> None:
         await store.create_integration(integration)
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda item, secret: StreamableHttpTransport(
                 item,
                 transport=httpx2.MockTransport(slow),

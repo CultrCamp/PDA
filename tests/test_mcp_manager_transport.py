@@ -40,7 +40,6 @@ def test_calls_share_integration_capacity_and_recheck_after_wait(
         manager = MCPManager(
             InMemoryIntegrationStore(),
             command_allowlist=frozenset({"reader"}),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: BlockingTransport(),
             max_concurrency=2,
         )
@@ -84,7 +83,6 @@ def test_manager_uses_transport_factory_for_discovery_and_calls() -> None:
         )
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda integration, _secret: transport,
         )
         owner = uuid4()
@@ -124,7 +122,6 @@ def test_manager_reports_transport_failure_as_unavailable() -> None:
 
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=broken_factory,
         )
         owner = uuid4()
@@ -147,7 +144,6 @@ def test_changed_destination_cannot_replace_a_bound_source_at_dispatch() -> None
     async def exercise() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MockMCPTransport(
                 results={"http.read": {"ok": True}}
             ),
@@ -158,11 +154,11 @@ def test_changed_destination_cannot_replace_a_bound_source_at_dispatch() -> None
         )
         with pytest.raises(ValueError, match="endpoint_not_allowed"):
             await manager.update(
-                owner, item.id, IntegrationUpdate(endpoint="https://other.invalid")
+                owner, item.id, IntegrationUpdate(endpoint="http://other.invalid")
             )
         assert await manager.get(owner, item.id) == item
         await manager.update(
-            owner, item.id, IntegrationUpdate(endpoint=f"https://{HTTP_HOST}/b")
+            owner, item.id, IntegrationUpdate(endpoint="https://other.example.test/b")
         )
         with pytest.raises(MCPServerUnavailable, match="integration_changed"):
             await manager.call_tool(
@@ -176,14 +172,17 @@ def test_a_revoked_transport_can_still_be_disabled() -> None:
     async def exercise() -> None:
         repository = InMemoryIntegrationStore()
         owner = uuid4()
-        manager = MCPManager(repository, http_allowlist=frozenset({HTTP_HOST}))
+        manager = MCPManager(repository)
         item = await manager.register(
             owner, IntegrationCreate(label="site", endpoint=f"https://{HTTP_HOST}/mcp")
         )
-        revoked = MCPManager(repository)
-        updated = await revoked.update(owner, item.id, IntegrationUpdate(enabled=False))
-        assert not updated.enabled
+        revoked = item.model_copy(update={"endpoint": "http://legacy.invalid/mcp"})
+        await repository.update_integration(revoked)
+        disabled = await manager.update(
+            owner, item.id, IntegrationUpdate(enabled=False)
+        )
+        assert not disabled.enabled
         with pytest.raises(ValueError, match="endpoint_not_allowed"):
-            await revoked.update(owner, item.id, IntegrationUpdate(enabled=True))
+            await manager.update(owner, item.id, IntegrationUpdate(enabled=True))
 
     asyncio.run(exercise())
