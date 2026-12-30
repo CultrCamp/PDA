@@ -16,7 +16,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -52,21 +51,6 @@ _SETUP_TOKEN_EXPIRED_MESSAGE = (
 )
 
 
-def _loopback_host_aliases(origin: str) -> set[str]:
-    """Return the origin netloc plus its loopback host alias with the same port."""
-    parsed = urlsplit(origin)
-    aliases = {parsed.netloc}
-    if parsed.hostname == "localhost":
-        alias = "127.0.0.1"
-    elif parsed.hostname == "127.0.0.1":
-        alias = "localhost"
-    else:
-        return aliases
-    port = parsed.port
-    aliases.add(f"{alias}:{port}" if port is not None else alias)
-    return aliases
-
-
 class BootstrapDefaults(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -94,6 +78,17 @@ class BootstrapCompleteResponse(BaseModel):
     restarting: bool
 
 
+def _request_origin(request: Request) -> str:
+    """Return the canonical origin the setup page was reached on."""
+    host = request.headers.get("host")
+    if not host:
+        return DEFAULT_ORIGIN
+    scheme = request.url.scheme
+    if scheme == "https" and host.endswith(":443"):
+        host = host[: -len(":443")]
+    return f"{scheme}://{host}"
+
+
 def create_bootstrap_setup_app(
     *,
     config_path: Path,
@@ -113,8 +108,6 @@ def create_bootstrap_setup_app(
     consumed = False
     in_flight = False
     token_lock = threading.Lock()
-    expected_origin = urlsplit(DEFAULT_ORIGIN)
-    allowed_hosts = _loopback_host_aliases(DEFAULT_ORIGIN)
     logger.warning(
         "bootstrap_setup_required config_file=%s token=stdout",
         config_path.name,
@@ -132,22 +125,6 @@ def create_bootstrap_setup_app(
         if exc.fields:
             payload["fields"] = [item.model_dump() for item in exc.fields]
         return JSONResponse(payload, status_code=exc.status_code)
-
-    def require_bootstrap_boundary(request: Request) -> None:
-        host = request.headers.get("host")
-        if request.url.scheme != expected_origin.scheme or host not in allowed_hosts:
-            raise SetupError(
-                403, "origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."
-            )
-        origin = request.headers.get("origin")
-        if origin is not None and origin != f"{expected_origin.scheme}://{host}":
-            raise SetupError(
-                403, "origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."
-            )
-        if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
-            raise SetupError(
-                403, "origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."
-            )
 
     def require_setup_token(request: Request) -> None:
         provided = request.headers.get("x-setup-token", "")
@@ -188,7 +165,7 @@ def create_bootstrap_setup_app(
             in_flight = True
 
     @app.get("/api/v1/setup/bootstrap/status")
-    async def bootstrap_status() -> BootstrapStatusResponse:
+    async def bootstrap_status(request: Request) -> BootstrapStatusResponse:
         required = not config_path.exists()
         with token_lock:
             token_expired = (
@@ -202,7 +179,7 @@ def create_bootstrap_setup_app(
             schema_version=INSTALL_SCHEMA_VERSION,
             config_file=config_path.name,
             defaults=BootstrapDefaults(
-                origin=DEFAULT_ORIGIN,
+                origin=_request_origin(request),
                 timezone=DEFAULT_TIMEZONE,
                 auth_mode="enforce",
             ),
@@ -214,7 +191,6 @@ def create_bootstrap_setup_app(
     async def validate_bootstrap(
         request: Request, body: ServerConnectionInput
     ) -> ServerValidationResponse:
-        require_bootstrap_boundary(request)
         require_setup_token(request)
         _, errors = await validate_server_connection(None, body)
         return ServerValidationResponse(valid=not errors, errors=errors)
@@ -224,7 +200,6 @@ def create_bootstrap_setup_app(
         request: Request, body: ServerConnectionInput
     ) -> BootstrapCompleteResponse:
         nonlocal consumed, in_flight, token_hash
-        require_bootstrap_boundary(request)
         if config_path.exists():
             raise SetupError(
                 409,

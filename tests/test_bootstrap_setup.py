@@ -154,6 +154,28 @@ def test_bootstrap_status_reports_expired_token_and_guidance(
         assert payload["token_guidance"] == SETUP_TOKEN_EXPIRED_MESSAGE
 
 
+@pytest.mark.parametrize(
+    ("base_url", "expected_origin"),
+    [
+        ("https://localhost:9444", "https://localhost:9444"),
+        ("https://pda.example.test", "https://pda.example.test"),
+        ("https://pda.example.test:443", "https://pda.example.test"),
+        ("https://192.168.0.10:9444", "https://192.168.0.10:9444"),
+    ],
+)
+def test_bootstrap_status_defaults_origin_to_request_host(
+    base_url: str,
+    expected_origin: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, _, _ = _app(tmp_path, capsys)
+    with TestClient(app, base_url=base_url) as client:
+        response = client.get("/api/v1/setup/bootstrap/status")
+        assert response.status_code == 200
+        assert response.json()["defaults"]["origin"] == expected_origin
+
+
 def test_bootstrap_token_ttl_uses_monotonic_clock_not_wall_clock(
     tmp_path: Path,
     postgres_dsn: str,
@@ -182,65 +204,6 @@ def test_bootstrap_token_ttl_uses_monotonic_clock_not_wall_clock(
         assert expired.json()["code"] == "setup_token_expired"
         assert expired.json()["message"] == SETUP_TOKEN_EXPIRED_MESSAGE
     assert not config_path.exists()
-
-
-@pytest.mark.parametrize(
-    ("base_url", "headers"),
-    [
-        ("https://evil.example.test", {}),
-        ("http://localhost:9444", {}),
-        ("https://127.0.0.1:9999", {}),
-        ("https://localhost:9444", {"Origin": "https://evil.example.test"}),
-        ("https://localhost:9444", {"Sec-Fetch-Site": "cross-site"}),
-        ("https://localhost:9444", {"Sec-Fetch-Site": "same-site"}),
-    ],
-)
-@pytest.mark.parametrize("endpoint", ["validate", "complete"])
-def test_bootstrap_rejects_boundary_violation(
-    endpoint: str,
-    base_url: str,
-    headers: dict[str, str],
-    tmp_path: Path,
-    postgres_dsn: str,
-    fake_redis_url: str,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    app, config_path, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
-    with TestClient(app, base_url=base_url) as client:
-        response = client.post(
-            f"/api/v1/setup/bootstrap/{endpoint}",
-            headers={"X-Setup-Token": token, **headers},
-            json=body,
-        )
-        assert response.status_code == 403
-    assert not config_path.exists()
-
-
-@pytest.mark.parametrize(
-    "base_url",
-    ["https://localhost:9444", "https://127.0.0.1:9444"],
-)
-def test_bootstrap_allows_matching_boundary_headers(
-    base_url: str,
-    tmp_path: Path,
-    postgres_dsn: str,
-    fake_redis_url: str,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    app, _, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
-    headers = {
-        "X-Setup-Token": token,
-        "Origin": base_url,
-        "Sec-Fetch-Site": "same-origin",
-    }
-    with TestClient(app, base_url=base_url) as client:
-        validated = client.post(
-            "/api/v1/setup/bootstrap/validate", headers=headers, json=body
-        )
-        assert validated.status_code == 200
-        assert validated.json() == {"valid": True, "errors": []}
 
 
 def test_bootstrap_complete_is_atomic_one_time(
