@@ -153,6 +153,35 @@ def test_install_config_loads_capture_retention_defaults_on_existing_yaml(
     assert load_install_config(round_trip) == loaded
 
 
+def test_install_config_round_trips_allow_private_network_flag(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    config = _config().model_copy(
+        update={"server": _server(allow_private_network=True)}
+    )
+    write_install_config(path, config)
+
+    loaded = load_install_config(path)
+    assert loaded.server.allow_private_network is True
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["server"]["allow_private_network"] is True
+
+    legacy = tmp_path / "legacy.yaml"
+    legacy.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "server": {
+                    "postgres_host": "db.example.test",
+                    "postgres_database": "pda",
+                    "postgres_username": "owner",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert load_install_config(legacy).server.allow_private_network is False
+
+
 def test_install_config_ignores_removed_mcp_http_allowlist_on_existing_yaml(
     tmp_path: Path,
 ) -> None:

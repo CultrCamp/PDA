@@ -22,18 +22,27 @@ ORIGIN = "http://testserver"
 HTTP_HOST = "mcp.example.test"
 
 
-def _app_with_store(
-    widget_definitions: list[dict[str, object]] | None = None,
-    tool_definitions: list[dict[str, object]] | None = None,
-) -> tuple[TestClient, UUID, InMemoryIntegrationStore, MCPManager]:
-    owner_id = uuid4()
-
+def _owner_authorizer(owner_id: UUID):
     async def authorize(request: Request):
         if request.method != "GET" and request.headers.get("origin") != ORIGIN:
             raise HTTPException(403)
         return owner_id
 
+    return authorize
+
+
+def _client_for_manager(manager: MCPManager, owner_id: UUID) -> TestClient:
+    authorize = _owner_authorizer(owner_id)
     app = create_app(authorize=authorize, origin=ORIGIN)
+    install_integrations(app, authorize, manager=manager)
+    return TestClient(app, base_url=ORIGIN)
+
+
+def _app_with_store(
+    widget_definitions: list[dict[str, object]] | None = None,
+    tool_definitions: list[dict[str, object]] | None = None,
+) -> tuple[TestClient, UUID, InMemoryIntegrationStore, MCPManager]:
+    owner_id = uuid4()
     store = InMemoryIntegrationStore()
     manager = MCPManager(
         store,
@@ -68,8 +77,7 @@ def _app_with_store(
 
     manager.discover = discover
     manager.discover_widgets = widgets
-    install_integrations(app, authorize, manager=manager)
-    return TestClient(app, base_url=ORIGIN), owner_id, store, manager
+    return _client_for_manager(manager, owner_id), owner_id, store, manager
 
 
 def _app() -> tuple[TestClient, UUID]:
@@ -236,14 +244,11 @@ def test_integration_accepts_public_https_endpoint_and_rejects_non_https() -> No
 def test_integration_private_https_endpoint_discovery_and_metadata_block() -> None:
     owner_id = uuid4()
 
-    async def authorize(request: Request):
-        if request.method != "GET" and request.headers.get("origin") != ORIGIN:
-            raise HTTPException(403)
-        return owner_id
-
     async def resolve(host: str, port: int) -> set[str]:
         del port
-        return {"192.168.1.50"} if host == "private.example.test" else {"93.184.216.34"}
+        if host == "private.example.test":
+            return {"192.168.1.50"}
+        return {"93.184.216.34"}
 
     requests: list[httpx2.Request] = []
 
@@ -263,10 +268,8 @@ def test_integration_private_https_endpoint_discovery_and_metadata_block() -> No
             },
         )
 
-    app = create_app(authorize=authorize, origin=ORIGIN)
-    store = InMemoryIntegrationStore()
     manager = MCPManager(
-        store,
+        InMemoryIntegrationStore(),
         transport_factory=lambda integration, secret: build_transport(
             integration,
             command_allowlist=frozenset(),
@@ -274,8 +277,7 @@ def test_integration_private_https_endpoint_discovery_and_metadata_block() -> No
             validator=SafeDestinationValidator(resolve_ips=resolve),
         ),
     )
-    install_integrations(app, authorize, manager=manager)
-    with TestClient(app, base_url=ORIGIN) as client:
+    with _client_for_manager(manager, owner_id) as client:
         created = client.post(
             "/api/v1/integrations",
             json=_http_body(
@@ -302,6 +304,14 @@ def test_integration_private_https_endpoint_discovery_and_metadata_block() -> No
             headers=_headers(client),
         )
         assert loopback.status_code == 201, loopback.text
+        loopback_id = loopback.json()["id"]
+        updated = client.patch(
+            f"/api/v1/integrations/{loopback_id}",
+            json={"endpoint": "https://private.example.test/mcp"},
+            headers=_headers(client),
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["endpoint"] == "https://private.example.test/mcp"
 
         before_blocked = len(requests)
         blocked = client.post(

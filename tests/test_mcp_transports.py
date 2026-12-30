@@ -8,8 +8,10 @@ import os
 import stat
 import sys
 import threading
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx2
@@ -59,6 +61,36 @@ def _integration(**overrides: object) -> Integration:
     }
     data.update(overrides)
     return Integration.model_validate(data)
+
+
+type _AsyncHandler = Callable[
+    [httpx2.Request], Coroutine[Any, Any, httpx2.Response]
+]
+
+
+def _ok_handler(calls: list[httpx2.Request]) -> _AsyncHandler:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        return httpx2.Response(200, json={"result": {"ok": True}})
+
+    return handler
+
+
+def _oauth_handler(calls: list[httpx2.Request], token: str) -> _AsyncHandler:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        if str(request.url).endswith("/token"):
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": token,
+                    "refresh_token": "refresh-token",
+                    "expires_in": 3600,
+                },
+            )
+        return httpx2.Response(200, json={"result": {"ok": True}})
+
+    return handler
 
 
 def test_mock_transport_is_isolated_and_returns_configured_results() -> None:
@@ -856,14 +888,9 @@ def test_http_transport_allows_literal_private_or_loopback_https_endpoints(
 ) -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(200, json={"result": {"ok": True}})
-
         transport = StreamableHttpTransport(
             _integration(endpoint=endpoint),
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_ok_handler(calls)),
             timeout=5.0,
             validator=_public_validator(),
         )
@@ -892,14 +919,9 @@ def test_http_transport_rejects_literal_metadata_link_local_and_reserved_endpoin
 ) -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(200, json={"result": {"ok": True}})
-
         transport = StreamableHttpTransport(
             _integration(endpoint=endpoint),
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_ok_handler(calls)),
             validator=_public_validator(),
             timeout=5.0,
         )
@@ -918,14 +940,9 @@ def test_http_transport_allows_allowlisted_host_resolving_to_private_ip(
 ) -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(200, json={"result": {"ok": True}})
-
         transport = StreamableHttpTransport(
             _integration(),
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_ok_handler(calls)),
             timeout=5.0,
             validator=_mapped_validator({"mcp.example.test": {resolved_ip}}),
         )
@@ -943,14 +960,9 @@ def test_http_transport_rejects_allowlisted_host_resolving_to_blocked_ip(
 ) -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(200, json={"result": {"ok": True}})
-
         transport = StreamableHttpTransport(
             _integration(),
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_ok_handler(calls)),
             timeout=5.0,
             validator=_mapped_validator({"mcp.example.test": {resolved_ip}}),
         )
@@ -964,15 +976,6 @@ def test_http_transport_rejects_allowlisted_host_resolving_to_blocked_ip(
 def test_http_transport_allows_private_oauth_token_url() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            if str(request.url).endswith("/oauth/token"):
-                return httpx2.Response(
-                    200, json={"access_token": "token", "expires_in": 3600}
-                )
-            return httpx2.Response(200, json={"result": {"ok": True}})
-
         integration = _integration(
             auth_type="oauth2",
             oauth2_token_url="https://192.168.1.50/oauth/token",
@@ -981,7 +984,7 @@ def test_http_transport_allows_private_oauth_token_url() -> None:
         transport = StreamableHttpTransport(
             integration,
             secret="private-client-secret",
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_oauth_handler(calls, "token")),
             validator=_mapped_validator({}),
             timeout=5.0,
         )
@@ -995,13 +998,6 @@ def test_http_transport_allows_private_oauth_token_url() -> None:
 def test_http_transport_blocks_literal_metadata_oauth_token_url() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(
-                200, json={"access_token": "token", "expires_in": 3600}
-            )
-
         integration = _integration(
             auth_type="oauth2",
             oauth2_token_url="https://169.254.169.254/oauth/token",
@@ -1010,7 +1006,7 @@ def test_http_transport_blocks_literal_metadata_oauth_token_url() -> None:
         transport = StreamableHttpTransport(
             integration,
             secret="client-secret",
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_oauth_handler(calls, "token")),
             validator=_public_validator(),
             timeout=5.0,
         )
@@ -1024,15 +1020,6 @@ def test_http_transport_blocks_literal_metadata_oauth_token_url() -> None:
 def test_http_transport_allows_oauth_token_url_resolving_private() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            if str(request.url).endswith("/oauth/token"):
-                return httpx2.Response(
-                    200, json={"access_token": "private-token", "expires_in": 3600}
-                )
-            return httpx2.Response(200, json={"result": {"ok": True}})
-
         integration = _integration(
             auth_type="oauth2",
             oauth2_token_url="https://auth.example.test/oauth/token",
@@ -1041,7 +1028,7 @@ def test_http_transport_allows_oauth_token_url_resolving_private() -> None:
         transport = StreamableHttpTransport(
             integration,
             secret="private-client-secret",
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_oauth_handler(calls, "private-token")),
             timeout=5.0,
             validator=_mapped_validator({"auth.example.test": {"10.0.0.5"}}),
         )
@@ -1055,13 +1042,6 @@ def test_http_transport_allows_oauth_token_url_resolving_private() -> None:
 def test_http_transport_blocks_oauth_token_url_resolving_metadata() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(
-                200, json={"access_token": "token", "expires_in": 3600}
-            )
-
         integration = _integration(
             auth_type="oauth2",
             oauth2_token_url="https://auth.example.test/oauth/token",
@@ -1070,7 +1050,7 @@ def test_http_transport_blocks_oauth_token_url_resolving_metadata() -> None:
         transport = StreamableHttpTransport(
             integration,
             secret="client-secret",
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_oauth_handler(calls, "token")),
             timeout=5.0,
             validator=_mapped_validator({"auth.example.test": {"169.254.169.254"}}),
         )
@@ -1084,13 +1064,6 @@ def test_http_transport_blocks_oauth_token_url_resolving_metadata() -> None:
 def test_oauth_authorization_code_blocks_metadata_token_url() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(
-                200, json={"access_token": "token", "expires_in": 3600}
-            )
-
         integration = _integration(
             auth_type="oauth2",
             oauth2_flow="authorization_code",
@@ -1105,7 +1078,7 @@ def test_oauth_authorization_code_blocks_metadata_token_url() -> None:
                 redirect_uri="https://app.example.test/callback",
                 code_verifier="verifier",
                 client_secret=None,
-                transport=httpx2.MockTransport(handler),
+                transport=httpx2.MockTransport(_oauth_handler(calls, "token")),
             )
         assert calls == []
 
@@ -1115,18 +1088,6 @@ def test_oauth_authorization_code_blocks_metadata_token_url() -> None:
 def test_oauth_authorization_code_allows_private_token_url() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
-
-        async def handler(request: httpx2.Request) -> httpx2.Response:
-            calls.append(request)
-            return httpx2.Response(
-                200,
-                json={
-                    "access_token": "code-token",
-                    "refresh_token": "refresh-token",
-                    "expires_in": 3600,
-                },
-            )
-
         integration = _integration(
             auth_type="oauth2",
             oauth2_flow="authorization_code",
@@ -1140,14 +1101,14 @@ def test_oauth_authorization_code_allows_private_token_url() -> None:
             redirect_uri="https://app.example.test/callback",
             code_verifier="verifier",
             client_secret=None,
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_oauth_handler(calls, "code-token")),
         )
         assert tokens["access_token"] == "code-token"
         refreshed = await refresh_authorization_code_token(
             integration,
             refresh_token="refresh-token",
             client_secret=None,
-            transport=httpx2.MockTransport(handler),
+            transport=httpx2.MockTransport(_oauth_handler(calls, "code-token")),
         )
         assert refreshed["access_token"] == "code-token"
         assert len(calls) == 2
@@ -1166,7 +1127,7 @@ def test_oauth_authorization_code_allows_private_token_url() -> None:
                 redirect_uri="https://app.example.test/callback",
                 code_verifier="verifier",
                 client_secret=None,
-                transport=httpx2.MockTransport(handler),
+                transport=httpx2.MockTransport(_oauth_handler(calls, "code-token")),
             )
         assert len(calls) == 2
 
@@ -1217,6 +1178,7 @@ def test_http_transport_pins_public_destination_and_disables_redirects_and_env(
     assert client_options
     assert all(options.get("trust_env") is False for options in client_options)
     assert all(options.get("follow_redirects") is False for options in client_options)
+    assert all(options.get("verify", True) is True for options in client_options)
 
 
 def test_http_transport_forwards_all_validated_addresses_for_failover(
@@ -1331,6 +1293,7 @@ def test_oauth_token_request_pins_public_destination_and_disables_redirects_and_
     assert client_options
     assert all(options.get("trust_env") is False for options in client_options)
     assert all(options.get("follow_redirects") is False for options in client_options)
+    assert all(options.get("verify", True) is True for options in client_options)
 
 
 def test_stdio_transport_stops_child_on_unexpected_read_error(

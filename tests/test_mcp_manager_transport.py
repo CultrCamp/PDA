@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Mapping
 from uuid import uuid4
 
+import httpx2
 import pytest
 
 from pda_mcp.manager import MCPManager
@@ -16,7 +17,12 @@ from pda_mcp.model import (
     MCPServerUnavailable,
 )
 from pda_mcp.store import InMemoryIntegrationStore
-from pda_mcp.transports import MockMCPTransport, TransportUnavailable
+from pda_mcp.transports import (
+    MockMCPTransport,
+    TransportUnavailable,
+    build_transport,
+)
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 
 HTTP_HOST = "mcp.example.test"
 
@@ -135,6 +141,62 @@ def test_manager_reports_transport_failure_as_unavailable() -> None:
                     }
                 ),
             )
+
+    asyncio.run(exercise())
+
+
+def test_manager_updates_and_calls_private_https_endpoint_without_private_flag() -> (
+    None
+):
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            return httpx2.Response(
+                200,
+                json={
+                    "tools": [
+                        {
+                            "name": "status",
+                            "description": "read",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ],
+                    "widgets": [],
+                    "result": {"ok": True},
+                },
+            )
+
+        async def resolve(host: str, port: int) -> set[str]:
+            del port
+            if host == "private.example.test":
+                return {"192.168.1.50"}
+            return {"93.184.216.34"}
+
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            transport_factory=lambda integration, secret: build_transport(
+                integration,
+                command_allowlist=frozenset(),
+                http_transport=httpx2.MockTransport(handler),
+                validator=SafeDestinationValidator(resolve_ips=resolve),
+            ),
+        )
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            IntegrationCreate(label="site", endpoint=f"https://{HTTP_HOST}/mcp"),
+        )
+        updated = await manager.update(
+            owner,
+            created.id,
+            IntegrationUpdate(endpoint="https://private.example.test/mcp"),
+        )
+        assert updated.endpoint == "https://private.example.test/mcp"
+        assert await manager.call_tool(owner, created.id, "status", {}) == {"ok": True}
+        assert str(calls[-1].url) == "https://private.example.test/mcp"
+        assert len(calls) >= 3
 
     asyncio.run(exercise())
 
