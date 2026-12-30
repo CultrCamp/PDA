@@ -4,7 +4,12 @@
   "active_character",
   "agent_run",
   "attachment_blob",
+  "auth_attempt",
   "auth_audit",
+  "auth_challenge",
+  "auth_meta",
+  "auth_revocation",
+  "auth_session",
   "auth_state",
   "character_activation",
   "character_bundle",
@@ -17,6 +22,8 @@
   "context_capture",
   "conversation",
   "deletion_tombstone",
+  "device",
+  "device_key",
   "embedding_space",
   "emotion_engine_owner",
   "emotion_event",
@@ -53,6 +60,7 @@
   "notification_delivery_task",
   "outbox",
   "owner",
+  "passkey_credential",
   "persona",
   "persona_traits",
   "personality_base_version",
@@ -63,6 +71,7 @@
   "provider_audit",
   "push_subscription",
   "realtime_event",
+  "recovery_code",
   "relationship_state",
   "retention_policy",
   "search_vector",
@@ -72,7 +81,9 @@
   "search_vector_personal",
   "search_vector_self",
   "secret_ref",
+  "session_token",
   "settings",
+  "setup_token",
   "target",
   "target_dependency",
   "tool_audit",
@@ -237,6 +248,26 @@
    "attachment_blob"
   ],
   [
+   "auth_attempt_bucket_hash_not_null",
+   "auth_attempt"
+  ],
+  [
+   "auth_attempt_id_not_null",
+   "auth_attempt"
+  ],
+  [
+   "auth_attempt_occurred_at_not_null",
+   "auth_attempt"
+  ],
+  [
+   "auth_attempt_pkey",
+   "auth_attempt"
+  ],
+  [
+   "auth_audit_assurance_level_check",
+   "auth_audit"
+  ],
+  [
    "auth_audit_event_not_null",
    "auth_audit"
   ],
@@ -267,6 +298,214 @@
   [
    "auth_audit_trace_id_not_null",
    "auth_audit"
+  ],
+  [
+   "auth_challenge_binding_id_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_binding_type_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_challenge_hash_key",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_challenge_hash_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_created_at_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_device_id_fkey",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_expires_at_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_expires_check",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_id_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_pkey",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_purpose_check",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_purpose_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_session_id_fkey",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_state_not_null",
+   "auth_challenge"
+  ],
+  [
+   "auth_meta_pkey",
+   "auth_meta"
+  ],
+  [
+   "auth_meta_revocation_high_water_check",
+   "auth_meta"
+  ],
+  [
+   "auth_meta_revocation_high_water_not_null",
+   "auth_meta"
+  ],
+  [
+   "auth_meta_schema_version_check",
+   "auth_meta"
+  ],
+  [
+   "auth_meta_schema_version_not_null",
+   "auth_meta"
+  ],
+  [
+   "auth_meta_singleton_check",
+   "auth_meta"
+  ],
+  [
+   "auth_meta_singleton_not_null",
+   "auth_meta"
+  ],
+  [
+   "auth_revocation_actor_check",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_actor_not_null",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_entity_id_not_null",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_entity_type_check",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_entity_type_not_null",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_id_not_null",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_pkey",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_reason_check",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_reason_not_null",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_revoked_at_not_null",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_trace_id_not_null",
+   "auth_revocation"
+  ],
+  [
+   "auth_session_absolute_expires_at_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_absolute_expires_check",
+   "auth_session"
+  ],
+  [
+   "auth_session_auth_method_check",
+   "auth_session"
+  ],
+  [
+   "auth_session_auth_method_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_binding_device_check",
+   "auth_session"
+  ],
+  [
+   "auth_session_binding_level_check",
+   "auth_session"
+  ],
+  [
+   "auth_session_binding_level_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_device_id_fkey",
+   "auth_session"
+  ],
+  [
+   "auth_session_id_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_initial_credential_id_fkey",
+   "auth_session"
+  ],
+  [
+   "auth_session_issued_at_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_last_activity_at_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_owner_id_fkey",
+   "auth_session"
+  ],
+  [
+   "auth_session_owner_id_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_pkey",
+   "auth_session"
+  ],
+  [
+   "auth_session_recovery_binding_check",
+   "auth_session"
+  ],
+  [
+   "auth_session_recovery_not_null",
+   "auth_session"
+  ],
+  [
+   "auth_session_revoked_reason_check",
+   "auth_session"
+  ],
+  [
+   "auth_session_version_check",
+   "auth_session"
+  ],
+  [
+   "auth_session_version_not_null",
+   "auth_session"
   ],
   [
    "auth_state_pkey",
@@ -943,6 +1182,134 @@
   [
    "deletion_tombstone_version_not_null",
    "deletion_tombstone"
+  ],
+  [
+   "device_assurance_level_check",
+   "device"
+  ],
+  [
+   "device_assurance_level_not_null",
+   "device"
+  ],
+  [
+   "device_capabilities_not_null",
+   "device"
+  ],
+  [
+   "device_client_type_not_null",
+   "device"
+  ],
+  [
+   "device_created_at_not_null",
+   "device"
+  ],
+  [
+   "device_id_not_null",
+   "device"
+  ],
+  [
+   "device_key_algorithm_not_null",
+   "device_key"
+  ],
+  [
+   "device_key_created_at_not_null",
+   "device_key"
+  ],
+  [
+   "device_key_device_id_fkey",
+   "device_key"
+  ],
+  [
+   "device_key_device_id_not_null",
+   "device_key"
+  ],
+  [
+   "device_key_id_not_null",
+   "device_key"
+  ],
+  [
+   "device_key_key_id_key",
+   "device_key"
+  ],
+  [
+   "device_key_key_id_not_null",
+   "device_key"
+  ],
+  [
+   "device_key_pkey",
+   "device_key"
+  ],
+  [
+   "device_key_protection_check",
+   "device_key"
+  ],
+  [
+   "device_key_protection_not_null",
+   "device_key"
+  ],
+  [
+   "device_key_public_key_jwk_not_null",
+   "device_key"
+  ],
+  [
+   "device_key_revoked_reason_check",
+   "device_key"
+  ],
+  [
+   "device_key_rotated_from_key_id_fkey",
+   "device_key"
+  ],
+  [
+   "device_key_rotated_from_not_self_check",
+   "device_key"
+  ],
+  [
+   "device_name_check",
+   "device"
+  ],
+  [
+   "device_name_not_null",
+   "device"
+  ],
+  [
+   "device_owner_id_fkey",
+   "device"
+  ],
+  [
+   "device_owner_id_not_null",
+   "device"
+  ],
+  [
+   "device_pkey",
+   "device"
+  ],
+  [
+   "device_revoked_reason_check",
+   "device"
+  ],
+  [
+   "device_revoked_state_check",
+   "device"
+  ],
+  [
+   "device_trust_expiry_check",
+   "device"
+  ],
+  [
+   "device_trust_state_check",
+   "device"
+  ],
+  [
+   "device_trust_state_not_null",
+   "device"
+  ],
+  [
+   "device_version_check",
+   "device"
+  ],
+  [
+   "device_version_not_null",
+   "device"
   ],
   [
    "embedding_space_created_at_not_null",
@@ -3281,6 +3648,66 @@
    "owner"
   ],
   [
+   "passkey_credential_created_at_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_credential_id_key",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_credential_id_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_flags_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_id_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_label_check",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_label_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_owner_id_fkey",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_owner_id_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_pkey",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_public_key_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_revoked_reason_check",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_sign_count_check",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_sign_count_not_null",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_transports_not_null",
+   "passkey_credential"
+  ],
+  [
    "persona_base_prompt_envelope",
    "persona_traits"
   ],
@@ -3953,6 +4380,54 @@
    "realtime_event"
   ],
   [
+   "recovery_code_created_at_not_null",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_digest_not_null",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_expires_at_not_null",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_expires_check",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_generation_check",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_generation_not_null",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_id_not_null",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_owner_id_fkey",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_owner_id_not_null",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_pkey",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_salt_not_null",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_terminal_state_check",
+   "recovery_code"
+  ],
+  [
    "relationship_state_affection_check",
    "relationship_state"
   ],
@@ -4373,6 +4848,46 @@
    "secret_ref"
   ],
   [
+   "session_token_csrf_hash_not_null",
+   "session_token"
+  ],
+  [
+   "session_token_grace_expiry_check",
+   "session_token"
+  ],
+  [
+   "session_token_grace_pair_check",
+   "session_token"
+  ],
+  [
+   "session_token_id_not_null",
+   "session_token"
+  ],
+  [
+   "session_token_issued_at_not_null",
+   "session_token"
+  ],
+  [
+   "session_token_pkey",
+   "session_token"
+  ],
+  [
+   "session_token_session_id_fkey",
+   "session_token"
+  ],
+  [
+   "session_token_session_id_not_null",
+   "session_token"
+  ],
+  [
+   "session_token_token_hash_key",
+   "session_token"
+  ],
+  [
+   "session_token_token_hash_not_null",
+   "session_token"
+  ],
+  [
    "settings_key_not_null",
    "settings"
   ],
@@ -4407,6 +4922,18 @@
   [
    "settings_version_not_null",
    "settings"
+  ],
+  [
+   "setup_token_expires_at_not_null",
+   "setup_token"
+  ],
+  [
+   "setup_token_pkey",
+   "setup_token"
+  ],
+  [
+   "setup_token_token_hash_not_null",
+   "setup_token"
   ],
   [
    "target_check",
@@ -4931,8 +5458,76 @@
    "attachment_blob"
   ],
   [
+   "auth_attempt_bucket_time",
+   "auth_attempt"
+  ],
+  [
+   "auth_attempt_occurred_at",
+   "auth_attempt"
+  ],
+  [
+   "auth_attempt_pkey",
+   "auth_attempt"
+  ],
+  [
    "auth_audit_pkey",
    "auth_audit"
+  ],
+  [
+   "auth_challenge_challenge_hash_key",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_device",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_expires_at",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_pkey",
+   "auth_challenge"
+  ],
+  [
+   "auth_challenge_session",
+   "auth_challenge"
+  ],
+  [
+   "auth_meta_pkey",
+   "auth_meta"
+  ],
+  [
+   "auth_revocation_entity",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_pkey",
+   "auth_revocation"
+  ],
+  [
+   "auth_revocation_revoked_at",
+   "auth_revocation"
+  ],
+  [
+   "auth_session_active_expiry",
+   "auth_session"
+  ],
+  [
+   "auth_session_device",
+   "auth_session"
+  ],
+  [
+   "auth_session_initial_credential",
+   "auth_session"
+  ],
+  [
+   "auth_session_owner_issued",
+   "auth_session"
+  ],
+  [
+   "auth_session_pkey",
+   "auth_session"
   ],
   [
    "auth_state_pkey",
@@ -5045,6 +5640,34 @@
   [
    "deletion_tombstone_pkey",
    "deletion_tombstone"
+  ],
+  [
+   "device_key_device",
+   "device_key"
+  ],
+  [
+   "device_key_device_active",
+   "device_key"
+  ],
+  [
+   "device_key_key_id_key",
+   "device_key"
+  ],
+  [
+   "device_key_pkey",
+   "device_key"
+  ],
+  [
+   "device_owner",
+   "device"
+  ],
+  [
+   "device_owner_trust_state",
+   "device"
+  ],
+  [
+   "device_pkey",
+   "device"
   ],
   [
    "embedding_space_active",
@@ -5467,6 +6090,22 @@
    "owner"
   ],
   [
+   "passkey_credential_credential_id_key",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_owner",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_owner_active",
+   "passkey_credential"
+  ],
+  [
+   "passkey_credential_pkey",
+   "passkey_credential"
+  ],
+  [
    "persona_id_owner_id_key",
    "persona"
   ],
@@ -5577,6 +6216,18 @@
   [
    "realtime_event_pkey",
    "realtime_event"
+  ],
+  [
+   "recovery_code_active",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_owner_generation",
+   "recovery_code"
+  ],
+  [
+   "recovery_code_pkey",
+   "recovery_code"
   ],
   [
    "relationship_state_pkey",
@@ -5791,8 +6442,32 @@
    "secret_ref"
   ],
   [
+   "session_token_current_unique",
+   "session_token"
+  ],
+  [
+   "session_token_pkey",
+   "session_token"
+  ],
+  [
+   "session_token_session",
+   "session_token"
+  ],
+  [
+   "session_token_token_hash_key",
+   "session_token"
+  ],
+  [
    "settings_pkey",
    "settings"
+  ],
+  [
+   "setup_token_expires_at",
+   "setup_token"
+  ],
+  [
+   "setup_token_pkey",
+   "setup_token"
   ],
   [
    "target_active_slug",
@@ -6007,8 +6682,44 @@
    "NO"
   ],
   [
+   "auth_attempt",
+   "bucket_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_attempt",
+   "id",
+   "bigint",
+   "NO"
+  ],
+  [
+   "auth_attempt",
+   "occurred_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
    "auth_audit",
    "actor_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "auth_audit",
+   "assurance_level",
+   "smallint",
+   "YES"
+  ],
+  [
+   "auth_audit",
+   "credential_id",
+   "text",
+   "YES"
+  ],
+  [
+   "auth_audit",
+   "device_id",
    "uuid",
    "YES"
   ],
@@ -6032,6 +6743,12 @@
   ],
   [
    "auth_audit",
+   "key_id",
+   "text",
+   "YES"
+  ],
+  [
+   "auth_audit",
    "occurred_at",
    "timestamp with time zone",
    "NO"
@@ -6041,6 +6758,12 @@
    "outcome",
    "text",
    "NO"
+  ],
+  [
+   "auth_audit",
+   "reason",
+   "text",
+   "YES"
   ],
   [
    "auth_audit",
@@ -6064,6 +6787,234 @@
    "auth_audit",
    "trace_id",
    "uuid",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "action_hash",
+   "text",
+   "YES"
+  ],
+  [
+   "auth_challenge",
+   "binding_id",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "binding_type",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "challenge_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "consumed_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "auth_challenge",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "device_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "auth_challenge",
+   "expires_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "purpose",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_challenge",
+   "session_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "auth_challenge",
+   "state",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "auth_meta",
+   "restore_guard_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "auth_meta",
+   "revocation_high_water",
+   "bigint",
+   "NO"
+  ],
+  [
+   "auth_meta",
+   "schema_version",
+   "integer",
+   "NO"
+  ],
+  [
+   "auth_meta",
+   "singleton",
+   "boolean",
+   "NO"
+  ],
+  [
+   "auth_revocation",
+   "actor",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_revocation",
+   "entity_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "auth_revocation",
+   "entity_type",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_revocation",
+   "id",
+   "bigint",
+   "NO"
+  ],
+  [
+   "auth_revocation",
+   "reason",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_revocation",
+   "revoked_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "auth_revocation",
+   "trace_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "absolute_expires_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "auth_method",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "binding_level",
+   "smallint",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "device_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "auth_session",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "initial_credential_id",
+   "uuid",
+   "YES"
+  ],
+  [
+   "auth_session",
+   "issued_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "last_activity_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "last_proof_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "auth_session",
+   "last_verified_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "auth_session",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "recovery",
+   "boolean",
+   "NO"
+  ],
+  [
+   "auth_session",
+   "revoked_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "auth_session",
+   "revoked_reason",
+   "text",
+   "YES"
+  ],
+  [
+   "auth_session",
+   "version",
+   "integer",
    "NO"
   ],
   [
@@ -6773,6 +7724,174 @@
    "version",
    "bigint",
    "NO"
+  ],
+  [
+   "device",
+   "assurance_level",
+   "smallint",
+   "NO"
+  ],
+  [
+   "device",
+   "capabilities",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "device",
+   "client_type",
+   "text",
+   "NO"
+  ],
+  [
+   "device",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "device",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "device",
+   "last_proof_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device",
+   "last_seen_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device",
+   "name",
+   "text",
+   "NO"
+  ],
+  [
+   "device",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "device",
+   "revoked_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device",
+   "revoked_reason",
+   "text",
+   "YES"
+  ],
+  [
+   "device",
+   "trust_established_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device",
+   "trust_expires_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device",
+   "trust_state",
+   "text",
+   "NO"
+  ],
+  [
+   "device",
+   "version",
+   "integer",
+   "NO"
+  ],
+  [
+   "device_key",
+   "algorithm",
+   "text",
+   "NO"
+  ],
+  [
+   "device_key",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "device_key",
+   "device_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "device_key",
+   "expires_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device_key",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "device_key",
+   "key_id",
+   "text",
+   "NO"
+  ],
+  [
+   "device_key",
+   "last_used_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device_key",
+   "protection",
+   "text",
+   "NO"
+  ],
+  [
+   "device_key",
+   "public_key_jwk",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "device_key",
+   "retired_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device_key",
+   "revoked_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "device_key",
+   "revoked_reason",
+   "text",
+   "YES"
+  ],
+  [
+   "device_key",
+   "rotated_from_key_id",
+   "uuid",
+   "YES"
   ],
   [
    "embedding_space",
@@ -9212,6 +10331,12 @@
   ],
   [
    "owner",
+   "display_name",
+   "text",
+   "YES"
+  ],
+  [
+   "owner",
    "event_sequence",
    "bigint",
    "NO"
@@ -9226,6 +10351,102 @@
    "owner",
    "singleton",
    "boolean",
+   "NO"
+  ],
+  [
+   "owner",
+   "updated_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "passkey_credential",
+   "aaguid",
+   "uuid",
+   "YES"
+  ],
+  [
+   "passkey_credential",
+   "backup_eligible",
+   "boolean",
+   "YES"
+  ],
+  [
+   "passkey_credential",
+   "backup_state",
+   "boolean",
+   "YES"
+  ],
+  [
+   "passkey_credential",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "credential_id",
+   "text",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "flags",
+   "integer",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "label",
+   "text",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "last_used_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "passkey_credential",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "public_key",
+   "bytea",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "revoked_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "passkey_credential",
+   "revoked_reason",
+   "text",
+   "YES"
+  ],
+  [
+   "passkey_credential",
+   "sign_count",
+   "bigint",
+   "NO"
+  ],
+  [
+   "passkey_credential",
+   "transports",
+   "ARRAY",
    "NO"
   ],
   [
@@ -9919,6 +11140,60 @@
    "NO"
   ],
   [
+   "recovery_code",
+   "created_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "recovery_code",
+   "digest",
+   "text",
+   "NO"
+  ],
+  [
+   "recovery_code",
+   "expires_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "recovery_code",
+   "generation",
+   "integer",
+   "NO"
+  ],
+  [
+   "recovery_code",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "recovery_code",
+   "owner_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "recovery_code",
+   "revoked_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "recovery_code",
+   "salt",
+   "text",
+   "NO"
+  ],
+  [
+   "recovery_code",
+   "used_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
    "relationship_state",
    "affection",
    "double precision",
@@ -10327,6 +11602,54 @@
    "NO"
   ],
   [
+   "session_token",
+   "csrf_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "session_token",
+   "grace_expires_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "session_token",
+   "id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "session_token",
+   "issued_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "session_token",
+   "retired_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "session_token",
+   "revoked_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "session_token",
+   "session_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "session_token",
+   "token_hash",
+   "text",
+   "NO"
+  ],
+  [
    "settings",
    "key",
    "text",
@@ -10360,6 +11683,24 @@
    "settings",
    "version",
    "bigint",
+   "NO"
+  ],
+  [
+   "setup_token",
+   "consumed_at",
+   "timestamp with time zone",
+   "YES"
+  ],
+  [
+   "setup_token",
+   "expires_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "setup_token",
+   "token_hash",
+   "text",
    "NO"
   ],
   [
@@ -11023,5 +12364,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "a6e1079cee78166d3a40bb1541aa8532ec200de3a1a4edaf5ef4bea923c0cbe8"
+ "definitions_digest": "029be52f57f9a229023f2bbcc1fdbd030d22b234935a80e206c6f22262271406"
 }

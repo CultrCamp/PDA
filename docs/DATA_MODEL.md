@@ -58,20 +58,19 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 ### 2.1 계정·구성
 | 테이블 | 주요 속성/제약 |
 |---|---|
-| owner | id, singleton_key(unique), display_name, preferences, created_at, updated_at |
-| auth_identity | owner_id, type(OIDC), issuer, subject, linked_at, active; (issuer,subject) unique for OIDC |
+| owner | id, singleton(unique), display_name(nullable), event_sequence, created_at, updated_at(nullable) |
+| auth_state | singleton, state(jsonb schema_version=1); 0044 전환 호환 기간 동안 보존 |
 | passkey_credential | id, owner_id, credential_id unique, public_key, aaguid, transports, sign_count, flags, backup_eligible, backup_state, label, created_at, last_used_at, revoked_at, revoked_reason |
-| oidc_provider | provider_key unique, issuer, client_id, credential_ref, scopes, enabled, discovery metadata version; redirect config |
 | device | id, owner_id, name, client_type, assurance_level, trust_state(pending/trusted/expired/revoked), trust_established_at, trust_expires_at, created_at, last_seen_at, last_proof_at, capabilities(jsonb), revoked_at, revoked_reason, version |
 | device_key | id, device_id, key_id unique, public_key_jwk, algorithm, protection(software_non_extractable/browser_managed/hardware_backed/unknown), created_at, last_used_at, expires_at, rotated_from_key_id, retired_at, revoked_at, revoked_reason |
-| session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
+| auth_session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
 | session_token | id, session_id, token_hash unique, csrf_hash, issued_at, retired_at, grace_expires_at, revoked_at; 세션당 현재 토큰 1개 부분 unique |
-| challenge | id, purpose(setup/login/register/reauth/device_register/device_proof/device_key_rotate/recovery/connection_ticket), challenge_hash unique, state(jsonb), binding_type, binding_id, session_id(nullable), device_id(nullable), action_hash(nullable), created_at, expires_at, consumed_at |
+| auth_challenge | id, purpose(setup/login/register/reauth/device_register/device_proof/device_key_rotate/recovery/connection_ticket), challenge_hash unique, state(jsonb), binding_type, binding_id, session_id(nullable), device_id(nullable), action_hash(nullable), created_at, expires_at, consumed_at |
 | recovery_code | id, owner_id, generation, salt, digest, created_at, expires_at, used_at, revoked_at |
 | setup_token | token_hash, expires_at, consumed_at; only setup_pending state |
-| auth_attempt | bucket_hash, occurred_at; 실패 인증 시도 rate limit 인덱스 |
-| auth_audit | id, event, outcome, trace_id, occurred_at, actor_id, session_id, target_id, status_code, error_code, device_id(nullable), credential_id(nullable), key_id(nullable), assurance_level(nullable), reason(nullable); append-only |
-| auth_revocation | id(bigserial), entity_type, entity_id, revoked_at, reason, actor, trace_id; append-only 폐기 원장 |
+| auth_attempt | id(bigint identity), bucket_hash, occurred_at; 실패 인증 시도 rate limit 인덱스 |
+| auth_audit | id(bigint identity), event, outcome, trace_id, occurred_at, actor_id, session_id, target_id, status_code, error_code, device_id(nullable), credential_id(nullable), key_id(nullable), assurance_level(nullable), reason(nullable); append-only |
+| auth_revocation | id(bigint identity), entity_type, entity_id, revoked_at, reason, actor, trace_id; append-only 폐기 원장 |
 | auth_meta | singleton, schema_version, revocation_high_water, restore_guard_at |
 | settings | scope,key,value/schema_version, updated_by, version; unique(scope,key). 서버 전역 IANA 타임존은 scope=`server`, key=`timezone` 행에 저장하고 설치용 YAML `server.timezone`과 함께 유지한다 |
 | provider | provider_key unique per owner, adapter_type(openai_compatible·typecast·rest_decisions_v1·typesafe_systemone_v1 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision/decision), capability_models(jsonb schema_version; models, settings, queue, decision), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
@@ -80,7 +79,7 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
 | provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
 
-인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
+인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표의 인증 DDL은 Alembic `0044_normalized_auth_schema`(revision `c4a9e2f7b1d6`)로 작성하며, OIDC `auth_identity`·`oidc_provider` 테이블은 #461 범위로 보류한다.
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |

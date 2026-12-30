@@ -79,6 +79,7 @@ EXPECTED_ORDER = [
     "0041_integration_tool_effect_default.sql",
     "0042_chat_submission_backfill.sql",
     "0043_mcp_tool_schema_widget_match.sql",
+    "0044_normalized_auth_schema.sql",
 ]
 
 
