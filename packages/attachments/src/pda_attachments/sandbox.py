@@ -6,8 +6,8 @@ import asyncio
 import base64
 import json
 import os
+import subprocess
 import sys
-from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 
@@ -35,6 +35,29 @@ def _worker_environment() -> dict[str, str]:
     return env
 
 
+def _run_worker(payload: bytes, timeout: float) -> tuple[int, bytes]:
+    """Run the parser worker outside the event loop.
+
+    Uvicorn uses SelectorEventLoop on Windows when reload or multiple workers
+    are enabled, and that loop cannot create asyncio subprocesses. Running
+    subprocess.run in a worker thread works with every event loop.
+    """
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-m", "pda_attachments.worker"],
+            input=payload,
+            capture_output=True,
+            env=_worker_environment(),
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise AttachmentError("parse_timeout") from None
+    except OSError:
+        raise AttachmentError("parse_failed") from None
+    return completed.returncode, completed.stdout
+
+
 async def parse_in_sandbox(
     data: bytes,
     filename: str,
@@ -52,28 +75,10 @@ async def parse_in_sandbox(
             "limits": asdict(limits),
         }
     ).encode("utf-8")
-    try:
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "pda_attachments.worker",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_worker_environment(),
-        )
-    except OSError:
-        raise AttachmentError("parse_failed") from None
-    try:
-        stdout, _stderr = await asyncio.wait_for(
-            process.communicate(payload), timeout=limits.parse_timeout_seconds
-        )
-    except TimeoutError:
-        with suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
-        raise AttachmentError("parse_timeout") from None
-    if process.returncode != 0:
+    returncode, stdout = await asyncio.to_thread(
+        _run_worker, payload, limits.parse_timeout_seconds
+    )
+    if returncode != 0:
         raise AttachmentError("parse_failed")
     try:
         response = json.loads(stdout)

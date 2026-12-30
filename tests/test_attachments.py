@@ -478,6 +478,21 @@ def test_parser_runs_in_isolated_subprocess_and_enforces_timeout() -> None:
     asyncio.run(run())
 
 
+def test_parser_does_not_need_event_loop_subprocess_support(monkeypatch) -> None:
+    """Windows reload mode runs a SelectorEventLoop that cannot spawn subprocesses."""
+
+    async def unsupported(*_args: object, **_kwargs: object) -> None:
+        raise NotImplementedError
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unsupported)
+
+    async def run() -> None:
+        parsed = await parse_in_sandbox(png_bytes(2, 2), "a.png", "image/png")
+        assert (parsed.kind, parsed.image_width) == ("image", 2)
+
+    asyncio.run(run())
+
+
 def test_attachment_limits_validate_parser_memory_bound() -> None:
     assert AttachmentLimits().max_parser_memory_bytes == 256 * 1024 * 1024
     for value in (0, -1, True):
