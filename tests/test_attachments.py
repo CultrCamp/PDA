@@ -5,6 +5,8 @@ import base64
 import io
 import struct
 import sys
+import threading
+import time
 import types
 import zipfile
 import zlib
@@ -489,6 +491,77 @@ def test_parser_does_not_need_event_loop_subprocess_support(monkeypatch) -> None
     async def run() -> None:
         parsed = await parse_in_sandbox(png_bytes(2, 2), "a.png", "image/png")
         assert (parsed.kind, parsed.image_width) == ("image", 2)
+
+    asyncio.run(run())
+
+
+class _BlockingProcess:
+    """Fake Popen that finishes only after kill()."""
+
+    def __init__(self) -> None:
+        self.returncode: int | None = None
+        self.killed = False
+        self._release = threading.Event()
+        self.finished = threading.Event()
+
+    def communicate(
+        self, input: bytes | None = None, timeout: float | None = None
+    ) -> tuple[bytes, bytes]:
+        del input, timeout
+        self._release.wait(timeout=30)
+        self.returncode = -9 if self.killed else 0
+        self.finished.set()
+        return b"", b""
+
+    def kill(self) -> None:
+        self.killed = True
+        self._release.set()
+
+
+def test_parser_cancellation_kills_worker_and_joins_thread(monkeypatch) -> None:
+    process = _BlockingProcess()
+    monkeypatch.setattr("pda_attachments.sandbox._spawn_worker", lambda: process)
+
+    async def run() -> None:
+        task = asyncio.create_task(
+            parse_in_sandbox(
+                b"hello",
+                "notes.txt",
+                "text/plain",
+                AttachmentLimits(parse_timeout_seconds=30),
+            )
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert process.killed
+        assert process.finished.is_set()
+
+    asyncio.run(run())
+
+
+def test_parser_cancellation_stops_real_worker_promptly(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "pda_attachments.sandbox._worker_command",
+        lambda: [sys.executable, "-c", "import time; time.sleep(5)"],
+    )
+
+    async def run() -> None:
+        task = asyncio.create_task(
+            parse_in_sandbox(
+                b"hello",
+                "notes.txt",
+                "text/plain",
+                AttachmentLimits(parse_timeout_seconds=30),
+            )
+        )
+        await asyncio.sleep(0.2)
+        started = time.monotonic()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert time.monotonic() - started < 2
 
     asyncio.run(run())
 

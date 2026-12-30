@@ -35,27 +35,52 @@ def _worker_environment() -> dict[str, str]:
     return env
 
 
-def _run_worker(payload: bytes, timeout: float) -> tuple[int, bytes]:
-    """Run the parser worker outside the event loop.
+def _worker_command() -> list[str]:
+    return [sys.executable, "-m", "pda_attachments.worker"]
+
+
+def _spawn_worker() -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        _worker_command(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_worker_environment(),
+    )
+
+
+def _terminate(process: subprocess.Popen[bytes]) -> None:
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
+def _communicate_worker(
+    process: subprocess.Popen[bytes], payload: bytes, timeout: float
+) -> tuple[int, bytes]:
+    """Communicate with the parser worker outside the event loop.
 
     Uvicorn uses SelectorEventLoop on Windows when reload or multiple workers
-    are enabled, and that loop cannot create asyncio subprocesses. Running
-    subprocess.run in a worker thread works with every event loop.
+    are enabled, and that loop cannot create asyncio subprocesses. Communicating
+    in a worker thread works with every event loop while keeping the process
+    handle available to terminate it when the caller is cancelled.
     """
     try:
-        completed = subprocess.run(
-            [sys.executable, "-m", "pda_attachments.worker"],
-            input=payload,
-            capture_output=True,
-            env=_worker_environment(),
-            timeout=timeout,
-            check=False,
-        )
+        stdout, _stderr = process.communicate(payload, timeout=timeout)
     except subprocess.TimeoutExpired:
+        _terminate(process)
+        try:
+            process.communicate()
+        except OSError, ValueError:
+            pass
         raise AttachmentError("parse_timeout") from None
     except OSError:
+        _terminate(process)
         raise AttachmentError("parse_failed") from None
-    return completed.returncode, completed.stdout
+    if process.returncode is None:
+        raise AttachmentError("parse_failed")
+    return process.returncode, stdout
 
 
 async def parse_in_sandbox(
@@ -75,9 +100,31 @@ async def parse_in_sandbox(
             "limits": asdict(limits),
         }
     ).encode("utf-8")
-    returncode, stdout = await asyncio.to_thread(
-        _run_worker, payload, limits.parse_timeout_seconds
-    )
+    try:
+        process = _spawn_worker()
+    except OSError:
+        raise AttachmentError("parse_failed") from None
+    try:
+        future = asyncio.get_running_loop().run_in_executor(
+            None, _communicate_worker, process, payload, limits.parse_timeout_seconds
+        )
+    except BaseException:
+        _terminate(process)
+        raise
+    try:
+        returncode, stdout = await asyncio.shield(future)
+    except asyncio.CancelledError:
+        _terminate(process)
+        while not future.done():
+            try:
+                await asyncio.shield(future)
+            except asyncio.CancelledError:
+                _terminate(process)
+            except AttachmentError:
+                break
+        if future.done() and not future.cancelled():
+            future.exception()
+        raise
     if returncode != 0:
         raise AttachmentError("parse_failed")
     try:
