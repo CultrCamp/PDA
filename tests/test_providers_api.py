@@ -1470,7 +1470,7 @@ def test_decision_provider_private_network_opt_in_enables_create_test_and_call(
 
 
 @pytest.mark.parametrize("allow_private_network", [False, True])
-def test_server_wiring_passes_allow_private_network_to_mcp_and_providers(
+def test_server_wiring_passes_allow_private_network_to_providers_not_mcp(
     tmp_path: Path,
     postgres_dsn: str,
     fake_redis_url: str,
@@ -1514,11 +1514,11 @@ def test_server_wiring_passes_allow_private_network_to_mcp_and_providers(
         )
         assert app.state.decision_runtime.allow_private_network is allow_private_network
         manager = cast(MCPManager, app.state.mcp_manager)
-        assert manager._allow_private_network is allow_private_network
+        assert not hasattr(manager, "_allow_private_network")
         assert manager.transport_factory is not None
         result = manager.transport_factory(cast(Any, object()), None)
         assert result is sentinel
-        assert captured[-1]["allow_private_network"] is allow_private_network
+        assert "allow_private_network" not in captured[-1]
 
 
 def test_decision_provider_health_path_round_trips_and_validates(

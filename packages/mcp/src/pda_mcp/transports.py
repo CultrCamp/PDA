@@ -142,6 +142,25 @@ class TransportTimeout(TransportUnavailable):
     """The MCP call exceeded its timeout."""
 
 
+async def validate_mcp_destination(
+    validator: SafeDestinationValidator, url: str
+) -> ValidatedDestination:
+    """Validate an MCP HTTPS URL, trusting owner-entered private/loopback hosts.
+
+    MCP HTTP endpoints and OAuth2 token URLs are owner-entered (ADR-043), so
+    private, loopback, and CGNAT destinations are allowed without
+    ``allow_private_network``. HTTPS remains required, and metadata, link-local,
+    unspecified, multicast, reserved, and Teredo destinations stay blocked.
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https" or not parts.hostname:
+        raise TransportUnavailable("endpoint_not_allowed")
+    try:
+        return await validator.validate_url(url, allow_private_network=True)
+    except UnsafeDestinationError as exc:
+        raise TransportUnavailable("endpoint_not_allowed") from exc
+
+
 class MCPTransport(Protocol):
     async def list_tools(self) -> list[dict[str, object]]: ...
 
@@ -196,7 +215,6 @@ class StreamableHttpTransport:
         secret: str | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
         validator: SafeDestinationValidator | None = None,
-        allow_private_network: bool = False,
         timeout: float = 10.0,
         max_concurrency: int = 4,
         max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
@@ -220,18 +238,12 @@ class StreamableHttpTransport:
         self._oauth2_scope = integration.oauth2_scope
         self._transport = transport
         self._validator = validator or SafeDestinationValidator()
-        self._allow_private_network = allow_private_network
         self._timeout = timeout
         self._max_response_bytes = max_response_bytes
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     async def _validated_destination(self, url: str) -> ValidatedDestination:
-        try:
-            return await self._validator.validate_url(
-                url, allow_private_network=self._allow_private_network
-            )
-        except UnsafeDestinationError as exc:
-            raise TransportUnavailable("endpoint_not_allowed") from exc
+        return await validate_mcp_destination(self._validator, url)
 
     def _http_transport(
         self, destination: ValidatedDestination
@@ -653,7 +665,6 @@ def build_transport(
     max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
     http_transport: httpx2.AsyncBaseTransport | None = None,
     validator: SafeDestinationValidator | None = None,
-    allow_private_network: bool = False,
 ) -> MCPTransport:
     """Build the transport adapter for an already-allowlisted integration."""
     if integration.kind is IntegrationKind.MCP_HTTP:
@@ -662,7 +673,6 @@ def build_transport(
             secret=secret,
             transport=http_transport,
             validator=validator,
-            allow_private_network=allow_private_network,
             timeout=timeout,
             max_concurrency=max_concurrency,
             max_response_bytes=max_response_bytes,

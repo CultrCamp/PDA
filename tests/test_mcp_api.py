@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID, uuid4
 
+import httpx2
 from fastapi import Request
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
@@ -13,7 +14,9 @@ from pda_api.integrations import install_integrations
 from pda_api.main import create_app
 from pda_mcp.manager import MCPManager
 from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.transports import build_transport
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 
 ORIGIN = "http://testserver"
 HTTP_HOST = "mcp.example.test"
@@ -228,6 +231,99 @@ def test_integration_accepts_public_https_endpoint_and_rejects_non_https() -> No
         )
         assert duplicate.status_code == 409
         assert duplicate.json()["code"] == "integration_label_conflict"
+
+
+def test_integration_private_https_endpoint_discovery_and_metadata_block() -> None:
+    owner_id = uuid4()
+
+    async def authorize(request: Request):
+        if request.method != "GET" and request.headers.get("origin") != ORIGIN:
+            raise HTTPException(403)
+        return owner_id
+
+    async def resolve(host: str, port: int) -> set[str]:
+        del port
+        return {"192.168.1.50"} if host == "private.example.test" else {"93.184.216.34"}
+
+    requests: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                "tools": [
+                    {
+                        "name": "status",
+                        "description": "read",
+                        "inputSchema": {"type": "object"},
+                    }
+                ],
+                "widgets": [],
+            },
+        )
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    store = InMemoryIntegrationStore()
+    manager = MCPManager(
+        store,
+        transport_factory=lambda integration, secret: build_transport(
+            integration,
+            command_allowlist=frozenset(),
+            http_transport=httpx2.MockTransport(handler),
+            validator=SafeDestinationValidator(resolve_ips=resolve),
+        ),
+    )
+    install_integrations(app, authorize, manager=manager)
+    with TestClient(app, base_url=ORIGIN) as client:
+        created = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="private",
+                endpoint="https://private.example.test/mcp",
+            ),
+            headers=_headers(client),
+        )
+        assert created.status_code == 201, created.text
+        integration_id = created.json()["id"]
+        tools = client.get(f"/api/v1/integrations/{integration_id}/tools")
+        assert [item["name"] for item in tools.json()["items"]] == ["status"]
+        before_refresh = len(requests)
+        refreshed = client.post(
+            f"/api/v1/integrations/{integration_id}/refresh",
+            headers=_headers(client),
+        )
+        assert refreshed.status_code == 200
+        assert len(requests) > before_refresh
+
+        loopback = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="loopback", endpoint="https://127.0.0.1/mcp"),
+            headers=_headers(client),
+        )
+        assert loopback.status_code == 201, loopback.text
+
+        before_blocked = len(requests)
+        blocked = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="metadata", endpoint="https://169.254.169.254/mcp"
+            ),
+            headers=_headers(client),
+        )
+        assert blocked.status_code == 503
+        assert blocked.json()["code"] == "discovery_failed"
+        assert len(requests) == before_blocked
+        labels = [item["label"] for item in client.get("/api/v1/integrations").json()["items"]]
+        assert "metadata" in labels
+
+        insecure = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="insecure", endpoint="http://127.0.0.1/mcp"),
+            headers=_headers(client),
+        )
+        assert insecure.status_code == 422
+        assert insecure.json()["code"] == "endpoint_not_allowed"
 
 
 def test_http_auth_secret_is_write_only_and_validated() -> None:

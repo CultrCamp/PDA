@@ -150,7 +150,6 @@ def _build_default_transport(
     cwd_allowlist: frozenset[str],
     max_concurrency: int,
     validator: SafeDestinationValidator,
-    allow_private_network: bool,
 ) -> MCPTransport:
     return build_transport(
         integration,
@@ -159,7 +158,6 @@ def _build_default_transport(
         secret=secret,
         max_concurrency=max_concurrency,
         validator=validator,
-        allow_private_network=allow_private_network,
     )
 
 
@@ -289,7 +287,6 @@ class MCPManager:
         oauth_http_transport: httpx2.AsyncBaseTransport | None = None,
         oauth_timeout_seconds: float = 10.0,
         validator: SafeDestinationValidator | None = None,
-        allow_private_network: bool = False,
         widget_generator: WidgetTemplateGenerator | None = None,
         widget_audit: WidgetAuditRecorder | None = None,
     ) -> None:
@@ -308,17 +305,13 @@ class MCPManager:
         self._oauth_http_transport = oauth_http_transport
         self._oauth_timeout_seconds = oauth_timeout_seconds
         self._validator = validator or SafeDestinationValidator()
-        self._allow_private_network = allow_private_network
-        if transport_factory is None and (
-            validator is not None or allow_private_network
-        ):
+        if transport_factory is None and validator is not None:
             transport_factory = functools.partial(
                 _build_default_transport,
                 command_allowlist=command_allowlist,
                 cwd_allowlist=cwd_allowlist,
                 max_concurrency=max_concurrency,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         self.transport_factory = transport_factory
         self._oauth_states = PendingOAuthStore()
@@ -373,7 +366,6 @@ class MCPManager:
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise MCPServerUnavailable("oauth_token_refresh_failed") from exc
@@ -889,7 +881,6 @@ class MCPManager:
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise IntegrationTransportDenied("oauth_exchange_failed") from exc

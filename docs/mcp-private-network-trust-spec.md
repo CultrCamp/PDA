@@ -2,7 +2,7 @@
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — 소유자가 직접 입력한 MCP HTTP endpoint와 OAuth2 토큰 URL은 사설·루프백 주소를 포함해 `server.allow_private_network` 설정 없이 사용한다. HTTPS·TLS 인증서 검증, 리다이렉트 금지, DNS pinning, metadata·link-local 차단은 유지한다. 코드·테스트 변경과 SRS/ADR/SECURITY/IA 문서 갱신을 포함한다.
 - **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-017](adrs/ADR-017.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-041](adrs/ADR-041.md), [ADR-043](adrs/ADR-043.md), [US-17](user_story/US-17.md), [US-21](user_story/US-21.md)
-- **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
+- **상태**: 구현 반영. 검증 명령·결과와 미검증 항목은 [작업 기록](work-orders/mcp-private-network-trust/README.md)을 따른다. 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
 
@@ -67,7 +67,7 @@
 - 이 변경은 [ADR-017](adrs/ADR-017.md)의 소유자 책임·즉시 사용 원칙과 [ADR-041](adrs/ADR-041.md)의 사용자 입력 주소 신뢰 방향을 MCP HTTP endpoint·OAuth2 토큰 URL에 적용하는 결정이다. [ADR-039](adrs/ADR-039.md)의 SSRF 경계 유지 중 MCP HTTP 사설·루프백 차단과 `server.allow_private_network` opt-in 부분을 대체한다.
 - 구현 전 기준선(현재 코드): MCP HTTP transport와 MCP OAuth2 토큰 요청은 `allow_private_network` 값(서버 구성은 `server.allow_private_network`)을 `SafeDestinationValidator`에 전달하며, 기본값 `false`에서 사설·루프백 주소가 `endpoint_not_allowed`로 차단된다. 서버 배선 테스트는 MCP 관리자·transport factory가 이 설정을 전달받는지 확인한다.
 - 이 스펙은 로컬 문서가 정본이며 `to-spec` 규칙에 따라 GitHub 이슈를 만들지 않는다.
-- 스펙 작성 단계에서는 런타임 코드·마이그레이션·테스트를 변경하지 않았다. 구현·검증은 별도 작업에서 수행하고 결과를 기록한다.
+- 스펙 작성 단계에서는 런타임 코드·마이그레이션·테스트를 변경하지 않았고, 2026-12-30 사용자 지시로 구현·검증을 별도 작업에서 수행해 결과를 [작업 기록](work-orders/mcp-private-network-trust/README.md)에 기록했다.
 
 ### 요구사항 보존 대응표
 

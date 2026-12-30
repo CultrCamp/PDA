@@ -16,7 +16,7 @@ import httpx2
 import pytest
 
 from pda_mcp.model import Integration, IntegrationKind, IntegrationSource
-from pda_mcp.oauth import exchange_authorization_code
+from pda_mcp.oauth import exchange_authorization_code, refresh_authorization_code_token
 from pda_mcp.transports import (
     MockMCPTransport,
     StdioTransport,
@@ -803,7 +803,7 @@ def test_build_transport_selects_adapter_by_kind_and_enforces_allowlist() -> Non
         build_transport(stdio, command_allowlist=frozenset())
 
 
-def test_build_transport_forwards_ssrf_validator_and_private_flag() -> None:
+def test_build_transport_forwards_ssrf_validator_and_allows_private_https() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
 
@@ -815,19 +815,27 @@ def test_build_transport_forwards_ssrf_validator_and_private_flag() -> None:
             _integration(),
             command_allowlist=frozenset(),
             http_transport=httpx2.MockTransport(handler),
-            validator=_mapped_validator({"mcp.example.test": {"10.0.0.1"}}),
+            validator=_mapped_validator({"mcp.example.test": {"169.254.169.254"}}),
         )
         with pytest.raises(TransportUnavailable, match="endpoint_not_allowed"):
             await blocked.list_tools()
         assert calls == []
 
         allowed = build_transport(
+            _integration(endpoint="https://127.0.0.1/mcp"),
+            command_allowlist=frozenset(),
+            http_transport=httpx2.MockTransport(handler),
+        )
+        assert await allowed.list_tools() == []
+        assert len(calls) == 1
+
+        plaintext = build_transport(
             _integration(endpoint="http://127.0.0.1/mcp"),
             command_allowlist=frozenset(),
             http_transport=httpx2.MockTransport(handler),
-            allow_private_network=True,
         )
-        assert await allowed.list_tools() == []
+        with pytest.raises(TransportUnavailable, match="endpoint_not_allowed"):
+            await plaintext.list_tools()
         assert len(calls) == 1
 
     asyncio.run(exercise())
@@ -838,11 +846,48 @@ def test_build_transport_forwards_ssrf_validator_and_private_flag() -> None:
     [
         "https://127.0.0.1/mcp",
         "https://10.0.0.1/mcp",
-        "https://169.254.169.254/mcp",
+        "https://192.168.1.10/mcp",
+        "https://100.64.0.1/mcp",
         "https://[::1]/mcp",
     ],
 )
-def test_http_transport_rejects_literal_private_or_metadata_endpoints(
+def test_http_transport_allows_literal_private_or_loopback_https_endpoints(
+    endpoint: str,
+) -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        transport = StreamableHttpTransport(
+            _integration(endpoint=endpoint),
+            transport=httpx2.MockTransport(handler),
+            timeout=5.0,
+            validator=_public_validator(),
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+        assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://169.254.169.254/mcp",
+        "https://100.100.100.200/mcp",
+        "https://[fd00:ec2::254]/mcp",
+        "https://[fe80::1]/mcp",
+        "https://0.0.0.0/mcp",
+        "https://224.0.0.1/mcp",
+        "https://240.0.0.1/mcp",
+        "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/mcp",
+        "https://metadata.google.internal/mcp",
+    ],
+)
+def test_http_transport_rejects_literal_metadata_link_local_and_reserved_endpoints(
     endpoint: str,
 ) -> None:
     async def exercise() -> None:
@@ -866,9 +911,34 @@ def test_http_transport_rejects_literal_private_or_metadata_endpoints(
 
 
 @pytest.mark.parametrize(
-    "resolved_ip", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"]
+    "resolved_ip", ["127.0.0.1", "10.0.0.1", "192.168.1.10", "::1"]
 )
-def test_http_transport_rejects_allowlisted_host_resolving_to_private_ip(
+def test_http_transport_allows_allowlisted_host_resolving_to_private_ip(
+    resolved_ip: str,
+) -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        transport = StreamableHttpTransport(
+            _integration(),
+            transport=httpx2.MockTransport(handler),
+            timeout=5.0,
+            validator=_mapped_validator({"mcp.example.test": {resolved_ip}}),
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+        assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "resolved_ip", ["169.254.169.254", "100.100.100.200", "fd00:ec2::254", "fe80::1"]
+)
+def test_http_transport_rejects_allowlisted_host_resolving_to_blocked_ip(
     resolved_ip: str,
 ) -> None:
     async def exercise() -> None:
@@ -891,7 +961,38 @@ def test_http_transport_rejects_allowlisted_host_resolving_to_private_ip(
     asyncio.run(exercise())
 
 
-def test_http_transport_blocks_literal_private_oauth_token_url() -> None:
+def test_http_transport_allows_private_oauth_token_url() -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            if str(request.url).endswith("/oauth/token"):
+                return httpx2.Response(
+                    200, json={"access_token": "token", "expires_in": 3600}
+                )
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_token_url="https://192.168.1.50/oauth/token",
+            oauth2_client_id="private-client-id",
+        )
+        transport = StreamableHttpTransport(
+            integration,
+            secret="private-client-secret",
+            transport=httpx2.MockTransport(handler),
+            validator=_mapped_validator({}),
+            timeout=5.0,
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+        assert len(calls) == 2
+        assert calls[1].headers["authorization"] == "Bearer token"
+
+    asyncio.run(exercise())
+
+
+def test_http_transport_blocks_literal_metadata_oauth_token_url() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
 
@@ -920,7 +1021,38 @@ def test_http_transport_blocks_literal_private_oauth_token_url() -> None:
     asyncio.run(exercise())
 
 
-def test_http_transport_blocks_oauth_token_url_resolving_private() -> None:
+def test_http_transport_allows_oauth_token_url_resolving_private() -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            if str(request.url).endswith("/oauth/token"):
+                return httpx2.Response(
+                    200, json={"access_token": "private-token", "expires_in": 3600}
+                )
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_token_url="https://auth.example.test/oauth/token",
+            oauth2_client_id="private-client",
+        )
+        transport = StreamableHttpTransport(
+            integration,
+            secret="private-client-secret",
+            transport=httpx2.MockTransport(handler),
+            timeout=5.0,
+            validator=_mapped_validator({"auth.example.test": {"10.0.0.5"}}),
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+        assert len(calls) == 2
+        assert calls[1].headers["authorization"] == "Bearer private-token"
+
+    asyncio.run(exercise())
+
+
+def test_http_transport_blocks_oauth_token_url_resolving_metadata() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
 
@@ -949,7 +1081,7 @@ def test_http_transport_blocks_oauth_token_url_resolving_private() -> None:
     asyncio.run(exercise())
 
 
-def test_oauth_authorization_code_blocks_private_token_url() -> None:
+def test_oauth_authorization_code_blocks_metadata_token_url() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
 
@@ -976,6 +1108,67 @@ def test_oauth_authorization_code_blocks_private_token_url() -> None:
                 transport=httpx2.MockTransport(handler),
             )
         assert calls == []
+
+    asyncio.run(exercise())
+
+
+def test_oauth_authorization_code_allows_private_token_url() -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "code-token",
+                    "refresh_token": "refresh-token",
+                    "expires_in": 3600,
+                },
+            )
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_flow="authorization_code",
+            oauth2_authorization_url="https://127.0.0.1/authorize",
+            oauth2_token_url="https://127.0.0.1/token",
+            oauth2_client_id="client-id",
+        )
+        tokens = await exchange_authorization_code(
+            integration,
+            code="code",
+            redirect_uri="https://app.example.test/callback",
+            code_verifier="verifier",
+            client_secret=None,
+            transport=httpx2.MockTransport(handler),
+        )
+        assert tokens["access_token"] == "code-token"
+        refreshed = await refresh_authorization_code_token(
+            integration,
+            refresh_token="refresh-token",
+            client_secret=None,
+            transport=httpx2.MockTransport(handler),
+        )
+        assert refreshed["access_token"] == "code-token"
+        assert len(calls) == 2
+
+        plaintext = _integration(
+            auth_type="oauth2",
+            oauth2_flow="authorization_code",
+            oauth2_authorization_url="http://127.0.0.1/authorize",
+            oauth2_token_url="http://127.0.0.1/token",
+            oauth2_client_id="client-id",
+        )
+        with pytest.raises(TransportUnavailable, match="endpoint_not_allowed"):
+            await exchange_authorization_code(
+                plaintext,
+                code="code",
+                redirect_uri="https://app.example.test/callback",
+                code_verifier="verifier",
+                client_secret=None,
+                transport=httpx2.MockTransport(handler),
+            )
+        assert len(calls) == 2
 
     asyncio.run(exercise())
 

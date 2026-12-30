@@ -159,8 +159,8 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     ).toBeVisible();
     await expect(page.locator("body")).not.toContainText(secretValue);
 
-    // A public HTTPS endpoint needs no hostname allowlist: it is saved even when
-    // SSRF validation blocks discovery to a loopback destination.
+    // A loopback HTTPS endpoint is allowed without server settings (ADR-043):
+    // it is saved even when discovery fails because nothing listens on port 9.
     await dialog.getByLabel("서버 주소").fill("https://127.0.0.1:9/mcp");
     await dialog.getByRole("button", { name: "MCP 등록", exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 20_000 });
