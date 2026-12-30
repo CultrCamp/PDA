@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import sys
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -281,10 +282,11 @@ class _FakeStdin:
         self.data = bytearray()
         self.closed = False
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes) -> int:
         self.data.extend(data)
+        return len(data)
 
-    async def drain(self) -> None:
+    def flush(self) -> None:
         return None
 
     def close(self) -> None:
@@ -292,13 +294,30 @@ class _FakeStdin:
 
 
 class _FakeStdout:
-    def __init__(self, chunks: list[bytes]) -> None:
+    def __init__(
+        self,
+        chunks: list[bytes],
+        *,
+        error: BaseException | None = None,
+        block: bool = False,
+    ) -> None:
         self._chunks = list(chunks)
+        self._error = error
+        self._block = block
+        self._released = threading.Event()
 
-    async def read(self, _size: int = -1) -> bytes:
+    def read(self, _size: int = -1) -> bytes:
+        if self._error is not None:
+            raise self._error
+        if self._block:
+            self._released.wait(timeout=30)
+            return b""
         if not self._chunks:
             return b""
         return self._chunks.pop(0)
+
+    def release(self) -> None:
+        self._released.set()
 
 
 class _FakeProcess:
@@ -311,15 +330,13 @@ class _FakeProcess:
         self.killed = False
         self.waited = False
 
-    async def communicate(self, data: bytes) -> tuple[bytes, bytes]:
-        del data
-        return b"".join(self.stdout._chunks), b""
-
     def kill(self) -> None:
         self.killed = True
         self.returncode = -9
+        self.stdout.release()
 
-    async def wait(self) -> int:
+    def wait(self, timeout: float | None = None) -> int:
+        del timeout
         self.waited = True
         if self.returncode is None:
             self.returncode = 0
@@ -331,12 +348,12 @@ def test_stdio_transport_uses_configured_working_directory(
 ) -> None:
     captured: dict[str, object] = {}
 
-    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+    def fake_popen(args: object, **kwargs: object) -> _FakeProcess:
         captured["args"] = args
         captured["kwargs"] = kwargs
         return _FakeProcess([b'{"result": {"ok": true}}'])
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("pda_mcp.transports.subprocess.Popen", fake_popen)
 
     async def exercise() -> None:
         transport = StdioTransport(
@@ -481,10 +498,10 @@ def test_stdio_transport_rejects_oversized_response_and_kills_process(
 ) -> None:
     process = _FakeProcess([b'{"result": {"data": "' + b"x" * 2048 + b'"}}'])
 
-    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+    def fake_popen(_args: object, **_kwargs: object) -> _FakeProcess:
         return process
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("pda_mcp.transports.subprocess.Popen", fake_popen)
 
     async def exercise() -> None:
         transport = StdioTransport(
@@ -507,20 +524,15 @@ def test_stdio_transport_rejects_oversized_response_and_kills_process(
 def test_stdio_transport_timeout_kills_process_and_cleans_isolated_home(
     monkeypatch, tmp_path: Path
 ) -> None:
-    class HangingStdout:
-        async def read(self, _size: int = -1) -> bytes:
-            await asyncio.Event().wait()
-            return b""
-
     process = _FakeProcess([])
-    process.stdout = HangingStdout()  # type: ignore[assignment]
+    process.stdout = _FakeStdout([], block=True)
     captured: dict[str, object] = {}
 
-    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+    def fake_popen(_args: object, **kwargs: object) -> _FakeProcess:
         captured["kwargs"] = kwargs
         return process
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("pda_mcp.transports.subprocess.Popen", fake_popen)
 
     async def exercise() -> None:
         transport = StdioTransport(
@@ -543,6 +555,71 @@ def test_stdio_transport_timeout_kills_process_and_cleans_isolated_home(
     env = kwargs["env"]
     assert isinstance(env, dict)
     assert not Path(env["HOME"]).exists()
+
+
+def test_stdio_transport_cancellation_kills_process(
+    monkeypatch, tmp_path: Path
+) -> None:
+    process = _FakeProcess([])
+    process.stdout = _FakeStdout([], block=True)
+
+    def fake_popen(_args: object, **_kwargs: object) -> _FakeProcess:
+        return process
+
+    monkeypatch.setattr("pda_mcp.transports.subprocess.Popen", fake_popen)
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command="python",
+                endpoint=None,
+                cwd=str(tmp_path),
+            ),
+            command_allowlist=frozenset({"python"}),
+            timeout=30.0,
+        )
+        task = asyncio.create_task(transport.call_tool("status", {}))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+    assert process.killed is True
+
+
+def test_stdio_transport_does_not_need_event_loop_subprocess_support(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Windows reload mode runs a SelectorEventLoop that cannot spawn subprocesses."""
+
+    async def unsupported(*_args: object, **_kwargs: object) -> None:
+        raise NotImplementedError
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unsupported)
+    script = (
+        "import sys; "
+        "sys.stdin.read(); "
+        'sys.stdout.write(\'{"result": {"ok": true}}\'); '
+        "sys.stdout.flush()"
+    )
+
+    async def exercise() -> None:
+        transport = StdioTransport(
+            _integration(
+                kind=IntegrationKind.MCP_STDIO,
+                command=sys.executable,
+                endpoint=None,
+                args=("-c", script),
+                cwd=str(tmp_path),
+            ),
+            command_allowlist=frozenset({sys.executable}),
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+
+    loop_factory = asyncio.SelectorEventLoop if os.name == "nt" else None
+    asyncio.run(exercise(), loop_factory=loop_factory)
 
 
 def test_stdio_transport_bounds_real_subprocess_stdout(tmp_path: Path) -> None:
@@ -583,7 +660,7 @@ def test_stdio_transport_isolates_environment_and_preserves_literal_args(
     observed_home_exists = False
     observed_mode: int | None = None
 
-    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+    def fake_popen(args: object, **kwargs: object) -> _FakeProcess:
         nonlocal observed_home_exists, observed_mode
         captured["args"] = args
         captured["kwargs"] = kwargs
@@ -595,7 +672,7 @@ def test_stdio_transport_isolates_environment_and_preserves_literal_args(
             observed_mode = stat.S_IMODE(os.stat(home).st_mode)
         return _FakeProcess([b'{"result": {"ok": true}}'])
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("pda_mcp.transports.subprocess.Popen", fake_popen)
     workdir = tmp_path / "work"
     workdir.mkdir()
     weird = ("; rm -rf /", "$(touch pwned)", "| cat /etc/passwd", "a b")
@@ -641,7 +718,9 @@ def test_stdio_transport_isolates_environment_and_preserves_literal_args(
         assert "start_new_session" not in kwargs
     assert not Path(home).exists()
     args = captured["args"]
-    assert args[1:] == weird
+    assert isinstance(args, list)
+    assert args[0] == "python"
+    assert args[1:] == list(weird)
 
 
 def test_stdio_transport_rejects_missing_or_symlink_cwd(tmp_path: Path) -> None:
@@ -1064,19 +1143,15 @@ def test_oauth_token_request_pins_public_destination_and_disables_redirects_and_
 def test_stdio_transport_stops_child_on_unexpected_read_error(
     monkeypatch, tmp_path: Path
 ) -> None:
-    class BrokenStdout:
-        async def read(self, _size: int = -1) -> bytes:
-            raise ConnectionResetError("reset")
-
     process = _FakeProcess([])
-    process.stdout = BrokenStdout()  # type: ignore[assignment]
+    process.stdout = _FakeStdout([], error=ConnectionResetError("reset"))
     captured: dict[str, object] = {}
 
-    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+    def fake_popen(_args: object, **kwargs: object) -> _FakeProcess:
         captured["kwargs"] = kwargs
         return process
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("pda_mcp.transports.subprocess.Popen", fake_popen)
 
     async def exercise() -> None:
         transport = StdioTransport(
