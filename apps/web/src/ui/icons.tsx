@@ -242,6 +242,17 @@ export function ZoomOutIcon(props: IconProps) {
   );
 }
 
+export function RefreshIcon(props: IconProps) {
+  return strokeIcon(
+    "0 0 18 18",
+    [
+      "M15.75,9A6.75,6.75 0 1,1 9,2.25C10.89,2.25 12.7,3 14.06,4.31L15.75,6",
+      "M15.75,2.25L15.75,6L12,6",
+    ],
+    props,
+  );
+}
+
 export function ResetViewIcon(props: IconProps) {
   return strokeIcon(
     "0 0 18 18",

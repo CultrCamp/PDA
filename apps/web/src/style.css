@@ -954,6 +954,8 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .integration-card { display: flex; flex-direction: column; gap: 10px; }
 .integration-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-base); }
 .integration-code { font-size: 11px; overflow-wrap: anywhere; color: var(--color-text-muted); }
+.integration-manifest-refresh { width: 27px; padding: 6px; }
+.integration-manifest-spin { animation: ui-spin 0.7s linear infinite; transform-origin: center; transform-box: fill-box; }
 .integration-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); font-size: 12px; }
 .integration-toggle input { min-height: 0; padding: 0; }
 

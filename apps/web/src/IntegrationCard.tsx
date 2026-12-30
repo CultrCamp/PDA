@@ -18,6 +18,7 @@ import type {
 } from "./integrations";
 import { integrationApiFetch } from "./integrationsApi";
 import { useIntegrationResource } from "./useIntegrationResource";
+import { RefreshIcon } from "./ui/icons";
 import { Button } from "./ui/primitives";
 
 type IntegrationCardProps = {
@@ -161,13 +162,17 @@ export function IntegrationCard({
             <Button
               type="button"
               size="sm"
+              className="integration-manifest-refresh"
               disabled={!item.enabled || busy || manifestBusy}
               onClick={() => void refreshManifest()}
               aria-label={`${item.label} 매니페스트 다시 읽기`}
               title="매니페스트 다시 읽기"
-            >
-              {manifestBusy ? "읽는 중…" : "매니페스트 다시 읽기"}
-            </Button>
+              icon={
+                <RefreshIcon
+                  className={manifestBusy ? "integration-manifest-spin" : undefined}
+                />
+              }
+            />
           )}
         </div>
         <div className="provider-badges">

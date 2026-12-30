@@ -106,7 +106,7 @@ test("IntegrationWidgetList keeps mode, version and disabled badges without plac
 
 function manifestButton(html: string): string {
   const match = html.match(
-    /<button[^>]*aria-label="monitoring 매니페스트 다시 읽기"[^>]*>[^<]*<\/button>/,
+    /<button[^>]*aria-label="monitoring 매니페스트 다시 읽기"[^>]*>[\s\S]*?<\/button>/,
   );
   assert.ok(match, "manifest refresh button should render");
   return match[0];
@@ -137,8 +137,9 @@ test("IntegrationCard puts the manifest refresh button in the header next to the
       badges < actions,
   );
   const markup = manifestButton(html);
-  assert.match(markup, /다시 읽기<\/button>/);
+  assert.match(markup, /<svg[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg><\/button>/);
   assert.doesNotMatch(markup, /disabled/);
+  assert.doesNotMatch(markup, /integration-manifest-spin/);
 });
 
 test("IntegrationCard disables the manifest refresh button when the integration is inactive", () => {
