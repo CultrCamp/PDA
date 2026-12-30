@@ -38,9 +38,9 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-032](adrs/ADR-032.md) | 디버그용 콘텍스트 캡처와 내보내기 | FR-13, NFR-10 |
 | [ADR-033](adrs/ADR-033.md) | 서버 전역 IANA 타임존 설정 | FR-02/05/11/18/24~26 |
 | [ADR-034](adrs/ADR-034.md) | 다국어 UI와 서버 언어 설정 | FR-13 |
-| [ADR-035](adrs/ADR-035.md) | 지속적 디바이스 바인딩 서버 상태 기반 세션 인증 (제안) | FR-12/26/27, NFR-15 |
-| [ADR-036](adrs/ADR-036.md) | 인증 상태의 정규화된 PostgreSQL 저장소 (제안) | FR-12/26/27, NFR-15 |
-| [ADR-037](adrs/ADR-037.md) | 디바이스 소유 증명과 인증 보증 수준 (제안) | FR-12/26/27, NFR-15 |
+| [ADR-035](adrs/ADR-035.md) | 지속적 디바이스 바인딩 서버 상태 기반 세션 인증 | FR-12/26/27, NFR-15 |
+| [ADR-036](adrs/ADR-036.md) | 인증 상태의 정규화된 PostgreSQL 저장소 | FR-12/26/27, NFR-15 |
+| [ADR-037](adrs/ADR-037.md) | 디바이스 소유 증명과 인증 보증 수준 | FR-12/26/27, NFR-15 |
 | [ADR-038](adrs/ADR-038.md) | WidgetRail 전용 위젯 표시와 placement 제거 | FR-06/11/13 |
 | [ADR-039](adrs/ADR-039.md) | MCP HTTP endpoint allowlist 제거와 즉시 사용 | FR-11/16 |
 | [ADR-040](adrs/ADR-040.md) | 범용 Preflight Request 및 모델별 Reasoning Effort 제어 (제안) | FR-06/10/11/13/14/23, NFR-03/10 |
