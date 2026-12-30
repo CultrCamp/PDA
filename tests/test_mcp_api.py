@@ -366,6 +366,120 @@ def test_stdio_cwd_must_be_allowlisted() -> None:
         assert accepted.json()["cwd"] == "/srv/mcp"
 
 
+def test_integration_manifest_refresh_rediscovers_tools_and_widgets() -> None:
+    owner_id = uuid4()
+
+    async def authorize(request: Request):
+        if request.method != "GET" and request.headers.get("origin") != ORIGIN:
+            raise HTTPException(403)
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    store = InMemoryIntegrationStore()
+    manager = MCPManager(store)
+    discovered_tools: list[dict[str, object]] = [
+        {"inputSchema": {"type": "object"}, "name": "status", "description": "read"}
+    ]
+    discovered_widgets: list[dict[str, object]] = [
+        {
+            "widget_id": "server-card",
+            "mode": "template",
+            "template": "<p>{{ state }}</p>",
+        }
+    ]
+
+    async def discover(integration, config):
+        return list(discovered_tools)
+
+    async def widgets(integration, config):
+        return list(discovered_widgets)
+
+    manager.discover = discover
+    manager.discover_widgets = widgets
+    install_integrations(app, authorize, manager=manager)
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        created = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert created.status_code == 201
+        integration_id = created.json()["id"]
+
+        discovered_tools[:] = [
+            {
+                "inputSchema": {"type": "object"},
+                "name": "metrics",
+                "description": "read",
+            }
+        ]
+        discovered_widgets[:] = [
+            {
+                "widget_id": "server-card-2",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+            }
+        ]
+        assert (
+            client.post(f"/api/v1/integrations/{integration_id}/refresh").status_code
+            == 403
+        )
+        refreshed = client.post(
+            f"/api/v1/integrations/{integration_id}/refresh",
+            headers=_headers(client),
+        )
+        assert refreshed.status_code == 200
+        assert refreshed.json()["id"] == integration_id
+        assert [
+            tool["name"]
+            for tool in client.get(
+                f"/api/v1/integrations/{integration_id}/tools"
+            ).json()["items"]
+        ] == ["metrics"]
+        assert [
+            widget["widget_id"]
+            for widget in client.get(
+                f"/api/v1/integrations/{integration_id}/widgets"
+            ).json()["items"]
+        ] == ["server-card-2"]
+
+        async def failing_discover(integration, config):
+            raise RuntimeError("unreachable")
+
+        manager.discover = failing_discover
+        failed = client.post(
+            f"/api/v1/integrations/{integration_id}/refresh",
+            headers=_headers(client),
+        )
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "discovery_failed"
+        assert [
+            tool["name"]
+            for tool in client.get(
+                f"/api/v1/integrations/{integration_id}/tools"
+            ).json()["items"]
+        ] == ["metrics"]
+
+        disabled = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="disabled", enabled=False),
+            headers=_headers(client),
+        )
+        assert disabled.status_code == 201
+        disabled_refresh = client.post(
+            f"/api/v1/integrations/{disabled.json()['id']}/refresh",
+            headers=_headers(client),
+        )
+        assert disabled_refresh.status_code == 409
+        assert disabled_refresh.json()["code"] == "integration_disabled"
+
+        missing = client.post(
+            f"/api/v1/integrations/{uuid4()}/refresh",
+            headers=_headers(client),
+        )
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "integration_missing"
+
+
 def test_integration_writes_require_origin() -> None:
     client, _owner = _app()
     with client:

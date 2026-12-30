@@ -169,6 +169,22 @@ export function IntegrationsSettings() {
     }
   }
 
+  async function handleRefreshManifest(item: IntegrationItem) {
+    setBusyId(item.id);
+    setError("");
+    setNotice("");
+    try {
+      await integrationApiFetch<IntegrationItem>(`/${item.id}/refresh`, { method: "POST" });
+      setNotice(`${item.label} MCP의 매니페스트를 다시 읽었습니다.`);
+      await refresh();
+    } catch (failure) {
+      setError(failureMessage(failure, "MCP 매니페스트를 다시 읽지 못했습니다."));
+      throw failure;
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const asyncState: IntegrationLoadState | "loading" | "ready" | "empty" = loading
     ? "loading"
     : loadFailure
@@ -249,6 +265,7 @@ export function IntegrationsSettings() {
                 busy={busyId !== null}
                 onUpdate={handleUpdate}
                 onDelete={handleDelete}
+                onRefreshManifest={handleRefreshManifest}
               />
             ))}
           </ul>

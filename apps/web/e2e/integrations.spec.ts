@@ -40,6 +40,13 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
       timeout: 20_000,
     });
     await expect(bundled.getByText("clock.convert", { exact: true })).toBeVisible();
+    await bundled.getByRole("button", { name: "매니페스트 다시 읽기" }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "매니페스트를 다시 읽었습니다" }),
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(bundled.getByText("clock.now", { exact: true })).toBeVisible({
+      timeout: 20_000,
+    });
 
     const bundledList = await apiRequest<{
       items: Array<{
@@ -102,9 +109,15 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     await reloaded.getByLabel("활성", { exact: true }).uncheck();
     await expect(reloaded.getByText("비활성", { exact: true })).toBeVisible();
     await expect(reloaded.getByLabel("위젯 사용", { exact: true })).toHaveCount(0);
+    await expect(
+      reloaded.getByRole("button", { name: "매니페스트 다시 읽기" }),
+    ).toBeDisabled();
     await expect(page.getByRole("status").filter({ hasText: "비활성화했습니다" })).toBeVisible();
     await reloaded.getByLabel("활성", { exact: true }).check();
     await expect(reloaded.getByText("활성", { exact: true })).toBeVisible();
+    await expect(
+      reloaded.getByRole("button", { name: "매니페스트 다시 읽기" }),
+    ).toBeEnabled();
     await expect(page.getByRole("status").filter({ hasText: "활성화했습니다" })).toBeVisible();
 
     // Edit label, then delete the user integration.

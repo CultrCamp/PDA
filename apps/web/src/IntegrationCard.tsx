@@ -25,6 +25,7 @@ type IntegrationCardProps = {
   busy: boolean;
   onUpdate: (id: string, patch: IntegrationUpdatePatch) => Promise<IntegrationItem>;
   onDelete: (item: IntegrationItem) => Promise<void>;
+  onRefreshManifest: (item: IntegrationItem) => Promise<void>;
 };
 
 type ResourcePanelProps = {
@@ -73,11 +74,18 @@ export function IntegrationWidgetList({
   );
 }
 
-export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationCardProps) {
+export function IntegrationCard({
+  item,
+  busy,
+  onUpdate,
+  onDelete,
+  onRefreshManifest,
+}: IntegrationCardProps) {
   const bundled = item.source === "bundled";
   const [editing, setEditing] = useState(false);
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [oauthError, setOAuthError] = useState("");
+  const [manifestBusy, setManifestBusy] = useState(false);
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
   const enabledChecked = pendingEnabled ?? item.enabled;
 
@@ -102,6 +110,18 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       // 상위에서 오류를 표시한다.
     } finally {
       setPendingEnabled(null);
+    }
+  }
+
+  async function refreshManifest() {
+    setManifestBusy(true);
+    try {
+      await onRefreshManifest(item);
+      await Promise.all([toolsResource.reload(), widgetsResource.reload()]);
+    } catch {
+      // 상위에서 오류를 표시한다.
+    } finally {
+      setManifestBusy(false);
     }
   }
 
@@ -135,7 +155,21 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       data-source={item.source}
     >
       <div className="provider-card-header">
-        <strong>{item.label}</strong>
+        <div className="provider-card-title-row">
+          <strong>{item.label}</strong>
+          {item.kind !== "native" && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={!item.enabled || busy || manifestBusy}
+              onClick={() => void refreshManifest()}
+              aria-label={`${item.label} 매니페스트 다시 읽기`}
+              title="매니페스트 다시 읽기"
+            >
+              {manifestBusy ? "읽는 중…" : "매니페스트 다시 읽기"}
+            </Button>
+          )}
+        </div>
         <div className="provider-badges">
           <span className="badge">{bundled ? "번들" : "사용자"}</span>
           <span className="badge">{KIND_LABELS[item.kind]}</span>

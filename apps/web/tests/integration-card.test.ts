@@ -4,7 +4,7 @@ import test, { after } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import type { WidgetSpecItem } from "../src/integrations.ts";
+import type { IntegrationItem, WidgetSpecItem } from "../src/integrations.ts";
 
 const vite = await createServer({
   configFile: false,
@@ -19,11 +19,48 @@ after(async () => {
 });
 
 const cardModule = await vite.ssrLoadModule("/src/IntegrationCard.tsx");
-const { IntegrationWidgetList } = cardModule as {
+const { IntegrationCard, IntegrationWidgetList } = cardModule as {
+  IntegrationCard: React.ComponentType<{
+    item: IntegrationItem;
+    busy: boolean;
+    onUpdate: (id: string, patch: Record<string, unknown>) => Promise<IntegrationItem>;
+    onDelete: (item: IntegrationItem) => Promise<void>;
+    onRefreshManifest: (item: IntegrationItem) => Promise<void>;
+  }>;
   IntegrationWidgetList: React.ComponentType<{
     widgets: readonly WidgetSpecItem[];
   }>;
 };
+
+function integrationItem(overrides: Partial<IntegrationItem> = {}): IntegrationItem {
+  return {
+    id: "00000000-0000-0000-0000-000000000001",
+    owner_id: "00000000-0000-0000-0000-000000000002",
+    label: "monitoring",
+    kind: "mcp_http",
+    source: "user",
+    endpoint: "https://mcp.example.test/mcp",
+    command: null,
+    args: [],
+    cwd: null,
+    secret_ref: null,
+    has_secret: false,
+    auth_type: "none",
+    auth_header: null,
+    auth_query_param: null,
+    oauth2_flow: "client_credentials",
+    oauth2_authorization_url: null,
+    oauth2_token_url: null,
+    oauth2_client_id: null,
+    oauth2_scope: null,
+    enabled: true,
+    config_schema: {},
+    server_fingerprint: null,
+    created_at: "2026-12-30T00:00:00Z",
+    updated_at: "2026-12-30T00:00:00Z",
+    ...overrides,
+  };
+}
 
 test("IntegrationWidgetList keeps mode, version and disabled badges without placement", () => {
   const widgets: WidgetSpecItem[] = [
@@ -65,4 +102,54 @@ test("IntegrationWidgetList keeps mode, version and disabled badges without plac
   assert.match(html, /<span class="badge">비활성<\/span>/);
   assert.doesNotMatch(html, /화면/);
   assert.doesNotMatch(html, /인라인/);
+});
+
+function manifestButton(html: string): string {
+  const match = html.match(
+    /<button[^>]*aria-label="monitoring 매니페스트 다시 읽기"[^>]*>[^<]*<\/button>/,
+  );
+  assert.ok(match, "manifest refresh button should render");
+  return match[0];
+}
+
+test("IntegrationCard puts the manifest refresh button in the header next to the name", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(IntegrationCard, {
+      item: integrationItem(),
+      busy: false,
+      onUpdate: async () => integrationItem(),
+      onDelete: async () => {},
+      onRefreshManifest: async () => {},
+    }),
+  );
+  const header = html.indexOf('class="provider-card-header"');
+  const titleRow = html.indexOf('class="provider-card-title-row"');
+  const name = html.indexOf("<strong>monitoring</strong>");
+  const button = html.indexOf("매니페스트 다시 읽기");
+  const badges = html.indexOf('class="provider-badges"');
+  const actions = html.indexOf('class="provider-actions"');
+  assert.ok(
+    header >= 0 &&
+      header < titleRow &&
+      titleRow < name &&
+      name < button &&
+      button < badges &&
+      badges < actions,
+  );
+  const markup = manifestButton(html);
+  assert.match(markup, /다시 읽기<\/button>/);
+  assert.doesNotMatch(markup, /disabled/);
+});
+
+test("IntegrationCard disables the manifest refresh button when the integration is inactive", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(IntegrationCard, {
+      item: integrationItem({ enabled: false }),
+      busy: false,
+      onUpdate: async () => integrationItem(),
+      onDelete: async () => {},
+      onRefreshManifest: async () => {},
+    }),
+  );
+  assert.match(manifestButton(html), /disabled=""/);
 });

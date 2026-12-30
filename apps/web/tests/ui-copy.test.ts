@@ -433,6 +433,7 @@ test("integration and speech settings render user-facing labels without internal
         throw new Error("unused");
       },
       onDelete: async () => {},
+      onRefreshManifest: async () => {},
     }),
   );
   assertNoTerms(
@@ -451,6 +452,7 @@ test("integration and speech settings render user-facing labels without internal
     "IntegrationCard",
   );
   assert.match(cardMarkup, /비밀값: 저장됨/);
+  assert.match(cardMarkup, /매니페스트 다시 읽기/);
 
   const previewMarkup = renderToStaticMarkup(
     React.createElement(SpeechPreviewPanel, { characterId: "char-1" }),
