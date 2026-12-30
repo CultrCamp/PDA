@@ -8,6 +8,7 @@ import pytest
 
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import IntegrationCreate, IntegrationTool, IntegrationUpdate
+from pda_mcp.protocol import MCPToolErrorResult
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
 from pda_persistence.tools import MemoryToolStore
@@ -63,6 +64,62 @@ def test_worker_returns_scoped_receipt_and_redacted_audit() -> None:
             entry.trace == trace and "site" not in entry.model_dump_json()
             for entry in audit
         )
+
+    asyncio.run(exercise())
+
+
+def test_error_tool_result_is_returned_without_shape_validation() -> None:
+    async def exercise() -> None:
+        class ErrorTransport(MockMCPTransport):
+            async def call_tool(self, name, arguments):
+                del name, arguments
+                return MCPToolErrorResult(
+                    content=({"type": "text", "text": "source_scope_denied"},)
+                )
+
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            transport_factory=lambda _, _secret: ErrorTransport(
+                tools=[{"name": "http.read"}]
+            ),
+        )
+        owner = uuid4()
+        integration = await manager.register(
+            owner, IntegrationCreate(label="source", endpoint="https://source.test/mcp")
+        )
+        binding = SourceBinding(
+            owner,
+            integration.id,
+            "http.read",
+            frozenset({"monitor"}),
+            frozenset({"site"}),
+        )
+
+        async def reader(*, revalidate: bool = False) -> Principal:
+            return Principal(
+                owner_id=owner,
+                session_id=None,
+                mode="enforce",
+                authenticated=True,
+                source="agent",
+                role="monitor",
+            )
+
+        trace = Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4())
+        receipt = await run_source_tool(
+            manager,
+            MemoryToolStore(),
+            reader,
+            binding,
+            {"resource": "site"},
+            trace,
+            uuid4(),
+        )
+        assert receipt.status == "succeeded"
+        assert receipt.result == {
+            "isError": True,
+            "content": [{"type": "text", "text": "source_scope_denied"}],
+        }
 
     asyncio.run(exercise())
 

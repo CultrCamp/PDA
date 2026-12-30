@@ -378,7 +378,7 @@ async def _await_hook[T](
         await result
 
 
-def _success_content(alias: str, result: dict[str, JsonValue]) -> str:
+def _success_content(alias: str, result: JsonValue) -> str:
     payload: dict[str, object] = {
         "untrusted_data": True,
         "tool": alias,
@@ -748,13 +748,26 @@ class RoleToolBridge:
             return _error_content(call.name, exc.code)
 
         if execution.status == "succeeded":
-            result = execution.result if isinstance(execution.result, dict) else {}
-            redacted = cast(
-                dict[str, JsonValue],
-                strip_sensitive_keys(
+            result: JsonValue = execution.result
+            if (
+                isinstance(result, dict)
+                and result.get("isError") is True
+                and isinstance(result.get("content"), list)
+            ):
+                visible_error: dict[str, JsonValue] = {
+                    "isError": True,
+                    "content": result["content"],
+                }
+                redacted = strip_sensitive_keys(
+                    redact_allowlisted(
+                        visible_error,
+                        {"isError", "content", "type", "text"},
+                    )
+                )
+            else:
+                redacted = strip_sensitive_keys(
                     redact_allowlisted(result, entry.result_allowlist)
-                ),
-            )
+                )
             # Never fingerprint or emit the unredacted raw result.
             digest = content_hash(redacted)
             content = _success_content(call.name, redacted)

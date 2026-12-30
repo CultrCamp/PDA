@@ -16,7 +16,12 @@ import httpx2
 import pytest
 
 from pda_mcp.bundled.clock import ClockServer
-from pda_mcp.bundled.http import StreamableHttpApp, create_http_server
+from pda_mcp.bundled.http import (
+    MAX_HTTP_BODY_BYTES,
+    StreamableHttpApp,
+    create_http_server,
+    handle_http_request,
+)
 from pda_mcp.bundled.server import MemoryBundledClient
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
@@ -27,6 +32,23 @@ from pda_mcp.model import (
     IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
+)
+from pda_mcp.protocol import (
+    JSONRPC_INVALID_PARAMS,
+    JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND,
+    JSONRPC_PARSE_ERROR,
+    MCP_HEADER_MISMATCH,
+    MCP_PROTOCOL_VERSION_HEADER,
+    MCP_UNSUPPORTED_PROTOCOL_VERSION,
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
+    META_SERVER_INFO,
+    PDA_META_TOOL_EFFECT,
+    PROTOCOL_VERSION_LATEST,
+    PROTOCOL_VERSION_LEGACY,
+    MCPToolErrorResult,
+    encode_header_value,
 )
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.templates import validate_widget_spec
@@ -86,6 +108,58 @@ def _principal(owner: UUID) -> Principal:
         authenticated=True,
         role="owner",
         source="agent",
+    )
+
+
+def _latest_request(
+    method: str,
+    params: dict[str, object] | None = None,
+    *,
+    request_id: int | str = 1,
+    version: str = PROTOCOL_VERSION_LATEST,
+) -> dict[str, object]:
+    body: dict[str, object] = dict(params or {})
+    body["_meta"] = {
+        META_PROTOCOL_VERSION: version,
+        META_CLIENT_CAPABILITIES: {},
+    }
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": method,
+        "params": body,
+    }
+
+
+def _latest_headers(
+    method: str,
+    *,
+    name: str | None = None,
+    version: str = PROTOCOL_VERSION_LATEST,
+) -> dict[str, str]:
+    headers = {
+        MCP_PROTOCOL_VERSION_HEADER: version,
+        "Mcp-Method": method,
+    }
+    if name is not None:
+        headers["Mcp-Name"] = name
+    return headers
+
+
+def _post(
+    server: ClockServer,
+    payload: dict[str, object],
+    *,
+    headers: dict[str, str] | None = None,
+    allowed_origins: tuple[str, ...] = (),
+) -> tuple[int, dict[str, object] | None]:
+    return handle_http_request(
+        server,
+        "POST",
+        "/mcp",
+        json.dumps(payload).encode(),
+        headers=headers,
+        allowed_origins=allowed_origins,
     )
 
 
@@ -337,10 +411,11 @@ def test_clock_http_transport_exposes_schemas_and_blocks_disabled_tools() -> Non
         assert all(item.effect is Effect.SERVER_READ for item in tools.values())
         result = await manager.call_tool(owner, integration.id, "clock.now", {})
         assert result["local"] == "2026-12-26T10:30:00+09:00"
-        with pytest.raises(MCPServerUnavailable):
-            await manager.call_tool(
-                owner, integration.id, "clock.convert", {"at": "bad", "timezone": "UTC"}
-            )
+        error = await manager.call_tool(
+            owner, integration.id, "clock.convert", {"at": "bad", "timezone": "UTC"}
+        )
+        assert isinstance(error, MCPToolErrorResult)
+        assert error.as_dict()["isError"] is True
 
         await manager.update(owner, integration.id, IntegrationUpdate(enabled=False))
         assert await manager.list_tools(owner, integration.id) == []
@@ -395,7 +470,7 @@ def test_clock_stdio_jsonrpc_handshake_and_http_server_startup() -> None:
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": "2025-06-18",
+                "protocolVersion": PROTOCOL_VERSION_LEGACY,
                 "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1"},
             },
@@ -421,35 +496,697 @@ def test_clock_stdio_jsonrpc_handshake_and_http_server_startup() -> None:
     )
     init, tools, called, widgets = map(json.loads, completed.stdout.splitlines())
     assert init["result"]["serverInfo"]["name"] == "pda-clock"
+    assert init["result"]["protocolVersion"] == PROTOCOL_VERSION_LEGACY
     assert [item["name"] for item in tools["result"]["tools"]] == [
         "clock.now",
         "clock.convert",
     ]
-    assert called["result"]["timezone"] == "Asia/Seoul"
+    assert (
+        tools["result"]["tools"][0]["_meta"][PDA_META_TOOL_EFFECT]
+        == Effect.SERVER_READ.value
+    )
+    assert called["result"]["structuredContent"]["timezone"] == "Asia/Seoul"
+    assert called["result"]["content"][0]["type"] == "text"
     assert widgets["result"]["widgets"][0]["widget_id"] == "clock.time"
 
-    httpd = create_http_server(_clock(), "127.0.0.1", 0)
+    httpd = create_http_server(
+        _clock(), "127.0.0.1", 0, allowed_origins=("https://app.test",)
+    )
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
         response = httpx2.post(
-            f"http://127.0.0.1:{port}/mcp", json={"method": "tools/list"}
+            f"http://127.0.0.1:{port}/mcp",
+            json=_latest_request("tools/list"),
+            headers=_latest_headers("tools/list"),
         )
         assert response.status_code == 200
-        assert [item["name"] for item in response.json()["tools"]] == [
+        assert [item["name"] for item in response.json()["result"]["tools"]] == [
             "clock.now",
             "clock.convert",
         ]
         called = httpx2.post(
             f"http://127.0.0.1:{port}/mcp",
-            json={
-                "method": "tools/call",
-                "params": {"name": "clock.now", "arguments": {}},
+            json=_latest_request(
+                "tools/call",
+                {"name": "clock.now", "arguments": {}},
+            ),
+            headers={
+                **_latest_headers("tools/call", name="clock.now"),
+                "Origin": "https://app.test",
             },
         )
-        assert called.json()["result"]["local"] == "2026-12-26T10:30:00+09:00"
+        assert called.status_code == 200
+        assert (
+            called.json()["result"]["structuredContent"]["local"]
+            == "2026-12-26T10:30:00+09:00"
+        )
+        blocked = httpx2.post(
+            f"http://127.0.0.1:{port}/mcp",
+            json=_latest_request("tools/list"),
+            headers={
+                **_latest_headers("tools/list"),
+                "Origin": "https://evil.test",
+            },
+        )
+        assert blocked.status_code == 403
+        assert blocked.json() == {"error": "origin_not_allowed"}
+        get_response = httpx2.get(f"http://127.0.0.1:{port}/mcp")
+        assert get_response.status_code == 405
+        assert get_response.headers["allow"] == "POST"
     finally:
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
+
+
+def test_clock_latest_protocol_discover_list_and_call() -> None:
+    server = _clock()
+    status, body = _post(
+        server,
+        _latest_request("server/discover"),
+        headers=_latest_headers("server/discover"),
+    )
+    assert status == 200 and body is not None
+    assert body["jsonrpc"] == "2.0"
+    assert body["id"] == 1
+    discovered = cast(dict[str, object], body["result"])
+    assert discovered["resultType"] == "complete"
+    assert discovered["supportedVersions"] == [
+        PROTOCOL_VERSION_LATEST,
+        PROTOCOL_VERSION_LEGACY,
+    ]
+    assert discovered["capabilities"] == {
+        "tools": {},
+        "experimental": {"widgets": {}},
+    }
+    assert discovered["_meta"] == {
+        META_SERVER_INFO: {"name": "pda-clock", "version": "0.1.0"}
+    }
+    assert discovered["ttlMs"] == 60_000
+    assert discovered["cacheScope"] == "private"
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        headers=_latest_headers("tools/list"),
+    )
+    assert status == 200 and body is not None
+    listed = cast(dict[str, object], body["result"])
+    assert listed["resultType"] == "complete"
+    assert listed["ttlMs"] == 60_000
+    assert listed["cacheScope"] == "private"
+    tools = cast(list[dict[str, object]], listed["tools"])
+    assert [item["name"] for item in tools] == ["clock.now", "clock.convert"]
+    for item in tools:
+        assert "effect" not in item
+        assert "schema_hash" not in item
+        assert item["_meta"] == {
+            PDA_META_TOOL_EFFECT: Effect.SERVER_READ.value
+        }
+
+    status, body = _post(
+        server,
+        _latest_request("tools/call", {"name": "clock.now", "arguments": {}}),
+        headers=_latest_headers("tools/call", name="clock.now"),
+    )
+    assert status == 200 and body is not None
+    called = cast(dict[str, object], body["result"])
+    assert called["resultType"] == "complete"
+    assert called["structuredContent"] == {
+        "utc": "2026-12-26T01:30:00Z",
+        "local": "2026-12-26T10:30:00+09:00",
+        "timezone": "Asia/Seoul",
+        "offset": "+09:00",
+        "offset_seconds": 32400,
+        "epoch_seconds": 1798248600,
+    }
+    assert called["content"] == [
+        {
+            "type": "text",
+            "text": json.dumps(
+                called["structuredContent"], ensure_ascii=False
+            ),
+        }
+    ]
+    assert "isError" not in called
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {"name": "clock.now", "arguments": {"timezone": "Mars/Olympus"}},
+        ),
+        headers=_latest_headers("tools/call", name="clock.now"),
+    )
+    assert status == 200 and body is not None
+    failed = cast(dict[str, object], body["result"])
+    assert failed["isError"] is True
+    assert failed["content"] == [{"type": "text", "text": "invalid_timezone"}]
+    assert "structuredContent" not in failed
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {"name": "clock.missing", "arguments": {}},
+        ),
+        headers=_latest_headers("tools/call", name="clock.missing"),
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": JSONRPC_INVALID_PARAMS,
+        "message": "unknown_tool",
+    }
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list", {"cursor": ""}),
+        headers=_latest_headers("tools/list"),
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": JSONRPC_INVALID_PARAMS,
+        "message": "invalid_cursor",
+    }
+
+    status, body = _post(
+        server,
+        _latest_request("unknown/method"),
+        headers=_latest_headers("unknown/method"),
+    )
+    assert status == 404 and body is not None
+    assert body["error"] == {
+        "code": JSONRPC_METHOD_NOT_FOUND,
+        "message": "method_not_found",
+    }
+
+    status, body = _post(
+        server,
+        _latest_request("ping"),
+        headers=_latest_headers("ping"),
+    )
+    assert status == 200 and body is not None
+    assert body["result"] == {"resultType": "complete"}
+
+
+def test_bundled_memory_client_request_uses_shared_dispatch() -> None:
+    async def exercise() -> None:
+        client = MemoryBundledClient(_clock())
+        listed = await client.request("tools/list")
+        assert listed["resultType"] == "complete"
+        assert [item["name"] for item in cast(list[dict[str, object]], listed["tools"])] == [
+            "clock.now",
+            "clock.convert",
+        ]
+        with pytest.raises(TransportUnavailable, match="method_not_found"):
+            await client.request("unknown/method")
+
+    asyncio.run(exercise())
+
+
+def test_clock_latest_http_validation_and_origin_rules() -> None:
+    server = _clock()
+    status, body = _post(
+        server,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {},
+        },
+        headers={"Mcp-Method": "tools/list"},
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": JSONRPC_INVALID_PARAMS,
+        "message": "invalid_params",
+    }
+
+    status, body = _post(
+        server,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    META_PROTOCOL_VERSION: PROTOCOL_VERSION_LATEST,
+                }
+            },
+        },
+        headers=_latest_headers("tools/list"),
+    )
+    assert status == 400 and body is not None
+    assert body["error"]["code"] == JSONRPC_INVALID_PARAMS
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        headers={
+            **_latest_headers("tools/list"),
+            MCP_PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION_LEGACY,
+        },
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": MCP_HEADER_MISMATCH,
+        "message": "header_mismatch",
+    }
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        headers={
+            **_latest_headers("tools/list"),
+            "Mcp-Method": "tools/call",
+        },
+    )
+    assert status == 400 and body is not None
+    assert body["error"]["code"] == MCP_HEADER_MISMATCH
+
+    status, body = _post(
+        server,
+        _latest_request("tools/call", {"name": "clock.now", "arguments": {}}),
+        headers={
+            MCP_PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION_LATEST,
+            "Mcp-Method": "tools/call",
+        },
+    )
+    assert status == 400 and body is not None
+    assert body["error"]["code"] == MCP_HEADER_MISMATCH
+
+    status, body = _post(
+        server,
+        _latest_request("tools/call", {"name": "clock.now", "arguments": {}}),
+        headers=_latest_headers("tools/call", name="clock.convert"),
+    )
+    assert status == 400 and body is not None
+    assert body["error"]["code"] == MCP_HEADER_MISMATCH
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/list",
+            version="2099-01-01",
+        ),
+        headers=_latest_headers("tools/list", version="2099-01-01"),
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": MCP_UNSUPPORTED_PROTOCOL_VERSION,
+        "message": "unsupported_protocol_version",
+        "data": {
+            "supported": [PROTOCOL_VERSION_LATEST, PROTOCOL_VERSION_LEGACY],
+            "requested": "2099-01-01",
+        },
+    }
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        headers={
+            **_latest_headers("tools/list"),
+            "Mcp-Session-Id": "session-1",
+            "Last-Event-ID": "7",
+        },
+    )
+    assert status == 200 and body is not None
+    assert "result" in body
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        headers={
+            **_latest_headers("tools/list"),
+            "Origin": "https://evil.test",
+        },
+    )
+    assert status == 403
+    assert body == {"error": "origin_not_allowed"}
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        headers={
+            **_latest_headers("tools/list"),
+            "Origin": "https://app.test",
+        },
+        allowed_origins=("https://app.test",),
+    )
+    assert status == 200 and body is not None
+
+    status, body = _post(
+        server,
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    )
+    assert status == 202
+    assert body is None
+
+    status, body = handle_http_request(
+        server, "POST", "/mcp", b"{not-json"
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": JSONRPC_PARSE_ERROR,
+        "message": "parse_error",
+    }
+    assert body["id"] is None
+
+    status, body = _post(
+        server,
+        {"method": "tools/list"},
+    )
+    assert status == 400 and body is not None
+    assert body["error"]["code"] == JSONRPC_INVALID_REQUEST
+    assert body["id"] is None
+
+    assert handle_http_request(server, "GET", "/mcp", b"") == (
+        405,
+        {"error": "method_not_allowed"},
+    )
+    assert handle_http_request(server, "DELETE", "/mcp", b"") == (
+        405,
+        {"error": "method_not_allowed"},
+    )
+    assert handle_http_request(server, "POST", "/other", b"{}") == (
+        404,
+        {"error": "not_found"},
+    )
+    too_large = b"{" + b" " * MAX_HTTP_BODY_BYTES + b"}"
+    assert handle_http_request(server, "POST", "/mcp", too_large) == (
+        413,
+        {"error": "request_too_large"},
+    )
+
+    status, body = _post(
+        server,
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION_LEGACY,
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        },
+    )
+    assert status == 200 and body is not None
+    init = cast(dict[str, object], body["result"])
+    assert init["serverInfo"] == {"name": "pda-clock", "version": "0.1.0"}
+    assert init["protocolVersion"] == PROTOCOL_VERSION_LEGACY
+
+
+def test_clock_http_asgi_handles_empty_notifications_and_methods() -> None:
+    async def exercise() -> None:
+        app = StreamableHttpApp(
+            _clock(), allowed_origins=("https://app.test",)
+        )
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://bundle.test",
+        ) as client:
+            get_response = await client.get("/mcp")
+            assert get_response.status_code == 405
+            assert get_response.headers["allow"] == "POST"
+            assert get_response.json() == {"error": "method_not_allowed"}
+            delete_response = await client.delete("/mcp")
+            assert delete_response.status_code == 405
+
+            notification = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "notifications/initialized",
+                },
+            )
+            assert notification.status_code == 202
+            assert notification.content == b""
+            assert notification.headers["content-length"] == "0"
+
+            listed = await client.post(
+                "/mcp",
+                json=_latest_request("tools/list"),
+                headers={
+                    **_latest_headers("tools/list"),
+                    "Mcp-Session-Id": "session-1",
+                    "Last-Event-ID": "7",
+                },
+            )
+            assert listed.status_code == 200
+            assert "mcp-session-id" not in listed.headers
+            assert "result" in listed.json()
+
+            blocked = await client.post(
+                "/mcp",
+                json=_latest_request("tools/list"),
+                headers={
+                    **_latest_headers("tools/list"),
+                    "Origin": "https://evil.test",
+                },
+            )
+            assert blocked.status_code == 403
+
+    asyncio.run(exercise())
+
+
+class _ParamHeaderServer:
+    @property
+    def name(self) -> str:
+        return "pda-param"
+
+    def list_tools(self) -> list[dict[str, object]]:
+        return [
+            {
+                "name": "param.echo",
+                "description": "Echo an annotated value",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "value": {
+                            "type": "string",
+                            "x-mcp-header": "Value",
+                        }
+                    },
+                    "required": ["value"],
+                    "additionalProperties": False,
+                },
+                "outputSchema": {"type": "object"},
+                "effect": Effect.SERVER_READ.value,
+            }
+        ]
+
+    def list_widgets(self) -> list[dict[str, object]]:
+        return []
+
+    def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> dict[str, object]:
+        if name != "param.echo":
+            raise TransportUnavailable("tool_unavailable")
+        return {"value": arguments["value"]}
+
+
+def test_bundled_dispatch_validates_mcp_param_headers() -> None:
+    server = _ParamHeaderServer()
+    payload = _latest_request(
+        "tools/call",
+        {"name": "param.echo", "arguments": {"value": "안녕"}},
+    )
+    base_headers = _latest_headers("tools/call", name="param.echo")
+    status, body = handle_http_request(
+        server,
+        "POST",
+        "/mcp",
+        json.dumps(payload).encode(),
+        headers={
+            **base_headers,
+            "Mcp-Param-Value": encode_header_value("안녕"),
+        },
+    )
+    assert status == 200 and body is not None
+    assert body["result"]["structuredContent"] == {"value": "안녕"}
+
+    status, body = handle_http_request(
+        server,
+        "POST",
+        "/mcp",
+        json.dumps(payload).encode(),
+        headers=base_headers,
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": MCP_HEADER_MISMATCH,
+        "message": "header_mismatch",
+    }
+
+    status, body = handle_http_request(
+        server,
+        "POST",
+        "/mcp",
+        json.dumps(payload).encode(),
+        headers={
+            **base_headers,
+            "Mcp-Param-Value": "different",
+        },
+    )
+    assert status == 400 and body is not None
+    assert body["error"]["code"] == MCP_HEADER_MISMATCH
+
+
+def test_clock_stdio_persistent_loop_handles_latest_legacy_and_errors() -> None:
+    command = shutil.which("pda-bundle-mcp")
+    assert command
+    lines: list[str] = ["{not-json\n"]
+    expected_ids: list[object] = [None]
+
+    def add(payload: dict[str, object], *, expected_id: object) -> None:
+        lines.append(json.dumps({"jsonrpc": "2.0", **payload}) + "\n")
+        expected_ids.append(expected_id)
+
+    add(
+        _latest_request("server/discover", request_id="discover"),
+        expected_id="discover",
+    )
+    add(
+        _latest_request(
+            "tools/call",
+            {"name": "clock.now", "arguments": {}},
+            request_id="latest-call",
+        ),
+        expected_id="latest-call",
+    )
+    add(
+        {
+            "id": "bad-meta",
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    META_PROTOCOL_VERSION: PROTOCOL_VERSION_LATEST,
+                }
+            },
+        },
+        expected_id="bad-meta",
+    )
+    add(
+        _latest_request(
+            "tools/list",
+            {"cursor": ""},
+            request_id="cursor",
+        ),
+        expected_id="cursor",
+    )
+    add(
+        {"id": "legacy-pre", "method": "tools/list"},
+        expected_id="legacy-pre",
+    )
+    add({"id": "ping", "method": "ping"}, expected_id="ping")
+    add(
+        {
+            "id": "init",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION_LEGACY,
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        },
+        expected_id="init",
+    )
+    lines.append(
+        json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        + "\n"
+    )
+    add({"id": "legacy-tools", "method": "tools/list"}, expected_id="legacy-tools")
+    add(
+        {
+            "id": "legacy-call",
+            "method": "tools/call",
+            "params": {"name": "clock.now", "arguments": {}},
+        },
+        expected_id="legacy-call",
+    )
+    add(
+        {"id": "unknown", "method": "unknown/method"},
+        expected_id="unknown",
+    )
+    add(
+        _latest_request(
+            "tools/call",
+            {"name": "clock.missing", "arguments": {}},
+            request_id="unknown-tool",
+        ),
+        expected_id="unknown-tool",
+    )
+    add(
+        _latest_request(
+            "tools/call",
+            {
+                "name": "clock.now",
+                "arguments": {"timezone": "Mars/Olympus"},
+            },
+            request_id="tool-error",
+        ),
+        expected_id="tool-error",
+    )
+    completed = subprocess.run(
+        [command, "clock", "--timezone", "Asia/Seoul"],
+        input="".join(lines),
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+    responses = list(map(json.loads, completed.stdout.splitlines()))
+    assert [item["id"] for item in responses] == expected_ids
+    by_id = {item["id"]: item for item in responses if item["id"] is not None}
+
+    parse_error = responses[0]
+    assert parse_error["error"]["code"] == JSONRPC_PARSE_ERROR
+    assert parse_error["id"] is None
+
+    discovered = by_id["discover"]["result"]
+    assert discovered["resultType"] == "complete"
+    assert discovered["supportedVersions"] == [
+        PROTOCOL_VERSION_LATEST,
+        PROTOCOL_VERSION_LEGACY,
+    ]
+    assert discovered["_meta"][META_SERVER_INFO]["name"] == "pda-clock"
+
+    latest_call = by_id["latest-call"]["result"]
+    assert latest_call["structuredContent"]["timezone"] == "Asia/Seoul"
+    assert latest_call["content"][0]["type"] == "text"
+
+    assert by_id["bad-meta"]["error"]["code"] == JSONRPC_INVALID_PARAMS
+    assert by_id["cursor"]["error"] == {
+        "code": JSONRPC_INVALID_PARAMS,
+        "message": "invalid_cursor",
+    }
+    assert by_id["legacy-pre"]["error"] == {
+        "code": JSONRPC_INVALID_REQUEST,
+        "message": "not_initialized",
+    }
+    assert by_id["ping"]["result"] == {}
+    init = by_id["init"]["result"]
+    assert init["protocolVersion"] == PROTOCOL_VERSION_LEGACY
+    assert init["serverInfo"]["name"] == "pda-clock"
+    assert [
+        item["name"] for item in by_id["legacy-tools"]["result"]["tools"]
+    ] == ["clock.now", "clock.convert"]
+    legacy_call = by_id["legacy-call"]["result"]
+    assert legacy_call["structuredContent"]["timezone"] == "Asia/Seoul"
+    assert cast(str, legacy_call["structuredContent"]["local"]).endswith("+09:00")
+    assert cast(str, legacy_call["structuredContent"]["utc"]).endswith("Z")
+    assert by_id["unknown"]["error"] == {
+        "code": JSONRPC_METHOD_NOT_FOUND,
+        "message": "method_not_found",
+    }
+    assert by_id["unknown-tool"]["error"] == {
+        "code": JSONRPC_INVALID_PARAMS,
+        "message": "unknown_tool",
+    }
+    tool_error = by_id["tool-error"]["result"]
+    assert tool_error["isError"] is True
+    assert tool_error["content"] == [{"type": "text", "text": "invalid_timezone"}]

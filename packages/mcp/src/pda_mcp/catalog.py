@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, cast
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from pda_mcp.manager import (
     MCPManager,
@@ -41,7 +40,7 @@ from pda_security.tools import (
     valid_identifier,
 )
 
-type _Invoke = Callable[[ToolArguments, Trace], Awaitable[dict[str, Any]]]
+type _Invoke = Callable[[ToolArguments, Trace], Awaitable[JsonValue]]
 
 
 def _tool_ids(integration: Integration, item: IntegrationTool) -> tuple[str, str]:
@@ -68,7 +67,7 @@ def _invoke(
     item: IntegrationTool,
     effective_effect: Effect,
 ) -> _Invoke:
-    async def call(arguments: ToolArguments, trace: Trace) -> dict[str, Any]:
+    async def call(arguments: ToolArguments, trace: Trace) -> JsonValue:
         del trace
         tool_arguments = mcp_arguments(arguments)
         try:
@@ -95,7 +94,7 @@ def _invoke(
             # Post-dispatch transport failures must keep unknown-outcome
             # semantics; ToolService records them as tool_adapter_failed.
             raise
-        return cast(dict[str, Any], validated_tool_output(item, result))
+        return validated_tool_output(item, result)
 
     return call
 

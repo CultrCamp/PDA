@@ -35,6 +35,7 @@ from pda_mcp.model import (
     canonical_hash,
 )
 from pda_mcp.oauth import pkce_challenge
+from pda_mcp.protocol import PDA_META_TOOL_EFFECT
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import (
     MockMCPTransport,
@@ -2732,5 +2733,132 @@ def test_post_dispatch_adapter_failure_remains_unknown_outcome() -> None:
             audit.event == "denied" and audit.call_id == call.id
             for audit in tool_store.audit
         )
+
+    asyncio.run(exercise())
+
+
+class _FailingDiscoveryTransport(MockMCPTransport):
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__()
+        self.exc = exc
+        self.calls = 0
+
+    async def list_tools(self) -> list[dict[str, object]]:
+        self.calls += 1
+        raise self.exc
+
+
+def test_discovery_failure_raises_discovery_failed_and_logs_safe_codes_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        exc = TransportUnavailable("server_error")
+        exc.__cause__ = ValueError("RAW_SECRET_CAUSE")
+        transport = _FailingDiscoveryTransport(exc)
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            transport_factory=lambda _, _secret: transport,
+        )
+        owner = uuid4()
+        with (
+            caplog.at_level(logging.WARNING, logger="pda_mcp.manager"),
+            pytest.raises(MCPServerUnavailable) as excinfo,
+        ):
+            await manager.register(owner, _http("broken"))
+        assert excinfo.value.code == "discovery_failed"
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "code=server_error" in message and "cause=ValueError" in message
+            for message in messages
+        )
+        assert all("RAW_SECRET_CAUSE" not in message for message in messages)
+        integration = (await manager.list_integrations(owner))[0]
+        with pytest.raises(TransportUnavailable):
+            await manager.discover(integration, {})
+        assert transport.calls == 2
+
+    asyncio.run(exercise())
+
+
+def test_meta_tool_effect_is_preserved_for_bundled_and_fails_closed_for_user() -> None:
+    async def exercise() -> None:
+        transport = MockMCPTransport(
+            tools=[
+                {
+                    "name": "meta_read",
+                    "inputSchema": {"type": "object"},
+                    "_meta": {PDA_META_TOOL_EFFECT: "server_read"},
+                },
+                {
+                    "name": "meta_invalid",
+                    "inputSchema": {"type": "object"},
+                    "_meta": {PDA_META_TOOL_EFFECT: "not-an-effect"},
+                },
+                {
+                    "name": "legacy_read",
+                    "inputSchema": {"type": "object"},
+                    "effect": "server_read",
+                },
+                {
+                    "name": "both",
+                    "inputSchema": {"type": "object"},
+                    "effect": "server_write",
+                    "_meta": {PDA_META_TOOL_EFFECT: "calendar_read"},
+                },
+            ]
+        )
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            transport_factory=lambda _, _secret: transport,
+        )
+        owner = uuid4()
+        bundled = await manager.register(
+            owner, _http("bundled-meta"), source=IntegrationSource.BUNDLED
+        )
+        assert {
+            tool.name: tool.effect
+            for tool in await manager.list_tools(owner, bundled.id)
+        } == {
+            "meta_read": Effect.SERVER_READ,
+            "meta_invalid": Effect.SERVER_WRITE,
+            "legacy_read": Effect.SERVER_READ,
+            "both": Effect.CALENDAR_READ,
+        }
+        user = await manager.register(owner, _http("user-meta"))
+        assert {
+            tool.effect for tool in await manager.list_tools(owner, user.id)
+        } == {Effect.SERVER_WRITE}
+
+    asyncio.run(exercise())
+
+
+def test_update_and_remove_close_integration_transport_on_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def exercise() -> None:
+        closed: list[object] = []
+        monkeypatch.setattr(
+            "pda_mcp.manager.close_integration_transport",
+            lambda integration: closed.append(integration.id),
+        )
+        manager = _manager()
+        owner = uuid4()
+        created = await manager.register(owner, _http("local"))
+        await manager.update(owner, created.id, IntegrationUpdate(label="renamed"))
+        assert closed == []
+        await manager.update(
+            owner,
+            created.id,
+            IntegrationUpdate(endpoint="https://other.example.test/mcp"),
+        )
+        assert closed == [created.id]
+        closed.clear()
+        await manager.update(
+            owner, created.id, IntegrationUpdate(enabled=False)
+        )
+        assert closed == [created.id]
+        closed.clear()
+        await manager.remove(owner, created.id)
+        assert closed == [created.id]
 
     asyncio.run(exercise())

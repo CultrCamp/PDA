@@ -3,24 +3,43 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 import pytest
+from pydantic import JsonValue
 
+from pda_agent_runtime.specialist.tools import (
+    UNTRUSTED_TOOL_RESULT_PREFIX,
+    RoleToolBridge,
+    role_tool_alias,
+)
+from pda_agent_runtime.specialist.types import IntakeMetadata
+from pda_agents import AgentManifestRegistry, AgentRole
 from pda_mcp.model import (
     Integration,
     IntegrationKind,
     IntegrationSource,
     IntegrationTool,
 )
-from pda_mcp.registry import MCPToolArguments, build_registered_tools
+from pda_mcp.protocol import MCPInputRequired, MCPToolCallOutcome
+from pda_mcp.registry import (
+    MCPToolArguments,
+    build_registered_tools,
+    validated_tool_output,
+)
 from pda_mcp.transports import MockMCPTransport
 from pda_persistence.tools import MemoryToolStore
+from pda_providers.llm import LLMToolCall
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
     Principal,
+    RegisteredTool,
+    ToolArguments,
     ToolDefinition,
     ToolError,
     ToolRegistry,
@@ -216,3 +235,270 @@ def test_registered_mcp_tool_definition_carries_schema_hash() -> None:
         resource_id="monitoring",
     )
     assert tools[0].definition.schema_hash == "schema-a"
+
+
+class _OutcomeTransport:
+    def __init__(self, outcomes: dict[str, object]) -> None:
+        self.outcomes = outcomes
+        self.calls: list[str] = []
+
+    async def list_tools(self) -> list[dict[str, object]]:
+        return []
+
+    async def list_widgets(self) -> list[dict[str, object]]:
+        return []
+
+    async def call_tool(
+        self, name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, Any] | MCPToolCallOutcome:
+        del arguments
+        self.calls.append(name)
+        outcome = self.outcomes[name]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome  # type: ignore[no-any-return]
+
+
+def _registered_mcp_tool(
+    integration: Integration,
+    transport: _OutcomeTransport,
+    **overrides: object,
+) -> list[RegisteredTool]:
+    item = IntegrationTool(
+        integration_id=integration.id,
+        name="status",
+        input_schema={"type": "object"},
+        **overrides,
+    )
+    return build_registered_tools(
+        integration,
+        [item],
+        transport,
+        effect=Effect.SERVER_READ,
+        resource_id="monitoring",
+    )
+
+
+async def _execute_mcp_tool(
+    integration: Integration, transport: _OutcomeTransport, **overrides: object
+) -> tuple[MemoryToolStore, Any]:
+    tools = _registered_mcp_tool(integration, transport, **overrides)
+    store = MemoryToolStore()
+    service = ToolService(store, ToolRegistry(tools))
+    principal = _principal(integration.owner_id)
+    reader = _reader(principal)
+    trace = _trace()
+    arguments = {"resource_id": "monitoring"}
+    call = await service.prepare(
+        reader, trace, "monitoring.status", arguments, uuid4()
+    )
+    receipt = await service.execute(
+        reader, call.id, "monitoring.status", arguments
+    )
+    return store, receipt
+
+
+def test_registry_validates_structured_content_and_preserves_non_object_json() -> None:
+    async def exercise() -> None:
+        integration = _integration()
+        output_schema = {
+            "type": "object",
+            "properties": {"state": {"type": "string"}},
+            "required": ["state"],
+        }
+        transport = _OutcomeTransport(
+            {
+                "status": MCPToolCallOutcome(
+                    structured_content={"state": "ok"},
+                    has_structured_content=True,
+                )
+            }
+        )
+        _store, receipt = await _execute_mcp_tool(
+            integration, transport, output_schema=output_schema
+        )
+        assert receipt.status == "succeeded"
+        assert receipt.result == {"state": "ok"}
+        assert transport.calls == ["status"]
+
+        item = IntegrationTool(
+            integration_id=integration.id,
+            name="status",
+            input_schema={"type": "object"},
+        )
+        for value in ([1, "x"], "text", 3, 1.5, True, None):
+            assert validated_tool_output(item, value) == value
+
+    asyncio.run(exercise())
+
+
+def test_registry_rejects_invalid_or_missing_structured_content_without_retry() -> (
+    None
+):
+    async def exercise() -> None:
+        integration = _integration()
+        output_schema = {
+            "type": "object",
+            "properties": {"state": {"type": "string"}},
+            "required": ["state"],
+        }
+        cases = [
+            MCPToolCallOutcome(
+                structured_content={"state": 1},
+                has_structured_content=True,
+            ),
+            MCPToolCallOutcome(
+                content=({"type": "text", "text": '{"state":"ok"}'},),
+                has_structured_content=False,
+            ),
+        ]
+        for outcome in cases:
+            transport = _OutcomeTransport({"status": outcome})
+            store, receipt = await _execute_mcp_tool(
+                integration, transport, output_schema=output_schema
+            )
+            assert receipt.status == "unknown"
+            assert receipt.result is None
+            assert receipt.error_code == "tool_output_invalid"
+            assert transport.calls == ["status"]
+            assert store.audit[-1].code == "tool_output_invalid"
+
+    asyncio.run(exercise())
+
+
+def test_registry_returns_is_error_result_and_blocks_input_required() -> None:
+    async def exercise() -> None:
+        integration = _integration()
+        output_schema = {
+            "type": "object",
+            "properties": {"state": {"type": "string"}},
+            "required": ["state"],
+        }
+        error_transport = _OutcomeTransport(
+            {
+                "status": MCPToolCallOutcome(
+                    content=({"type": "text", "text": "boom"},),
+                    is_error=True,
+                )
+            }
+        )
+        _store, receipt = await _execute_mcp_tool(
+            integration, error_transport, output_schema=output_schema
+        )
+        assert receipt.status == "succeeded"
+        assert receipt.result == {
+            "isError": True,
+            "content": [{"type": "text", "text": "boom"}],
+        }
+        assert error_transport.calls == ["status"]
+
+        mrtr_transport = _OutcomeTransport(
+            {
+                "status": MCPInputRequired(
+                    has_input_requests=True, has_request_state=True
+                )
+            }
+        )
+        tools = _registered_mcp_tool(integration, mrtr_transport)
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry(tools))
+        principal = _principal(integration.owner_id)
+        reader = _reader(principal)
+        arguments = {"resource_id": "monitoring"}
+        call = await service.prepare(
+            reader, _trace(), "monitoring.status", arguments, uuid4()
+        )
+        with pytest.raises(ToolError) as excinfo:
+            await service.execute(
+                reader, call.id, "monitoring.status", arguments
+            )
+        assert excinfo.value.code == "tool_input_required"
+        assert mrtr_transport.calls == ["status"]
+        assert store.calls[call.id].status == "blocked"
+        dumped = " ".join(audit.model_dump_json() for audit in store.audit)
+        assert "requestState" not in dumped
+        assert "inputRequests" not in dumped
+
+    asyncio.run(exercise())
+
+
+class _SimpleArguments(ToolArguments):
+    pass
+
+
+def test_specialist_bridge_preserves_non_object_and_visible_tool_error() -> None:
+    async def exercise() -> None:
+        results: dict[str, JsonValue] = {
+            "list": ["a", {"keep": 1, "secret": "drop"}],
+            "error": {
+                "isError": True,
+                "content": [{"type": "text", "text": "bounded failure"}],
+                "debug": "must-not-leak",
+            },
+        }
+        for name, value in results.items():
+
+            async def invoke(
+                arguments: ToolArguments,
+                trace: Trace,
+                value: JsonValue = value,
+            ) -> JsonValue:
+                del arguments, trace
+                return value
+
+            tool = RegisteredTool(
+                ToolDefinition(
+                    tool_id=f"monitoring.{name}",
+                    effect=Effect.CALENDAR_READ,
+                    argument_type=_SimpleArguments,
+                    roles=frozenset({"secretary"}),
+                    resources=frozenset({"monitoring"}),
+                ),
+                invoke,
+            )
+            store = MemoryToolStore()
+            service = ToolService(store, ToolRegistry([tool]))
+            intake = IntakeMetadata(
+                owner_id=uuid4(),
+                job_id=uuid4(),
+                trace_id=uuid4(),
+                role=AgentRole.SECRETARY,
+                source="user",
+                temporary=False,
+                origin_character_id=uuid4(),
+                bundle_version="bundle-v3",
+                generation_id="gen-7",
+            )
+            bridge = RoleToolBridge(
+                service,
+                AgentManifestRegistry.load_default().get(AgentRole.SECRETARY),
+                intake,
+                tool_classes={f"monitoring.{name}": "secretary_read"},
+                result_allowlists={f"monitoring.{name}": {"keep"}},
+            )
+            content = await bridge.execute(
+                LLMToolCall(
+                    id="call-1",
+                    name=role_tool_alias(f"monitoring.{name}"),
+                    arguments="{}",
+                ),
+                request_id=uuid4(),
+                step_index=0,
+            )
+            assert content.startswith(UNTRUSTED_TOOL_RESULT_PREFIX)
+            payload = json.loads(
+                content[len(UNTRUSTED_TOOL_RESULT_PREFIX) :]
+            )
+            if name == "list":
+                assert payload["result"] == ["a", {"keep": 1}]
+            else:
+                assert payload["result"] == {
+                    "isError": True,
+                    "content": [
+                        {"type": "text", "text": "bounded failure"}
+                    ],
+                }
+                assert "bounded failure" in content
+                assert "must-not-leak" not in content
+
+    asyncio.run(exercise())

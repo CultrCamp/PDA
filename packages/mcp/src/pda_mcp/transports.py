@@ -3,32 +3,82 @@
 Transports are thin, stateless clients. Allowlist enforcement happens in the
 manager before a transport is constructed; timeouts and concurrency limits are
 enforced here so every call path shares the same bounds.
+
+The HTTP transport implements the MCP 2026-07-28 Streamable HTTP standard with
+a dual-era fallback to the legacy ``initialize`` handshake. STDIO is provided
+by :mod:`pda_mcp.stdio` and re-exported here for existing callers.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
-import os
-import shutil
-import signal
-import subprocess
-import tempfile
+import logging
 import time
-from collections.abc import Callable, Mapping
-from pathlib import Path
-from typing import Any, Protocol
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx2
 
+import pda_mcp.stdio as _stdio_module
 from pda_mcp.model import (
     Integration,
     IntegrationKind,
     MCPServerAuthType,
     OAuth2Flow,
     canonical_resource_uri,
+)
+from pda_mcp.protocol import (
+    JSONRPC_METHOD_NOT_FOUND,
+    LEGACY_PROTOCOL_VERSIONS,
+    MAX_MCP_RESPONSE_BYTES,
+    MAX_TOOLS_COUNT,
+    MAX_TOOLS_LIST_PAGES,
+    MCP_HEADER_MISMATCH,
+    MCP_METHOD_HEADER,
+    MCP_NAME_HEADER,
+    MCP_PROTOCOL_VERSION_HEADER,
+    MCP_SESSION_ID_HEADER,
+    MCP_UNSUPPORTED_PROTOCOL_VERSION,
+    PROTOCOL_VERSION_DEPRECATED_SSE,
+    PROTOCOL_VERSION_LATEST,
+    PROTOCOL_VERSION_LEGACY,
+    RECOGNIZED_LATEST_ERRORS,
+    HeaderSchemaError,
+    JsonRpcFailure,
+    JsonRpcResponse,
+    MCPInputRequired,
+    MCPToolCallOutcome,
+    ResponseCache,
+    SSEParser,
+    TransportTimeout,
+    TransportUnavailable,
+    encode_mcp_name,
+    extract_header_annotations,
+    jsonrpc_error_code_to_transport_code,
+    latest_meta,
+    legacy_initialize_params,
+    mirror_param_headers,
+    notification_envelope,
+    parse_call_tool_result,
+    parse_jsonrpc_response,
+    request_envelope,
+    strict_json_loads,
+    try_parse_jsonrpc_error_any_id,
+    validate_result_type,
+)
+from pda_mcp.stdio import (
+    StdioTransport,
+    reset_stdio_processes,
+    validate_cwd_registration,
+    validate_cwd_runtime,
+)
+from pda_mcp.stdio import (
+    close_integration_transport as _close_stdio_integration_transport,
 )
 from pda_security.safe_destination import (
     PinnedTransport,
@@ -37,89 +87,54 @@ from pda_security.safe_destination import (
     ValidatedDestination,
 )
 
-MAX_MCP_RESPONSE_BYTES = 1_048_576
-_STDIO_CHUNK_SIZE = 65536
+logger = logging.getLogger(__name__)
+
+# Compatibility seam: existing tests patch ``pda_mcp.transports.subprocess.Popen``
+# while the STDIO implementation lives in :mod:`pda_mcp.stdio`.
+subprocess = _stdio_module.subprocess
+
+_LEGACY_METHOD_NOT_FOUND = -32000
+_WIDGET_UNSUPPORTED_CODES = frozenset(
+    {JSONRPC_METHOD_NOT_FOUND, _LEGACY_METHOD_NOT_FOUND}
+)
+_MRTR_NAME_METHODS = frozenset({"tools/call", "prompts/get"})
+_BARE_ERA_RECOVERY_STATUSES = frozenset({400, 404, 405})
 
 _OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str, str], tuple[str, float]] = {}
+_HTTP_RESPONSE_CACHE = ResponseCache()
+_ERA_CACHE: dict[tuple[tuple[str, str, int], str, str], _EraState] = {}
+_ID_COUNTER = itertools.count(1)
 
 
-class _ResponseTooLarge(Exception):
-    """Internal signal for a bounded read exceeding its byte limit."""
+@dataclass
+class _EraState:
+    era: Literal["latest", "legacy"]
+    version: str
+    session_id: str | None = None
 
 
-async def _read_bounded(response: httpx2.Response, max_response_bytes: int) -> bytes:
+@dataclass(frozen=True)
+class _HttpOutcome:
+    status: int
+    headers: Mapping[str, str]
+    response: JsonRpcResponse | None = None
+    failure: JsonRpcFailure | None = None
+    body: bytes = b""
+
+
+class _InvalidDiscoverResult(Exception):
+    """Internal marker for a malformed ``server/discover`` result."""
+
+
+async def _read_bounded(
+    response: httpx2.Response, max_response_bytes: int
+) -> bytes:
     body = bytearray()
     async for chunk in response.aiter_bytes():
         body.extend(chunk)
         if len(body) > max_response_bytes:
             raise TransportUnavailable("response_too_large")
     return bytes(body)
-
-
-def _lexically_within(path: str, root: str) -> bool:
-    normalized_path = os.path.normcase(os.path.normpath(path))
-    normalized_root = os.path.normcase(os.path.normpath(root))
-    if normalized_path == normalized_root:
-        return True
-    if not normalized_root.endswith(os.sep):
-        normalized_root += os.sep
-    return normalized_path.startswith(normalized_root)
-
-
-def _cwd_path(cwd: str) -> Path:
-    if not cwd or "\x00" in cwd:
-        raise ValueError("cwd_not_allowed")
-    return Path(cwd)
-
-
-def _require_allowlisted(
-    cwd_allowlist: frozenset[str],
-    is_within: Callable[[str], bool],
-) -> None:
-    if cwd_allowlist and not any(is_within(root) for root in cwd_allowlist):
-        raise ValueError("cwd_not_allowed")
-
-
-def validate_cwd_registration(cwd: str, cwd_allowlist: frozenset[str]) -> None:
-    """Validate a STDIO working directory when an integration is configured.
-
-    Enforces allowlist root containment lexically so configured
-    platform-agnostic paths (for example ``/srv/mcp`` on Windows) remain
-    registrable; call-time still requires the directory to exist.
-    """
-    path = _cwd_path(cwd)
-    if not path.is_absolute() and not cwd.startswith(("/", "\\")):
-        raise ValueError("cwd_not_allowed")
-    _require_allowlisted(cwd_allowlist, lambda root: _lexically_within(cwd, root))
-
-
-def validate_cwd_runtime(cwd: str, cwd_allowlist: frozenset[str]) -> None:
-    """Validate a STDIO working directory at call time.
-
-    The directory must exist, resolve without symlinks, and be an absolute real
-    directory inside an allowlisted root.
-    """
-    path = _cwd_path(cwd)
-    if not path.is_absolute():
-        raise ValueError("cwd_not_allowed")
-    try:
-        resolved = path.resolve(strict=True)
-    except OSError as exc:
-        raise ValueError("cwd_not_allowed") from exc
-    if not resolved.is_dir():
-        raise ValueError("cwd_not_allowed")
-    absolute = Path(os.path.abspath(cwd))
-    if os.path.normcase(str(resolved)) != os.path.normcase(str(absolute)):
-        raise ValueError("cwd_not_allowed")
-
-    def resolved_within(root: str) -> bool:
-        try:
-            allowed = Path(root).resolve(strict=True)
-        except OSError:
-            return False
-        return resolved.is_relative_to(allowed)
-
-    _require_allowlisted(cwd_allowlist, resolved_within)
 
 
 def _with_query_param(endpoint: str, name: str, value: str) -> str:
@@ -133,14 +148,6 @@ def _with_query_param(endpoint: str, name: str, value: str) -> str:
     return urlunsplit(
         (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
     )
-
-
-class TransportUnavailable(RuntimeError):
-    """The MCP server could not be reached or returned an error."""
-
-
-class TransportTimeout(TransportUnavailable):
-    """The MCP call exceeded its timeout."""
 
 
 async def validate_mcp_destination(
@@ -169,7 +176,7 @@ class MCPTransport(Protocol):
 
     async def call_tool(
         self, name: str, arguments: Mapping[str, Any]
-    ) -> dict[str, object]: ...
+    ) -> dict[str, Any] | MCPToolCallOutcome: ...
 
 
 class MockMCPTransport:
@@ -206,8 +213,136 @@ class MockMCPTransport:
         return dict(self._results[name])
 
 
+def _origin_key(endpoint: str) -> tuple[str, str, int]:
+    parts = urlsplit(endpoint)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
+def _header_value(headers: Mapping[str, str], name: str) -> str | None:
+    target = name.lower()
+    for key, value in headers.items():
+        if key.lower() == target:
+            return value
+    return None
+
+
+def _content_type(headers: Mapping[str, str]) -> str:
+    raw = _header_value(headers, "content-type") or ""
+    return raw.split(";", 1)[0].strip().lower()
+
+
+def _supported_versions(failure: JsonRpcFailure) -> list[str]:
+    data = failure.data
+    if not isinstance(data, Mapping):
+        return []
+    supported = data.get("supported")
+    if not isinstance(supported, list):
+        return []
+    return [item for item in supported if isinstance(item, str)]
+
+
+def _outcome_failure(outcome: _HttpOutcome) -> JsonRpcFailure | None:
+    if outcome.response is not None and outcome.response.failure is not None:
+        return outcome.response.failure
+    return outcome.failure
+
+
+def _outcome_error(outcome: _HttpOutcome) -> TransportUnavailable:
+    failure = _outcome_failure(outcome)
+    if failure is not None:
+        code = failure.code
+        return TransportUnavailable(
+            jsonrpc_error_code_to_transport_code(code),
+            http_status=outcome.status,
+            jsonrpc_code=code,
+        )
+    if outcome.status >= 400:
+        return TransportUnavailable("transport_error", http_status=outcome.status)
+    return TransportUnavailable(
+        "transport_invalid_response", http_status=outcome.status
+    )
+
+
+def _serialized_size(value: object) -> int:
+    try:
+        return len(
+            json.dumps(
+                value,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        )
+    except (TypeError, ValueError) as exc:
+        raise TransportUnavailable("transport_invalid_response") from exc
+
+
+def _encode_payload(envelope: Mapping[str, object]) -> bytes:
+    try:
+        return json.dumps(
+            envelope,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise TransportUnavailable("invalid_arguments") from exc
+
+
+def _discover_outcome(
+    result: Mapping[str, object],
+) -> Literal["latest", "legacy"]:
+    try:
+        validate_result_type(result, method="server/discover")
+    except TransportUnavailable as exc:
+        raise _InvalidDiscoverResult from exc
+    supported = result.get("supportedVersions")
+    capabilities = result.get("capabilities")
+    if not isinstance(supported, list) or not all(
+        isinstance(version, str) for version in supported
+    ):
+        raise _InvalidDiscoverResult
+    if not isinstance(capabilities, Mapping):
+        raise _InvalidDiscoverResult
+    if PROTOCOL_VERSION_LATEST in supported:
+        return "latest"
+    if any(version in LEGACY_PROTOCOL_VERSIONS for version in supported):
+        return "legacy"
+    raise TransportUnavailable("unsupported_protocol_version")
+
+
+def _response_id_matches(raw: Mapping[str, object], expected_id: int) -> bool:
+    if "id" not in raw:
+        return False
+    response_id = raw["id"]
+    return (
+        not isinstance(response_id, bool)
+        and type(response_id) is type(expected_id)
+        and response_id == expected_id
+    )
+
+
+def reset_transport_caches() -> None:
+    """Clear process-memory transport caches and close STDIO processes."""
+    _ERA_CACHE.clear()
+    _HTTP_RESPONSE_CACHE.clear()
+    _OAUTH2_TOKEN_CACHE.clear()
+    reset_stdio_processes()
+
+
 class StreamableHttpTransport:
     """Streamable HTTP MCP client. TLS and allowlist are checked by the manager."""
+
+    supports_tool_schema = True
+    supports_list_tools_bypass = True
 
     def __init__(
         self,
@@ -270,6 +405,37 @@ class StreamableHttpTransport:
 
     def _clear_oauth2_cache(self) -> None:
         _OAUTH2_TOKEN_CACHE.pop(self._oauth2_cache_key(), None)
+
+    def _auth_context_key(self) -> str:
+        material = json.dumps(
+            {
+                "auth_type": self._auth_type.value,
+                "auth_header": self._auth_header,
+                "auth_query_param": self._auth_query_param,
+                "oauth2_flow": self._oauth2_flow.value,
+                "oauth2_token_url": self._oauth2_token_url,
+                "oauth2_client_id": self._oauth2_client_id,
+                "oauth2_scope": self._oauth2_scope,
+                "secret": self._secret or "",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _era_cache_key(self) -> tuple[tuple[str, str, int], str, str]:
+        return (
+            _origin_key(self.endpoint),
+            self.endpoint,
+            self._auth_context_key(),
+        )
+
+    def _oauth_retry_eligible(self) -> bool:
+        return (
+            self._auth_type is MCPServerAuthType.OAUTH2
+            and self._oauth2_flow is OAuth2Flow.CLIENT_CREDENTIALS
+        )
 
     async def _oauth2_access_token(self) -> str:
         if self._oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE:
@@ -338,11 +504,13 @@ class StreamableHttpTransport:
         return token
 
     async def _request_target(self) -> tuple[str, dict[str, str]]:
-        headers: dict[str, str] = {"Accept": "application/json"}
+        headers: dict[str, str] = {}
         if self._auth_type is MCPServerAuthType.NONE:
             return self.endpoint, headers
         if self._auth_type is MCPServerAuthType.OAUTH2:
-            headers["Authorization"] = f"Bearer {await self._oauth2_access_token()}"
+            headers["Authorization"] = (
+                f"Bearer {await self._oauth2_access_token()}"
+            )
             return self.endpoint, headers
         if not self._secret:
             raise TransportUnavailable("secret_missing")
@@ -355,305 +523,833 @@ class StreamableHttpTransport:
         elif self._auth_type is MCPServerAuthType.QUERY:
             if not self._auth_query_param:
                 raise TransportUnavailable("auth_query_param_required")
-            url = _with_query_param(self.endpoint, self._auth_query_param, self._secret)
+            url = _with_query_param(
+                self.endpoint, self._auth_query_param, self._secret
+            )
             return url, headers
         return self.endpoint, headers
 
-    async def _send(
-        self, url: str, headers: dict[str, str], payload: dict[str, object]
-    ) -> tuple[int, bytes]:
+    def _base_headers(
+        self,
+        era_state: _EraState,
+        *,
+        method: str | None,
+        include_protocol: bool = True,
+    ) -> dict[str, str]:
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        if include_protocol:
+            headers[MCP_PROTOCOL_VERSION_HEADER] = era_state.version
+            if era_state.era == "latest":
+                if method is not None:
+                    headers[MCP_METHOD_HEADER] = method
+            elif era_state.session_id:
+                headers[MCP_SESSION_ID_HEADER] = era_state.session_id
+        return headers
+
+    async def _post_envelope(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        envelope: Mapping[str, object],
+        *,
+        expected_id: int | None,
+    ) -> _HttpOutcome:
+        payload = _encode_payload(envelope)
         destination = await self._validated_destination(self.endpoint)
         transport = self._http_transport(destination)
         try:
-            async with (
-                httpx2.AsyncClient(
-                    transport=transport,
-                    timeout=httpx2.Timeout(timeout=self._timeout),
-                    follow_redirects=False,
-                    trust_env=False,
-                ) as client,
-                client.stream("POST", url, json=payload, headers=headers) as response,
-            ):
-                content = await _read_bounded(response, self._max_response_bytes)
-                return response.status_code, content
+            async with asyncio.timeout(self._timeout):
+                async with (
+                    httpx2.AsyncClient(
+                        transport=transport,
+                        timeout=httpx2.Timeout(timeout=self._timeout),
+                        follow_redirects=False,
+                        trust_env=False,
+                    ) as client,
+                    client.stream(
+                        "POST",
+                        url,
+                        content=payload,
+                        headers=headers,
+                    ) as response,
+                ):
+                    status = response.status_code
+                    response_headers = dict(response.headers)
+                    if expected_id is None:
+                        content = await _read_bounded(
+                            response, self._max_response_bytes
+                        )
+                        return _HttpOutcome(
+                            status,
+                            response_headers,
+                            body=content,
+                        )
+                    if status >= 400:
+                        content = await _read_bounded(
+                            response, self._max_response_bytes
+                        )
+                        failure: JsonRpcFailure | None = None
+                        if content:
+                            try:
+                                raw: object = strict_json_loads(content)
+                            except ValueError:
+                                raw = None
+                            if raw is not None:
+                                failure = try_parse_jsonrpc_error_any_id(
+                                    raw, http_status=status
+                                )
+                        return _HttpOutcome(
+                            status,
+                            response_headers,
+                            failure=failure,
+                            body=content,
+                        )
+                    if 200 <= status < 300:
+                        content_type = _content_type(response_headers)
+                        if content_type == "text/event-stream":
+                            parsed = await self._parse_sse_response(
+                                response,
+                                expected_id=expected_id,
+                                http_status=status,
+                            )
+                            return _HttpOutcome(
+                                status,
+                                response_headers,
+                                response=parsed,
+                            )
+                        content = await _read_bounded(
+                            response, self._max_response_bytes
+                        )
+                        if content_type != "application/json":
+                            raise TransportUnavailable(
+                                "transport_invalid_response",
+                                http_status=status,
+                            )
+                        try:
+                            raw_response: object = strict_json_loads(content)
+                        except ValueError as exc:
+                            raise TransportUnavailable(
+                                "transport_invalid_response",
+                                http_status=status,
+                            ) from exc
+                        parsed = parse_jsonrpc_response(
+                            raw_response,
+                            expected_id,
+                            http_status=status,
+                        )
+                        return _HttpOutcome(
+                            status,
+                            response_headers,
+                            response=parsed,
+                        )
+                    raise TransportUnavailable(
+                        "transport_invalid_response",
+                        http_status=status,
+                    )
+        except TransportUnavailable:
+            raise
         except httpx2.TimeoutException as exc:
+            raise TransportTimeout("transport_timeout") from exc
+        except TimeoutError as exc:
             raise TransportTimeout("transport_timeout") from exc
         except httpx2.HTTPError as exc:
             raise TransportUnavailable("transport_unavailable") from exc
 
-    async def _post(self, payload: dict[str, object]) -> dict[str, object]:
-        async with self._semaphore:
-            url, headers = await self._request_target()
-            status_code, content = await self._send(url, headers, payload)
+    async def _parse_sse_response(
+        self,
+        response: httpx2.Response,
+        *,
+        expected_id: int,
+        http_status: int,
+    ) -> JsonRpcResponse:
+        parser = SSEParser(max_event_bytes=self._max_response_bytes)
+        total_bytes = 0
+        buffer = bytearray()
+
+        def handle_event(data: str) -> JsonRpcResponse | None:
+            try:
+                raw: object = strict_json_loads(data)
+            except ValueError as exc:
+                raise TransportUnavailable(
+                    "transport_invalid_response",
+                    http_status=http_status,
+                ) from exc
+            if not isinstance(raw, dict):
+                raise TransportUnavailable(
+                    "transport_invalid_response",
+                    http_status=http_status,
+                )
+            if "method" in raw:
+                # Notifications and server-to-client requests are ignored.
+                return None
+            if not _response_id_matches(raw, expected_id):
+                if "id" not in raw:
+                    raise TransportUnavailable(
+                        "transport_invalid_response",
+                        http_status=http_status,
+                    )
+                return None
+            return parse_jsonrpc_response(
+                raw,
+                expected_id,
+                http_status=http_status,
+            )
+
+        def feed(line_bytes: bytes) -> JsonRpcResponse | None:
+            try:
+                line = line_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise TransportUnavailable(
+                    "transport_invalid_response",
+                    http_status=http_status,
+                ) from exc
+            event = parser.feed_line(line + "\n")
+            if event is None:
+                return None
+            return handle_event(event.data)
+
+        try:
+            async for chunk in response.aiter_bytes():
+                total_bytes += len(chunk)
+                if total_bytes > self._max_response_bytes:
+                    raise TransportUnavailable("response_too_large")
+                buffer.extend(chunk)
+                while True:
+                    newline = buffer.find(b"\n")
+                    if newline == -1:
+                        break
+                    line_bytes = bytes(buffer[:newline])
+                    del buffer[: newline + 1]
+                    if line_bytes.endswith(b"\r"):
+                        line_bytes = line_bytes[:-1]
+                    parsed = feed(line_bytes)
+                    if parsed is not None:
+                        return parsed
+            if buffer:
+                line_bytes = bytes(buffer)
+                if line_bytes.endswith(b"\r"):
+                    line_bytes = line_bytes[:-1]
+                parsed = feed(line_bytes)
+                if parsed is not None:
+                    return parsed
+            final_event = parser.finish()
+            if final_event is not None:
+                parsed = handle_event(final_event.data)
+                if parsed is not None:
+                    return parsed
+        except httpx2.TimeoutException as exc:
+            raise TransportTimeout("transport_timeout") from exc
+        except httpx2.HTTPError as exc:
+            raise TransportUnavailable("transport_unavailable") from exc
+        raise TransportUnavailable(
+            "transport_invalid_response",
+            http_status=http_status,
+        )
+
+    async def _send_request(
+        self,
+        method: str,
+        params: Mapping[str, object] | None,
+        *,
+        era_state: _EraState,
+        extra_headers: Mapping[str, str] | None = None,
+        include_protocol: bool = True,
+    ) -> _HttpOutcome:
+        request_params: dict[str, object] = (
+            dict(params) if params is not None else {}
+        )
+        if era_state.era == "latest":
+            request_params["_meta"] = latest_meta(era_state.version)
+        for attempt in range(2):
+            request_id = next(_ID_COUNTER)
+            envelope = request_envelope(request_id, method, request_params)
+            url, auth_headers = await self._request_target()
+            headers = self._base_headers(
+                era_state,
+                method=method,
+                include_protocol=include_protocol,
+            )
+            headers.update(auth_headers)
+            if era_state.era == "latest":
+                if method in _MRTR_NAME_METHODS or method == "resources/read":
+                    raw_name = (
+                        request_params.get("uri")
+                        if method == "resources/read"
+                        else request_params.get("name")
+                    )
+                    if isinstance(raw_name, str):
+                        try:
+                            headers[MCP_NAME_HEADER] = encode_mcp_name(raw_name)
+                        except ValueError as exc:
+                            raise TransportUnavailable(
+                                "invalid_arguments"
+                            ) from exc
+                if extra_headers:
+                    headers.update(extra_headers)
+            outcome = await self._post_envelope(
+                url,
+                headers,
+                envelope,
+                expected_id=request_id,
+            )
             if (
-                status_code == 401
-                and self._auth_type is MCPServerAuthType.OAUTH2
-                and self._oauth2_flow is OAuth2Flow.CLIENT_CREDENTIALS
+                attempt == 0
+                and outcome.status == 401
+                and self._oauth_retry_eligible()
             ):
                 self._clear_oauth2_cache()
-                url, headers = await self._request_target()
-                status_code, content = await self._send(url, headers, payload)
-        if status_code >= 400:
-            raise TransportUnavailable("transport_error")
-        try:
-            body = json.loads(content)
-        except ValueError as exc:
-            raise TransportUnavailable("transport_invalid_response") from exc
-        if not isinstance(body, dict):
-            raise TransportUnavailable("transport_invalid_response")
-        return body
-
-    async def list_tools(self) -> list[dict[str, object]]:
-        body = await self._post({"method": "tools/list"})
-        return _items(body, "tools")
-
-    async def list_widgets(self) -> list[dict[str, object]]:
-        body = await self._post({"method": "widgets/list"})
-        return _items(body, "widgets")
-
-    async def call_tool(
-        self, name: str, arguments: Mapping[str, Any]
-    ) -> dict[str, object]:
-        body = await self._post(
-            {
-                "method": "tools/call",
-                "params": {"name": name, "arguments": dict(arguments)},
-            }
-        )
-        result = body.get("result", body)
-        if not isinstance(result, dict):
-            raise TransportUnavailable("transport_invalid_response")
-        return result
-
-
-def _items(body: dict[str, object], key: str) -> list[dict[str, object]]:
-    value = body.get(key, body.get("result", []))
-    if isinstance(value, dict) and key in value:
-        value = value[key]
-    if not isinstance(value, list):
-        raise TransportUnavailable("transport_invalid_response")
-    return [item for item in value if isinstance(item, dict)]
-
-
-def _spawn_stdio_process(
-    command: str,
-    args: list[str],
-    *,
-    cwd: str | None,
-    env: dict[str, str],
-) -> subprocess.Popen[bytes]:
-    if os.name != "nt":
-        return subprocess.Popen(
-            [command, *args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            cwd=cwd,
-            env=env,
-            start_new_session=True,
-        )
-    return subprocess.Popen(
-        [command, *args],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        cwd=cwd,
-        env=env,
-    )
-
-
-def _communicate_stdio_process(
-    process: subprocess.Popen[bytes],
-    request: bytes,
-    max_response_bytes: int,
-) -> bytes:
-    if process.stdin is None or process.stdout is None:
+                continue
+            return outcome
         raise TransportUnavailable("transport_unavailable")
-    try:
-        process.stdin.write(request)
-        process.stdin.flush()
-    except BrokenPipeError, ConnectionResetError:
-        pass
-    finally:
-        try:
-            process.stdin.close()
-        except BrokenPipeError, ConnectionResetError:
-            pass
-    body = bytearray()
-    while True:
-        chunk = process.stdout.read(_STDIO_CHUNK_SIZE)
-        if not chunk:
-            break
-        body.extend(chunk)
-        if len(body) > max_response_bytes:
-            raise _ResponseTooLarge
-    process.wait()
-    return bytes(body)
 
-
-async def _stop_stdio_process(process: subprocess.Popen[bytes]) -> None:
-    if process.returncode is None:
-        if os.name != "nt":
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError, PermissionError, OSError:
-                try:
-                    process.kill()
-                except OSError:
-                    pass
-        else:
-            try:
-                process.kill()
-            except OSError:
-                pass
-    try:
-        await asyncio.to_thread(process.wait, 5)
-    except OSError, subprocess.TimeoutExpired:
-        pass
-
-
-async def _drain_stdio_worker(future: asyncio.Future[bytes]) -> None:
-    while not future.done():
-        try:
-            await asyncio.wait({future})
-        except asyncio.CancelledError:
-            continue
-    if not future.cancelled():
-        future.exception()
-
-
-class StdioTransport:
-    """STDIO MCP client using a verified executable and argument list only.
-
-    The command is executed directly (never through a shell) with a minimal
-    environment so secrets cannot leak to the MCP process (ADR-006, SECURITY).
-    Process I/O runs in a worker thread because Windows reload mode uses a
-    SelectorEventLoop that cannot create asyncio subprocesses.
-    """
-
-    def __init__(
+    async def _send_notification(
         self,
-        integration: Integration,
+        method: str,
+        params: Mapping[str, object] | None,
         *,
-        command_allowlist: frozenset[str],
-        cwd_allowlist: frozenset[str] = frozenset(),
-        timeout: float = 10.0,
-        max_concurrency: int = 1,
-        max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
-    ) -> None:
-        if integration.kind is not IntegrationKind.MCP_STDIO:
-            raise ValueError("stdio_transport_requires_stdio_integration")
-        if not integration.command or integration.command not in command_allowlist:
-            raise ValueError("command_not_allowed")
-        if max_concurrency < 1:
-            raise ValueError("invalid_concurrency")
-        if max_response_bytes < 1:
-            raise ValueError("invalid_response_limit")
-        if integration.cwd is not None:
-            validate_cwd_runtime(integration.cwd, cwd_allowlist)
-        self.command = integration.command
-        self.args = list(integration.args)
-        self.cwd = integration.cwd
-        self._timeout = timeout
-        self._max_response_bytes = max_response_bytes
-        self._semaphore = asyncio.Semaphore(max_concurrency)
+        era_state: _EraState,
+        include_protocol: bool = True,
+    ) -> _HttpOutcome:
+        for attempt in range(2):
+            envelope = notification_envelope(method, params)
+            url, auth_headers = await self._request_target()
+            headers = self._base_headers(
+                era_state,
+                method=None,
+                include_protocol=include_protocol,
+            )
+            headers.update(auth_headers)
+            outcome = await self._post_envelope(
+                url,
+                headers,
+                envelope,
+                expected_id=None,
+            )
+            if (
+                attempt == 0
+                and outcome.status == 401
+                and self._oauth_retry_eligible()
+            ):
+                self._clear_oauth2_cache()
+                continue
+            return outcome
+        raise TransportUnavailable("transport_unavailable")
 
-    async def _call(self, payload: dict[str, object]) -> dict[str, object]:
-        async with self._semaphore:
-            home = tempfile.mkdtemp(prefix="pda-mcp-home-")
-            if os.name != "nt":
-                os.chmod(home, 0o700)
-            process: subprocess.Popen[bytes] | None = None
-            try:
-                env = self._environment(home)
-                try:
-                    process = _spawn_stdio_process(
-                        self.command, self.args, cwd=self.cwd, env=env
-                    )
-                except OSError as exc:
-                    raise TransportUnavailable("transport_unavailable") from exc
-                request = json.dumps(payload).encode()
-                future = asyncio.get_running_loop().run_in_executor(
-                    None,
-                    _communicate_stdio_process,
-                    process,
-                    request,
-                    self._max_response_bytes,
-                )
-                try:
-                    stdout = await asyncio.wait_for(
-                        asyncio.shield(future), timeout=self._timeout
-                    )
-                except _ResponseTooLarge:
-                    await _stop_stdio_process(process)
-                    await _drain_stdio_worker(future)
-                    raise TransportUnavailable("response_too_large") from None
-                except TimeoutError as exc:
-                    await _stop_stdio_process(process)
-                    await _drain_stdio_worker(future)
-                    raise TransportTimeout("transport_timeout") from exc
-                except asyncio.CancelledError:
-                    await _stop_stdio_process(process)
-                    await _drain_stdio_worker(future)
-                    raise
-                except BaseException:
-                    await _stop_stdio_process(process)
-                    await _drain_stdio_worker(future)
-                    raise
-            finally:
-                shutil.rmtree(home, ignore_errors=True)
-        if process is None or process.returncode != 0:
-            raise TransportUnavailable("transport_error")
+    async def _send_initialize(
+        self, params: Mapping[str, object]
+    ) -> _HttpOutcome:
+        placeholder = _EraState(
+            era="legacy",
+            version=PROTOCOL_VERSION_LEGACY,
+        )
         try:
-            body = json.loads(stdout.decode())
-        except ValueError as exc:
-            raise TransportUnavailable("transport_invalid_response") from exc
-        if not isinstance(body, dict):
-            raise TransportUnavailable("transport_invalid_response")
-        return body
+            return await self._send_request(
+                "initialize",
+                params,
+                era_state=placeholder,
+                include_protocol=False,
+            )
+        except TransportUnavailable as exc:
+            if exc.code == "transport_invalid_response":
+                raise TransportUnavailable(
+                    "legacy_http_sse_unsupported",
+                    http_status=exc.http_status,
+                ) from None
+            raise
+
+    async def _send_legacy_initialized(self, state: _EraState) -> None:
+        outcome = await self._send_notification(
+            "notifications/initialized",
+            None,
+            era_state=state,
+        )
+        if outcome.status != 202 or outcome.body:
+            raise TransportUnavailable(
+                "transport_invalid_response",
+                http_status=outcome.status,
+            )
+
+    async def _legacy_handshake(self) -> _EraState:
+        outcome = await self._send_initialize(
+            legacy_initialize_params(PROTOCOL_VERSION_LEGACY)
+        )
+        if outcome.status in (404, 405):
+            raise TransportUnavailable(
+                "legacy_http_sse_unsupported",
+                http_status=outcome.status,
+            )
+        if outcome.status >= 400:
+            failure = _outcome_failure(outcome)
+            if failure is not None:
+                code = failure.code
+                raise TransportUnavailable(
+                    jsonrpc_error_code_to_transport_code(code),
+                    http_status=outcome.status,
+                    jsonrpc_code=code,
+                )
+            raise TransportUnavailable(
+                "legacy_http_sse_unsupported",
+                http_status=outcome.status,
+            )
+        failure = _outcome_failure(outcome)
+        if failure is not None:
+            code = failure.code
+            raise TransportUnavailable(
+                jsonrpc_error_code_to_transport_code(code),
+                http_status=outcome.status,
+                jsonrpc_code=code,
+            )
+        if outcome.response is None or outcome.response.result is None:
+            raise TransportUnavailable(
+                "transport_invalid_response",
+                http_status=outcome.status,
+            )
+        result = outcome.response.result
+        validate_result_type(result, method="initialize")
+        version = result.get("protocolVersion")
+        if not isinstance(version, str):
+            raise TransportUnavailable(
+                "transport_invalid_response",
+                http_status=outcome.status,
+            )
+        if version == PROTOCOL_VERSION_DEPRECATED_SSE:
+            raise TransportUnavailable("legacy_http_sse_unsupported")
+        if version not in LEGACY_PROTOCOL_VERSIONS:
+            raise TransportUnavailable("unsupported_protocol_version")
+        session_id = _header_value(outcome.headers, MCP_SESSION_ID_HEADER)
+        state = _EraState(
+            era="legacy",
+            version=version,
+            session_id=session_id or None,
+        )
+        await self._send_legacy_initialized(state)
+        return state
+
+    async def _discover_era(self) -> _EraState:
+        cache_key = self._era_cache_key()
+        latest_state = _EraState(
+            era="latest",
+            version=PROTOCOL_VERSION_LATEST,
+        )
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                outcome = await self._send_request(
+                    "server/discover",
+                    {},
+                    era_state=latest_state,
+                )
+            except TransportUnavailable as exc:
+                if exc.code == "transport_invalid_response":
+                    return await self._legacy_handshake()
+                raise
+            if outcome.status in (401, 403):
+                raise _outcome_error(outcome)
+            failure = _outcome_failure(outcome)
+            if failure is not None:
+                code = failure.code
+                if code == MCP_UNSUPPORTED_PROTOCOL_VERSION:
+                    supported = _supported_versions(failure)
+                    if PROTOCOL_VERSION_LATEST in supported and attempts == 1:
+                        continue
+                    if any(
+                        version in LEGACY_PROTOCOL_VERSIONS
+                        for version in supported
+                    ):
+                        return await self._legacy_handshake()
+                    raise TransportUnavailable(
+                        "unsupported_protocol_version",
+                        http_status=outcome.status,
+                        jsonrpc_code=code,
+                    )
+                if code in RECOGNIZED_LATEST_ERRORS:
+                    _ERA_CACHE[cache_key] = latest_state
+                    raise TransportUnavailable(
+                        jsonrpc_error_code_to_transport_code(code),
+                        http_status=outcome.status,
+                        jsonrpc_code=code,
+                    )
+                return await self._legacy_handshake()
+            if (
+                outcome.response is not None
+                and outcome.response.result is not None
+            ):
+                try:
+                    outcome_era = _discover_outcome(
+                        outcome.response.result
+                    )
+                except _InvalidDiscoverResult:
+                    return await self._legacy_handshake()
+                if outcome_era == "latest":
+                    return latest_state
+                return await self._legacy_handshake()
+            return await self._legacy_handshake()
+
+    async def _ensure_era(
+        self, *, force: bool = False
+    ) -> tuple[_EraState, bool]:
+        cache_key = self._era_cache_key()
+        if force:
+            _ERA_CACHE.pop(cache_key, None)
+        else:
+            cached = _ERA_CACHE.get(cache_key)
+            if cached is not None:
+                return cached, True
+        state = await self._discover_era()
+        _ERA_CACHE[cache_key] = state
+        return state, False
+
+    async def _request_method(
+        self,
+        method: str,
+        params: Mapping[str, object] | None,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+        allow_cached_recovery: bool = True,
+        initial_state: _EraState | None = None,
+        initial_cached: bool | None = None,
+    ) -> tuple[_HttpOutcome, _EraState, bool]:
+        cache_key = self._era_cache_key()
+        if initial_state is not None and initial_cached is not None:
+            state = initial_state
+            cached = initial_cached
+        else:
+            state, cached = await self._ensure_era()
+        retried = False
+        while True:
+            try:
+                outcome = await self._send_request(
+                    method,
+                    params,
+                    era_state=state,
+                    extra_headers=extra_headers,
+                )
+            except TransportUnavailable as exc:
+                if (
+                    exc.code == "transport_invalid_response"
+                    and allow_cached_recovery
+                    and cached
+                    and not retried
+                ):
+                    retried = True
+                    state, cached = await self._ensure_era(force=True)
+                    continue
+                raise
+            if outcome.status in (401, 403):
+                return outcome, state, cached
+            failure = _outcome_failure(outcome)
+            if (
+                failure is not None
+                and failure.code == MCP_UNSUPPORTED_PROTOCOL_VERSION
+            ):
+                if retried:
+                    return outcome, state, cached
+                supported = _supported_versions(failure)
+                if (
+                    state.era == "latest"
+                    and PROTOCOL_VERSION_LATEST in supported
+                ):
+                    retried = True
+                    continue
+                if state.era == "legacy" and (
+                    PROTOCOL_VERSION_LATEST in supported
+                ):
+                    retried = True
+                    state, cached = await self._ensure_era(force=True)
+                    continue
+                if any(
+                    version in LEGACY_PROTOCOL_VERSIONS
+                    for version in supported
+                ):
+                    retried = True
+                    _ERA_CACHE.pop(cache_key, None)
+                    state, cached = await self._ensure_era(force=True)
+                    continue
+                return outcome, state, cached
+            if (
+                allow_cached_recovery
+                and cached
+                and not retried
+                and failure is None
+                and outcome.status in _BARE_ERA_RECOVERY_STATUSES
+            ):
+                retried = True
+                state, cached = await self._ensure_era(force=True)
+                continue
+            return outcome, state, cached
 
     @staticmethod
-    def _environment(isolated_home: str | None = None) -> dict[str, str]:
-        # Minimal, non-secret environment: no inherited credentials or HOME.
-        home = isolated_home
-        if home is None:
-            home = tempfile.mkdtemp(prefix="pda-mcp-home-")
-            if os.name != "nt":
-                os.chmod(home, 0o700)
-        allowed = ("PATH", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL")
-        env = {key: os.environ[key] for key in allowed if key in os.environ}
-        env.update(
-            {
-                "HOME": home,
-                "XDG_CONFIG_HOME": home,
-                "XDG_CACHE_HOME": home,
-                "XDG_DATA_HOME": home,
-                "TMPDIR": home,
-                "TEMP": home,
-                "TMP": home,
-            }
-        )
-        return env
+    def _raise_for_outcome(
+        outcome: _HttpOutcome, *, method: str
+    ) -> Mapping[str, object]:
+        failure = _outcome_failure(outcome)
+        if failure is not None:
+            raise _outcome_error(outcome)
+        if outcome.status >= 400:
+            raise TransportUnavailable(
+                "transport_error", http_status=outcome.status
+            )
+        response = outcome.response
+        if response is None or response.result is None:
+            raise TransportUnavailable(
+                "transport_invalid_response",
+                http_status=outcome.status,
+            )
+        result = response.result
+        validate_result_type(result, method=method)
+        return result
 
-    async def list_tools(self) -> list[dict[str, object]]:
-        return _items(await self._call({"method": "tools/list"}), "tools")
+    async def _list_tools_inner(
+        self,
+        *,
+        bypass_cache: bool,
+        initial_state: _EraState | None = None,
+        initial_cached: bool | None = None,
+    ) -> list[dict[str, object]]:
+        collected: list[dict[str, object]] = []
+        total_size = 0
+        cursor: str | None = None
+        pages = 0
+        if initial_state is not None and initial_cached is not None:
+            state = initial_state
+            cached = initial_cached
+        else:
+            state, cached = await self._ensure_era()
+        while True:
+            if pages >= MAX_TOOLS_LIST_PAGES:
+                raise TransportUnavailable("tools_list_limit_exceeded")
+            pages += 1
+            page_params: dict[str, object] = (
+                {"cursor": cursor} if cursor is not None else {}
+            )
+            cache_key = ResponseCache.key(
+                endpoint=self.endpoint,
+                protocol_version=state.version,
+                method="tools/list",
+                params=page_params,
+                auth_context_key=self._auth_context_key(),
+            )
+            result: Mapping[str, object] | None = None
+            if not bypass_cache:
+                cached_value = _HTTP_RESPONSE_CACHE.get(cache_key)
+                if isinstance(cached_value, Mapping):
+                    result = cast("Mapping[str, object]", cached_value)
+            if result is None:
+                outcome, final_state, final_cached = await self._request_method(
+                    "tools/list",
+                    page_params,
+                    allow_cached_recovery=True,
+                    initial_state=state,
+                    initial_cached=cached,
+                )
+                previous_version = state.version
+                state = final_state
+                cached = final_cached
+                if final_state.version != previous_version:
+                    cache_key = ResponseCache.key(
+                        endpoint=self.endpoint,
+                        protocol_version=final_state.version,
+                        method="tools/list",
+                        params=page_params,
+                        auth_context_key=self._auth_context_key(),
+                    )
+                result = self._raise_for_outcome(
+                    outcome, method="tools/list"
+                )
+                ttl_ms, _scope = ResponseCache.parse_hints(result)
+                _HTTP_RESPONSE_CACHE.put(
+                    cache_key,
+                    dict(result),
+                    ttl_ms=ttl_ms,
+                )
+            validate_result_type(result, method="tools/list")
+            total_size += _serialized_size(result)
+            if total_size > 4 * self._max_response_bytes:
+                raise TransportUnavailable("response_too_large")
+            raw_tools = result.get("tools")
+            if not isinstance(raw_tools, list):
+                raise TransportUnavailable("transport_invalid_response")
+            if len(collected) + len(raw_tools) > MAX_TOOLS_COUNT:
+                raise TransportUnavailable("tools_list_limit_exceeded")
+            for item in raw_tools:
+                if not isinstance(item, dict):
+                    raise TransportUnavailable(
+                        "transport_invalid_response"
+                    )
+                tool = dict(item)
+                try:
+                    extract_header_annotations(tool.get("inputSchema"))
+                except HeaderSchemaError as exc:
+                    logger.warning(
+                        "mcp_tool_excluded reason=%s", exc.reason
+                    )
+                    continue
+                collected.append(tool)
+            if "nextCursor" not in result:
+                break
+            next_cursor = result["nextCursor"]
+            if not isinstance(next_cursor, str):
+                raise TransportUnavailable("transport_invalid_response")
+            cursor = next_cursor
+        return collected
+
+    async def list_tools(
+        self, *, bypass_cache: bool = False
+    ) -> list[dict[str, object]]:
+        async with self._semaphore:
+            state, cached = await self._ensure_era()
+            return await self._list_tools_inner(
+                bypass_cache=bypass_cache,
+                initial_state=state,
+                initial_cached=cached,
+            )
 
     async def list_widgets(self) -> list[dict[str, object]]:
-        return _items(await self._call({"method": "widgets/list"}), "widgets")
+        async with self._semaphore:
+            state, cached = await self._ensure_era()
+            outcome, _state, _cached = await self._request_method(
+                "widgets/list",
+                {},
+                allow_cached_recovery=True,
+                initial_state=state,
+                initial_cached=cached,
+            )
+            failure = _outcome_failure(outcome)
+            if outcome.status == 404:
+                return []
+            if (
+                failure is not None
+                and failure.code in _WIDGET_UNSUPPORTED_CODES
+            ):
+                return []
+            result = self._raise_for_outcome(outcome, method="widgets/list")
+            raw_widgets = result.get("widgets")
+            if not isinstance(raw_widgets, list):
+                raise TransportUnavailable("transport_invalid_response")
+            widgets: list[dict[str, object]] = []
+            for item in raw_widgets:
+                if not isinstance(item, dict):
+                    raise TransportUnavailable(
+                        "transport_invalid_response"
+                    )
+                widgets.append(dict(item))
+            return widgets
 
     async def call_tool(
-        self, name: str, arguments: Mapping[str, Any]
-    ) -> dict[str, object]:
-        body = await self._call(
-            {
-                "method": "tools/call",
-                "params": {"name": name, "arguments": dict(arguments)},
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        *,
+        tool_schema: Mapping[str, object] | None = None,
+    ) -> MCPToolCallOutcome:
+        async with self._semaphore:
+            arguments_dict = dict(arguments)
+            param_headers: dict[str, str] = {}
+            if tool_schema is not None:
+                try:
+                    annotations = extract_header_annotations(tool_schema)
+                except HeaderSchemaError as exc:
+                    raise TransportUnavailable(
+                        "header_mismatch",
+                        jsonrpc_code=MCP_HEADER_MISMATCH,
+                    ) from exc
+                try:
+                    param_headers = mirror_param_headers(
+                        annotations, arguments_dict
+                    )
+                except ValueError as exc:
+                    raise TransportUnavailable(
+                        "invalid_arguments"
+                    ) from exc
+            params: dict[str, object] = {
+                "name": name,
+                "arguments": arguments_dict,
             }
-        )
-        result = body.get("result", body)
-        if not isinstance(result, dict):
-            raise TransportUnavailable("transport_invalid_response")
-        return result
+            outcome, state, _cached = await self._request_method(
+                "tools/call",
+                params,
+                extra_headers=param_headers,
+                allow_cached_recovery=False,
+            )
+            failure = _outcome_failure(outcome)
+            if (
+                state.era == "latest"
+                and outcome.status == 400
+                and failure is not None
+                and failure.code == MCP_HEADER_MISMATCH
+            ):
+                tools = await self._list_tools_inner(bypass_cache=True)
+                refreshed_state, _cached = await self._ensure_era()
+                new_headers: dict[str, str] = {}
+                if refreshed_state.era == "latest":
+                    tool = next(
+                        (
+                            item
+                            for item in tools
+                            if item.get("name") == name
+                        ),
+                        None,
+                    )
+                    if tool is None:
+                        raise TransportUnavailable(
+                            "header_mismatch",
+                            http_status=outcome.status,
+                            jsonrpc_code=MCP_HEADER_MISMATCH,
+                        )
+                    raw_schema = tool.get("inputSchema")
+                    schema = (
+                        cast("Mapping[str, object]", raw_schema)
+                        if isinstance(raw_schema, Mapping)
+                        else None
+                    )
+                    try:
+                        annotations = extract_header_annotations(schema)
+                    except HeaderSchemaError as exc:
+                        raise TransportUnavailable(
+                            "header_mismatch",
+                            http_status=outcome.status,
+                            jsonrpc_code=MCP_HEADER_MISMATCH,
+                        ) from exc
+                    try:
+                        new_headers = mirror_param_headers(
+                            annotations, arguments_dict
+                        )
+                    except ValueError as exc:
+                        raise TransportUnavailable(
+                            "invalid_arguments"
+                        ) from exc
+                outcome = await self._send_request(
+                    "tools/call",
+                    params,
+                    era_state=refreshed_state,
+                    extra_headers=new_headers,
+                )
+                failure = _outcome_failure(outcome)
+                if (
+                    failure is not None
+                    and failure.code == MCP_HEADER_MISMATCH
+                ):
+                    raise TransportUnavailable(
+                        "header_mismatch",
+                        http_status=outcome.status,
+                        jsonrpc_code=MCP_HEADER_MISMATCH,
+                    )
+            result = self._raise_for_outcome(outcome, method="tools/call")
+            return parse_call_tool_result(result)
+
+
+def close_integration_transport(integration: Integration) -> None:
+    """Close STDIO processes and evict cached HTTP era/session state."""
+    endpoint = integration.endpoint
+    if endpoint:
+        stale_keys = [key for key in _ERA_CACHE if key[1] == endpoint]
+        for key in stale_keys:
+            _ERA_CACHE.pop(key, None)
+    _close_stdio_integration_transport(integration)
 
 
 def build_transport(
@@ -693,6 +1389,8 @@ def build_transport(
 
 __all__ = [
     "MAX_MCP_RESPONSE_BYTES",
+    "MCPInputRequired",
+    "MCPToolCallOutcome",
     "MCPTransport",
     "MockMCPTransport",
     "StdioTransport",
@@ -700,6 +1398,10 @@ __all__ = [
     "TransportTimeout",
     "TransportUnavailable",
     "build_transport",
+    "close_integration_transport",
+    "reset_stdio_processes",
+    "reset_transport_caches",
     "validate_cwd_registration",
     "validate_cwd_runtime",
+    "validate_mcp_destination",
 ]
