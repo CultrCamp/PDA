@@ -1,6 +1,6 @@
 [project]
 name = "pda"
-version = "0.3.0"
+version = "1.0.0"
 requires-python = ">=3.15,<3.16"
 dependencies = ["pda-agent-runtime", "pda-agents", "pda-api", "pda-attachments", "pda-decision-providers", "pda-emotion", "pda-mail", "pda-mail-mcp", "pda-mcp", "pda-memory", "pda-notifications", "pda-providers", "pda-request-queue", "pda-scheduler", "pda-speech", "pda-worker"]
 
