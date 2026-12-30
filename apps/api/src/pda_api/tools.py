@@ -1,6 +1,5 @@
 """Authenticated tool boundary; effects are provided only by server adapters."""
 
-import time
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -9,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, JsonValue
 from starlette.exceptions import HTTPException
 
-from pda_api.auth import AuthService
+from pda_api.auth import AuthFailure, AuthService, digest, utc_now
 from pda_api.source_tools import owner_source_service
 from pda_security.service import ToolService
 from pda_security.tools import (
@@ -63,22 +62,23 @@ def install_tools(
         failure = None
         identity = None
         async with auth.transaction() as tx:
-            now = time.time()
+            now_dt = utc_now()
             try:
                 if not revalidate:
-                    auth.rate(
-                        tx.state,
-                        f"tool:{owner_id}:{operation}",
-                        now,
+                    allowed = await tx.credentials.try_record_attempt(
+                        bucket_hash=digest(f"tool:{owner_id}:{operation}"),
+                        now=now_dt,
                         limit=auth.settings.tool_limit,
-                        window=auth.settings.tool_window,
+                        window_seconds=auth.settings.tool_window,
                     )
+                    if not allowed:
+                        raise AuthFailure(429, "rate_limited")
                 session_id = None
                 if auth.settings.mode == "enforce":
-                    session = auth.session(tx.state, request, now)
+                    session = await auth.resolve_session(tx, request, now_dt)
                     if request.method not in ("GET", "HEAD"):
                         auth.csrf(session, request)
-                    session_id = session.id
+                    session_id = session.session_id
                 identity = Principal(
                     owner_id=owner_id,
                     session_id=session_id,
@@ -87,8 +87,10 @@ def install_tools(
                 )
             except HTTPException as exc:
                 failure = exc
-                tx.audit.append(
-                    auth.audit_record(tx.state, request, "session_access", now, exc)
+                await tx.append_audit(
+                    await auth.audit_record(
+                        tx, request, "session_access", now_dt, exc
+                    )
                 )
         if failure:
             raise failure

@@ -227,6 +227,8 @@ class ChallengeCredentialStoreOperations(Protocol):
 
     async def get_setup_token(self, token_hash: str) -> SetupTokenRecord | None: ...
 
+    async def has_active_setup_token(self, *, now: datetime) -> bool: ...
+
     async def replace_setup_token(
         self, *, token_hash: str, expires_at: datetime, now: datetime
     ) -> bool: ...
@@ -234,6 +236,16 @@ class ChallengeCredentialStoreOperations(Protocol):
     async def consume_setup_token(self, token_hash: str, *, now: datetime) -> bool: ...
 
     async def invalidate_setup_tokens(self, *, now: datetime) -> int: ...
+
+    async def count_attempts(
+        self,
+        *,
+        bucket_hash: str,
+        now: datetime,
+        window_seconds: int,
+    ) -> int: ...
+
+    async def record_attempt(self, *, bucket_hash: str, now: datetime) -> None: ...
 
     async def try_record_attempt(
         self,
@@ -762,6 +774,20 @@ class PostgresChallengeCredentialOps:
             raise AuthUnavailable from exc
         return None if row is None else _setup_token_record(row)
 
+    async def has_active_setup_token(self, *, now: datetime) -> bool:
+        try:
+            token_hash = await self._session.scalar(
+                select(setup_token.c.token_hash)
+                .where(
+                    setup_token.c.consumed_at.is_(None),
+                    setup_token.c.expires_at > now,
+                )
+                .limit(1)
+            )
+        except _DB_ERRORS as exc:
+            raise AuthUnavailable from exc
+        return token_hash is not None
+
     async def replace_setup_token(
         self, *, token_hash: str, expires_at: datetime, now: datetime
     ) -> bool:
@@ -816,6 +842,38 @@ class PostgresChallengeCredentialOps:
         except _DB_ERRORS as exc:
             raise AuthUnavailable from exc
         return affected_rows(result)
+
+    async def count_attempts(
+        self,
+        *,
+        bucket_hash: str,
+        now: datetime,
+        window_seconds: int,
+    ) -> int:
+        cutoff = now - timedelta(seconds=window_seconds)
+        try:
+            count = await self._session.scalar(
+                select(func.count())
+                .select_from(auth_attempt)
+                .where(
+                    auth_attempt.c.bucket_hash == bucket_hash,
+                    auth_attempt.c.occurred_at > cutoff,
+                )
+            )
+        except _DB_ERRORS as exc:
+            raise AuthUnavailable from exc
+        return int(count or 0)
+
+    async def record_attempt(self, *, bucket_hash: str, now: datetime) -> None:
+        try:
+            await self._session.execute(
+                auth_attempt.insert().values(
+                    bucket_hash=bucket_hash,
+                    occurred_at=now,
+                )
+            )
+        except _DB_ERRORS as exc:
+            raise AuthUnavailable from exc
 
     async def try_record_attempt(
         self,
@@ -1204,6 +1262,12 @@ class MemoryChallengeCredentialOps:
     async def get_setup_token(self, token_hash: str) -> SetupTokenRecord | None:
         return self._state.setup_tokens.get(token_hash)
 
+    async def has_active_setup_token(self, *, now: datetime) -> bool:
+        return any(
+            record.consumed_at is None and record.expires_at > now
+            for record in self._state.setup_tokens.values()
+        )
+
     async def replace_setup_token(
         self, *, token_hash: str, expires_at: datetime, now: datetime
     ) -> bool:
@@ -1237,6 +1301,25 @@ class MemoryChallengeCredentialOps:
                 self._state.setup_tokens[token_hash] = replace(record, consumed_at=now)
                 invalidated += 1
         return invalidated
+
+    async def count_attempts(
+        self,
+        *,
+        bucket_hash: str,
+        now: datetime,
+        window_seconds: int,
+    ) -> int:
+        cutoff = now - timedelta(seconds=window_seconds)
+        return sum(
+            1
+            for _, bucket, occurred_at in self._state.attempts
+            if bucket == bucket_hash and occurred_at > cutoff
+        )
+
+    async def record_attempt(self, *, bucket_hash: str, now: datetime) -> None:
+        attempt_id = self._state.next_attempt_id
+        self._state.next_attempt_id += 1
+        self._state.attempts.append((attempt_id, bucket_hash, now))
 
     async def try_record_attempt(
         self,

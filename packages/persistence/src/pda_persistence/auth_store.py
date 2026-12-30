@@ -13,13 +13,14 @@ from collections.abc import (
     Awaitable,
     Callable,
     Mapping,
+    Sequence,
 )
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -30,6 +31,7 @@ from pda_persistence.auth_credentials import (
     ChallengeCredentialStoreOperations,
     ChallengeRecord,
     MemoryChallengeCredentialOps,
+    PasskeyCredentialRecord,
     PostgresChallengeCredentialOps,
     RecoveryCodeRecord,
     SetupTokenRecord,
@@ -206,12 +208,74 @@ class MemoryNormalizedAuthStore:
 
     def __init__(self) -> None:
         self.available = True
+        self.pending_owner_id: UUID = uuid4()
         self._lock = asyncio.Lock()
         self._state = _NormalizedMemoryState()
 
     @property
     def audit_records(self) -> list[AuthAuditRecord]:
         return list(self._state.devices.audits)
+
+    @property
+    def owner_id(self) -> UUID | None:
+        owner = self._state.devices.owner
+        return owner.id if owner is not None else None
+
+    def clear_audit(self) -> None:
+        self._state.devices.audits.clear()
+
+    async def clear_owner(self) -> None:
+        async with self._lock:
+            self._state.devices.owner = None
+            self._state.credentials.owner_ids.clear()
+
+    def list_raw_attempts(self) -> list[tuple[str, datetime]]:
+        return [
+            (bucket, occurred_at)
+            for _, bucket, occurred_at in self._state.credentials.attempts
+        ]
+
+    def seed_attempts(
+        self, bucket_hash: str, times: Sequence[datetime]
+    ) -> None:
+        for occurred_at in times:
+            attempt_id = self._state.credentials.next_attempt_id
+            self._state.credentials.next_attempt_id += 1
+            self._state.credentials.attempts.append(
+                (attempt_id, bucket_hash, occurred_at)
+            )
+
+    async def update_sessions(self, **changes: Any) -> None:
+        async with self._lock:
+            for session_id, record in list(self._state.sessions.items()):
+                self._state.sessions[session_id] = replace(record, **changes)
+
+    async def update_challenges(self, **changes: Any) -> None:
+        async with self._lock:
+            for challenge_hash, record in list(
+                self._state.credentials.challenges.items()
+            ):
+                self._state.credentials.challenges[challenge_hash] = replace(
+                    record, **changes
+                )
+
+    async def update_setup_tokens(self, **changes: Any) -> None:
+        async with self._lock:
+            for token_hash, record in list(
+                self._state.credentials.setup_tokens.items()
+            ):
+                self._state.credentials.setup_tokens[token_hash] = replace(
+                    record, **changes
+                )
+
+    async def update_recovery_codes(self, **changes: Any) -> None:
+        async with self._lock:
+            for code_id, record in list(
+                self._state.credentials.recovery_codes.items()
+            ):
+                self._state.credentials.recovery_codes[code_id] = replace(
+                    record, **changes
+                )
 
     async def seed_owner(self, owner_id: UUID, *, now: datetime) -> None:
         """Seed the singleton owner in both device and credential slices."""
@@ -270,6 +334,12 @@ class MemoryNormalizedAuthStore:
         return sorted(
             self._state.credentials.challenges.values(),
             key=lambda challenge: (challenge.created_at, str(challenge.id)),
+        )
+
+    def list_raw_credentials(self) -> list[PasskeyCredentialRecord]:
+        return sorted(
+            self._state.credentials.credentials.values(),
+            key=lambda credential: (credential.created_at, str(credential.id)),
         )
 
     def list_raw_recovery_codes(self) -> list[RecoveryCodeRecord]:

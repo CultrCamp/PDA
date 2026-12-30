@@ -3,6 +3,7 @@ import hashlib
 import json
 import secrets
 import time
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -11,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from fido2 import cbor
 from fido2.cose import ES256
-from fido2.utils import websafe_decode, websafe_encode
+from fido2.utils import websafe_encode
 from fido2.webauthn import (
     AttestationObject,
     AttestedCredentialData,
@@ -23,11 +24,14 @@ from starlette.websockets import WebSocketDisconnect
 from pda_api.auth import (
     MAX_RECOVERY_KDF_ITERATIONS,
     AuthSettings,
+    attested_credential_data,
     digest,
     install_auth,
+    utc_now,
 )
 from pda_api.main import create_app
-from pda_persistence.auth import Challenge, MemoryAuthStore, Recovery
+from pda_persistence.auth_credentials import NewChallenge, NewRecoveryCode
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.tools import MemoryToolStore
 
 
@@ -135,12 +139,32 @@ def post(client, action, body=None):
 
 
 def fixture(**settings):
-    store = MemoryAuthStore()
+    store = MemoryNormalizedAuthStore()
     app = create_app(origin=ORIGIN)
     service = install_auth(app, AuthSettings(origin=ORIGIN, **settings), store)
     token = secrets.token_urlsafe(32)
     asyncio.run(service.bootstrap(token, time.time() + 600))
     return app, store, token
+
+
+def audit_event(record):
+    return {
+        "event": record.event,
+        "outcome": record.outcome,
+        "actor_id": str(record.actor_id) if record.actor_id else None,
+        "session_id": str(record.session_id) if record.session_id else None,
+        "target_id": record.target_id,
+        "status_code": record.status_code,
+        "error_code": record.error_code,
+    }
+
+
+def raw_sessions(store: MemoryNormalizedAuthStore):
+    return [item for item in store.list_raw_sessions() if item.revoked_at is None]
+
+
+def attempt_count(store: MemoryNormalizedAuthStore, bucket: str) -> int:
+    return [name for name, _ in store.list_raw_attempts()].count(digest(bucket))
 
 
 def complete(client, options, device, *, flags=None, register=False, origin=ORIGIN):
@@ -288,10 +312,14 @@ def test_setup_consumes_token_and_creates_secure_session_without_public_signup()
         assert post(client, "setup-options", {"token": token}).status_code == 404
         assert post(client, "complete", {"credential": {}}).status_code == 401
         assert client.post("/api/v1/register", json={}).status_code == 404
-    persisted = store.state.model_dump_json()
+    persisted = str(store.list_raw_setup_tokens()) + str(
+        store.list_raw_recovery_codes()
+    )
     assert token not in persisted
-    assert store.state.setup_hash is None
-    assert store.state.owner_id is not None
+    assert all(
+        item.consumed_at is not None for item in store.list_raw_setup_tokens()
+    )
+    assert store.owner_id is not None
 
 
 def test_logout_only_revokes_the_calling_session_even_with_another_session_id():
@@ -314,8 +342,13 @@ def test_logout_only_revokes_the_calling_session_even_with_another_session_id():
             for item in post(first, "sessions").json()["items"]
             if not item["current"]
         )
-        for session in store.state.sessions.values():
-            session.verified = time.time() - 301
+        asyncio.run(
+            store.update_sessions(
+                last_verified_at=datetime.fromtimestamp(
+                    time.time() - 301, tz=UTC
+                )
+            )
+        )
         assert post(first, "logout", {"id": other}).status_code == 200
         assert not first.get("/api/v1/auth/status").json()["authenticated"]
         assert second.get("/api/v1/auth/status").json()["authenticated"]
@@ -397,18 +430,18 @@ def test_auth_audit_identifies_actor_target_and_failure_without_secrets():
             ).status_code
             == 403
         )
-        denied = store.audit[-1].model_dump(mode="json")
-        assert denied["actor_id"] == str(store.state.owner_id)
+        denied = audit_event(store.audit_records[-1])
+        assert denied["actor_id"] == str(store.owner_id)
         assert denied["session_id"] == session["id"]
         assert denied["status_code"] == 403
         assert denied["error_code"] == "csrf_rejected"
         assert post(client, "revoke-session", {"id": session["id"]}).status_code == 200
-        revoked = store.audit[-1].model_dump(mode="json")
+        revoked = audit_event(store.audit_records[-1])
         assert revoked["target_id"] == f"session:{session['id']}"
         assert revoked["status_code"] == 200
         assert revoked["error_code"] is None
         serialized = json.dumps(
-            [event.model_dump(mode="json") for event in store.audit]
+            [audit_event(event) for event in store.audit_records]
         )
         assert token not in serialized
         assert "__Host-pda-session" not in serialized
@@ -426,8 +459,8 @@ def test_invalid_auth_bodies_are_audited_without_the_body(body, code):
             "/api/v1/auth/recover", json=body, headers={"Origin": ORIGIN}
         )
         assert response.status_code == 422
-        assert store.audit
-        event = store.audit[-1].model_dump(mode="json")
+        assert store.audit_records
+        event = audit_event(store.audit_records[-1])
         assert event["event"] == "recover"
         assert event["error_code"] == code
         assert event["status_code"] == 422
@@ -441,7 +474,9 @@ def test_login_reauth_rotation_recovery_and_revocation():
         assert setup(client, token, device).status_code == 200
         original = client.cookies.get("__Host-pda-session")
         codes = post(client, "recovery-codes").json()["codes"]
-        assert all(code not in store.state.model_dump_json() for code in codes)
+        assert all(
+            code not in str(store.list_raw_recovery_codes()) for code in codes
+        )
         assert post(client, "rotate").status_code == 200
         assert client.cookies.get("__Host-pda-session") != original
         assert post(client, "logout").status_code == 200
@@ -455,8 +490,13 @@ def test_login_reauth_rotation_recovery_and_revocation():
         )
         assert len(post(client, "credentials").json()["items"]) == 1
         assert len(post(client, "sessions").json()["items"]) == 1
-        for item in store.state.sessions.values():
-            item.verified = time.time() - 301
+        asyncio.run(
+            store.update_sessions(
+                last_verified_at=datetime.fromtimestamp(
+                    time.time() - 301, tz=UTC
+                )
+            )
+        )
         assert post(client, "recovery-codes").status_code == 401
         options = post(client, "reauth-options").json()
         assert (
@@ -551,8 +591,13 @@ def test_auth_expiry_csrf_and_database_outage():
             ).status_code
             == 403
         )
-        for session in store.state.sessions.values():
-            session.seen = time.time() - 1801
+        asyncio.run(
+            store.update_sessions(
+                last_activity_at=datetime.fromtimestamp(
+                    time.time() - 1801, tz=UTC
+                )
+            )
+        )
         assert post(client, "sessions").status_code == 401
         store.available = False
         assert client.get("/api/v1/auth/status").status_code == 503
@@ -563,8 +608,11 @@ def test_rate_limit_and_challenge_expiry():
     app, store, token = fixture(attempt_limit=3)
     with TestClient(app, base_url=ORIGIN) as client:
         options = post(client, "setup-options", {"token": token}).json()
-        for challenge in store.state.challenges.values():
-            challenge.expires = time.time() - 1
+        asyncio.run(
+            store.update_challenges(
+                expires_at=datetime.fromtimestamp(time.time() - 1, tz=UTC)
+            )
+        )
         assert (
             post(
                 client,
@@ -607,10 +655,18 @@ def test_successful_auth_actions_do_not_consume_rate_limit():
 
 def test_setup_and_session_absolute_expiry_and_same_origin():
     app, store, token = fixture()
-    store.state.setup_expires = time.time() - 1
+    asyncio.run(
+        store.update_setup_tokens(
+            expires_at=datetime.fromtimestamp(time.time() - 1, tz=UTC)
+        )
+    )
     with TestClient(app, base_url=ORIGIN) as client:
         assert post(client, "setup-options", {"token": token}).status_code == 401
-        store.state.setup_expires = time.time() + 600
+        asyncio.run(
+            store.update_setup_tokens(
+                expires_at=datetime.fromtimestamp(time.time() + 600, tz=UTC)
+            )
+        )
         assert setup(client, token, Authenticator()).status_code == 200
         assert (
             client.get(
@@ -625,8 +681,13 @@ def test_setup_and_session_absolute_expiry_and_same_origin():
             ).status_code
             == 403
         )
-        for item in store.state.sessions.values():
-            item.expires = time.time() - 1
+        asyncio.run(
+            store.update_sessions(
+                absolute_expires_at=datetime.fromtimestamp(
+                    time.time() - 1, tz=UTC
+                )
+            )
+        )
         assert post(client, "sessions").status_code == 401
 
 
@@ -652,8 +713,11 @@ def test_revoking_device_closes_its_sessions_and_recovery_expires():
             == 200
         )
         codes = post(client, "recovery-codes").json()["codes"]
-        for entry in store.state.recovery:
-            entry.expires = time.time() - 1
+        asyncio.run(
+            store.update_recovery_codes(
+                expires_at=datetime.fromtimestamp(time.time() - 1, tz=UTC)
+            )
+        )
         assert post(client, "recover", {"code": codes[0]}).status_code == 401
         client.cookies.clear()
         assert original is not None
@@ -669,7 +733,7 @@ def test_explicit_disabled_preserves_database_requirement_and_audit(caplog):
         assert client.get("/api/v1/auth/status").json()["warning"]
         # Authorization succeeds, but the unrelated chat store is not configured.
         assert client.get("/api/v1/messages").json()["code"] == "storage_unavailable"
-        assert any(item.event == "disabled_access" for item in store.audit)
+        assert any(item.event == "disabled_access" for item in store.audit_records)
         store.available = False
         assert client.get("/api/v1/messages").status_code == 503
     assert "DISABLED" in caplog.text
@@ -736,14 +800,14 @@ def test_disabled_general_api_does_not_consume_auth_attempt_budget():
     app, store, token = fixture(mode="disabled", attempt_limit=2)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
-        owner_id = store.state.owner_id
+        owner_id = store.owner_id
         assert owner_id is not None
         client.cookies.clear()
         for _ in range(5):
             assert client.get("/api/v1/messages").status_code == 503
         bucket = f"api:disabled:{owner_id}"
-        assert len(store.state.attempts[bucket]) == 5
-        assert store.state.attempts.get("auth", []) == []
+        assert attempt_count(store, bucket) == 5
+        assert attempt_count(store, "auth") == 0
         assert post(client, "recover", {"code": "wrong"}).status_code == 401
         assert post(client, "recover", {"code": "wrong"}).status_code == 401
         assert post(client, "recover", {"code": "wrong"}).status_code == 429
@@ -754,7 +818,7 @@ def test_disabled_api_and_tool_buckets_are_independent():
     app.state.tools.repository = MemoryToolStore()
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
-        owner_id = store.state.owner_id
+        owner_id = store.owner_id
         assert owner_id is not None
         client.cookies.clear()
         assert client.get("/api/v1/messages").status_code == 503
@@ -762,8 +826,8 @@ def test_disabled_api_and_tool_buckets_are_independent():
         missing = uuid4()
         assert client.get(f"/api/v1/tools/calls/{missing}").status_code == 404
         assert client.get(f"/api/v1/tools/calls/{missing}").status_code == 429
-        assert len(store.state.attempts[f"api:disabled:{owner_id}"]) == 1
-        assert len(store.state.attempts[f"tool:{owner_id}:read"]) == 1
+        assert attempt_count(store, f"api:disabled:{owner_id}") == 1
+        assert attempt_count(store, f"tool:{owner_id}:read") == 1
 
 
 def test_legacy_attempts_format_still_enforced_and_ignored_for_new_buckets():
@@ -774,20 +838,18 @@ def test_legacy_attempts_format_still_enforced_and_ignored_for_new_buckets():
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
         client.cookies.clear()
-        now = time.time()
-        store.state.attempts = {
-            "auth": [now] * 2,
-            "disabled": [now] * 100,
-            "tools": [now] * 100,
-        }
+        now_dt = utc_now()
+        store.seed_attempts(digest("auth"), [now_dt, now_dt])
+        store.seed_attempts(digest("disabled"), [now_dt] * 100)
+        store.seed_attempts(digest("tools"), [now_dt] * 100)
         for _ in range(5):
             assert client.get("/api/v1/messages").status_code == 503
         assert client.get("/api/v1/messages").status_code == 429
         missing = uuid4()
         assert client.get(f"/api/v1/tools/calls/{missing}").status_code == 404
         assert post(client, "recover", {"code": "wrong"}).status_code == 429
-        assert len(store.state.attempts["disabled"]) == 100
-        assert len(store.state.attempts["tools"]) == 100
+        assert attempt_count(store, "disabled") == 100
+        assert attempt_count(store, "tools") == 100
 
 
 def test_up_only_login_keeps_session_but_is_not_uv_fresh():
@@ -804,9 +866,9 @@ def test_up_only_login_keeps_session_but_is_not_uv_fresh():
             == 200
         )
         assert client.get("/api/v1/auth/status").json()["authenticated"]
-        active = [item for item in store.state.sessions.values() if not item.revoked]
+        active = raw_sessions(store)
         assert len(active) == 1
-        assert active[0].verified == 0
+        assert active[0].last_verified_at is None
         assert post(client, "recovery-codes").status_code == 401
         assert post(client, "revoke-credential", {"id": ""}).status_code == 401
         assert post(client, "revoke-all").status_code == 401
@@ -830,20 +892,19 @@ def test_rotation_preserves_uv_freshness():
     device = Authenticator()
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, device).status_code == 200
-        original_verified = next(iter(store.state.sessions.values())).verified
-        assert original_verified > 0
+        original_verified = store.list_raw_sessions()[0].last_verified_at
+        assert original_verified is not None
         assert post(client, "rotate").status_code == 200
-        rotated = [item for item in store.state.sessions.values() if not item.revoked]
+        rotated = raw_sessions(store)
         assert len(rotated) == 1
-        assert rotated[0].verified == original_verified
+        assert rotated[0].last_verified_at == original_verified
         assert post(client, "recovery-codes").status_code == 200
-        stale = time.time() - 301
-        for item in store.state.sessions.values():
-            item.verified = stale
+        stale = datetime.fromtimestamp(time.time() - 301, tz=UTC)
+        asyncio.run(store.update_sessions(last_verified_at=stale))
         assert post(client, "rotate").status_code == 200
-        rotated = [item for item in store.state.sessions.values() if not item.revoked]
+        rotated = raw_sessions(store)
         assert len(rotated) == 1
-        assert rotated[0].verified == stale
+        assert rotated[0].last_verified_at == stale
         assert post(client, "recovery-codes").status_code == 401
 
 
@@ -856,9 +917,14 @@ def test_uv_backed_login_is_uv_fresh():
         options = post(client, "login-options").json()
         before = time.time()
         assert complete(client, options, device).status_code == 200
-        active = [item for item in store.state.sessions.values() if not item.revoked]
+        active = raw_sessions(store)
         assert len(active) == 1
-        assert before <= active[0].verified <= time.time()
+        assert active[0].last_verified_at is not None
+        assert (
+            datetime.fromtimestamp(before, tz=UTC)
+            <= active[0].last_verified_at
+            <= utc_now()
+        )
         assert post(client, "recovery-codes").status_code == 200
 
 
@@ -878,26 +944,36 @@ def test_recovery_complete_rejects_reauth_and_registration_restores_full_lifetim
         assert setup(client, token, device).status_code == 200
         code = post(client, "recovery-codes").json()["codes"][0]
         assert post(client, "recover", {"code": code}).status_code == 200
-        recovery_session = next(
-            item for item in store.state.sessions.values() if not item.revoked
-        )
+        recovery_session = raw_sessions(store)[0]
         assert recovery_session.recovery
         credentials = [
-            AttestedCredentialData(websafe_decode(item.data))
-            for item in store.state.credentials.values()
-            if not item.revoked
+            attested_credential_data(item)
+            for item in store.list_raw_credentials()
+            if item.revoked_at is None
         ]
         options, internal = app.state.auth.server.authenticate_begin(
             credentials=credentials,
             user_verification=UserVerificationRequirement.REQUIRED,
         )
         flow = secrets.token_urlsafe(32)
-        store.state.challenges[digest(flow)] = Challenge(
-            purpose="reauth",
-            state=internal,
-            expires=time.time() + 120,
-            binding=recovery_session.secret_hash,
-        )
+        challenge_now = utc_now()
+
+        async def insert_reauth_challenge():
+            async with store.transaction() as tx:
+                assert await tx.credentials.insert_challenge(
+                    NewChallenge(
+                        purpose="reauth",
+                        challenge_hash=digest(flow),
+                        binding_type="session",
+                        binding_id=str(recovery_session.id),
+                        created_at=challenge_now,
+                        expires_at=challenge_now + timedelta(seconds=120),
+                        session_id=recovery_session.id,
+                        state=internal,
+                    )
+                )
+
+        asyncio.run(insert_reauth_challenge())
         client.cookies.set("__Host-pda-ceremony", flow)
         assert (
             post(
@@ -916,11 +992,11 @@ def test_recovery_complete_rejects_reauth_and_registration_restores_full_lifetim
             ).status_code
             == 200
         )
-        active = [item for item in store.state.sessions.values() if not item.revoked]
+        active = raw_sessions(store)
         assert len(active) == 1
         assert not active[0].recovery
-        assert active[0].expires > before + 600
-        assert active[0].expires > before + 86400 - 60
+        assert active[0].absolute_expires_at.timestamp() > before + 600
+        assert active[0].absolute_expires_at.timestamp() > before + 86400 - 60
         assert post(client, "sessions").status_code == 200
 
 
@@ -928,17 +1004,98 @@ def test_ordinary_authenticated_api_request_does_not_append_auth_audit():
     app, store, token = fixture(attempt_limit=100)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
-        store.audit.clear()
+        store.clear_audit()
         response = client.get("/api/v1/messages")
         assert response.status_code != 401
-        assert store.audit == []
+        assert store.audit_records == []
         with TestClient(app, base_url=ORIGIN) as anonymous:
             assert anonymous.get("/api/v1/messages").status_code == 401
-        events = [item for item in store.audit if item.event == "session_access"]
+        events = [
+            item for item in store.audit_records if item.event == "session_access"
+        ]
         assert len(events) == 1
         assert events[0].outcome == "denied"
         assert events[0].status_code == 401
         assert events[0].error_code == "session_missing"
+
+
+def test_authenticated_request_throttles_activity_writes():
+    app, store, token = fixture(
+        attempt_limit=100, activity_write_interval_seconds=60
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        initial_activity = raw_sessions(store)[0].last_activity_at
+        store.clear_audit()
+        assert client.get("/api/v1/messages").status_code != 401
+        assert client.get("/api/v1/messages").status_code != 401
+        assert store.audit_records == []
+        assert raw_sessions(store)[0].last_activity_at == initial_activity
+        old_activity = utc_now() - timedelta(seconds=61)
+        asyncio.run(store.update_sessions(last_activity_at=old_activity))
+        before = utc_now()
+        assert client.get("/api/v1/messages").status_code != 401
+        updated = raw_sessions(store)[0].last_activity_at
+        assert updated > old_activity
+        assert updated >= before
+        assert store.audit_records == []
+
+
+def test_revoke_credential_invalidates_sessions_and_challenges_and_protects_last_active():
+    app, store, token = fixture(attempt_limit=100)
+    first = Authenticator()
+    second = Authenticator()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, first).status_code == 200
+        options = post(client, "register-options").json()
+        assert (
+            post(
+                client,
+                "complete",
+                {"credential": second.respond(options, register=True)},
+            ).status_code
+            == 200
+        )
+        assert post(client, "logout").status_code == 200
+        options = post(client, "login-options").json()
+        assert complete(client, options, first).status_code == 200
+        assert post(client, "register-options").status_code == 200
+        challenge = next(
+            item
+            for item in store.list_raw_challenges()
+            if item.consumed_at is None
+        )
+        session = raw_sessions(store)[0]
+        first_record = next(
+            item
+            for item in store.list_raw_credentials()
+            if item.credential_id == websafe_encode(first.id)
+        )
+        assert session.initial_credential_id == first_record.id
+        response = post(client, "revoke-credential", {"id": websafe_encode(first.id)})
+        assert response.status_code == 200
+        assert raw_sessions(store) == []
+        invalidated = next(
+            item
+            for item in store.list_raw_challenges()
+            if item.id == challenge.id
+        )
+        assert invalidated.consumed_at is not None
+        assert client.cookies.get("__Host-pda-session") is None
+        assert client.cookies.get("__Host-pda-csrf") is None
+        login = post(client, "login-options").json()
+        assert complete(client, login, second).status_code == 200
+        assert (
+            post(client, "revoke-credential", {"id": websafe_encode(second.id)}).status_code
+            == 409
+        )
+        assert len(
+            [
+                item
+                for item in store.list_raw_credentials()
+                if item.revoked_at is None
+            ]
+        ) == 1
 
 
 def test_revoking_current_credential_clears_cookies_and_other_credential_preserves_them():
@@ -1011,8 +1168,9 @@ def test_recovery_codes_use_pbkdf2_and_legacy_hashes_still_recover():
         assert setup(client, token, Authenticator()).status_code == 200
         codes = post(client, "recovery-codes").json()["codes"]
         assert len(codes) == 8
-        assert len(store.state.recovery) == len(codes)
-        for entry, code in zip(store.state.recovery, codes, strict=True):
+        raw_codes = store.list_raw_recovery_codes()
+        assert len(raw_codes) == len(codes)
+        for entry, code in zip(raw_codes, codes, strict=True):
             assert entry.digest.startswith("pbkdf2_sha256$")
             assert (
                 entry.digest != hashlib.sha256((entry.salt + code).encode()).hexdigest()
@@ -1026,13 +1184,27 @@ def test_recovery_codes_use_pbkdf2_and_legacy_hashes_still_recover():
         assert setup(client, token, Authenticator()).status_code == 200
         code = secrets.token_urlsafe(24)
         salt = secrets.token_hex(16)
-        store.state.recovery = [
-            Recovery(
-                salt=salt,
-                digest=hashlib.sha256((salt + code).encode()).hexdigest(),
-                expires=time.time() + 600,
-            )
-        ]
+        owner_id = store.owner_id
+        assert owner_id is not None
+        seed_now = utc_now()
+
+        async def seed_legacy_recovery_code():
+            async with store.transaction() as tx:
+                await tx.credentials.replace_recovery_codes(
+                    owner_id,
+                    records=[
+                        NewRecoveryCode(
+                            salt=salt,
+                            digest=hashlib.sha256(
+                                (salt + code).encode()
+                            ).hexdigest(),
+                            expires_at=seed_now + timedelta(seconds=600),
+                        )
+                    ],
+                    now=seed_now,
+                )
+
+        asyncio.run(seed_legacy_recovery_code())
         assert post(client, "recover", {"code": code}).status_code == 200
         assert post(client, "recover", {"code": code}).status_code == 401
 
@@ -1042,15 +1214,28 @@ def test_recovery_rejects_pbkdf2_iterations_above_bound_without_hashing(monkeypa
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
         salt = secrets.token_hex(16)
-        store.state.recovery = [
-            Recovery(
-                salt=salt,
-                digest=(
-                    f"pbkdf2_sha256${MAX_RECOVERY_KDF_ITERATIONS + 1}$" + "00" * 32
-                ),
-                expires=time.time() + 600,
-            )
-        ]
+        owner_id = store.owner_id
+        assert owner_id is not None
+        seed_now = utc_now()
+
+        async def seed_oversized_recovery_code():
+            async with store.transaction() as tx:
+                await tx.credentials.replace_recovery_codes(
+                    owner_id,
+                    records=[
+                        NewRecoveryCode(
+                            salt=salt,
+                            digest=(
+                                f"pbkdf2_sha256${MAX_RECOVERY_KDF_ITERATIONS + 1}$"
+                                + "00" * 32
+                            ),
+                            expires_at=seed_now + timedelta(seconds=600),
+                        )
+                    ],
+                    now=seed_now,
+                )
+
+        asyncio.run(seed_oversized_recovery_code())
 
         def unexpected_pbkdf2(*_args, **_kwargs):
             raise AssertionError("PBKDF2 must not run above the iteration bound")

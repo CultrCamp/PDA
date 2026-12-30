@@ -32,7 +32,7 @@ from pda_api.setup import SetupSettings, install_setup
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import Integration, IntegrationKind, IntegrationSource
 from pda_mcp.store import InMemoryIntegrationStore
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.providers import (
     InMemoryProviderStore,
@@ -97,7 +97,7 @@ def _synthetic_provider_transport() -> httpx2.MockTransport:
 
 
 def preview():
-    auth_store = MemoryAuthStore()
+    auth_store = MemoryNormalizedAuthStore()
     provider_store = InMemoryProviderStore(
         ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     )
@@ -139,7 +139,7 @@ def preview():
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         with TemporaryDirectory(prefix="pda-auth-chat-preview-") as directory:
-            owner_id = auth_store.state.owner_id or auth_store.state.pending_owner_id
+            owner_id = auth_store.owner_id or auth_store.pending_owner_id
             app.state.mcp_manager = mcp_manager
             now = datetime.datetime.now(datetime.UTC)
             await mcp_store.create_integration(
@@ -216,7 +216,12 @@ def preview():
     app = create_app(origin=ORIGIN, lifespan=lifespan)
     if _auth_disabled():
         # Pre-register the single owner so authorized routes work without a session.
-        auth_store.state.owner_id = auth_store.state.pending_owner_id
+        asyncio.run(
+            auth_store.seed_owner(
+                auth_store.pending_owner_id,
+                now=datetime.datetime.now(datetime.UTC),
+            )
+        )
         service = install_auth(
             app,
             AuthSettings(origin=ORIGIN, mode="disabled", attempt_limit=200),

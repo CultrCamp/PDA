@@ -17,7 +17,7 @@ from pda_persistence.alembic_runner import (
     head_revision,
     migration_config,
 )
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.schema import owner, tool_audit, tool_call
 from pda_persistence.tools import PostgresToolStore
@@ -182,7 +182,7 @@ async def exercise(dsn, mode):
     # Isolate durable tool claims from auth storage. PGlite cannot run a second
     # connection's auth transaction inside an open tool transaction. Durable auth
     # behavior is exercised separately in test_auth_postgres.py.
-    auth_store = MemoryAuthStore()
+    auth_store = MemoryNormalizedAuthStore()
 
     def application(sessions, adapter=invoke):
         app = create_app(origin=ORIGIN)
@@ -237,7 +237,7 @@ async def exercise(dsn, mode):
             ).status_code == 200
             async with first_sessions() as session, session.begin():
                 await session.execute(
-                    insert(owner).values(id=auth_store.state.owner_id)
+                    insert(owner).values(id=auth_store.owner_id)
                 )
             if mode == "disabled":
                 first.cookies.clear()
