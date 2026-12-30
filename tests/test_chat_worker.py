@@ -1724,7 +1724,7 @@ def test_worker_renders_registered_mcp_template_widget(tmp_path: Path) -> None:
         )
 
         async def discover(integration, config):
-            return [{"name": "status"}]
+            return [{"inputSchema": {"type": "object"}, "name": "status"}]
 
         async def widgets(integration, config):
             return [
@@ -1745,7 +1745,6 @@ def test_worker_renders_registered_mcp_template_widget(tmp_path: Path) -> None:
                 label="monitoring",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint="https://mcp.example.test/mcp",
-                widget_enabled=True,
             ),
         )
         claim = replace(_running_claim(), system_prompt="")

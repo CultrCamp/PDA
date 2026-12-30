@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from uuid import uuid4
 
 import pytest
@@ -38,7 +39,6 @@ def _http(**overrides: object) -> IntegrationCreate:
         "label": "monitoring",
         "kind": IntegrationKind.MCP_HTTP,
         "endpoint": f"https://{HTTP_HOST}/mcp",
-        "widget_enabled": True,
     }
     data.update(overrides)
     return IntegrationCreate.model_validate(data)
@@ -135,7 +135,7 @@ def test_template_hash_changes_with_content_and_drives_auto_apply() -> None:
         version = {"template": "<p>v1</p>"}
 
         async def discover(integration, config):
-            return [{"name": "status"}]
+            return [{"inputSchema": {"type": "object"}, "name": "status"}]
 
         async def widgets(integration, config):
             return [
@@ -160,13 +160,15 @@ def test_template_hash_changes_with_content_and_drives_auto_apply() -> None:
     asyncio.run(exercise())
 
 
-def test_invalid_discovered_widget_is_rejected_and_not_cached() -> None:
+def test_invalid_discovered_widget_is_skipped_and_not_cached(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     async def exercise() -> None:
         manager = _manager()
         owner = uuid4()
 
         async def discover(integration, config):
-            return [{"name": "status"}]
+            return [{"inputSchema": {"type": "object"}, "name": "status"}]
 
         async def widgets(integration, config):
             return [
@@ -179,8 +181,17 @@ def test_invalid_discovered_widget_is_rejected_and_not_cached() -> None:
 
         manager.discover = discover
         manager.discover_widgets = widgets
-        with pytest.raises(TemplateValidationError):
-            await manager.register(owner, _http())
+        with caplog.at_level(logging.WARNING):
+            created = await manager.register(owner, _http())
+        # An invalid MCP widget definition does not block registration.
+        assert [t.name for t in await manager.list_tools(owner, created.id)] == [
+            "status"
+        ]
+        assert await manager.list_widgets(owner, created.id) == []
+        assert any(
+            "mcp_widget_definition_rejected" in record.getMessage()
+            for record in caplog.records
+        )
 
     asyncio.run(exercise())
 
@@ -192,7 +203,7 @@ def test_discovered_template_with_concat_and_full_loop_budget_renders() -> None:
         owner = uuid4()
 
         async def discover(integration, config):
-            return [{"name": "status"}]
+            return [{"inputSchema": {"type": "object"}, "name": "status"}]
 
         async def widgets(integration, config):
             return [

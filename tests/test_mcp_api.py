@@ -39,7 +39,9 @@ def _app_with_store(
     )
 
     async def discover(integration, config):
-        return [{"name": "status", "description": "read"}]
+        return [
+            {"inputSchema": {"type": "object"}, "name": "status", "description": "read"}
+        ]
 
     definitions = (
         widget_definitions
@@ -87,7 +89,7 @@ def test_integrations_require_authentication() -> None:
         assert anonymous.post("/api/v1/integrations", json={}).status_code == 401
 
 
-def test_integration_crud_and_widget_toggle() -> None:
+def test_integration_crud_auto_discovers_widgets_without_capability_option() -> None:
     client, _owner = _app()
     with client:
         created = client.post(
@@ -97,23 +99,11 @@ def test_integration_crud_and_widget_toggle() -> None:
         body = created.json()
         assert body["label"] == "monitoring"
         assert body["enabled"] is True
-        assert body["widget_enabled"] is False
+        assert "widget_enabled" not in body
         integration_id = body["id"]
-        # OFF: tools visible, no widgets.
+        # Widgets are discovered automatically on registration; tools stay listed.
         tools = client.get(f"/api/v1/integrations/{integration_id}/tools")
         assert [t["name"] for t in tools.json()["items"]] == ["status"]
-        assert (
-            client.get(f"/api/v1/integrations/{integration_id}/widgets").json()["items"]
-            == []
-        )
-        # ON: widgets appear and tools remain.
-        patched = client.patch(
-            f"/api/v1/integrations/{integration_id}",
-            json={"widget_enabled": True},
-            headers=_headers(client),
-        )
-        assert patched.status_code == 200
-        assert patched.json()["widget_enabled"] is True
         widgets = client.get(f"/api/v1/integrations/{integration_id}/widgets").json()
         assert [w["widget_id"] for w in widgets["items"]] == ["server-card"]
         assert (
@@ -122,6 +112,19 @@ def test_integration_crud_and_widget_toggle() -> None:
             ]["name"]
             == "status"
         )
+        # The removed widget_enabled option is rejected instead of silently ignored.
+        rejected_create = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="other", widget_enabled=True),
+            headers=_headers(client),
+        )
+        assert rejected_create.status_code == 422
+        rejected_patch = client.patch(
+            f"/api/v1/integrations/{integration_id}",
+            json={"widget_enabled": True},
+            headers=_headers(client),
+        )
+        assert rejected_patch.status_code == 422
         # Remove.
         removed = client.delete(
             f"/api/v1/integrations/{integration_id}", headers=_headers(client)
@@ -158,12 +161,6 @@ def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() ->
         )
         assert created.status_code == 201
         integration_id = created.json()["id"]
-        patched = client.patch(
-            f"/api/v1/integrations/{integration_id}",
-            json={"widget_enabled": True},
-            headers=_headers(client),
-        )
-        assert patched.status_code == 200
         items = client.get(f"/api/v1/integrations/{integration_id}/widgets").json()[
             "items"
         ]

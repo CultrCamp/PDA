@@ -718,17 +718,20 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
             enabled.id,
             [
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=enabled.id,
                     name="status",
                     description="Read " + "x" * 1500,
                 ),
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=enabled.id,
                     name="mutate",
                     description="Write tool",
                     effect=Effect.SERVER_WRITE,
                 ),
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=enabled.id,
                     name="hidden",
                     description="Disabled tool",
@@ -752,6 +755,7 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
             off_integration.id,
             [
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=off_integration.id,
                     name="read",
                     description="Disabled integration",
@@ -837,9 +841,12 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
         status = definitions[tool_alias("monitoring.status")]
         assert status.description.startswith(UNTRUSTED_DESCRIPTION_PREFIX)
         assert len(status.description) <= MAX_TOOL_DESCRIPTION_CHARS
+        # The tool's stored inputSchema has no properties; resource_id is
+        # server-injected and never exposed to the model.
         properties = status.parameters.get("properties")
-        assert isinstance(properties, dict)
-        assert "resource_id" not in properties
+        if properties is not None:
+            assert isinstance(properties, dict)
+            assert "resource_id" not in properties
         required = status.parameters.get("required")
         if required is not None:
             assert isinstance(required, list)

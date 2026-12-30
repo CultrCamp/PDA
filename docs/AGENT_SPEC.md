@@ -29,14 +29,14 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 ### IA — Infrastructure
 - **목적:** L2 관측·진단. 서버 및 서비스 상태와 원인 후보, 대응 방안 제시.
 - **입력:** target/inventory/dependency, time window, sanitized metrics/logs/alerts, incident status.
-- **도구:** 데이터소스별 모니터링 MCP(prometheus/alertmanager, restricted SSH/container, HTTP(S)/TLS, DNS/TCP/ICMP/MQTT)의 read-only 도구. 각 MCP는 widget capability로 상태 화면 템플릿/가이드라인을 제공할 수 있다. arbitrary command, write, restart, sudo, configuration modify 금지.
+- **도구:** 데이터소스별 모니터링 MCP(prometheus/alertmanager, restricted SSH/container, HTTP(S)/TLS, DNS/TCP/ICMP/MQTT)의 read-only 도구. 각 MCP는 상태 화면 템플릿/가이드라인을 제공하거나 `outputSchema` 도구에서 중립 생성된 매칭 위젯을 사용할 수 있다. arbitrary command, write, restart, sudo, configuration modify 금지.
 - **절차:** 데이터 최신성 확인→확인된 증상/영향 범위→의존성 및 연쇄 장애 검토→원인 후보/신뢰도/추가 읽기 검사→안전한 사용자 수행 제안. 상태 변경은 절대로 실행하지 않음.
 - **출력:** incident_ref, facts [{evidence_ref, timestamp, description}], hypotheses [{cause, confidence, evidence}], impact, suggested_actions, severity_suggestion, unanswered_questions. AI severity 제안은 policy engine에서 반영. 기본 장애 알림은 분석 기다리지 않음.
 
 ### SA — Secretary
 - **목적:** 일정/할 일/리마인더/이메일 조회/개인 지식/스마트홈 업무.
 - **입력:** 사용자 요청 또는 설정된 proactive event, timezone, accessible resource scopes.
-- **도구:** 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 문서/WebDAV, 스마트홈, 이메일 R/W). 시계·달력·일정은 프로젝트와 함께 배포되는 번들 MCP다(ADR-025). 이메일 MCP는 계정별 SMTP·IMAP 설정이 필요한 일반 MCP다. 시계 MCP는 현재 시각(UTC) 조회와 시간대 변환, 달력 MCP는 일정과 무관한 날짜 계산(오늘 날짜, N일 ± 날짜, 요일, D-day)을 제공한다. 각 MCP는 widget capability로 화면 템플릿/가이드라인을 제공할 수 있다. 이메일은 계정별 R/W 설정 범위에서 조회·검색·요약·읽음 처리·발송이 가능하고, 화이트리스트를 적용한다. 삭제·이동은 금지.
+- **도구:** 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 문서/WebDAV, 스마트홈, 이메일 R/W). 시계·달력·일정은 프로젝트와 함께 배포되는 번들 MCP다(ADR-025). 이메일 MCP는 계정별 SMTP·IMAP 설정이 필요한 일반 MCP다. 시계 MCP는 현재 시각(UTC) 조회와 시간대 변환, 달력 MCP는 일정과 무관한 날짜 계산(오늘 날짜, N일 ± 날짜, 요일, D-day)을 제공한다. 각 MCP는 화면 템플릿/가이드라인을 제공하거나 `outputSchema` 도구에서 중립 생성된 매칭 위젯을 사용할 수 있다. 이메일은 계정별 R/W 설정 범위에서 조회·검색·요약·읽음 처리·발송이 가능하고, 화이트리스트를 적용한다. 삭제·이동은 금지.
 - **행동:** 대상/시간/반복 의미가 모호하면 필요한 값을 질문한다. 설정된 범위의 작업은 대상 리소스와 실행 인수를 검증한 뒤 실행한다. 외부 결제/구매는 금지하며 불명확한 외부 효과는 재실행하지 않는다.
 - **출력:** task_result/status, data summaries, proposal + needed policy, action_receipt, follow_up. 외부 effect idempotency and no retry on unknown.
 
@@ -94,6 +94,8 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 ### 4.2 Structured 응답과 위젯
 
 채팅 응답은 버전된 content parts 배열이다. 위젯은 ① 등록 Jinja2 템플릿, ② MCP 가이드라인에 따른 선언적 위젯 JSON, ③ 모델 생성 Jinja2 템플릿 3경로로 렌더한다(ADR-015). 모델은 MCP 데이터 도구로 먼저 데이터를 가져오고, 서버 렌더 도구가 위젯 ID와 데이터를 받아 렌더한다. 렌더 결과(정제 HTML)와 템플릿/가이드라인 JSON·데이터를 모두 저장하며, 렌더 실패·타임아웃 시 위젯을 생략하고 텍스트만 표시한다. 위젯은 읽기 전용이고 상호작용이 필요한 모달은 별도 ADR이다. 템플릿·가이드라인은 불신 데이터로 취급하고 샌드박스 렌더·sanitize·CSP를 적용한다.
+
+MCP 도구 호출 인수는 저장된 `inputSchema`로 검증하고 `resource_id`는 서버가 주입한다. `outputSchema`가 있는 도구는 구조화 결과를 검증한 뒤에만 정상 결과로 다루며 실패 시 `tool_output_invalid`로 처리하고 자동 재시도하지 않는다. `outputSchema` 도구마다 중립 모델이 캐릭터·대화 이력·기억·감정/성격 상태·도구 없이 도구 메타데이터와 스키마만으로 Jinja2 위젯 템플릿을 생성해 도구와 1:1로 저장하고, 검증된 결과가 오면 매칭 위젯을 자동 렌더한다. 매칭 위젯이 없으면 도구 출력은 불신 데이터로만 전달한다. `widget_enabled` 수동 옵션은 없고 위젯 지원은 등록·업데이트 때 자동 판단한다(ADR-039).
 
 ### 4.1 Speech Director와 캐릭터 전환
 

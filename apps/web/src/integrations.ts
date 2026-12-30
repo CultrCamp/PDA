@@ -24,7 +24,6 @@ export type IntegrationItem = {
   oauth2_client_id: string | null;
   oauth2_scope: string | null;
   enabled: boolean;
-  widget_enabled: boolean;
   config_schema: Record<string, unknown>;
   server_fingerprint: string | null;
   created_at: string;
@@ -48,7 +47,6 @@ export type IntegrationCreatePayload = {
   oauth2_scope?: string;
   secret: string | null;
   enabled: boolean;
-  widget_enabled: boolean;
 };
 
 export type IntegrationUpdatePatch = {
@@ -68,7 +66,6 @@ export type IntegrationUpdatePatch = {
   secret?: string;
   clear_secret?: boolean;
   enabled?: boolean;
-  widget_enabled?: boolean;
 };
 
 export type MCPServerAuthForm = {
@@ -103,6 +100,8 @@ export type IntegrationToolItem = {
   name: string;
   description: string;
   schema_hash: string;
+  input_schema?: Record<string, unknown> | null;
+  output_schema?: Record<string, unknown> | null;
   effect: string;
   enabled: boolean;
 };
@@ -116,6 +115,9 @@ export type WidgetSpecItem = {
   version: number;
   template_hash: string;
   enabled: boolean;
+  origin?: "mcp" | "neutral";
+  tool_name?: string | null;
+  schema_fingerprint?: string;
 };
 
 export type IntegrationList = { items: IntegrationItem[] };
@@ -192,7 +194,6 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   integration_disabled: "비활성화된 MCP 통합입니다.",
   secret_missing: "MCP 인증 비밀이 저장되지 않았습니다. 비밀값을 다시 입력해 주세요.",
   discovery_failed: "MCP 서버에서 도구 목록을 가져오지 못했습니다.",
-  widget_discovery_failed: "MCP 서버에서 위젯을 가져오지 못했습니다.",
   template_invalid: "위젯 템플릿 형식이 올바르지 않습니다.",
   template_too_large: "위젯 템플릿이 허용 크기를 초과했습니다.",
   template_required: "위젯 템플릿이 필요합니다.",
@@ -207,14 +208,6 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
 /** 등록은 저장됐지만 설정 확인 단계에서 실패할 수 있는 오류 코드. */
 export const POST_CREATE_FAILURE_CODES: ReadonlySet<string> = new Set([
   "discovery_failed",
-  "widget_discovery_failed",
-  "template_invalid",
-  "template_too_large",
-  "template_required",
-  "guideline_required",
-  "guideline_too_large",
-  "params_schema_invalid",
-  "params_schema_too_large",
 ]);
 
 export class IntegrationRequestError extends Error {

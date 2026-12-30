@@ -132,6 +132,11 @@ class WidgetMode(StrEnum):
     GUIDELINE = "guideline"
 
 
+class WidgetOrigin(StrEnum):
+    MCP = "mcp"
+    NEUTRAL = "neutral"
+
+
 class IntegrationCreate(Model):
     label: Label
     kind: IntegrationKind = IntegrationKind.MCP_HTTP
@@ -149,7 +154,6 @@ class IntegrationCreate(Model):
     oauth2_scope: str | None = Field(default=None, max_length=512)
     secret: str | None = Field(default=None, max_length=4096)
     enabled: bool = True
-    widget_enabled: bool = False
     config_schema: dict[str, object] = Field(default_factory=dict)
 
     @field_validator("label")
@@ -208,7 +212,6 @@ class IntegrationUpdate(Model):
     secret: str | None = Field(default=None, max_length=4096)
     clear_secret: bool = False
     enabled: bool | None = None
-    widget_enabled: bool | None = None
 
 
 class Integration(Model):
@@ -233,7 +236,6 @@ class Integration(Model):
     oauth2_client_id: str | None = None
     oauth2_scope: str | None = None
     enabled: bool = True
-    widget_enabled: bool = False
     config_schema: dict[str, object] = Field(default_factory=dict)
     server_fingerprint: str | None = None
     created_at: datetime
@@ -274,6 +276,8 @@ class IntegrationTool(Model):
     name: Identifier
     description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_CHARS)
     schema_hash: str = Field(default="", max_length=MAX_TOOL_SCHEMA_HASH_CHARS)
+    input_schema: dict[str, object] | None = None
+    output_schema: dict[str, object] | None = None
     effect: Effect = Effect.SERVER_WRITE
     enabled: bool = True
 
@@ -284,7 +288,7 @@ class IntegrationTool(Model):
 
 
 class WidgetSpec(Model):
-    """Validated widget definition discovered from an MCP server (ADR-015)."""
+    """Validated widget definition from an MCP server or neutral generator."""
 
     widget_id: WidgetId
     mode: WidgetMode
@@ -294,6 +298,9 @@ class WidgetSpec(Model):
     version: int = Field(default=1, ge=1)
     template_hash: str = ""
     enabled: bool = True
+    origin: WidgetOrigin = WidgetOrigin.MCP
+    tool_name: str | None = Field(default=None, max_length=128)
+    schema_fingerprint: str = Field(default="", max_length=128)
 
     @model_validator(mode="before")
     @classmethod
@@ -316,6 +323,15 @@ class WidgetSpec(Model):
                 raise ValueError("guideline_required")
             if self.template is not None:
                 raise ValueError("template_not_allowed_in_guideline_mode")
+        if self.origin is WidgetOrigin.NEUTRAL:
+            if not self.tool_name or not self.tool_name.strip():
+                raise ValueError("tool_name_required")
+            if self.mode is not WidgetMode.TEMPLATE:
+                raise ValueError("neutral_widget_requires_template")
+            if not self.schema_fingerprint:
+                raise ValueError("schema_fingerprint_required")
+        elif self.tool_name is not None:
+            raise ValueError("mcp_widget_tool_name_not_allowed")
         return self
 
 
@@ -426,6 +442,7 @@ __all__ = [
     "TransportKind",
     "WidgetId",
     "WidgetMode",
+    "WidgetOrigin",
     "WidgetSpec",
     "canonical_hash",
     "template_hash",

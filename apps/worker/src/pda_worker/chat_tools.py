@@ -23,9 +23,15 @@ from pda_agent_runtime.specialist.tools import (
     strip_sensitive_keys,
 )
 from pda_agents import AgentManifest, AgentRole
-from pda_mcp.catalog import build_owner_tools
+from pda_mcp.catalog import build_owner_tools, owner_tool_widgets
 from pda_mcp.manager import MCPManager
-from pda_mcp.widgets import RenderedWidget, WidgetEngine, build_widget_render_tool
+from pda_mcp.widgets import (
+    RenderedWidget,
+    WidgetEngine,
+    WidgetRenderError,
+    WidgetRequest,
+    build_widget_render_tool,
+)
 from pda_providers.llm import LLMToolCall, LLMToolDefinition
 from pda_security import redact_allowlisted
 from pda_security.service import ToolService
@@ -34,8 +40,8 @@ from pda_security.tools import (
     IMMUTABLE_DENY,
     Principal,
     RegisteredTool,
-    ToolArguments,
     ToolCall,
+    ToolDefinition,
     ToolError,
     ToolRegistry,
     ToolUnavailable,
@@ -87,13 +93,14 @@ def tool_alias(tool_id: str) -> str:
     return f"{prefix}_{digest}"[:64]
 
 
-def _model_parameters(
-    argument_type: type[ToolArguments],
-) -> dict[str, object] | None:
-    try:
-        schema = argument_type.model_json_schema()
-    except Exception:  # noqa: BLE001 - unrepresentable schema is not offered.
-        return None
+def _model_parameters(definition: ToolDefinition) -> dict[str, object] | None:
+    if definition.input_schema is not None:
+        schema: object = dict(definition.input_schema)
+    else:
+        try:
+            schema = definition.argument_type.model_json_schema()
+        except Exception:  # noqa: BLE001 - unrepresentable schema is not offered.
+            return None
     if not isinstance(schema, dict):
         return None
     schema = dict(schema)
@@ -139,6 +146,7 @@ class ChatToolEntry:
     audit_namespace: Literal["tool", "widget"]
     tool_class: str | None = None
     result_allowlist: frozenset[str] = frozenset()
+    matched_widget_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +169,8 @@ class ChatToolSession:
     result_allowlists: Mapping[str, frozenset[str]] | None = None
     revalidate_principal: _Revalidator | None = None
     temporary: bool = False
+    widget_engine: WidgetEngine | None = None
+    owner_id: UUID | None = None
 
     async def _reader(self, *, revalidate: bool = False) -> Principal:
         if revalidate and self.revalidate_principal is not None:
@@ -181,6 +191,45 @@ class ChatToolSession:
         # then strip sensitive keys even if an allowlist mistakenly named them.
         redacted = redact_allowlisted(result, entry.result_allowlist)
         return cast(dict[str, JsonValue], strip_sensitive_keys(redacted))
+
+    async def _render_matched_widget(
+        self,
+        entry: ChatToolEntry,
+        data: dict[str, JsonValue],
+        trace: Trace,
+    ) -> None:
+        if (
+            entry.matched_widget_id is None
+            or self.widget_engine is None
+            or self.owner_id is None
+        ):
+            return
+        try:
+            rendered = await self.widget_engine.render(
+                self.owner_id,
+                WidgetRequest(
+                    mode="template",
+                    widget_id=entry.matched_widget_id,
+                    data=data,
+                ),
+            )
+        except WidgetRenderError as exc:
+            logger.warning(
+                "widget_render_failed trace_id=%s job_id=%s mode=template code=%s",
+                trace.correlation_id,
+                trace.job_id,
+                exc.code,
+            )
+            return
+        except Exception:  # noqa: BLE001 - widget failure must not break tools.
+            logger.warning(
+                "widget_render_failed trace_id=%s job_id=%s mode=template "
+                "code=render_failed",
+                trace.correlation_id,
+                trace.job_id,
+            )
+            return
+        self.rendered_widgets.append(rendered)
 
     async def _record_denied(
         self,
@@ -383,8 +432,9 @@ class ChatToolSession:
             return _error_content(call.name, exc.code)
 
         if receipt.status == "succeeded":
-            result = receipt.result if isinstance(receipt.result, dict) else {}
-            result = self._redact_result(entry, result)
+            raw_result = receipt.result if isinstance(receipt.result, dict) else {}
+            await self._render_matched_widget(entry, raw_result, trace)
+            result = self._redact_result(entry, raw_result)
             digest = content_hash(result)
             self._log(
                 trace=trace,
@@ -493,6 +543,17 @@ async def build_chat_tool_session(
     if mcp_manager is not None:
         for registered in await build_owner_tools(mcp_manager, owner_id):
             tools_by_id.setdefault(registered.definition.tool_id, registered)
+    matched_widgets: dict[str, str] = {}
+    if mcp_manager is not None and widget_engine is not None:
+        try:
+            matched_widgets = {
+                tool_id: spec.widget_id
+                for tool_id, spec in (
+                    await owner_tool_widgets(mcp_manager, owner_id)
+                ).items()
+            }
+        except Exception:  # noqa: BLE001 - widget lookup must not break tools.
+            logger.warning("chat_tool_widget_lookup_failed owner_id=%s", owner_id)
     rendered_widgets: list[RenderedWidget] = []
     if widget_engine is not None:
         base_widget = tools_by_id.get("widget.render")
@@ -545,7 +606,7 @@ async def build_chat_tool_session(
                 denial_code = "resource_scope_denied"
         parameters: dict[str, object] | None = None
         if denial_code is None:
-            parameters = _model_parameters(definition.argument_type)
+            parameters = _model_parameters(definition)
             if parameters is None:
                 denial_code = "invalid_arguments"
         if denial_code is not None:
@@ -575,6 +636,7 @@ async def build_chat_tool_session(
                 alias=alias,
                 result_allowlists=allowlist_source,
             ),
+            matched_widget_id=matched_widgets.get(definition.tool_id),
         )
         definitions.append(
             LLMToolDefinition(
@@ -611,4 +673,6 @@ async def build_chat_tool_session(
         ),
         revalidate_principal=revalidate_principal,
         temporary=temporary,
+        widget_engine=widget_engine,
+        owner_id=owner_id,
     )

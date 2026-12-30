@@ -62,6 +62,9 @@ export function IntegrationWidgetList({
         <li key={widget.widget_id}>
           <strong>{widget.widget_id}</strong>
           <span className="badge">{widget.mode === "template" ? "템플릿" : "가이드라인"}</span>
+          {widget.origin && (
+            <span className="badge">{widget.origin === "neutral" ? "자동 생성" : "MCP 제공"}</span>
+          )}
           <span className="badge">v{widget.version}</span>
           {!widget.enabled && <span className="badge">비활성</span>}
         </li>
@@ -76,9 +79,7 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [oauthError, setOAuthError] = useState("");
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
-  const [pendingWidgetEnabled, setPendingWidgetEnabled] = useState<boolean | null>(null);
   const enabledChecked = pendingEnabled ?? item.enabled;
-  const widgetChecked = pendingWidgetEnabled ?? item.widget_enabled;
 
   const toolsResource = useIntegrationResource<IntegrationToolItem>(
     item.id,
@@ -90,7 +91,7 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
     item.id,
     "widgets",
     "위젯 목록을 불러올 수 없습니다.",
-    item.widget_enabled ? item.updated_at : undefined,
+    item.updated_at,
   );
 
   async function toggleEnabled(next: boolean) {
@@ -101,17 +102,6 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
       // 상위에서 오류를 표시한다.
     } finally {
       setPendingEnabled(null);
-    }
-  }
-
-  async function toggleWidgetEnabled(next: boolean) {
-    setPendingWidgetEnabled(next);
-    try {
-      await onUpdate(item.id, { widget_enabled: next });
-    } catch {
-      // 상위에서 오류를 표시한다.
-    } finally {
-      setPendingWidgetEnabled(null);
     }
   }
 
@@ -150,7 +140,11 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
           <span className="badge">{bundled ? "번들" : "사용자"}</span>
           <span className="badge">{KIND_LABELS[item.kind]}</span>
           <span className="badge">{item.enabled ? "활성" : "비활성"}</span>
-          <span className="badge">{item.widget_enabled ? "위젯 ON" : "위젯 OFF"}</span>
+          {item.enabled && widgets !== null && !widgetsResource.error && (
+            <span className="badge">
+              {widgets.length > 0 ? `위젯 ${widgets.length}` : "위젯 없음"}
+            </span>
+          )}
         </div>
       </div>
       <p className="provider-meta">전송: {transportSummary(item)}</p>
@@ -190,20 +184,6 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
           />
           활성
         </label>
-        {!bundled && (
-          <label
-            className="integration-toggle"
-            title={!item.enabled ? "MCP를 활성화한 뒤 위젯 사용을 변경할 수 있습니다." : undefined}
-          >
-            <input
-              type="checkbox"
-              checked={widgetChecked}
-              disabled={busy || !item.enabled}
-              onChange={(event) => void toggleWidgetEnabled(event.target.checked)}
-            />
-            위젯 사용
-          </label>
-        )}
         {!bundled && oauthAuthorizationCode && (
           <Button type="button" size="sm" disabled={busy || oauthBusy} onClick={() => void startOAuth()}>
             {oauthBusy ? "인증 시작 중" : "인증 시작"}
@@ -212,11 +192,9 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
         <Button type="button" size="sm" disabled={busy} onClick={toolsResource.toggle}>
           {toolsResource.open ? "도구 숨기기" : "도구 보기"}
         </Button>
-        {!bundled && (
-          <Button type="button" size="sm" disabled={busy} onClick={widgetsResource.toggle}>
-            {widgetsResource.open ? "위젯 숨기기" : "위젯 보기"}
-          </Button>
-        )}
+        <Button type="button" size="sm" disabled={busy} onClick={widgetsResource.toggle}>
+          {widgetsResource.open ? "위젯 숨기기" : "위젯 보기"}
+        </Button>
         {!bundled && (
           <Button
             type="button"
@@ -275,10 +253,6 @@ export function IntegrationCard({ item, busy, onUpdate, onDelete }: IntegrationC
           {!item.enabled ? (
             <p className="provider-meta">
               비활성 상태입니다. 활성화하면 위젯을 사용할 수 있습니다.
-            </p>
-          ) : !item.widget_enabled ? (
-            <p className="provider-meta">
-              위젯 사용이 꺼져 있습니다. 켜면 위젯을 사용할 수 있습니다.
             </p>
           ) : !widgets || widgets.length === 0 ? (
             <p className="provider-meta">사용 가능한 위젯이 없습니다.</p>

@@ -53,7 +53,6 @@ def _integration(**overrides: object) -> Integration:
         "source": IntegrationSource.USER,
         "endpoint": "https://mcp.example.test/mcp",
         "enabled": True,
-        "widget_enabled": True,
         "created_at": now,
         "updated_at": now,
     }

@@ -106,11 +106,13 @@ def preview():
     async def mcp_discover(integration, config):
         return [
             {
+                "inputSchema": {"type": "object"},
                 "name": "status",
                 "description": "서버 상태를 조회합니다.",
                 "effect": "server_read",
             },
             {
+                "inputSchema": {"type": "object"},
                 "name": "restart",
                 "description": "서버를 재시작합니다.",
                 "effect": "server_write",

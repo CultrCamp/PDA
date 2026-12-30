@@ -23,6 +23,7 @@ from pda_mcp.model import (
     MCPServerAuthType,
     OAuth2Flow,
     WidgetMode,
+    WidgetOrigin,
     WidgetSpec,
 )
 from pda_persistence.db import (
@@ -73,7 +74,6 @@ def _row_to_integration(row) -> Integration:
         oauth2_client_id=row["oauth2_client_id"],
         oauth2_scope=row["oauth2_scope"],
         enabled=row["enabled"],
-        widget_enabled=row["widget_enabled"],
         config_schema=dict(row["config_schema"] or {}),
         server_fingerprint=row["server_fingerprint"],
         created_at=row["created_at"],
@@ -93,11 +93,15 @@ def _row_to_tool(row) -> IntegrationTool:
     description = row["description"]
     if isinstance(description, str):
         description = description[:MAX_TOOL_DESCRIPTION_CHARS]
+    input_schema = row["input_schema"]
+    output_schema = row["output_schema"]
     return IntegrationTool(
         integration_id=row["integration_id"],
         name=row["name"],
         description=description,
         schema_hash=row["schema_hash"],
+        input_schema=dict(input_schema) if isinstance(input_schema, dict) else None,
+        output_schema=dict(output_schema) if isinstance(output_schema, dict) else None,
         effect=Effect(row["effect"]),
         enabled=row["enabled"],
     )
@@ -115,6 +119,9 @@ def _row_to_widget(row) -> WidgetSpec:
         version=row["version"],
         template_hash=row["template_hash"],
         enabled=row["enabled"],
+        origin=WidgetOrigin(row["origin"]),
+        tool_name=row["tool_name"],
+        schema_fingerprint=row["schema_fingerprint"],
     )
 
 
@@ -194,7 +201,6 @@ class PostgresIntegrationStore:
                         oauth2_client_id=integration.oauth2_client_id,
                         oauth2_scope=integration.oauth2_scope,
                         enabled=integration.enabled,
-                        widget_enabled=integration.widget_enabled,
                         config_schema=dict(integration.config_schema),
                         server_fingerprint=integration.server_fingerprint,
                         created_at=integration.created_at,
@@ -232,7 +238,6 @@ class PostgresIntegrationStore:
                         oauth2_client_id=integration.oauth2_client_id,
                         oauth2_scope=integration.oauth2_scope,
                         enabled=integration.enabled,
-                        widget_enabled=integration.widget_enabled,
                         config_schema=dict(integration.config_schema),
                         server_fingerprint=integration.server_fingerprint,
                         updated_at=integration.updated_at,
@@ -392,6 +397,8 @@ class PostgresIntegrationStore:
                             "name": tool.name,
                             "description": tool.description,
                             "schema_hash": tool.schema_hash,
+                            "input_schema": tool.input_schema,
+                            "output_schema": tool.output_schema,
                             "effect": tool.effect.value,
                             "enabled": tool.enabled,
                         }
@@ -444,6 +451,9 @@ class PostgresIntegrationStore:
                             "template_hash": widget.template_hash,
                             "params_schema": dict(widget.params_schema),
                             "enabled": widget.enabled,
+                            "tool_name": widget.tool_name,
+                            "origin": widget.origin.value,
+                            "schema_fingerprint": widget.schema_fingerprint,
                         }
                         for widget in widgets
                     ],

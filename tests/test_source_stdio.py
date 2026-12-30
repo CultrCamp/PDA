@@ -49,7 +49,6 @@ def test_stdio_process_exposes_only_its_profile_and_never_its_secret() -> None:
                 kind=IntegrationKind.MCP_STDIO,
                 command=command,
                 args=(profile.name,),
-                widget_enabled=True,
             ),
         )
         tools = await manager.list_tools(owner, item.id)

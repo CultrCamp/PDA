@@ -16,6 +16,9 @@ from pda_mcp.model import (
     IntegrationCreate,
     IntegrationKind,
     IntegrationUpdate,
+    WidgetMode,
+    WidgetOrigin,
+    canonical_hash,
     template_hash,
 )
 from pda_persistence.alembic_runner import apply_migrations
@@ -56,6 +59,7 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             async def discover(integration, config):
                 return [
                     {
+                        "inputSchema": {"type": "object"},
                         "name": "status",
                         "description": "read",
                         "effect": "server_write",
@@ -82,7 +86,6 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                     endpoint="https://mcp.example.test/mcp",
                     auth_type="bearer",
                     secret="mcp-pg-secret-value",
-                    widget_enabled=True,
                     config_schema={"tool_effects": {"status": "server_write"}},
                 ),
             )
@@ -138,11 +141,14 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             assert "placement" not in cached[0].model_dump(mode="json")
             # Another owner cannot see it.
             assert await manager.list_integrations(owner_b) == []
-            # Widget capability off clears widgets but keeps tools.
-            await manager.update(
-                owner_a, created.id, IntegrationUpdate(widget_enabled=False)
+            # Refresh on update keeps automatically discovered widgets and tools.
+            refreshed = await manager.update(
+                owner_a, created.id, IntegrationUpdate(enabled=True)
             )
-            assert await manager.list_widgets(owner_a, created.id) == []
+            assert not hasattr(refreshed, "widget_enabled")
+            assert [
+                w.widget_id for w in await manager.list_widgets(owner_a, created.id)
+            ] == ["card"]
             assert [t.name for t in await manager.list_tools(owner_a, created.id)] == [
                 "status"
             ]
@@ -151,6 +157,84 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             await manager.remove(owner_a, oauth.id)
             assert await manager.list_integrations(owner_a) == []
             assert await store.get_secret(owner_a, created.id) is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_postgres_integration_store_round_trips_schemas_and_neutral_widgets(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        await apply_migrations(postgres_dsn, Path("migrations"))
+        engine = create_engine(postgres_dsn)
+        sessions = create_sessionmaker(engine)
+        try:
+            cipher = ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+            store = PostgresIntegrationStore(sessions, cipher)
+            owner_id = await _owner(sessions)
+            input_schema = {
+                "type": "object",
+                "properties": {"target": {"type": "string"}},
+                "required": ["target"],
+            }
+            output_schema = {
+                "type": "object",
+                "properties": {"state": {"type": "string"}},
+                "required": ["state"],
+            }
+            manager = MCPManager(
+                store,
+                http_allowlist=frozenset({"mcp.example.test"}),
+                widget_generator=lambda integration, tool: "<p>{{ state }}</p>",
+            )
+
+            async def discover(integration, config):
+                del integration, config
+                return [
+                    {
+                        "name": "status",
+                        "description": "read",
+                        "inputSchema": input_schema,
+                        "outputSchema": output_schema,
+                    }
+                ]
+
+            async def widgets(integration, config):
+                del integration, config
+                return []
+
+            manager.discover = discover
+            manager.discover_widgets = widgets
+            created = await manager.register(
+                owner_id,
+                IntegrationCreate(
+                    label="monitoring",
+                    kind=IntegrationKind.MCP_HTTP,
+                    endpoint="https://mcp.example.test/mcp",
+                ),
+            )
+            tools = await manager.list_tools(owner_id, created.id)
+            assert [tool.input_schema for tool in tools] == [input_schema]
+            assert [tool.output_schema for tool in tools] == [output_schema]
+            assert tools[0].schema_hash == canonical_hash(
+                {"input": input_schema, "output": output_schema}
+            )
+            widgets_after = await manager.list_widgets(owner_id, created.id)
+            assert len(widgets_after) == 1
+            widget = widgets_after[0]
+            assert widget.origin is WidgetOrigin.NEUTRAL
+            assert widget.tool_name == "status"
+            assert widget.mode is WidgetMode.TEMPLATE
+            assert widget.params_schema == output_schema
+            assert widget.schema_fingerprint == canonical_hash(
+                {
+                    "description": "read",
+                    "input": input_schema,
+                    "output": output_schema,
+                }
+            )
         finally:
             await engine.dispose()
 

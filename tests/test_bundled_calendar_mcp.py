@@ -322,7 +322,6 @@ def test_calendar_widget_capability_renders_registered_template() -> None:
                 label="calendar",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
-                widget_enabled=True,
             ),
             source=IntegrationSource.BUNDLED,
         )
@@ -370,7 +369,6 @@ def test_calendar_stdio_transport_exposes_schemas_and_blocks_disabled_tools() ->
                 kind=IntegrationKind.MCP_STDIO,
                 command=command,
                 args=("calendar", "--timezone", "Asia/Seoul"),
-                widget_enabled=True,
             ),
             source=IntegrationSource.BUNDLED,
         )
@@ -422,7 +420,6 @@ def test_calendar_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
                 label="calendar",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
-                widget_enabled=True,
             ),
             source=IntegrationSource.BUNDLED,
         )
@@ -487,7 +484,7 @@ def test_calendar_tools_run_through_policy_audit_and_timeout_wrapper() -> None:
         principal = _principal(owner)
         reader = _reader(principal)
         trace = Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4())
-        arguments: dict[str, Any] = {"resource_id": "calendar", "payload": {}}
+        arguments: dict[str, Any] = {"resource_id": "calendar"}
         key = uuid4()
         call = await service.prepare(
             reader, trace, "calendar.calendar.today", arguments, key

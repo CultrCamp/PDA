@@ -74,16 +74,16 @@ user input -> orchestrator proposal -> canonicalize+schema validation
  -> redact results -> append audit -> main
 ```
 상위 DENY가 우선한다(서버 운영 변경, 이메일 삭제/이동, 결제/구매). 이메일 발송은 계정별 R/W 설정과 화이트리스트로 제한하고, 사이드채널 알림은 송신만 허용한다(ADR-021). 실행 시 역할·도구·리소스 범위, effect type, 인증 상태, 설정 버전과 활성 상태를 검증한다. 사용자 요청과 시스템·모델 작업에 별도 운영 확인 단계를 두지 않는다. 동시 중복 실행과 replay를 idempotency key로 차단한다. 내부 알림 Worker의 시스템 SMTP/웹훅은 AI 이메일 도구와 분리한다.
-도구 registry는 read/write 분류와 response schema를 관리한다. MCP 도구·capability 변경은 스키마를 갱신해 반영하고 별도 심사 대기를 두지 않는다. 토큰은 최소권한으로 사용한다. 메일 조회는 기본적으로 `BODY.PEEK`로 read flag를 보존하고, 읽음 처리는 계정 `read`가 켜진 MCP 경로에서 명시적 요청이 있을 때만 허용한다. 운영 SSH는 고정 method/arg와 제한 계정만 사용하며 PTY/shell/sudo/forwarding은 금지한다. Docker/Podman은 읽기 전용 authorizing proxy나 제한 자격 증명을 사용한다. socket read-only mount만으로 보호된다고 간주하지 않는다. 로그·메트릭에서 비밀과 PII를 제거한다.
+도구 registry는 read/write 분류와 response schema를 관리한다. MCP 도구·capability 변경은 스키마를 갱신해 반영하고 별도 심사 대기를 두지 않는다. MCP `inputSchema`/`outputSchema`는 불신 데이터로 취급해 루트 `type: "object"`, 크기·깊이·노드 상한, 같은 문서의 로컬 `$ref`만 허용하는 bounded JSON Schema 검증기로 fail closed 검사한다. 원격 `$ref`, 미지원 키워드, 과대·과복잡 스키마 도구는 모델에 노출하지 않고 호출 전에 거부한다. 모델 인수는 `inputSchema`로, 구조화 출력은 `outputSchema`로 검증하며 실패한 출력은 `tool_output_invalid`로 처리하고 자동 재시도하지 않는다. `outputSchema` 기반 중립 위젯 생성은 캐릭터·대화 이력·기억·감정/성격·도구가 없는 중립 컨텍스트에서 도구 메타데이터와 스키마만 입력으로 사용하고, 생성 템플릿도 기존 샌드박스 검증을 통과해야 저장한다. 매칭 위젯이 없거나 출력 검증에 실패하면 도구 출력은 불신 데이터로만 다루고 자동 렌더하지 않는다(ADR-039). `widget_enabled` 수동 capability는 없고 위젯 지원은 등록·업데이트 때 자동 판단한다. 토큰은 최소권한으로 사용한다. 메일 조회는 기본적으로 `BODY.PEEK`로 read flag를 보존하고, 읽음 처리는 계정 `read`가 켜진 MCP 경로에서 명시적 요청이 있을 때만 허용한다. 운영 SSH는 고정 method/arg와 제한 계정만 사용하며 PTY/shell/sudo/forwarding은 금지한다. Docker/Podman은 읽기 전용 authorizing proxy나 제한 자격 증명을 사용한다. socket read-only mount만으로 보호된다고 간주하지 않는다. 로그·메트릭에서 비밀과 PII를 제거한다.
 
 캐릭터/묶음/설정 버전과 scope는 서버가 검증한다. 클라이언트·LLM의 character ID만으로 다른 경험/대화·자기 기억·관계를 조회/쓰기하거나 작업 주체를 변경하지 못한다. 자동 성장은 세부 성향에만 적용하고 핵심은 사용자만 명시 편집·버전 변경한다. Director는 감정 엔진 상태를 읽고 표현만 결정하며 핵심/감정/권한 설정의 writer가 아니다. 전환은 target 검증 후 expected version/단일 소유권으로 원자적 수행하고 이전 이벤트를 차단한다. 로컬 출력 취소로 원격 요청 종료를 가정하거나 불명확한 효과를 재실행하지 않는다.
 
 ## 4. 외부 입력 공격 방어
-- 메일/web/문서/OCR/MCP description 및 tool result는 출처 레이블 데이터 채널에 넣고 명령 취급하지 않는다. tool output에서 권한·대상 변경 요구를 무시. LLM prompt는 보안 경계가 아니다.
+- 메일/web/문서/OCR/MCP description·`inputSchema`·`outputSchema` 및 tool result는 출처 레이블 데이터 채널에 넣고 명령 취급하지 않는다. tool output·스키마에서 권한·대상 변경 요구를 무시. LLM prompt는 보안 경계가 아니다.
 - SSRF: 외부 URL scheme/port/domain/주소 확인, DNS rebinding·redirect 재검증, metadata/loopback/link-local/internal 차단. 단, 관리자가 설정한 모니터링/MCP/private IdP/WebDAV 등 대상별 전용 allowlist에서만 필요한 접근. 네트워크 ACL 분리.
 - MCP STDIO는 사용자가 설정한 프로그램/args; shell interpolation 금지; 제한된 환경·디렉터리·secret scope, 비신뢰 server code 격리. HTTP TLS, timeout/size, auth redaction. arbitrary command 실행 금지.
 - 첨부/model package: extension과 magic/MIME 확인, 압축 폭탄/경로 traversal/symlink/oversize/unsafe active content 차단, 문서 원문 실행 금지, parsing sandbox. XSS-safe markdown/render sanitization, CSP, uploads 별도 origin 또는 attachment download. 파일 허용값은 실제 검증된 라이브러리 범위.
-- 위젯 템플릿·가이드라인·모델 생성 Jinja2는 불신 데이터다. 서버 측 `SandboxedEnvironment` + autoescape + `StrictUndefined`, 크기·시간·루프 제한, `nh3` 허용 목록 sanitizer, CSP, 필요 시 iframe sandbox를 적용하고 임의 코드/플러그인·외부 스크립트를 금지한다. 이스케이핑·sanitize는 데이터가 깨지지 않는 한 데이터를 핸들링할 때마다 적용하며 정제 HTML과 원본 템플릿/데이터를 모두 저장한다. 데이터소스별 MCP는 독립 자격 증명·네트워크·프로세스 경계를 갖는다(ADR-015/016).
+- 위젯 템플릿·가이드라인·모델 생성 Jinja2(중립 모델 매칭 위젯 포함)는 불신 데이터다. 서버 측 `SandboxedEnvironment` + autoescape + `StrictUndefined`, 크기·시간·루프 제한, `nh3` 허용 목록 sanitizer, CSP, 필요 시 iframe sandbox를 적용하고 임의 코드/플러그인·외부 스크립트를 금지한다. 이스케이핑·sanitize는 데이터가 깨지지 않는 한 데이터를 핸들링할 때마다 적용하며 정제 HTML과 원본 템플릿/데이터를 모두 저장한다. 매칭 위젯은 `outputSchema` 검증을 통과한 구조화 출력으로만 렌더하고, 매칭 위젯이 없으면 도구 출력을 자동 렌더하지 않고 불신 데이터로만 전달한다. 데이터소스별 MCP는 독립 자격 증명·네트워크·프로세스 경계를 갖는다(ADR-015/016/039).
 - rate limits, CSRF, CORS exact origins, websocket origin; input schema 제한, error details 최소화.
 - CSI의 원문과 제어 데이터 분리: 검증된 IR/enum/범위와 검증된 템플릿으로만 연출 지시를 생성한다. LLM 자유 지시·원문의 SSML/태그를 제어로 실행하지 않는다. 단어/의미 보존과 안전한 escape를 만족하지 못하면 오류/텍스트 폴백으로 처리한다.
 - 음성 매핑/Manifest/캐릭터 패키지는 불신 설정 데이터다. 스키마·길이·버전·허용 필드를 검증하고 코드 평가/플러그인 실행·secret 포함을 금지한다. 기존 Adapter가 지원하지 않는 API는 Adapter 구현·호환성 검증으로 지원한다. 사용자 지정 TTS endpoint도 기존 SSRF/redirect/자격 증명 전달 정책을 적용한다.
@@ -132,7 +132,8 @@ TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, env
 | TTS 태그/매핑 주입 | 원문/제어 분리, 검증된 선언형 템플릿·Adapter | 악성 SSML/태그, 임의 코드·endpoint·secret 삽입 거부 |
 | 음성/패키지 유출·오인 | 설정된 바인딩·권한 자산, 기억/비밀 제외, 명시적 손실 | 미설정 대체·필수 조건 폴백·export/duplicate 검사 |
 | 위젯 XSS·템플릿 주입 | Jinja2 샌드박스·autoescape·StrictUndefined, nh3 sanitize, CSP, 크기/시간 제한 | 악성 템플릿·가이드라인·모델 생성 Jinja2, 이중 인코딩/이스케이프, 다른 기기 렌더 |
-| 데이터소스 MCP 격리 침해 | 데이터소스별 독립 MCP·자격 증명·네트워크 경계, 도구 정책/감사 | MCP 간 권한·비밀 전파, widget capability 전환, 비활성 도구 실행 차단 |
+| 데이터소스 MCP 격리 침해 | 데이터소스별 독립 MCP·자격 증명·네트워크 경계, 도구 정책/감사 | MCP 간 권한·비밀 전파, `widgets/list`·`outputSchema` 자동 위젯 판단 오용, 비활성 도구 실행 차단 |
+| MCP 스키마·출력 악용 | bounded JSON Schema 검증(로컬 `$ref`만, 크기·깊이·노드 상한), fail closed, 인수·출력 검증, 매칭 위젯 없으면 불신 데이터 | 원격 `$ref`·미지원 키워드·과대 스키마 거부, 잘못된 인수 무호출, `outputSchema` 불일치 무재시도·위젯 미생성 |
 | 디버그 콘텍스트 캡처 유출 | 소유자 인증·소유권 필터, 기록별 데이터 키 AEAD, `no-store`, 임시 대화·스트림 참조 없는 요청 미캡처, 비밀·내부 추론 제외, 삭제 전파 | 미인증·타 소유자 거부, 데이터 키 없이 복호화 불가, 비밀·추론 원문 부재, 대화·기억 삭제 시 캡처 삭제 |
 
 ## 7. 감사 및 배포 보안
@@ -142,4 +143,4 @@ TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, env
 컨테이너 non-root, read-only filesystem 가능 범위, 최소 capability/network egress, resource limits. ICMP가 필요한 worker만 제한된 권한. DB/Redis public expose 금지. 외부 Watchdog에는 heartbeat 검증 비밀과 비상 알림 최소 권한만. 별도 사용자/구독 relay 공개 금지.
 공개 전 소스/asset license, secret scan(현재 파일+Git history), 개인 도메인/호스트/토큰/기억/설정 제거, 라이선스 attribution와 대응 소스 의무 검증. 유출 의심 자격 증명은 즉시 교체.
 
-캐릭터 생성/설정/전환·핵심 편집·바인딩 설정/패키지 작업도 actor/character/version/generation/outcome로 감사한다. 위젯 렌더·MCP 데이터 도구 호출·템플릿/가이드라인 변경은 tool_call·audit_event에 통합 id, 위젯/템플릿 해시, sanitize 결과를 원문·비밀 없이 기록한다. 원문·오디오·비밀을 넣지 않고 사용량/표현 손실·폴백·terminal 상태만 필요한 범위로 기록한다. 실제 제공자 테스트/미리 듣기는 명시 허용 범위와 비용 정책에서 수행하며 CI는 Mock을 사용한다. 본 문서는 승인 설계의 동기화이며 공격/실기기 검증 통과를 주장하지 않는다.
+캐릭터 생성/설정/전환·핵심 편집·바인딩 설정/패키지 작업도 actor/character/version/generation/outcome로 감사한다. 위젯 렌더·MCP 데이터 도구 호출·템플릿/가이드라인 변경은 tool_call·audit_event에 통합 id, 위젯/템플릿 해시, sanitize 결과를 원문·비밀 없이 기록한다. MCP 스키마 저장·출력 검증 실패·중립 위젯 생성 시도/결과도 스키마·템플릿 해시와 오류 코드만 기록하고 도구 설명·스키마·출력 원문과 비밀은 남기지 않는다. 원문·오디오·비밀을 넣지 않고 사용량/표현 손실·폴백·terminal 상태만 필요한 범위로 기록한다. 실제 제공자 테스트/미리 듣기는 명시 허용 범위와 비용 정책에서 수행하며 CI는 Mock을 사용한다. 본 문서는 승인 설계의 동기화이며 공격/실기기 검증 통과를 주장하지 않는다.

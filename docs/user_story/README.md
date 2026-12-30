@@ -20,6 +20,7 @@
 | [US-14](US-14.md) | 대화 위젯의 WidgetRail 전용 표시와 placement 제거 | [WidgetRail 전용 위젯 표시 스펙](../widget-rail-spec.md) · 2026-12-27 사용자 지시 | [FR-06](../srs/FR-06.md), [FR-11](../srs/FR-11.md), [FR-13](../srs/FR-13.md), [ADR-015](../adrs/ADR-015.md), [ADR-019](../adrs/ADR-019.md), [ADR-038](../adrs/ADR-038.md) |
 | [US-15](US-15.md) | 메일 MCP 설정·추가와 다중 활성화 | [메일 MCP 설정·추가 UI와 다중 활성화 설계](../design/specs/mail-mcp-settings.md) · 2026-12-27 사용자 요청 | [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-016](../adrs/ADR-016.md), [ADR-021](../adrs/ADR-021.md), [ADR-025](../adrs/ADR-025.md), [ADR-030](../adrs/ADR-030.md) |
 | [US-16](US-16.md) | 첨부 동의 체크박스 제거와 파일 선택 즉시 첨부 | [첨부 동의 체크박스 제거 스펙](../attachment-consent-spec.md) · 2026-12-28 사용자 지시 | [FR-17](../srs/FR-17.md) |
+| [US-17](US-17.md) | MCP 스키마 검증과 중립 모델 위젯 매칭 | [MCP 스키마 검증과 중립 모델 위젯 매칭 스펙](../mcp-schema-widget-spec.md) · 2026-12-29 사용자 지시 · 2026-12-30 추가 지시 | [FR-06](../srs/FR-06.md), [FR-11](../srs/FR-11.md), [ADR-015](../adrs/ADR-015.md), [ADR-016](../adrs/ADR-016.md), [ADR-019](../adrs/ADR-019.md), [ADR-038](../adrs/ADR-038.md), [ADR-039](../adrs/ADR-039.md) |
 
 ## 작성 규칙
 

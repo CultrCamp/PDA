@@ -38,7 +38,6 @@ def _integration(**overrides: object) -> Integration:
         "source": IntegrationSource.USER,
         "endpoint": "https://mcp.example.test/mcp",
         "enabled": True,
-        "widget_enabled": True,
         "created_at": now,
         "updated_at": now,
     }
@@ -72,7 +71,13 @@ def test_discovered_mcp_tool_runs_through_policy_and_audit_wrapper() -> None:
         )
         tools = build_registered_tools(
             integration,
-            [IntegrationTool(integration_id=integration.id, name="status")],
+            [
+                IntegrationTool(
+                    input_schema={"type": "object"},
+                    integration_id=integration.id,
+                    name="status",
+                )
+            ],
             transport,
             effect=Effect.SERVER_READ,
             resource_id="monitoring",
@@ -111,7 +116,13 @@ def test_widget_tool_uses_widget_audit_namespace_and_requires_active_integration
         )
         tools = build_registered_tools(
             integration,
-            [IntegrationTool(integration_id=integration.id, name="status")],
+            [
+                IntegrationTool(
+                    input_schema={"type": "object"},
+                    integration_id=integration.id,
+                    name="status",
+                )
+            ],
             transport,
             effect=Effect.SERVER_READ,
             resource_id="monitoring",
@@ -143,7 +154,13 @@ def test_disabled_integration_tools_are_denied() -> None:
         transport = MockMCPTransport(tools=[{"name": "status"}])
         tools = build_registered_tools(
             integration,
-            [IntegrationTool(integration_id=integration.id, name="status")],
+            [
+                IntegrationTool(
+                    input_schema={"type": "object"},
+                    integration_id=integration.id,
+                    name="status",
+                )
+            ],
             transport,
             effect=Effect.SERVER_READ,
             resource_id="monitoring",
@@ -188,6 +205,7 @@ def test_registered_mcp_tool_definition_carries_schema_hash() -> None:
         integration,
         [
             IntegrationTool(
+                input_schema={"type": "object"},
                 integration_id=integration.id,
                 name="status",
                 schema_hash="schema-a",

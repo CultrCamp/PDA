@@ -1304,22 +1304,20 @@ def test_runtime_timezone_change_reconciles_live_bundled_tools_and_preserves_use
         )
         assert d_day_override["base_date"] == utc_today["date"]
 
-        clock_patched = client.patch(
+        rejected_widget_option = client.patch(
             f"/api/v1/integrations/{clock_id}",
             headers=_headers(client),
             json={"widget_enabled": True},
         )
-        assert clock_patched.status_code == 200
-        assert clock_patched.json()["enabled"] is True
-        assert clock_patched.json()["widget_enabled"] is True
+        assert rejected_widget_option.status_code == 422
         calendar_patched = client.patch(
             f"/api/v1/integrations/{calendar_id}",
             headers=_headers(client),
-            json={"enabled": False, "widget_enabled": True},
+            json={"enabled": False},
         )
         assert calendar_patched.status_code == 200
         assert calendar_patched.json()["enabled"] is False
-        assert calendar_patched.json()["widget_enabled"] is True
+        assert "widget_enabled" not in calendar_patched.json()
         command = cast(str, restarted.state.bundled_mcp_command)
         user_created = client.post(
             "/api/v1/integrations",
@@ -1358,7 +1356,7 @@ def test_runtime_timezone_change_reconciles_live_bundled_tools_and_preserves_use
             "Europe/Berlin",
         )
         assert disabled_calendar["달력"]["enabled"] is False
-        assert disabled_calendar["달력"]["widget_enabled"] is True
+        assert "widget_enabled" not in disabled_calendar["달력"]
         reenabled = client.patch(
             f"/api/v1/integrations/{calendar_id}",
             headers=_headers(client),
@@ -1366,7 +1364,7 @@ def test_runtime_timezone_change_reconciles_live_bundled_tools_and_preserves_use
         )
         assert reenabled.status_code == 200
         assert reenabled.json()["enabled"] is True
-        assert reenabled.json()["widget_enabled"] is True
+        assert "widget_enabled" not in reenabled.json()
 
         calendar_today_after = _call_mcp_tool(
             client, owner_id, calendar_id, "calendar.today", {}
@@ -1408,14 +1406,14 @@ def test_runtime_timezone_change_reconciles_live_bundled_tools_and_preserves_use
             "Europe/Berlin",
         )
         assert after["시계"]["enabled"] is True
-        assert after["시계"]["widget_enabled"] is True
+        assert "widget_enabled" not in after["시계"]
         assert tuple(after["달력"]["args"]) == (
             "calendar",
             "--timezone",
             "Europe/Berlin",
         )
         assert after["달력"]["enabled"] is True
-        assert after["달력"]["widget_enabled"] is True
+        assert "widget_enabled" not in after["달력"]
         assert tuple(after["일정"]["args"]) == (
             "schedule",
             "--data-dir",
