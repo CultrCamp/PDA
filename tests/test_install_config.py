@@ -1,3 +1,5 @@
+import builtins
+import copy
 import os
 import stat
 from pathlib import Path
@@ -5,6 +7,7 @@ from runpy import run_path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from pda_persistence.env_config import ServerEnvConfig, validate_timezone
 from pda_persistence.install_config import (
@@ -12,6 +15,8 @@ from pda_persistence.install_config import (
     InstallConfigError,
     InstallProviderConfig,
     load_install_config,
+    normalize_install_config_mapping,
+    normalize_server_logging_mapping,
     render_install_yaml,
     write_install_config,
 )
@@ -489,3 +494,213 @@ def test_prepare_chat_smoke_secrets_creates_files_and_refuses_existing(
         name: (directory / name).read_text(encoding="utf-8")
         for name in SMOKE_SECRET_FILES
     } == previous
+
+
+_LOGGING_DEFAULTS: dict[str, object] = {
+    "level": "info",
+    "component_levels": {},
+    "third_party_levels": {},
+    "format": "console",
+    "timestamp_format": "iso8601",
+    "timezone": None,
+    "file": None,
+    "max_bytes": 10 * 1024 * 1024,
+    "backup_count": 5,
+    "retention_days": None,
+    "max_field_length": 2048,
+    "max_line_bytes": 16384,
+    "sampling": "off",
+    "chat_logging": False,
+    "log_user_messages": False,
+    "log_assistant_responses": False,
+    "log_tool_io": False,
+    "tool_io_scope": "off",
+    "log_raw_model_jsonc": False,
+    "log_stream_frames": False,
+    "log_network_metadata": False,
+    "content_file": None,
+}
+_CONTENT_TOGGLES = (
+    "chat_logging",
+    "log_user_messages",
+    "log_assistant_responses",
+    "log_tool_io",
+    "log_raw_model_jsonc",
+    "log_stream_frames",
+    "log_network_metadata",
+)
+
+
+def test_normalize_server_logging_mapping_migrates_legacy_keys() -> None:
+    raw_server = {
+        "postgres_host": "db.example.test",
+        "chat_logging": True,
+        "log_file": "deploy/logs/server.log",
+        "log_max_bytes": 2048,
+        "log_backup_count": 3,
+    }
+    original = copy.deepcopy(raw_server)
+
+    normalized = normalize_server_logging_mapping(raw_server)
+
+    assert raw_server == original
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in normalized
+    assert normalized["postgres_host"] == "db.example.test"
+    logging = normalized["logging"]
+    assert logging["chat_logging"] is True
+    assert logging["file"] == "deploy/logs/server.log"
+    assert logging["max_bytes"] == 2048
+    assert logging["backup_count"] == 3
+    assert logging["level"] == "info"
+    assert logging["log_user_messages"] is False
+
+
+def test_normalize_server_logging_mapping_prefers_new_keys_over_legacy() -> None:
+    raw_server = {
+        "logging": {
+            "chat_logging": False,
+            "file": "deploy/logs/new.log",
+            "max_bytes": 4096,
+            "backup_count": 7,
+        },
+        "chat_logging": True,
+        "log_file": "deploy/logs/old.log",
+        "log_max_bytes": 1024,
+        "log_backup_count": 1,
+    }
+    original = copy.deepcopy(raw_server)
+
+    normalized = normalize_server_logging_mapping(raw_server)
+
+    assert raw_server == original
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in normalized
+    logging = normalized["logging"]
+    assert logging["chat_logging"] is False
+    assert logging["file"] == "deploy/logs/new.log"
+    assert logging["max_bytes"] == 4096
+    assert logging["backup_count"] == 7
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_normalize_server_logging_mapping_maps_blank_legacy_log_file_to_none(
+    blank: str,
+) -> None:
+    normalized = normalize_server_logging_mapping({"log_file": blank})
+
+    assert "log_file" not in normalized
+    assert normalized["logging"]["file"] is None
+
+
+def test_normalize_server_logging_mapping_derives_debug_level_from_debug_flag() -> None:
+    normalized = normalize_server_logging_mapping({"debug": True})
+
+    assert normalized["debug"] is True
+    assert normalized["logging"]["level"] == "debug"
+
+
+@pytest.mark.parametrize("level", ["warning", "info"])
+def test_normalize_server_logging_mapping_keeps_explicit_level_with_debug_flag(
+    level: str,
+) -> None:
+    normalized = normalize_server_logging_mapping(
+        {"debug": True, "logging": {"level": level}}
+    )
+
+    assert normalized["debug"] is True
+    assert normalized["logging"]["level"] == level
+
+
+def test_normalize_server_logging_mapping_treats_null_logging_as_absent() -> None:
+    normalized = normalize_server_logging_mapping({"logging": None})
+
+    assert normalized["logging"] == _LOGGING_DEFAULTS
+
+
+def test_normalize_server_logging_mapping_fills_complete_defaults_off() -> None:
+    normalized = normalize_server_logging_mapping({})
+    logging = normalized["logging"]
+
+    assert logging == _LOGGING_DEFAULTS
+    for toggle in _CONTENT_TOGGLES:
+        assert logging[toggle] is False
+    assert logging["tool_io_scope"] == "off"
+    assert logging["sampling"] == "off"
+
+
+def test_normalize_install_config_mapping_is_pure_and_preserves_other_sections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_data: dict[str, object] = {
+        "schema_version": 1,
+        "server": {
+            "postgres_host": "db.example.test",
+            "chat_logging": True,
+            "log_file": "   ",
+        },
+        "providers": [{"provider_key": "primary"}],
+        "notifications": {"enabled": False},
+    }
+    original = copy.deepcopy(raw_data)
+
+    def fail_io(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("normalization must not perform file IO")
+
+    monkeypatch.setattr(builtins, "open", fail_io)
+    monkeypatch.setattr(os, "open", fail_io)
+    monkeypatch.setattr(Path, "read_text", fail_io)
+    monkeypatch.setattr(Path, "write_text", fail_io)
+
+    normalized = normalize_install_config_mapping(raw_data)
+
+    assert raw_data == original
+    assert set(normalized) == {"schema_version", "server", "providers", "notifications"}
+    assert normalized["schema_version"] == 1
+    assert normalized["providers"] == [{"provider_key": "primary"}]
+    assert normalized["notifications"] == {"enabled": False}
+    server = normalized["server"]
+    assert server["postgres_host"] == "db.example.test"
+    assert "chat_logging" not in server
+    assert "log_file" not in server
+    assert server["logging"]["chat_logging"] is True
+    assert server["logging"]["file"] is None
+    for toggle in _CONTENT_TOGGLES:
+        if toggle != "chat_logging":
+            assert server["logging"][toggle] is False
+
+
+def test_normalize_install_config_mapping_preserves_non_mapping_server() -> None:
+    raw_data = {"schema_version": 1, "server": "not-a-mapping", "providers": []}
+
+    normalized = normalize_install_config_mapping(raw_data)
+
+    assert normalized == raw_data
+    assert normalized is not raw_data
+
+
+@pytest.mark.parametrize(
+    "logging_value",
+    [
+        {"unknown_key": True},
+        {"level": "verbose"},
+        {"max_bytes": "not-an-int"},
+        {"max_bytes": 1},
+        {"backup_count": -1},
+        {"chat_logging": {"nested": True}},
+        {"component_levels": {"unknown_component": "debug"}},
+    ],
+)
+def test_normalize_server_logging_mapping_rejects_invalid_logging(
+    logging_value: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        normalize_server_logging_mapping({"logging": logging_value})
+
+
+@pytest.mark.parametrize("logging_value", [[], 1, "info"])
+def test_normalize_server_logging_mapping_rejects_non_mapping_logging(
+    logging_value: object,
+) -> None:
+    with pytest.raises(ValueError):
+        normalize_server_logging_mapping({"logging": logging_value})

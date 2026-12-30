@@ -6,7 +6,7 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import (
@@ -19,7 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-from pda_persistence.env_config import ServerEnvConfig
+from pda_persistence.env_config import ServerEnvConfig, ServerLoggingConfig
 from pda_persistence.providers import (
     DecisionProviderOptions,
     ProviderAdapterType,
@@ -167,6 +167,61 @@ def render_install_yaml(config: InstallConfig) -> str:
 
 
 _LEGACY_SERVER_KEYS = frozenset({"mcp_http_allowlist"})
+_LEGACY_LOGGING_SERVER_KEYS: dict[str, str] = {
+    "chat_logging": "chat_logging",
+    "log_file": "file",
+    "log_max_bytes": "max_bytes",
+    "log_backup_count": "backup_count",
+}
+
+
+def _legacy_logging_value(legacy_key: str, value: object) -> object:
+    if legacy_key == "log_file" and isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+def normalize_server_logging_mapping(
+    raw_server: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return a pure §6-normalized copy of a ``server`` mapping (no file IO)."""
+    server: dict[str, Any] = dict(raw_server)
+    raw_logging = raw_server.get("logging")
+    if raw_logging is None:
+        logging_mapping: dict[str, Any] = {}
+    elif isinstance(raw_logging, Mapping):
+        logging_mapping = dict(raw_logging)
+    else:
+        raise ValueError("server.logging must be a mapping")
+
+    for legacy_key, new_key in _LEGACY_LOGGING_SERVER_KEYS.items():
+        if legacy_key not in raw_server:
+            continue
+        if new_key not in logging_mapping:
+            logging_mapping[new_key] = _legacy_logging_value(
+                legacy_key, raw_server[legacy_key]
+            )
+
+    for legacy_key in _LEGACY_LOGGING_SERVER_KEYS:
+        server.pop(legacy_key, None)
+
+    if raw_server.get("debug") is True and "level" not in logging_mapping:
+        logging_mapping["level"] = "debug"
+
+    validated = ServerLoggingConfig.model_validate(logging_mapping)
+    server["logging"] = validated.model_dump(mode="json")
+    return server
+
+
+def normalize_install_config_mapping(
+    raw_data: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return a copy with ``server`` logging normalized; other sections intact."""
+    normalized: dict[str, Any] = dict(raw_data)
+    server = raw_data.get("server")
+    if isinstance(server, Mapping):
+        normalized["server"] = normalize_server_logging_mapping(server)
+    return normalized
 
 
 def _without_legacy_server_keys(raw: dict[str, object]) -> dict[str, object]:
