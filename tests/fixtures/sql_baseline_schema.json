@@ -8,6 +8,7 @@
   "auth_audit",
   "auth_challenge",
   "auth_meta",
+  "auth_proof_jti",
   "auth_revocation",
   "auth_session",
   "auth_state",
@@ -382,6 +383,34 @@
   [
    "auth_meta_singleton_not_null",
    "auth_meta"
+  ],
+  [
+   "auth_proof_jti_device_id_fkey",
+   "auth_proof_jti"
+  ],
+  [
+   "auth_proof_jti_device_id_not_null",
+   "auth_proof_jti"
+  ],
+  [
+   "auth_proof_jti_expires_at_not_null",
+   "auth_proof_jti"
+  ],
+  [
+   "auth_proof_jti_expires_check",
+   "auth_proof_jti"
+  ],
+  [
+   "auth_proof_jti_jti_hash_not_null",
+   "auth_proof_jti"
+  ],
+  [
+   "auth_proof_jti_occurred_at_not_null",
+   "auth_proof_jti"
+  ],
+  [
+   "auth_proof_jti_pkey",
+   "auth_proof_jti"
   ],
   [
    "auth_revocation_actor_check",
@@ -5498,6 +5527,14 @@
    "auth_meta"
   ],
   [
+   "auth_proof_jti_expires_at",
+   "auth_proof_jti"
+  ],
+  [
+   "auth_proof_jti_pkey",
+   "auth_proof_jti"
+  ],
+  [
    "auth_revocation_entity",
    "auth_revocation"
   ],
@@ -6883,6 +6920,30 @@
    "auth_meta",
    "singleton",
    "boolean",
+   "NO"
+  ],
+  [
+   "auth_proof_jti",
+   "device_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "auth_proof_jti",
+   "expires_at",
+   "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "auth_proof_jti",
+   "jti_hash",
+   "text",
+   "NO"
+  ],
+  [
+   "auth_proof_jti",
+   "occurred_at",
+   "timestamp with time zone",
    "NO"
   ],
   [
@@ -12364,5 +12425,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "029be52f57f9a229023f2bbcc1fdbd030d22b234935a80e206c6f22262271406"
+ "definitions_digest": "69692e86cd353aa21c17a5d39ed554350f082b2e63c1ae61978b0db74806337a"
 }

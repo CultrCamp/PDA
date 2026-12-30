@@ -1393,6 +1393,29 @@ Index(
 )
 Index("auth_attempt_occurred_at", auth_attempt.c.occurred_at)
 
+# 0045_auth_proof_jti
+auth_proof_jti = Table(
+    "auth_proof_jti",
+    metadata,
+    Column("jti_hash", Text, primary_key=True),
+    Column(
+        "device_id",
+        _uuid(),
+        ForeignKey("device.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "occurred_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("expires_at > occurred_at", name="auth_proof_jti_expires_check"),
+)
+
+Index("auth_proof_jti_expires_at", auth_proof_jti.c.expires_at)
+
 auth_revocation = Table(
     "auth_revocation",
     metadata,

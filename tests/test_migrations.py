@@ -80,6 +80,7 @@ EXPECTED_ORDER = [
     "0042_chat_submission_backfill.sql",
     "0043_mcp_tool_schema_widget_match.sql",
     "0044_normalized_auth_schema.sql",
+    "0045_auth_proof_jti.sql",
 ]
 
 
@@ -327,6 +328,131 @@ def _downgrade_to(
     if cipher is not None:
         cfg.attributes["cipher"] = cipher
     command.downgrade(cfg, revision)
+
+
+def test_auth_proof_jti_migration_round_trip_and_constraints(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "c4a9e2f7b1d6")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                assert not await connection.run_sync(
+                    lambda sync: inspect(sync).has_table("auth_proof_jti")
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.connect() as connection:
+                columns = {
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'auth_proof_jti'"
+                            )
+                        )
+                    ).all()
+                }
+                index_name = (
+                    await connection.execute(
+                        text(
+                            "SELECT indexname FROM pg_indexes "
+                            "WHERE schemaname = 'public' "
+                            "AND tablename = 'auth_proof_jti' "
+                            "AND indexname = 'auth_proof_jti_expires_at'"
+                        )
+                    )
+                ).scalar_one_or_none()
+                check_name = (
+                    await connection.execute(
+                        text(
+                            "SELECT conname FROM pg_constraint "
+                            "WHERE conrelid = 'auth_proof_jti'::regclass "
+                            "AND conname = 'auth_proof_jti_expires_check'"
+                        )
+                    )
+                ).scalar_one_or_none()
+            assert columns == {
+                "jti_hash",
+                "device_id",
+                "occurred_at",
+                "expires_at",
+            }
+            assert index_name == "auth_proof_jti_expires_at"
+            assert check_name == "auth_proof_jti_expires_check"
+
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                device_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO device "
+                            "(id, owner_id, name, client_type, trust_state) "
+                            "VALUES (gen_random_uuid(), :owner, 'Phone', 'browser', "
+                            "'pending') RETURNING id"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO auth_proof_jti "
+                        "(jti_hash, device_id, occurred_at, expires_at) "
+                        "VALUES (:hash, :device, now(), now() + interval '5 minutes')"
+                    ),
+                    {"hash": "a" * 64, "device": device_id},
+                )
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(
+                            text(
+                                "INSERT INTO auth_proof_jti "
+                                "(jti_hash, device_id, occurred_at, expires_at) "
+                                "VALUES (:hash, :device, now(), now())"
+                            ),
+                            {"hash": "b" * 64, "device": device_id},
+                        )
+                finally:
+                    await savepoint.rollback()
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "c4a9e2f7b1d6")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                assert not await connection.run_sync(
+                    lambda sync: inspect(sync).has_table("auth_proof_jti")
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.connect() as connection:
+                assert await connection.run_sync(
+                    lambda sync: inspect(sync).has_table("auth_proof_jti")
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
 
 
 def test_active_character_migration_backfills_and_guards_invariants(
