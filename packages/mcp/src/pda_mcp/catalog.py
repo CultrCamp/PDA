@@ -64,7 +64,7 @@ _RESOURCE_READ_SCHEMA: dict[str, object] = {
     "required": ["uri"],
     "additionalProperties": False,
 }
-_MAX_CATALOG_SUMMARY_CHARS = 700
+_MAX_CATALOG_SUMMARY_CHARS = 520
 
 
 def _primitive_tool_error(exc: MCPServerUnavailable) -> ToolError:
