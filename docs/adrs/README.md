@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-ADR-001부터 ADR-041까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037은 2026-12-26 제안으로 사용자 검토·승인 대기 중이며 Accepted가 아니다.
+ADR-001부터 ADR-041까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037(2026-12-26 제안)과 ADR-040(2026-12-30 제안)은 사용자 검토·승인 대기 중이며 Accepted가 아니다.
 
 | ID | 제목 | 요구사항 |
 | --- | --- | --- |
@@ -43,6 +43,7 @@ ADR-001부터 ADR-041까지 개별 파일로 관리한다. 각 파일은 한 결
 | [ADR-037](ADR-037.md) | 디바이스 소유 증명과 인증 보증 수준 (제안) | FR-12/26/27, NFR-15 |
 | [ADR-038](ADR-038.md) | WidgetRail 전용 위젯 표시와 placement 제거 | FR-06/11/13 |
 | [ADR-039](ADR-039.md) | MCP HTTP endpoint allowlist 제거와 즉시 사용 | FR-11/16 |
+| [ADR-040](ADR-040.md) | 범용 Preflight Request 및 모델별 Reasoning Effort 제어 (제안) | FR-06/10/11/13/14/23, NFR-03/10 |
 | [ADR-041](ADR-041.md) | FileStorageProvider와 영속 파일 저장소 설정 | FR-17/24~26 |
 
 ## 작성 규칙
