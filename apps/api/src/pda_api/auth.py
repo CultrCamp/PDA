@@ -130,10 +130,12 @@ class AuthService:
     def boundary(self, request: Request | WebSocket, *, mutation: bool = False) -> None:
         scheme = "wss" if isinstance(request, WebSocket) else "https"
         expected = urlsplit(self.settings.origin)
-        if (
-            request.url.scheme != scheme
-            or request.headers.get("host") != expected.netloc
-        ):
+        # The ingress must replace forwarded hosts and keep the backend private.
+        forwarded_hosts = request.headers.getlist("x-forwarded-host")
+        host = request.headers.get("host")
+        if forwarded_hosts:
+            host = forwarded_hosts[0] if len(forwarded_hosts) == 1 else None
+        if request.url.scheme != scheme or host != expected.netloc:
             raise AuthFailure(403, "transport_or_host_rejected")
         origin = request.headers.get("origin")
         if (origin is not None and origin != self.settings.origin) or (

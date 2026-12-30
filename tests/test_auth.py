@@ -161,6 +161,114 @@ def setup(client, token, device):
     return complete(client, options.json(), device, register=True)
 
 
+def test_forwarded_host_supports_auth_commands_and_authenticated_websocket():
+    app, _, token = fixture()
+
+    class Events:
+        async def events(self, *_args):
+            return []
+
+    app.state.chat = Events()
+    proxy_headers = {"Host": "localhost:9444", "X-Forwarded-Host": "testserver"}
+    with TestClient(app, base_url=ORIGIN, headers=proxy_headers) as client:
+        assert client.get("/api/v1/auth/status").status_code == 200
+        assert setup(client, token, Authenticator()).status_code == 200
+        assert client.get("/api/v1/auth/status").json()["authenticated"]
+        assert client.post("/api/v1/auth/revoke-all", json={}).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/auth/revoke-all", json={}, headers={"Origin": ORIGIN}
+            ).status_code
+            == 403
+        )
+        with client.websocket_connect(
+            "wss://testserver/api/v1/events/ws",
+            headers={**proxy_headers, "Origin": ORIGIN},
+        ) as socket:
+            assert socket.receive_json() == {"type": "keepalive"}
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect(
+                "wss://testserver/api/v1/events/ws",
+                headers={**proxy_headers, "Origin": "https://evil.test"},
+            ),
+        ):
+            pass
+        assert (
+            client.post(
+                "/api/v1/auth/login-options",
+                json={},
+                headers={"Origin": "https://evil.test"},
+            ).status_code
+            == 403
+        )
+    with TestClient(app, headers=proxy_headers) as client:
+        assert client.get("/api/v1/auth/status").status_code == 403
+
+
+@pytest.mark.parametrize(
+    "forwarded",
+    [
+        [("X-Forwarded-Host", "")],
+        [("X-Forwarded-Host", "evil.test")],
+        [("X-Forwarded-Host", "testserver:9444")],
+        [("X-Forwarded-Host", " testserver")],
+        [("X-Forwarded-Host", "testserver ")],
+        [("X-Forwarded-Host", "testserver, evil.test")],
+        [("X-Forwarded-Host", "evil.test, testserver")],
+        [("X-Forwarded-Host", "testserver"), ("X-Forwarded-Host", "evil.test")],
+        [("X-Forwarded-Host", "evil.test"), ("X-Forwarded-Host", "testserver")],
+        [("X-Forwarded-Host", "testserver"), ("X-Forwarded-Host", "testserver")],
+    ],
+)
+def test_invalid_forwarded_host_never_falls_back_to_valid_host(forwarded):
+    app, _, token = fixture()
+
+    class Events:
+        async def events(self, *_args):
+            return []
+
+    app.state.chat = Events()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        with client.websocket_connect(
+            "wss://testserver/api/v1/events/ws", headers={"Origin": ORIGIN}
+        ) as socket:
+            assert socket.receive_json() == {"type": "keepalive"}
+        assert client.get("/api/v1/auth/status", headers=forwarded).status_code == 403
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect(
+                "wss://testserver/api/v1/events/ws",
+                headers={
+                    "X-Forwarded-Host": ", ".join(value for _, value in forwarded),
+                    "Origin": ORIGIN,
+                },
+            ),
+        ):
+            pass
+
+
+def test_forwarded_host_must_include_the_exact_public_port():
+    app = create_app()
+    install_auth(app, AuthSettings(origin="https://testserver:8443"))
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        # A valid boundary reaches the existing fail-closed missing-store check.
+        assert (
+            client.get(
+                "/api/v1/auth/status",
+                headers={"X-Forwarded-Host": "testserver:8443"},
+            ).status_code
+            == 503
+        )
+        assert (
+            client.get(
+                "/api/v1/auth/status", headers={"X-Forwarded-Host": "testserver"}
+            ).status_code
+            == 403
+        )
+
+
 def test_setup_consumes_token_and_creates_secure_session_without_public_signup():
     app, store, token = fixture()
     with TestClient(app, base_url=ORIGIN) as client:
