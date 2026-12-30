@@ -668,7 +668,6 @@ def create_server_app(
                     f"{config.origin.rstrip('/')}/api/v1/integrations/oauth/"
                     "client-metadata"
                 ),
-                allow_private_network=config.allow_private_network,
                 transport_factory=lambda integration, secret: build_transport(
                     integration,
                     command_allowlist=command_allowlist,
@@ -676,7 +675,6 @@ def create_server_app(
                     secret=secret,
                     timeout=config.mcp_timeout_seconds,
                     max_concurrency=config.mcp_max_concurrency,
-                    allow_private_network=config.allow_private_network,
                 ),
                 widget_generator=generate_tool_widget,
                 widget_audit=record_widget_audit,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import uuid4
@@ -121,7 +122,11 @@ class _CountingTransport(MockMCPTransport):
 
 
 def _widget_id(tool_name: str) -> str:
-    return f"tool.{hashlib.sha256(tool_name.encode()).hexdigest()[:24]}"
+    sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", tool_name)
+    if sanitized == tool_name and len(sanitized) <= 59:
+        return f"tool.{sanitized}"
+    digest = hashlib.sha256(tool_name.encode()).hexdigest()[:8]
+    return f"tool.{sanitized[:50]}_{digest}"
 
 
 def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
@@ -178,7 +183,9 @@ def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
             ),
         )
 
-        tools = {tool.name: tool for tool in await manager.list_tools(owner, created.id)}
+        tools = {
+            tool.name: tool for tool in await manager.list_tools(owner, created.id)
+        }
         assert tools["status"].input_schema == INPUT_SCHEMA
         assert tools["status"].output_schema == OUTPUT_SCHEMA
         assert tools["status"].schema_hash == canonical_hash(
@@ -541,7 +548,9 @@ def test_manager_skips_invalid_output_schema_and_resource_id_property(
     asyncio.run(exercise())
 
 
-def test_catalog_skips_schemaless_tools_and_owner_widgets_require_offered_tool() -> None:
+def test_catalog_skips_schemaless_tools_and_owner_widgets_require_offered_tool() -> (
+    None
+):
     async def exercise() -> None:
         store = InMemoryIntegrationStore()
         manager = MCPManager(
@@ -626,9 +635,7 @@ def test_tool_service_validates_input_schema_and_output_schema_without_retry() -
             {"resource_id": "monitoring", "target": "x", "extra": 1},
         ):
             with pytest.raises(ToolError) as excinfo:
-                await service.prepare(
-                    reader, trace, "monitoring.status", bad, uuid4()
-                )
+                await service.prepare(reader, trace, "monitoring.status", bad, uuid4())
             assert excinfo.value.code == "invalid_arguments"
         with pytest.raises(ToolError) as excinfo:
             await service.prepare(
@@ -645,9 +652,7 @@ def test_tool_service_validates_input_schema_and_output_schema_without_retry() -
         call = await service.prepare(
             reader, trace, "monitoring.status", arguments, uuid4()
         )
-        receipt = await service.execute(
-            reader, call.id, "monitoring.status", arguments
-        )
+        receipt = await service.execute(reader, call.id, "monitoring.status", arguments)
         assert receipt.status == "succeeded"
         assert receipt.result == {"state": "ok"}
         assert transport.calls == [("status", {"target": "x"})]
@@ -827,18 +832,14 @@ def test_chat_exposes_input_schema_and_auto_renders_matched_widget(tmp_path) -> 
         assert widget.part.widget_id == _widget_id("status")
         assert widget.part.mode == "template"
         assert widget.part.widget_version == 1
-        assert widget.part.html == (
-            "<section><p>ok</p><span>1</span></section>"
-        )
+        assert widget.part.html == ("<section><p>ok</p><span>1</span></section>")
         assert widget.template == template
         assert widget.data == {"state": "ok", "nested": {"value": 1}}
         assert widget.guideline is None
         assert widget.source is None
         assert store.finished == [("chat.completed", "상태입니다.", None)]
         audits = [
-            audit
-            for audit in tool_store.audit
-            if audit.tool_id == "monitoring.status"
+            audit for audit in tool_store.audit if audit.tool_id == "monitoring.status"
         ]
         assert [audit.event for audit in audits] == [
             "proposed",
@@ -896,9 +897,7 @@ def test_chat_without_matched_widget_keeps_output_untrusted_only(
         definition = next(
             tool for tool in provider.requests[0].tools if tool.name == alias
         )
-        assert definition.parameters["properties"] == {
-            "target": {"type": "string"}
-        }
+        assert definition.parameters["properties"] == {"target": {"type": "string"}}
         tool_message = next(
             message
             for message in provider.requests[1].messages
@@ -955,8 +954,7 @@ def test_chat_matched_widget_render_failure_omits_widget_and_keeps_text(
         assert store.parts[-1] == (TextPart(text="텍스트만 유지합니다."),)
         assert store.finished == [("chat.completed", "텍스트만 유지합니다.", None)]
         assert any(
-            "widget_render_failed" in record.getMessage()
-            for record in caplog.records
+            "widget_render_failed" in record.getMessage() for record in caplog.records
         )
 
     asyncio.run(exercise())
@@ -1002,5 +1000,145 @@ def test_matched_widget_render_cancellation_emits_no_widget(
                 request_id=uuid4(),
             )
         assert session.rendered_widgets == []
+
+    asyncio.run(exercise())
+
+
+def test_refresh_logs_manifest_steps_and_raw_template_with_tool_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            widget_generator=lambda integration, tool: "<p>{{ state }}</p>",
+        )
+
+        async def discover(integration, config):
+            del integration, config
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "inputSchema": INPUT_SCHEMA,
+                    "outputSchema": OUTPUT_SCHEMA,
+                },
+                {
+                    "name": "plain",
+                    "description": "Read plain",
+                    "inputSchema": {"type": "object"},
+                },
+            ]
+
+        async def widgets(integration, config):
+            del integration, config
+            return []
+
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        owner = uuid4()
+        with caplog.at_level(logging.INFO, logger="pda_mcp.manager"):
+            await manager.register(
+                owner,
+                IntegrationCreate(
+                    label="monitoring",
+                    kind=IntegrationKind.MCP_HTTP,
+                    endpoint=f"https://{HTTP_HOST}/mcp",
+                ),
+            )
+        messages = [record.getMessage() for record in caplog.records]
+        assert "monitoring refresh start" in messages
+        assert any(
+            "monitoring list of available tools:" in message
+            and "status" in message
+            and "plain" in message
+            for message in messages
+        )
+        assert any(
+            "monitoring list of auto widget gerater available tools:" in message
+            and "status" in message
+            and "plain" not in message
+            for message in messages
+        )
+        assert any(
+            "raw template" in message
+            and "tool='status'" in message
+            and "widget_id=tool.status" in message
+            and "<p>{{ state }}</p>" in message
+            for message in messages
+        )
+        assert "monitoring save complete" in messages
+        assert "monitoring refresh complete" in messages
+
+    asyncio.run(exercise())
+
+
+def test_neutral_widget_ids_are_readable_and_rename_legacy_hashes() -> None:
+    async def exercise() -> None:
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            widget_generator=lambda integration, tool: "<p>{{ state }}</p>",
+        )
+        long_name = "a" * 64
+        special_name = "calendar/read:today"
+
+        async def discover(integration, config):
+            del integration, config
+            return [
+                {
+                    "name": "status",
+                    "inputSchema": INPUT_SCHEMA,
+                    "outputSchema": OUTPUT_SCHEMA,
+                },
+                {
+                    "name": special_name,
+                    "inputSchema": INPUT_SCHEMA,
+                    "outputSchema": OUTPUT_SCHEMA,
+                },
+                {
+                    "name": long_name,
+                    "inputSchema": INPUT_SCHEMA,
+                    "outputSchema": OUTPUT_SCHEMA,
+                },
+            ]
+
+        async def widgets(integration, config):
+            del integration, config
+            return []
+
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint=f"https://{HTTP_HOST}/mcp",
+            ),
+        )
+        items = {
+            widget.tool_name: widget
+            for widget in await manager.list_widgets(owner, created.id)
+            if widget.origin is WidgetOrigin.NEUTRAL
+        }
+        assert items["status"].widget_id == "tool.status"
+        assert items[special_name].widget_id == _widget_id(special_name)
+        assert items[special_name].widget_id.startswith("tool.calendar_read_today_")
+        assert len(items[special_name].widget_id) <= 64
+        assert items[long_name].widget_id == _widget_id(long_name)
+        assert len(items[long_name].widget_id) == 64
+
+        legacy = items["status"].model_copy(update={"widget_id": "tool." + "0" * 24})
+        await store.replace_widgets(owner, created.id, [legacy])
+        await manager.update(owner, created.id, IntegrationUpdate(enabled=True))
+        refreshed = {
+            widget.tool_name: widget
+            for widget in await manager.list_widgets(owner, created.id)
+            if widget.origin is WidgetOrigin.NEUTRAL
+        }
+        assert refreshed["status"].widget_id == "tool.status"
+        assert refreshed["status"].template_hash == legacy.template_hash
 
     asyncio.run(exercise())

@@ -73,10 +73,10 @@
 
 ### 4.2 MCP STDIO 표준 JSON-RPC 전송
 
-- STDIO 전송은 표준 MCP JSON-RPC 2.0 핸드셰이크(`initialize` → `notifications/initialized` → 요청)를 사용한다.
-- 번들 MCP(`pda-bundle-mcp`)와 소스 프로필(`pda-source`)은 이미 표준 JSON-RPC를 지원하므로 공통 전송으로 통합한다.
-- `tools/call` 결과가 `structuredContent`를 포함하면 이를 도구 결과로 사용하고, `isError`·JSON-RPC 오류·잘못된 응답은 안전한 오류 코드로 변환한다.
-- 요청 전체에 타임아웃을 적용하고 타임아웃·취소 시 자식 프로세스를 종료한다. 자식 환경은 최소 환경 변수와 UTF-8 설정만 전달한다.
+- STDIO 전송은 MCP 2026-07-28 최신 요청(`_meta`, `server/discover`, 줄 구분 JSON-RPC 영속 프로세스)을 먼저 시도하고, 레거시 서버는 `initialize` → `notifications/initialized` 핸드셰이크로 폴백한다(ADR-044).
+- 번들 MCP(`pda-bundle-mcp`), 소스 프로필(`pda-source`), 메일 MCP(`pda-mail-mcp`, FastMCP 4.2.11)는 최신·레거시 JSON-RPC를 함께 처리하므로 공통 전송으로 통합한다.
+- `tools/call` 결과의 `structuredContent`·`content`·`isError`와 JSON-RPC 오류를 구분해 안전한 오류 코드로 변환하고, `input_required`는 자동 재시도하지 않는다.
+- 요청 전체에 타임아웃을 적용하고 타임아웃·취소 시 `notifications/cancelled`를 보내고 필요하면 자식 프로세스를 종료한다. 자식 환경은 최소 환경 변수와 격리된 홈 디렉터리만 전달한다.
 
 ### 4.3 로컬 메일 MCP 실행 파일·설정 해석
 
@@ -105,7 +105,7 @@
 - **최고 이음새 우선**: 백엔드는 FastAPI API 경계(`/api/v1/mail/*`, `/api/v1/integrations`)와 실제 `pda-mail-mcp` STDIO 프로세스(PGlite·설치 설정 YAML)를 사용한다. 웹은 React SSR·fetch 스텁 단위 테스트와 실제 서버(`python -m pda_api.server`) 기반 Playwright E2E를 사용한다.
 - **외부 동작만 검증**: 내부 함수 구현이 아니라 계정 CRUD, 화이트리스트, 메일 MCP 등록·발견·활성화·비활성화·삭제, 다중 활성화, 계정 범위 거부, 도구 효과·정책을 검증한다.
 - **백엔드**:
-  - STDIO 전송 테스트: JSON-RPC 핸드셰이크, `tools/list`, `tools/call`의 `structuredContent`, JSON-RPC 오류·`isError`, 잘못된 응답, 타임아웃·취소 시 프로세스 종료.
+  - STDIO 전송 테스트: 최신 `server/discover`·`_meta`와 레거시 `initialize` 핸드셰이크, `tools/list` 페이지네이션, `tools/call`의 `structuredContent`·`isError`, JSON-RPC 오류, 잘못된 응답, 타임아웃·취소 시 취소 알림과 프로세스 종료.
   - 실제 메일 MCP STDIO 통합 테스트: PGlite·설치 설정 YAML로 `pda-mail-mcp`를 기동해 도구 발견과 `mail_list_accounts` 호출, 자격 증명 비노출 확인.
   - API 테스트: 계정 CRUD·화이트리스트 기존 계약 유지, 메일 MCP 통합 2개 생성·동시 활성화, 이름 중복 409, 실행 파일/설정 누락 안전 오류, 계정 범위 필터와 범위 밖 계정 거부, 수정·비활성·삭제 격리, 일반 통합 PATCH의 실행 설정 변경 거부, 인증·CSRF·Origin 검사.
   - 서버 경계 테스트: 메일 MCP 프로세스의 응답과 별개로 서버 도구 wrapper가 통합 계정 범위를 재검증해 범위 밖 `account_id` 호출을 `mail_account_access_denied`로 거부한다.
@@ -117,7 +117,7 @@
 
 ## 6. 범위 밖
 
-- 외부 Streamable HTTP 메일 MCP 서버의 표준 MCP 핸드셰이크 지원(이번 범위는 서버가 해석한 로컬 STDIO 메일 MCP 등록).
+- 외부 Streamable HTTP 메일 MCP 서버의 표준 MCP 프로토콜 지원 검증(이번 범위는 서버가 해석한 로컬 STDIO 메일 MCP 등록).
 - 메일 MCP 위젯 템플릿·가이드라인 제공.
 - 메일 OAuth2/XOAUTH2, 첨부 다운로드·분석, 메일 삭제·이동, HTML 메일 렌더링.
 - 메일 MCP를 번들 MCP로 시딩하는 것(ADR-025에 따라 일반 MCP로 사용자가 등록).

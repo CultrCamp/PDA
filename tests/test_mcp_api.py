@@ -14,11 +14,28 @@ from pda_api.integrations import install_integrations
 from pda_api.main import create_app
 from pda_mcp.manager import MCPManager
 from pda_mcp.store import InMemoryIntegrationStore
+from pda_mcp.transports import build_transport
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
 from pda_security.safe_destination import SafeDestinationValidator
 
 ORIGIN = "http://testserver"
 HTTP_HOST = "mcp.example.test"
+
+
+def _owner_authorizer(owner_id: UUID):
+    async def authorize(request: Request):
+        if request.method != "GET" and request.headers.get("origin") != ORIGIN:
+            raise HTTPException(403)
+        return owner_id
+
+    return authorize
+
+
+def _client_for_manager(manager: MCPManager, owner_id: UUID) -> TestClient:
+    authorize = _owner_authorizer(owner_id)
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    install_integrations(app, authorize, manager=manager)
+    return TestClient(app, base_url=ORIGIN)
 
 
 def _public_validator() -> SafeDestinationValidator:
@@ -36,16 +53,10 @@ def _app_with_store(
 ) -> tuple[TestClient, UUID, InMemoryIntegrationStore, MCPManager]:
     owner_id = uuid4()
 
-    async def authorize(request: Request):
-        if request.method != "GET" and request.headers.get("origin") != ORIGIN:
-            raise HTTPException(403)
-        return owner_id
-
     async def default_oauth_handler(request: httpx2.Request) -> httpx2.Response:
         del request
         return httpx2.Response(404)
 
-    app = create_app(authorize=authorize, origin=ORIGIN)
     store = InMemoryIntegrationStore()
     manager = MCPManager(
         store,
@@ -86,8 +97,7 @@ def _app_with_store(
 
     manager.discover = discover
     manager.discover_widgets = widgets
-    install_integrations(app, authorize, manager=manager)
-    return TestClient(app, base_url=ORIGIN), owner_id, store, manager
+    return _client_for_manager(manager, owner_id), owner_id, store, manager
 
 
 def _app() -> tuple[TestClient, UUID]:
@@ -249,6 +259,101 @@ def test_integration_accepts_public_https_endpoint_and_rejects_non_https() -> No
         )
         assert duplicate.status_code == 409
         assert duplicate.json()["code"] == "integration_label_conflict"
+
+
+def test_integration_private_https_endpoint_discovery_and_metadata_block() -> None:
+    owner_id = uuid4()
+
+    async def resolve(host: str, port: int) -> set[str]:
+        del port
+        if host == "private.example.test":
+            return {"192.168.1.50"}
+        return {"93.184.216.34"}
+
+    requests: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                "tools": [
+                    {
+                        "name": "status",
+                        "description": "read",
+                        "inputSchema": {"type": "object"},
+                    }
+                ],
+                "widgets": [],
+            },
+        )
+
+    manager = MCPManager(
+        InMemoryIntegrationStore(),
+        transport_factory=lambda integration, secret: build_transport(
+            integration,
+            command_allowlist=frozenset(),
+            http_transport=httpx2.MockTransport(handler),
+            validator=SafeDestinationValidator(resolve_ips=resolve),
+        ),
+    )
+    with _client_for_manager(manager, owner_id) as client:
+        created = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="private",
+                endpoint="https://private.example.test/mcp",
+            ),
+            headers=_headers(client),
+        )
+        assert created.status_code == 201, created.text
+        integration_id = created.json()["id"]
+        tools = client.get(f"/api/v1/integrations/{integration_id}/tools")
+        assert [item["name"] for item in tools.json()["items"]] == ["status"]
+        before_refresh = len(requests)
+        refreshed = client.post(
+            f"/api/v1/integrations/{integration_id}/refresh",
+            headers=_headers(client),
+        )
+        assert refreshed.status_code == 200
+        assert len(requests) > before_refresh
+
+        loopback = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="loopback", endpoint="https://127.0.0.1/mcp"),
+            headers=_headers(client),
+        )
+        assert loopback.status_code == 201, loopback.text
+        loopback_id = loopback.json()["id"]
+        updated = client.patch(
+            f"/api/v1/integrations/{loopback_id}",
+            json={"endpoint": "https://private.example.test/mcp"},
+            headers=_headers(client),
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["endpoint"] == "https://private.example.test/mcp"
+
+        before_blocked = len(requests)
+        blocked = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="metadata", endpoint="https://169.254.169.254/mcp"
+            ),
+            headers=_headers(client),
+        )
+        assert blocked.status_code == 503
+        assert blocked.json()["code"] == "discovery_failed"
+        assert len(requests) == before_blocked
+        labels = [item["label"] for item in client.get("/api/v1/integrations").json()["items"]]
+        assert "metadata" in labels
+
+        insecure = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="insecure", endpoint="http://127.0.0.1/mcp"),
+            headers=_headers(client),
+        )
+        assert insecure.status_code == 422
+        assert insecure.json()["code"] == "endpoint_not_allowed"
 
 
 def test_http_auth_secret_is_write_only_and_validated() -> None:

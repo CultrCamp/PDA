@@ -3,6 +3,7 @@
 - **출처**: 2026-12-29 사용자 지시(`@to-spec`) — 서버에 추가되는 캐릭터팩·MCP·Provider 등은 별도 검증 대상이 아니며, 제품 운영은 종류를 불문하고 등록·설정·활성화 후 즉시 사용·테스트한다. MCP HTTP endpoint를 hostname allowlist로 거부하는 동작을 제거하고 STDIO command/cwd allowlist는 보안상 유지한다.
 - **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md), [ADR-030](adrs/ADR-030.md), [ADR-031](adrs/ADR-031.md), [ADR-039](adrs/ADR-039.md), [US-17](user_story/US-17.md)
 - **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
+- **후속**: MCP HTTP endpoint·OAuth2 토큰 URL의 사설·루프백 주소 차단과 `server.allow_private_network` opt-in 부분은 [MCP HTTP 사설·루프백 주소 허용 스펙](mcp-private-network-trust-spec.md)과 [ADR-043](adrs/ADR-043.md)로 대체했다(2026-12-30 사용자 지시). hostname allowlist 제거, HTTPS 요구, STDIO 샌드박스 유지 결정은 그대로다.
 
 ## Problem Statement
 
@@ -14,7 +15,7 @@
 
 MCP HTTP endpoint와 OAuth2 토큰 URL에 대한 서버 hostname allowlist 검사를 제거한다. 소유자가 등록한 공인 HTTPS endpoint는 별도 서버 설정 없이 저장·발견·활성화되어 즉시 사용할 수 있다.
 
-HTTPS 요구와 SSRF 목적지 검증(loopback·사설·링크 로컬·메타데이터 주소 차단, `server.allow_private_network` 명시 허용 시 예외)은 유지한다. STDIO의 `mcp_command_allowlist`·`mcp_cwd_allowlist`는 프로세스 샌드박스 경계이므로 그대로 유지한다.
+HTTPS 요구와 SSRF 목적지 검증(loopback·사설·링크 로컬·메타데이터 주소 차단, `server.allow_private_network` 명시 허용 시 예외)은 유지한다. (MCP HTTP endpoint·OAuth2 토큰 URL의 사설·루프백 허용과 `server.allow_private_network` 의존 제거는 [ADR-043](adrs/ADR-043.md) 후속 결정 참조.) STDIO의 `mcp_command_allowlist`·`mcp_cwd_allowlist`는 프로세스 샌드박스 경계이므로 그대로 유지한다.
 
 ## User Stories
 
@@ -23,7 +24,7 @@ HTTPS 요구와 SSRF 목적지 검증(loopback·사설·링크 로컬·메타데
 ## Implementation Decisions
 
 - **MCP transport 검증**: MCP HTTP 통합은 endpoint가 HTTPS이고 hostname이 있으면 host와 무관하게 등록·수정·연결할 수 있다. OAuth2 토큰 URL도 HTTPS 검증만 유지한다. STDIO command/cwd allowlist와 비-HTTP 종류의 기존 검증은 바꾸지 않는다.
-- **SSRF 경계 유지**: 등록 후 도구 발견·호출과 OAuth2 토큰 요청은 기존 SSRF 목적지 검증을 거친다. 사설·루프백 주소는 `server.allow_private_network: true`를 명시한 경우에만 허용한다.
+- **SSRF 경계 유지**: 등록 후 도구 발견·호출과 OAuth2 토큰 요청은 기존 SSRF 목적지 검증을 거친다. 사설·루프백 주소는 `server.allow_private_network: true`를 명시한 경우에만 허용한다. (후속: MCP HTTP endpoint·OAuth2 토큰 URL은 [ADR-043](adrs/ADR-043.md)에 따라 별도 설정 없이 사설·루프백 주소를 허용하고 metadata·link-local 차단을 유지한다.)
 - **설정 스키마**: `server.mcp_http_allowlist`를 서버 설정 스키마에서 제거한다. 기존 설치 YAML에 남아 있는 이 키는 하위 호환을 위해 읽을 때 무시하고, 다음 저장 시 기록하지 않는다. `schema_version`은 1을 유지한다.
 - **서버 구성**: 서버는 MCP 관리자에 HTTP allowlist를 전달하지 않는다. command/cwd allowlist, `allow_private_network`, transport factory의 SSRF validator 전달은 유지한다.
 - **오류와 화면 문구**: `endpoint_not_allowed`는 HTTPS가 아닌 endpoint·OAuth2 토큰 URL에만 사용한다. 서버·화면 문구에서 "서버 설정을 확인" 안내를 제거하고 HTTPS 주소 확인으로 정리한다. 등록 후 발견 실패는 기존처럼 저장된 통합을 유지하고 안내한다.
@@ -41,7 +42,7 @@ HTTPS 요구와 SSRF 목적지 검증(loopback·사설·링크 로컬·메타데
 ## Out of Scope
 
 - STDIO `mcp_command_allowlist`·`mcp_cwd_allowlist` 제거 또는 완화.
-- SSRF 목적지 검증과 `server.allow_private_network` 정책 변경.
+- SSRF 목적지 검증과 `server.allow_private_network` 정책 변경. (MCP HTTP·OAuth2 토큰 URL의 사설·루프백 허용과 `server.allow_private_network` 의존 제거는 [ADR-043](adrs/ADR-043.md) 후속 결정 참조.)
 - MCP HTTP 인증 방식·write-only 비밀값 저장·OAuth2 흐름 변경.
 - 연동 화면 레이아웃·인증 폼 재설계.
 - GitHub 이슈 생성(`to-spec` 규칙에 따라 이슈를 만들지 않는다).
@@ -60,5 +61,5 @@ HTTPS 요구와 SSRF 목적지 검증(loopback·사설·링크 로컬·메타데
 | FR-11 MUST "작업 디렉터리는 설치 설정 YAML의 `server.mcp_cwd_allowlist` 경로만 허용한다" / STDIO 실행 파일 제한 | STDIO command/cwd allowlist 샌드박스 | FR-11, ADR-030 유지 | 유지 (2026-12-29 사용자 지시: 보안상 유지) | `tests/test_mcp_api.py`, `tests/test_mcp_manager.py` |
 | ADR-030 OAuth2 "토큰 URL은 HTTPS여야 하며 MCP endpoint와 같은 서버 allowlist를 통과해야" | 토큰 URL HTTPS + SSRF 목적지 검증 | ADR-030, ADR-039 | 변경: hostname allowlist 제거 (2026-12-29 사용자 지시) | `tests/test_mcp_api.py`, `tests/test_mcp_manager.py` |
 | ADR-031/IA "allowlist 거부와 검증 오류를 표시" | 거부·검증 오류를 원인 구분해 표시, 발견 실패 시 저장 유지 | ADR-031, IA | 변경: 주소 형식·SSRF 검증 오류 표시로 정리 | `apps/web/tests/integrations.test.ts`, `apps/web/e2e/integrations.spec.ts` |
-| SECURITY SSRF "metadata/loopback/link-local/internal 차단, 관리자가 설정한 대상별 전용 allowlist에서만 접근" | 사설·내부 목적지 차단, 명시 설정 시 허용 | SECURITY, DEPLOYMENT | 변경: MCP HTTP는 `allow_private_network` 명시 설정으로 허용 | `tests/test_mcp_manager.py`, `tests/test_mcp_transports.py` |
+| SECURITY SSRF "metadata/loopback/link-local/internal 차단, 관리자가 설정한 대상별 전용 allowlist에서만 접근" | 사설·내부 목적지 차단, 명시 설정 시 허용 | SECURITY, DEPLOYMENT | 변경: MCP HTTP는 `allow_private_network` 명시 설정으로 허용 (후속: MCP HTTP·OAuth2 토큰 URL은 [ADR-043](adrs/ADR-043.md)에 따라 무설정 허용, metadata·link-local 차단 유지) | `tests/test_mcp_manager.py`, `tests/test_mcp_transports.py` |
 | ADR-017/FR-16/ADR-006/AGENTS.md "등록·설정·활성화 후 즉시 사용·테스트", "사용자 직접 입력에 별도 정책 필터 없음" | 사용자 등록 MCP의 즉시 사용 | 유지·강화 | 유지 (2026-12-29 사용자 지시로 회복) | `tests/test_mcp_api.py`, `apps/web/e2e/integrations.spec.ts` |

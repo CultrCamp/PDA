@@ -7,6 +7,7 @@ import functools
 import hashlib
 import inspect
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
@@ -112,9 +113,23 @@ def _widget_template_result(
     return template, usage
 
 
+_WIDGET_ID_PREFIX = "tool."
+_WIDGET_ID_MAX_LENGTH = 64
+_WIDGET_ID_HASH_LENGTH = 8
+
+
 def _tool_widget_id(tool_name: str) -> str:
-    digest = hashlib.sha256(tool_name.encode("utf-8")).hexdigest()[:24]
-    return f"tool.{digest}"
+    """Readable neutral widget id naming the tool whose output it renders."""
+    sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", tool_name)
+    if sanitized == tool_name and len(sanitized) <= (
+        _WIDGET_ID_MAX_LENGTH - len(_WIDGET_ID_PREFIX)
+    ):
+        return f"{_WIDGET_ID_PREFIX}{sanitized}"
+    digest = hashlib.sha256(tool_name.encode("utf-8")).hexdigest()[
+        :_WIDGET_ID_HASH_LENGTH
+    ]
+    keep = _WIDGET_ID_MAX_LENGTH - len(_WIDGET_ID_PREFIX) - 1 - len(digest)
+    return f"{_WIDGET_ID_PREFIX}{sanitized[:keep]}_{digest}"
 
 
 def _tool_widget_fingerprint(tool: IntegrationTool) -> str:
@@ -142,7 +157,6 @@ def _build_default_transport(
     cwd_allowlist: frozenset[str],
     max_concurrency: int,
     validator: SafeDestinationValidator,
-    allow_private_network: bool,
 ) -> MCPTransport:
     return build_transport(
         integration,
@@ -151,7 +165,6 @@ def _build_default_transport(
         secret=secret,
         max_concurrency=max_concurrency,
         validator=validator,
-        allow_private_network=allow_private_network,
     )
 
 
@@ -289,7 +302,6 @@ class MCPManager:
         oauth_timeout_seconds: float = 10.0,
         client_metadata_url: str | None = None,
         validator: SafeDestinationValidator | None = None,
-        allow_private_network: bool = False,
         widget_generator: WidgetTemplateGenerator | None = None,
         widget_audit: WidgetAuditRecorder | None = None,
     ) -> None:
@@ -311,17 +323,13 @@ class MCPManager:
             client_metadata_url.strip() if client_metadata_url else None
         )
         self._validator = validator or SafeDestinationValidator()
-        self._allow_private_network = allow_private_network
-        if transport_factory is None and (
-            validator is not None or allow_private_network
-        ):
+        if transport_factory is None and validator is not None:
             transport_factory = functools.partial(
                 _build_default_transport,
                 command_allowlist=command_allowlist,
                 cwd_allowlist=cwd_allowlist,
                 max_concurrency=max_concurrency,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         self.transport_factory = transport_factory
         self._oauth_states = PendingOAuthStore()
@@ -404,7 +412,6 @@ class MCPManager:
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         except OAuthDiscoveryError as exc:
             logger.info(
@@ -444,7 +451,6 @@ class MCPManager:
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         except OAuthDiscoveryError as exc:
             if missing and raise_errors:
@@ -561,7 +567,6 @@ class MCPManager:
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise MCPServerUnavailable("oauth_token_refresh_failed") from exc
@@ -1131,7 +1136,6 @@ class MCPManager:
                 transport=self._oauth_http_transport,
                 timeout=self._oauth_timeout_seconds,
                 validator=self._validator,
-                allow_private_network=self._allow_private_network,
             )
         except Exception as exc:
             raise IntegrationTransportDenied("oauth_exchange_failed") from exc
@@ -1195,9 +1199,28 @@ class MCPManager:
     async def _refresh(self, integration: Integration) -> Integration:
         """Discover tools and widgets, then refresh neutral matched widgets."""
         integration, _ = await self._ensure_oauth_configuration(integration)
+        logger.info("%s refresh start", integration.label)
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code is None and isinstance(exc, TransportUnavailable):
+                code = str(exc)
+            if not code:
+                code = type(exc).__name__
+            cause = exc.__cause__
+            cause_code = (
+                getattr(cause, "code", None) or type(cause).__name__
+                if cause is not None
+                else ""
+            )
+            logger.warning(
+                "%s refresh failed integration_id=%s code=%s cause=%s",
+                integration.label,
+                integration.id,
+                str(code)[:128],
+                str(cause_code)[:128],
+            )
             raise MCPServerUnavailable("discovery_failed") from exc
         tools: list[IntegrationTool] = []
         rejected_schemas: set[str] = set()
@@ -1256,6 +1279,11 @@ class MCPManager:
                 continue
             tools.append(tool)
         self._schema_invalid[integration.id] = frozenset(rejected_schemas)
+        logger.info(
+            "%s list of available tools: %s",
+            integration.label,
+            [tool.name for tool in tools],
+        )
         await self.repository.replace_tools(integration.owner_id, integration.id, tools)
         existing = await self.repository.list_widgets(
             integration.owner_id, integration.id
@@ -1292,6 +1320,8 @@ class MCPManager:
             mcp_widgets
             + [widget for widget in neutral_widgets if widget.widget_id not in mcp_ids],
         )
+        logger.info("%s save complete", integration.label)
+        logger.info("%s refresh complete", integration.label)
         return integration
 
     async def _neutral_widgets(
@@ -1306,6 +1336,18 @@ class MCPManager:
             for widget in existing
             if widget.origin is WidgetOrigin.NEUTRAL and widget.tool_name is not None
         }
+        eligible = [
+            tool
+            for tool in tools
+            if tool.enabled
+            and tool.input_schema is not None
+            and tool.output_schema is not None
+        ]
+        logger.info(
+            "%s list of auto widget gerater available tools: %s",
+            integration.label,
+            [tool.name for tool in eligible],
+        )
         result: list[WidgetSpec] = []
         for tool in tools:
             if (
@@ -1323,7 +1365,11 @@ class MCPManager:
                 and previous.mode is WidgetMode.TEMPLATE
                 and previous.template
             ):
-                result.append(previous)
+                result.append(
+                    previous.model_copy(
+                        update={"widget_id": _tool_widget_id(tool.name)}
+                    )
+                )
                 continue
             if self.widget_generator is None:
                 await self._record_widget_audit(
@@ -1358,6 +1404,14 @@ class MCPManager:
                 )
                 continue
             template, usage = _widget_template_result(raw)
+            if template is not None:
+                logger.info(
+                    "%s raw template tool=%r widget_id=%s: %s",
+                    integration.label,
+                    tool.name,
+                    widget_id,
+                    template,
+                )
             if template is None or not template.strip():
                 code = (
                     "generator_unavailable"

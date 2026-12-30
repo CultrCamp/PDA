@@ -46,6 +46,7 @@ from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_persistence.integrations import IntegrationUnavailable
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import LLMToolCall
+from pda_security.safe_destination import UnsafeDestinationError
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
@@ -476,6 +477,36 @@ def test_disabled_integration_is_not_connected_and_fails_closed() -> None:
         )
         assert enabled.enabled is True
         assert connected == ["monitoring"]
+
+    asyncio.run(exercise())
+
+
+def test_refresh_failure_logs_underlying_transport_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        manager = _manager()
+        owner = uuid4()
+
+        async def discover(integration, config):
+            del integration, config
+            raise TransportUnavailable(
+                "endpoint_not_allowed"
+            ) from UnsafeDestinationError("metadata_blocked")
+
+        manager.discover = discover
+        with (
+            caplog.at_level(logging.WARNING, logger="pda_mcp.manager"),
+            pytest.raises(MCPServerUnavailable, match="discovery_failed"),
+        ):
+            await manager.register(owner, _http("blocked"))
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "blocked refresh failed" in message
+            and "code=endpoint_not_allowed" in message
+            and "cause=metadata_blocked" in message
+            for message in messages
+        )
 
     asyncio.run(exercise())
 
@@ -1166,7 +1197,7 @@ def test_oauth2_authorization_code_flow_starts_completes_and_refreshes() -> None
     asyncio.run(exercise())
 
 
-def test_oauth_token_exchange_and_refresh_reject_private_resolution() -> None:
+def test_oauth_token_exchange_and_refresh_reject_metadata_resolution() -> None:
     async def exercise() -> None:
         token_requests: list[httpx2.Request] = []
 
@@ -1224,6 +1255,71 @@ def test_oauth_token_exchange_and_refresh_reject_private_resolution() -> None:
         with pytest.raises(MCPServerUnavailable, match="oauth_token_refresh_failed"):
             await manager.discover(refreshed_integration, {})
         assert token_requests == []
+
+    asyncio.run(exercise())
+
+
+def test_oauth_token_exchange_and_refresh_allow_private_resolution() -> None:
+    async def exercise() -> None:
+        token_requests: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            if not str(request.url).endswith("/token"):
+                return httpx2.Response(404)
+            token_requests.append(request)
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": f"access-{len(token_requests)}",
+                    "refresh_token": f"refresh-{len(token_requests)}",
+                    "expires_in": 3600,
+                },
+            )
+
+        store = InMemoryIntegrationStore()
+        captured: list[str | None] = []
+
+        def transport_factory(integration, secret):
+            captured.append(secret)
+            return MockMCPTransport(tools=[{"name": "status"}])
+
+        manager = MCPManager(
+            store,
+            transport_factory=transport_factory,
+            oauth_http_transport=httpx2.MockTransport(handler),
+            validator=_mapped_validator({"auth.example.test": {"192.168.1.50"}}),
+        )
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            _http(
+                "private-oauth",
+                auth_type="oauth2",
+                oauth2_flow="authorization_code",
+                oauth2_authorization_url="https://auth.example.test/authorize",
+                oauth2_token_url="https://auth.example.test/token",
+                oauth2_client_id="client-id",
+                secret="client-secret",
+                enabled=False,
+            ),
+        )
+        redirect_uri = "https://app.example.test/api/v1/integrations/oauth/callback"
+        authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
+        state = parse_qs(urlsplit(authorization_url).query)["state"][0]
+        completed = await manager.complete_oauth(owner, state, "code-1")
+        assert completed.has_secret is True
+        assert str(token_requests[0].url) == "https://auth.example.test/token"
+        blob = json.loads(await store.get_secret(owner, created.id) or "{}")
+        assert blob["access_token"] == "access-1"
+
+        blob["expires_at"] = 0
+        await store.set_secret(owner, created.id, json.dumps(blob))
+        refreshed_integration = await manager.get(owner, created.id)
+        await manager.discover(refreshed_integration, {})
+        assert len(token_requests) == 2
+        refreshed_blob = json.loads(await store.get_secret(owner, created.id) or "{}")
+        assert refreshed_blob["access_token"] == "access-2"
+        assert json.loads(captured[-1] or "{}")["access_token"] == "access-2"
 
     asyncio.run(exercise())
 
@@ -1782,7 +1878,9 @@ def test_bundled_integration_transport_change_downgrades_source_to_user() -> Non
     asyncio.run(exercise())
 
 
-def test_default_transport_factory_forwards_validator_and_private_flag() -> None:
+def test_default_transport_factory_allows_private_resolution_without_private_flag() -> (
+    None
+):
     async def exercise() -> None:
         owner = uuid4()
         validator = _mapped_validator({HTTP_HOST: {"10.0.0.1"}})
@@ -1795,28 +1893,36 @@ def test_default_transport_factory_forwards_validator_and_private_flag() -> None
         transport = await manager._transport(integration)
         assert isinstance(transport, StreamableHttpTransport)
         assert transport._validator is manager._validator
-        assert transport._allow_private_network is False
-        with pytest.raises(TransportUnavailable, match="endpoint_not_allowed"):
-            await transport.list_tools()
-
-        allowed_validator = _mapped_validator({HTTP_HOST: {"10.0.0.1"}})
-        allowed = MCPManager(
-            InMemoryIntegrationStore(),
-            validator=allowed_validator,
-            allow_private_network=True,
-        )
-        created_allowed = await allowed.register(
-            owner, _http("monitoring", enabled=False)
-        )
-        integration_allowed = await allowed.get(owner, created_allowed.id)
-        allowed_transport = await allowed._transport(integration_allowed)
-        assert isinstance(allowed_transport, StreamableHttpTransport)
-        assert allowed_transport._validator is allowed._validator
-        assert allowed_transport._allow_private_network is True
-        destination = await allowed_transport._validated_destination(
-            integration_allowed.endpoint
-        )
+        assert integration.endpoint is not None
+        destination = await transport._validated_destination(integration.endpoint)
         assert destination.pinned_ip == "10.0.0.1"
+
+        loopback = await manager.register(
+            owner,
+            _http("loopback", endpoint="https://127.0.0.1/mcp", enabled=False),
+        )
+        loopback_integration = await manager.get(owner, loopback.id)
+        loopback_transport = await manager._transport(loopback_integration)
+        assert isinstance(loopback_transport, StreamableHttpTransport)
+        assert loopback_integration.endpoint is not None
+        loopback_destination = await loopback_transport._validated_destination(
+            loopback_integration.endpoint
+        )
+        assert loopback_destination.pinned_ip == "127.0.0.1"
+
+        blocked = MCPManager(
+            InMemoryIntegrationStore(),
+            validator=_mapped_validator({HTTP_HOST: {"169.254.169.254"}}),
+        )
+        blocked_created = await blocked.register(
+            owner, _http("blocked", enabled=False)
+        )
+        blocked_integration = await blocked.get(owner, blocked_created.id)
+        blocked_transport = await blocked._transport(blocked_integration)
+        assert isinstance(blocked_transport, StreamableHttpTransport)
+        assert blocked_integration.endpoint is not None
+        with pytest.raises(TransportUnavailable, match="endpoint_not_allowed"):
+            await blocked_transport._validated_destination(blocked_integration.endpoint)
 
     asyncio.run(exercise())
 

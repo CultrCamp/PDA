@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping
@@ -142,6 +143,25 @@ class TransportTimeout(TransportUnavailable):
     """The MCP call exceeded its timeout."""
 
 
+async def validate_mcp_destination(
+    validator: SafeDestinationValidator, url: str
+) -> ValidatedDestination:
+    """Validate an MCP HTTPS URL, trusting owner-entered private/loopback hosts.
+
+    MCP HTTP endpoints and OAuth2 token URLs are owner-entered (ADR-043), so
+    private, loopback, and CGNAT destinations are allowed without
+    ``allow_private_network``. HTTPS remains required, and metadata, link-local,
+    unspecified, multicast, reserved, and Teredo destinations stay blocked.
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https" or not parts.hostname:
+        raise TransportUnavailable("endpoint_not_allowed")
+    try:
+        return await validator.validate_url(url, allow_private_network=True)
+    except UnsafeDestinationError as exc:
+        raise TransportUnavailable("endpoint_not_allowed") from exc
+
+
 class MCPTransport(Protocol):
     async def list_tools(self) -> list[dict[str, object]]: ...
 
@@ -196,7 +216,6 @@ class StreamableHttpTransport:
         secret: str | None = None,
         transport: httpx2.AsyncBaseTransport | None = None,
         validator: SafeDestinationValidator | None = None,
-        allow_private_network: bool = False,
         timeout: float = 10.0,
         max_concurrency: int = 4,
         max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
@@ -220,18 +239,12 @@ class StreamableHttpTransport:
         self._oauth2_scope = integration.oauth2_scope
         self._transport = transport
         self._validator = validator or SafeDestinationValidator()
-        self._allow_private_network = allow_private_network
         self._timeout = timeout
         self._max_response_bytes = max_response_bytes
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     async def _validated_destination(self, url: str) -> ValidatedDestination:
-        try:
-            return await self._validator.validate_url(
-                url, allow_private_network=self._allow_private_network
-            )
-        except UnsafeDestinationError as exc:
-            raise TransportUnavailable("endpoint_not_allowed") from exc
+        return await validate_mcp_destination(self._validator, url)
 
     def _http_transport(
         self, destination: ValidatedDestination
@@ -422,11 +435,100 @@ def _items(body: dict[str, object], key: str) -> list[dict[str, object]]:
     return [item for item in value if isinstance(item, dict)]
 
 
+def _spawn_stdio_process(
+    command: str,
+    args: list[str],
+    *,
+    cwd: str | None,
+    env: dict[str, str],
+) -> subprocess.Popen[bytes]:
+    if os.name != "nt":
+        return subprocess.Popen(
+            [command, *args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=cwd,
+            env=env,
+            start_new_session=True,
+        )
+    return subprocess.Popen(
+        [command, *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=cwd,
+        env=env,
+    )
+
+
+def _communicate_stdio_process(
+    process: subprocess.Popen[bytes],
+    request: bytes,
+    max_response_bytes: int,
+) -> bytes:
+    if process.stdin is None or process.stdout is None:
+        raise TransportUnavailable("transport_unavailable")
+    try:
+        process.stdin.write(request)
+        process.stdin.flush()
+    except BrokenPipeError, ConnectionResetError:
+        pass
+    finally:
+        try:
+            process.stdin.close()
+        except BrokenPipeError, ConnectionResetError:
+            pass
+    body = bytearray()
+    while True:
+        chunk = process.stdout.read(_STDIO_CHUNK_SIZE)
+        if not chunk:
+            break
+        body.extend(chunk)
+        if len(body) > max_response_bytes:
+            raise _ResponseTooLarge
+    process.wait()
+    return bytes(body)
+
+
+async def _stop_stdio_process(process: subprocess.Popen[bytes]) -> None:
+    if process.returncode is None:
+        if os.name != "nt":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError, PermissionError, OSError:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+        else:
+            try:
+                process.kill()
+            except OSError:
+                pass
+    try:
+        await asyncio.to_thread(process.wait, 5)
+    except OSError, subprocess.TimeoutExpired:
+        pass
+
+
+async def _drain_stdio_worker(future: asyncio.Future[bytes]) -> None:
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError:
+            continue
+    if not future.cancelled():
+        future.exception()
+
+
 class StdioTransport:
     """STDIO MCP client using a verified executable and argument list only.
 
     The command is executed directly (never through a shell) with a minimal
     environment so secrets cannot leak to the MCP process (ADR-006, SECURITY).
+    Process I/O runs in a worker thread because Windows reload mode uses a
+    SelectorEventLoop that cannot create asyncio subprocesses.
     """
 
     def __init__(
@@ -461,41 +563,42 @@ class StdioTransport:
             home = tempfile.mkdtemp(prefix="pda-mcp-home-")
             if os.name != "nt":
                 os.chmod(home, 0o700)
-            process: asyncio.subprocess.Process | None = None
-            stdout = b""
+            process: subprocess.Popen[bytes] | None = None
             try:
                 env = self._environment(home)
-                options: dict[str, Any] = {}
-                if os.name != "nt":
-                    options["start_new_session"] = True
                 try:
-                    process = await asyncio.create_subprocess_exec(
-                        self.command,
-                        *self.args,
-                        stdin=asyncio.subprocess.PIPE,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
-                        cwd=self.cwd,
-                        env=env,
-                        **options,
+                    process = _spawn_stdio_process(
+                        self.command, self.args, cwd=self.cwd, env=env
                     )
                 except OSError as exc:
                     raise TransportUnavailable("transport_unavailable") from exc
+                request = json.dumps(payload).encode()
+                future = asyncio.get_running_loop().run_in_executor(
+                    None,
+                    _communicate_stdio_process,
+                    process,
+                    request,
+                    self._max_response_bytes,
+                )
                 try:
                     stdout = await asyncio.wait_for(
-                        self._exchange(process, json.dumps(payload).encode()),
-                        timeout=self._timeout,
+                        asyncio.shield(future), timeout=self._timeout
                     )
                 except _ResponseTooLarge:
-                    await self._stop(process)
+                    await _stop_stdio_process(process)
+                    await _drain_stdio_worker(future)
                     raise TransportUnavailable("response_too_large") from None
-                except (TimeoutError, asyncio.CancelledError) as exc:
-                    await self._stop(process)
-                    if isinstance(exc, asyncio.CancelledError):
-                        raise
+                except TimeoutError as exc:
+                    await _stop_stdio_process(process)
+                    await _drain_stdio_worker(future)
                     raise TransportTimeout("transport_timeout") from exc
+                except asyncio.CancelledError:
+                    await _stop_stdio_process(process)
+                    await _drain_stdio_worker(future)
+                    raise
                 except BaseException:
-                    await self._stop(process)
+                    await _stop_stdio_process(process)
+                    await _drain_stdio_worker(future)
                     raise
             finally:
                 shutil.rmtree(home, ignore_errors=True)
@@ -508,57 +611,6 @@ class StdioTransport:
         if not isinstance(body, dict):
             raise TransportUnavailable("transport_invalid_response")
         return body
-
-    async def _exchange(
-        self, process: asyncio.subprocess.Process, request: bytes
-    ) -> bytes:
-        if process.stdin is None or process.stdout is None:
-            raise TransportUnavailable("transport_unavailable")
-        try:
-            process.stdin.write(request)
-            await process.stdin.drain()
-        except BrokenPipeError, ConnectionResetError:
-            pass
-        finally:
-            try:
-                process.stdin.close()
-            except BrokenPipeError, ConnectionResetError:
-                pass
-        body = bytearray()
-        while True:
-            chunk = await process.stdout.read(_STDIO_CHUNK_SIZE)
-            if not chunk:
-                break
-            body.extend(chunk)
-            if len(body) > self._max_response_bytes:
-                raise _ResponseTooLarge
-        await process.wait()
-        return bytes(body)
-
-    @staticmethod
-    async def _stop(process: asyncio.subprocess.Process) -> None:
-        if process.returncode is None:
-            if os.name != "nt":
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError, PermissionError, OSError:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-            else:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-        try:
-            await process.wait()
-        except ProcessLookupError:
-            pass
-        transport = getattr(process, "_transport", None)
-        close = getattr(transport, "close", None)
-        if callable(close):
-            close()
 
     @staticmethod
     def _environment(isolated_home: str | None = None) -> dict[str, str]:
@@ -615,7 +667,6 @@ def build_transport(
     max_response_bytes: int = MAX_MCP_RESPONSE_BYTES,
     http_transport: httpx2.AsyncBaseTransport | None = None,
     validator: SafeDestinationValidator | None = None,
-    allow_private_network: bool = False,
 ) -> MCPTransport:
     """Build the transport adapter for an already-allowlisted integration."""
     if integration.kind is IntegrationKind.MCP_HTTP:
@@ -624,7 +675,6 @@ def build_transport(
             secret=secret,
             transport=http_transport,
             validator=validator,
-            allow_private_network=allow_private_network,
             timeout=timeout,
             max_concurrency=max_concurrency,
             max_response_bytes=max_response_bytes,
