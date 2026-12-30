@@ -48,6 +48,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-042](adrs/ADR-042.md) | MCP 스키마 검증과 자동 위젯 매칭 | FR-06/11/13, NFR-05/10/13 |
 | [ADR-043](adrs/ADR-043.md) | MCP HTTP 사설·루프백 주소 신뢰와 allow_private_network 의존 제거 | FR-11/16 |
 | [ADR-044](adrs/ADR-044.md) | MCP 2026-07-28 표준 프로토콜 구현과 레거시 폴백 | FR-11 |
+| [ADR-045](adrs/ADR-045.md) | PDA 통합 로깅 아키텍처, server.logging 설정 자동 보완 및 양방향 감사 연계 | FR-23, NFR-10 |
 
 ## 상태와 번호
 
