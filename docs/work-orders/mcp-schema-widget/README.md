@@ -67,4 +67,11 @@
 - API 계약 검증: 도구 응답의 `input_schema`/`output_schema`, 위젯 응답의 `origin`/`tool_name`/`schema_fingerprint`를 API 테스트에서 확인한다.
 - 중복 제거·명명: 출력 검증 래퍼를 `validated_tool_output`으로 통합하고 `mcp_payload`를 `mcp_arguments`로 이름을 바꿨다.
 - 후속 검증(실행): `uv run --offline pytest -q` → 2654 passed, 10 skipped(18분 4초). 관련 표적 테스트 217 passed·2 skipped, `tests/test_source_worker.py`·`tests/test_source_api.py`·`tests/test_mcp_schema_widgets.py` 포함 17 passed. `ruff check`·`ty check`(수정 패키지·앱) 통과. 웹 `npm --prefix apps/web run test` 380 passed, `typecheck`·`lint` 통과, 실제 서버 기반 E2E `npm --prefix apps/web run test:e2e:integrations` 1 passed.
-- 후속 미검증·한계: 실제 유료 LLM·실제 외부 MCP 연동 테스트와 ARM64·컨테이너 검증은 실행하지 않았다. `humanize-korean` 스킬 설치에 정량 shim·게이트 스크립트가 없어 quick-rules 수동 점검만 수행했다. `origin/develop`이 작업 중 전진했으나 지침상 임의 rebase는 하지 않았다.
+- 후속 미검증·한계: 실제 유료 LLM·실제 외부 MCP 연동 테스트와 ARM64·컨테이너 검증은 실행하지 않았다. `humanize-korean` 스킬 설치에 정량 shim·게이트 스크립트가 없어 quick-rules 수동 점검만 수행했다.
+
+## origin/develop 병합 (2026-12-30)
+
+- 사용자 지시로 `origin/develop`(`8538a50`, PR #430 위젯 중복 방지·응답 로그 보강 포함)을 기능 브랜치에 병합하고 충돌을 해소했다.
+- 번호 충돌 해소: `develop`의 ADR-039(MCP HTTP endpoint allowlist 제거)·ADR-040(Preflight Request)·ADR-041(FileStorageProvider)과 겹쳐 이 작업의 결정을 **ADR-042**, 사용자 스토리를 **US-20**으로 재번호했다. 기존 `docs/adrs/ADR-039.md`와 `docs/user_story/US-17.md`는 `develop` 내용을 유지했고, 인덱스·FR-06·FR-11·IA·SECURITY·ADR-015/016·DATA_MODEL·AGENT_SPEC·ROADMAP의 참조를 갱신했다.
+- `develop`이 제거한 `MCPManager.http_allowlist` 인자에 맞춰 신규 테스트를 조정했다. IA의 Integrations 화면 서술은 자동 판단된 위젯 지원과 `widget_enabled` 제거에 맞게 정리했다.
+- 병합 후 표적 검증: `uv run --offline pytest -q`(MCP 스키마·위젯·API·Postgres·브리지·채팅 루프·소스 도구 관련 11개 파일) → 147 passed. PR #430 변경과의 병합 미리보기 충돌 없음. 열린 `develop` 대상 PR 없음.
