@@ -2,7 +2,7 @@
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — "ModelContextProtocole 최신 표준을 정확히 구현하도록 @to-spec 문서 업데이트한다." 앞선 MCP HTTP 진단에서 PDA 클라이언트가 비표준 메시지 형식으로 `tools/list`를 보내고 JSON-RPC 오류를 빈 도구 목록으로 해석하는 문제가 확인됐다.
 - **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md), [ADR-025](adrs/ADR-025.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-042](adrs/ADR-042.md), [ADR-043](adrs/ADR-043.md), [ADR-044](adrs/ADR-044.md), [US-17](user_story/US-17.md), [US-20](user_story/US-20.md), [US-23](user_story/US-23.md), [US-24](user_story/US-24.md)
-- **상태**: 설계 문서. 구현 전이며 검증 기준은 수용 기준이다. 런타임 코드·테스트·마이그레이션은 이 작업에서 변경하지 않았다.
+- **상태**: 구현·검증 완료(2026-12-30, #437·#438~#447). 검증 결과와 미검증 항목은 [작업 기록](work-orders/mcp-protocol-standard/README.md)을 따른다. DB 스키마·마이그레이션·YAML 설정 변경은 없다.
 
 ## Problem Statement
 
@@ -179,4 +179,4 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 | ADR-043/FR-11 "표준 MCP JSON-RPC 전송 호환은 범위 밖" | MCP 표준 프로토콜 구현 | 새 스펙(이 문서), ADR-044, FR-11 | 변경: 새 스펙으로 이관(2026-12-30 사용자 지시) | 이 스펙 Testing Decisions |
 | ADR-030 "동적 클라이언트 등록·protected resource metadata 자동 검색은 범위 밖" | 기존 OAuth2 입력 방식 | ADR-030, ADR-044 | 유지 | 이 스펙 Out of Scope |
 | US-17·US-23 "공인·사설·루프백 MCP 즉시 사용, 연동 화면 오류·저장 유지" | 즉시 사용·화면 계약 | US-17, US-23, US-24, ADR-043, ADR-044 | 유지 | `apps/web/tests/integrations.test.ts`, `apps/web/e2e/integrations.spec.ts` |
-| 2026-12-30 사용자 지시 "ModelContextProtocole 최신 표준을 정확히 구현" | MCP 2026-07-28 클라이언트·서버 구현과 레거시 호환 | 이 스펙, ADR-044, US-24, FR-11 | 신규 추가 | 구현 후 Seam 1~4 검증 예정(현재 미구현·미검증) |
+| 2026-12-30 사용자 지시 "ModelContextProtocole 최신 표준을 정확히 구현" | MCP 2026-07-28 클라이언트·서버 구현과 레거시 호환 | 이 스펙, ADR-044, US-24, FR-11 | 신규 추가 | 구현·검증 완료(2026-12-30). 증거는 [작업 기록](work-orders/mcp-protocol-standard/README.md) |
