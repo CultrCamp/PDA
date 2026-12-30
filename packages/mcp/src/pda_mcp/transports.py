@@ -877,10 +877,8 @@ class StreamableHttpTransport:
             legacy_initialize_params(PROTOCOL_VERSION_LEGACY)
         )
         if outcome.status in (404, 405):
-            raise TransportUnavailable(
-                "legacy_http_sse_unsupported",
-                http_status=outcome.status,
-            )
+            code = "http_method_not_allowed" if outcome.status == 405 else "http_not_found"
+            raise TransportUnavailable(code, http_status=outcome.status)
         if outcome.status >= 400:
             failure = _outcome_failure(outcome)
             if failure is not None:
