@@ -419,22 +419,6 @@ export function App() {
     return () => controller.abort();
   }, [attempt]);
 
-  // Retention summary shown in the composer caption ("원문 N일 보관").
-  useEffect(() => {
-    const controller = new AbortController();
-    void readRetention(controller.signal).then(
-      (setting) => {
-        if (!controller.signal.aborted && Number.isFinite(setting.retention_days)) {
-          setRetentionDays(setting.retention_days);
-        }
-      },
-      () => {
-        // Retention settings are optional in isolated fixtures.
-      },
-    );
-    return () => controller.abort();
-  }, [attempt]);
-
   // Active conversation realtime stream (WS primary + optional text SSE) with cursor replay & REST catch-up.
   useEffect(() => {
     const controller = new AbortController();

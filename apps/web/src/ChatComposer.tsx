@@ -222,7 +222,6 @@ export function ChatComposer({
             <span className="composer-mic-caption">
               {chatMode === "sfw" ? "SFW · 음성 비활성" : micCaption}
             </span>
-            <span className="composer-retention-caption"> · 원문 {retentionDays}일 보관</span>
             {captureCaption && (
               <>
                 <span aria-hidden="true"> · </span>
