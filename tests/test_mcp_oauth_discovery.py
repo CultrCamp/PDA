@@ -189,6 +189,44 @@ def test_discovery_rejects_private_authorization_server_before_request() -> None
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("field", ["token_endpoint", "authorization_endpoint"])
+def test_discovery_rejects_unsafe_metadata_endpoint_before_request(field: str) -> None:
+    async def exercise() -> None:
+        seen: list[str] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            url = str(request.url)
+            seen.append(url)
+            if request.method == "POST":
+                return httpx2.Response(401)
+            if "oauth-protected-resource" in url:
+                return httpx2.Response(
+                    200,
+                    json={
+                        "resource": f"https://{HTTP_HOST}/mcp",
+                        "authorization_servers": ["https://auth.example.test"],
+                    },
+                )
+            document: dict[str, object] = {
+                "issuer": "https://auth.example.test",
+                "token_endpoint": "https://auth.example.test/token",
+                "authorization_endpoint": "https://auth.example.test/authorize",
+            }
+            document[field] = "https://internal.example.test/endpoint"
+            return httpx2.Response(200, json=document)
+
+        with pytest.raises(OAuthDiscoveryError, match="oauth_discovery_failed"):
+            await discover_oauth(
+                f"https://{HTTP_HOST}/mcp",
+                flow=OAuth2Flow.AUTHORIZATION_CODE,
+                transport=httpx2.MockTransport(handler),
+                validator=_validator({"internal.example.test": {"127.0.0.1"}}),
+            )
+        assert not any("internal.example.test" in url for url in seen)
+
+    asyncio.run(exercise())
+
+
 def test_client_id_metadata_url_requires_https_and_path() -> None:
     assert is_client_id_metadata_url(
         "https://app.example.test/api/v1/integrations/oauth/client-metadata"

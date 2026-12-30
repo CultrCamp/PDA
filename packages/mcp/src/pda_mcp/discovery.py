@@ -52,7 +52,6 @@ class _Challenge:
 @dataclass(frozen=True)
 class _ProtectedResource:
     authorization_servers: tuple[str, ...]
-    scopes_supported: tuple[str, ...]
     scope: str | None
 
 
@@ -62,9 +61,17 @@ class _AuthorizationServer:
     token_endpoint: str
     authorization_endpoint: str | None
     registration_endpoint: str | None
-    grant_types_supported: tuple[str, ...] | None
     authorization_response_iss_parameter_supported: bool
     client_id_metadata_document_supported: bool
+
+
+@dataclass(frozen=True)
+class _HttpConfig:
+    transport: httpx2.AsyncBaseTransport | None
+    timeout: float
+    max_response_bytes: int
+    validator: SafeDestinationValidator
+    allow_private_network: bool
 
 
 def _is_https_url(value: object) -> bool:
@@ -148,23 +155,19 @@ async def _request(
     method: str,
     url: str,
     *,
-    transport: httpx2.AsyncBaseTransport | None,
-    timeout: float,
-    max_response_bytes: int,
-    validator: SafeDestinationValidator,
-    allow_private_network: bool,
+    config: _HttpConfig,
     json_body: dict[str, object] | None = None,
     error_code: str = _DISCOVERY_ERROR,
 ) -> tuple[int, list[str], bytes]:
-    if max_response_bytes < 1:
+    if config.max_response_bytes < 1:
         raise ValueError("invalid_response_limit")
     try:
-        destination = await validator.validate_url(
-            url, allow_private_network=allow_private_network
+        destination = await config.validator.validate_url(
+            url, allow_private_network=config.allow_private_network
         )
     except UnsafeDestinationError as exc:
         raise OAuthDiscoveryError(error_code) from exc
-    active_transport = transport
+    active_transport = config.transport
     if active_transport is None:
         active_transport = PinnedTransport(
             pinned_ip=destination.pinned_ip,
@@ -176,7 +179,7 @@ async def _request(
     try:
         async with httpx2.AsyncClient(
             transport=active_transport,
-            timeout=httpx2.Timeout(timeout=timeout),
+            timeout=httpx2.Timeout(timeout=config.timeout),
             follow_redirects=False,
             trust_env=False,
         ) as client:
@@ -188,7 +191,7 @@ async def _request(
                 content = bytearray()
                 async for chunk in response.aiter_bytes():
                     content.extend(chunk)
-                    if len(content) > max_response_bytes:
+                    if len(content) > config.max_response_bytes:
                         raise OAuthDiscoveryError(error_code)
                 return (
                     response.status_code,
@@ -201,25 +204,9 @@ async def _request(
         raise OAuthDiscoveryError(error_code) from exc
 
 
-async def _fetch_json(
-    url: str,
-    *,
-    transport: httpx2.AsyncBaseTransport | None,
-    timeout: float,
-    max_response_bytes: int,
-    validator: SafeDestinationValidator,
-    allow_private_network: bool,
-) -> dict[str, object] | None:
+async def _fetch_json(url: str, *, config: _HttpConfig) -> dict[str, object] | None:
     try:
-        status, _, content = await _request(
-            "GET",
-            url,
-            transport=transport,
-            timeout=timeout,
-            max_response_bytes=max_response_bytes,
-            validator=validator,
-            allow_private_network=allow_private_network,
-        )
+        status, _, content = await _request("GET", url, config=config)
     except OAuthDiscoveryError:
         return None
     if status != 200:
@@ -231,24 +218,24 @@ async def _fetch_json(
     return body if isinstance(body, dict) else None
 
 
-async def _probe_challenge(
-    endpoint: str,
-    *,
-    transport: httpx2.AsyncBaseTransport | None,
-    timeout: float,
-    max_response_bytes: int,
-    validator: SafeDestinationValidator,
-    allow_private_network: bool,
-) -> _Challenge:
+async def _validated_endpoint(value: object, *, config: _HttpConfig) -> str | None:
+    if not isinstance(value, str) or not _is_https_url(value):
+        return None
+    try:
+        await config.validator.validate_url(
+            value, allow_private_network=config.allow_private_network
+        )
+    except UnsafeDestinationError:
+        return None
+    return value
+
+
+async def _probe_challenge(endpoint: str, *, config: _HttpConfig) -> _Challenge:
     try:
         status, auth_headers, _ = await _request(
             "POST",
             endpoint,
-            transport=transport,
-            timeout=timeout,
-            max_response_bytes=max_response_bytes,
-            validator=validator,
-            allow_private_network=allow_private_network,
+            config=config,
             json_body={"method": "tools/list"},
         )
     except OAuthDiscoveryError:
@@ -262,11 +249,7 @@ async def _discover_protected_resource(
     endpoint: str,
     *,
     challenge: _Challenge,
-    transport: httpx2.AsyncBaseTransport | None,
-    timeout: float,
-    max_response_bytes: int,
-    validator: SafeDestinationValidator,
-    allow_private_network: bool,
+    config: _HttpConfig,
 ) -> _ProtectedResource:
     candidates: list[str] = []
     if challenge.resource_metadata:
@@ -278,14 +261,7 @@ async def _discover_protected_resource(
         if url in seen or not _is_https_url(url):
             continue
         seen.add(url)
-        document = await _fetch_json(
-            url,
-            transport=transport,
-            timeout=timeout,
-            max_response_bytes=max_response_bytes,
-            validator=validator,
-            allow_private_network=allow_private_network,
-        )
+        document = await _fetch_json(url, config=config)
         if document is None:
             continue
         resource = document.get("resource")
@@ -309,7 +285,6 @@ async def _discover_protected_resource(
         scope = challenge_scope or " ".join(scopes_supported) or None
         return _ProtectedResource(
             authorization_servers=servers,
-            scopes_supported=scopes_supported,
             scope=scope,
         )
     raise OAuthDiscoveryError(_DISCOVERY_ERROR)
@@ -319,52 +294,39 @@ async def _discover_authorization_server(
     issuers: tuple[str, ...],
     *,
     flow: OAuth2Flow,
-    transport: httpx2.AsyncBaseTransport | None,
-    timeout: float,
-    max_response_bytes: int,
-    validator: SafeDestinationValidator,
-    allow_private_network: bool,
+    config: _HttpConfig,
 ) -> tuple[_AuthorizationServer, OAuth2Flow]:
     for issuer in issuers:
         if not _is_https_url(issuer):
             continue
         document: dict[str, object] | None = None
         for url in _authorization_server_urls(issuer):
-            document = await _fetch_json(
-                url,
-                transport=transport,
-                timeout=timeout,
-                max_response_bytes=max_response_bytes,
-                validator=validator,
-                allow_private_network=allow_private_network,
-            )
+            document = await _fetch_json(url, config=config)
             if document is not None:
                 break
         if document is None or document.get("issuer") != issuer:
             continue
-        token_endpoint = document.get("token_endpoint")
-        if not isinstance(token_endpoint, str) or not _is_https_url(token_endpoint):
+        token_endpoint = await _validated_endpoint(
+            document.get("token_endpoint"), config=config
+        )
+        if token_endpoint is None:
             continue
         raw_authorization_endpoint = document.get("authorization_endpoint")
-        if raw_authorization_endpoint is not None and not _is_https_url(
-            raw_authorization_endpoint
-        ):
-            continue
-        authorization_endpoint = (
-            raw_authorization_endpoint
-            if isinstance(raw_authorization_endpoint, str)
-            else None
-        )
+        authorization_endpoint: str | None = None
+        if raw_authorization_endpoint is not None:
+            authorization_endpoint = await _validated_endpoint(
+                raw_authorization_endpoint, config=config
+            )
+            if authorization_endpoint is None:
+                continue
         raw_registration_endpoint = document.get("registration_endpoint")
-        if raw_registration_endpoint is not None and not _is_https_url(
-            raw_registration_endpoint
-        ):
-            continue
-        registration_endpoint = (
-            raw_registration_endpoint
-            if isinstance(raw_registration_endpoint, str)
-            else None
-        )
+        registration_endpoint: str | None = None
+        if raw_registration_endpoint is not None:
+            registration_endpoint = await _validated_endpoint(
+                raw_registration_endpoint, config=config
+            )
+            if registration_endpoint is None:
+                continue
         grant_types = _string_tuple(document.get("grant_types_supported"))
         effective_flow = flow
         if (
@@ -385,7 +347,6 @@ async def _discover_authorization_server(
                 token_endpoint=token_endpoint,
                 authorization_endpoint=authorization_endpoint,
                 registration_endpoint=registration_endpoint,
-                grant_types_supported=grant_types,
                 authorization_response_iss_parameter_supported=document.get(
                     "authorization_response_iss_parameter_supported"
                 )
@@ -411,32 +372,23 @@ async def discover_oauth(
     allow_private_network: bool = False,
 ) -> OAuthDiscovery:
     """Discover OAuth endpoints and scope from the MCP server's metadata."""
-    active_validator = validator or SafeDestinationValidator()
-    challenge = await _probe_challenge(
-        endpoint,
+    config = _HttpConfig(
         transport=transport,
         timeout=timeout,
         max_response_bytes=max_response_bytes,
-        validator=active_validator,
+        validator=validator or SafeDestinationValidator(),
         allow_private_network=allow_private_network,
     )
+    challenge = await _probe_challenge(endpoint, config=config)
     protected = await _discover_protected_resource(
         endpoint,
         challenge=challenge,
-        transport=transport,
-        timeout=timeout,
-        max_response_bytes=max_response_bytes,
-        validator=active_validator,
-        allow_private_network=allow_private_network,
+        config=config,
     )
     server, effective_flow = await _discover_authorization_server(
         protected.authorization_servers,
         flow=flow,
-        transport=transport,
-        timeout=timeout,
-        max_response_bytes=max_response_bytes,
-        validator=active_validator,
-        allow_private_network=allow_private_network,
+        config=config,
     )
     return OAuthDiscovery(
         issuer=server.issuer,
@@ -499,15 +451,17 @@ async def register_oauth_client(
         )
     if scope:
         payload["scope"] = scope
-    active_validator = validator or SafeDestinationValidator()
-    status, _, content = await _request(
-        "POST",
-        registration_endpoint,
+    config = _HttpConfig(
         transport=transport,
         timeout=timeout,
         max_response_bytes=max_response_bytes,
-        validator=active_validator,
+        validator=validator or SafeDestinationValidator(),
         allow_private_network=allow_private_network,
+    )
+    status, _, content = await _request(
+        "POST",
+        registration_endpoint,
+        config=config,
         json_body=payload,
         error_code=_REGISTRATION_ERROR,
     )
