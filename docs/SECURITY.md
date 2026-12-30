@@ -26,26 +26,26 @@ authentication:
 최초 Setup Token은 암호학적 난수, 해시 저장/만료/일회용, 동시 검증 원자적. TLS, operator가 전달; token URL/log 노출 방지. Passkey 등록·재인증에서 RP ID는 canonical HTTPS hostname, origin 정확히 비교, user presence/verification 확인. Passkey 로그인은 user presence만 확인하고 user verification을 요구하지 않는다(ADR-006). 다만 Windows Hello·동기화 Passkey 같은 플랫폼 인증기의 기기 잠금은 플랫폼 정책을 따른다. challenge replay/expiry 검증. 단일 사용자만 생성 후 setup route disabled. Passkey 등록/삭제, OIDC 연결 변경, 복구코드 발행, 보안 정책 변경은 인증 상태 재확인. 복구코드는 난수·해시·일회성, rate limit. DB에 credential public key/counter/flags, device label; private key는 장치.
 서버 세션 opaque id 해시 저장, idle/absolute expiry/회전/취소, 쿠키 Secure, HttpOnly, 적절한 SameSite, CSRF 검증 및 SPA API origin 제한. WS handshake도 세션/Origin 검증하며 종료/취소 시 연결 폐기. 설정 변경·가입 없음; 등록된 기기 목록, 모든 세션 폐기. 사용자 공급 OIDC claim 자체로 admin 권한 자동 상승 금지.
 
-### 2.2.1 지속적 디바이스 바인딩 세션 인증 (ADR-035~037, 2026-12-26 제안)
-인증 아키텍처는 Passkey 기반 Opaque Stateful Session을 유지하면서 [ADR-035](adrs/ADR-035.md), [ADR-036](adrs/ADR-036.md), [ADR-037](adrs/ADR-037.md)의 지속적 디바이스 바인딩 세션으로 전환한다. 상세 설계·상태 전이·시퀀스·위협 모델·통제 매트릭스는 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 둔다. 이 절은 제안이며 구현 완료를 뜻하지 않는다.
+### 2.2.1 지속적 디바이스 바인딩 세션 인증 (ADR-035~037, 2026-12-31 승인)
+인증 아키텍처는 Passkey 기반 Opaque Stateful Session을 유지하면서 [ADR-035](adrs/ADR-035.md), [ADR-036](adrs/ADR-036.md), [ADR-037](adrs/ADR-037.md)의 지속적 디바이스 바인딩 세션으로 전환한다. 상세 설계·상태 전이·시퀀스·위협 모델·통제 매트릭스는 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 둔다. 이 절은 2026-12-31 사용자 승인(#461)으로 확정되었으며 구현 완료를 뜻하지 않는다.
 
 - **도메인 분리**: Owner, WebAuthn Credential, Device, Device Key, Session, Challenge, Recovery를 독립 객체로 관리한다. Credential은 디바이스 식별자·소유 증명이 아니며, 디바이스 신뢰는 UP/UV와 동등하지 않다. 동기화 Passkey(BE=1)와 디바이스 귀속 Passkey(BE=0)를 구분하고 BE/BS 상태를 저장·표시한다.
 - **명시적 디바이스 신뢰**: 신규 디바이스는 Passkey 로그인만으로 신뢰하지 않는다. 최근 WebAuthn UV와 Device Key 소유 증명으로 등록하고 새 Device-bound 세션을 발급하며 기존 세션을 폐기한다. 신뢰 상태는 `pending`·`trusted`·`expired`·`revoked`이며 신뢰 만료는 자동 연장하지 않는다. IP·User-Agent·Fingerprint는 소유 증명이 아니다.
 - **Device Key·보증 수준**: Device Key는 WebAuthn Credential과 독립된 비대칭 키(기본 ES256)이며 개인키는 클라이언트 밖으로 나가지 않는다. Level 0은 비바인딩 제한 세션, Level 1은 소프트웨어 보호 키(WebCrypto non-extractable 포함), Level 2는 검증 가능한 하드웨어 보호 키다. WebCrypto 키를 하드웨어 키로 간주하지 않고, DBSC는 하드웨어 보호를 서버에 노출하지 않으므로 별도 검증 신호가 없으면 Level 2 근거로 쓰지 않는다. 보증 수준 저하를 수반하는 암묵적 fallback을 허용하지 않는다.
-- **요청별 Device Proof**: 인증된 API 요청은 세션 Cookie와 함께 Device Key로 서명한 JWS(ES256) 증명을 제시한다. canonical origin `aud`, HTTP method `htm`, 요청 URI `htu`, `iat`, 128bit 이상 `jti`, Device ID, Session 공개 ID, 필요 시 Challenge 참조를 검증한다. `jti`는 허용 창 이상 재사용을 거부하며 저장소를 확인할 수 없으면 요청을 거부한다. Challenge 기반 증명은 Device 등록·키 회전·만료 세션 재발급·세션 회전·연결 티켓에 사용하고 256bit 이상 난수·바인딩·짧은 TTL·원자적 단일 사용을 적용한다.
+- **요청별 Device Proof**: Device-bound(Level 1 이상) 세션의 인증된 API 요청은 세션 Cookie와 함께 Device Key로 서명한 JWS(ES256) 증명을 제시한다(Level 0 제한 세션은 쿠키 전용 예외 — 2026-12-31 #461). canonical origin `aud`, HTTP method `htm`, 요청 URI `htu`, `iat`, 128bit 이상 `jti`, Device ID, Session 공개 ID, 필요 시 Challenge 참조를 검증한다. `jti`는 PostgreSQL 재전송 기록에 유일 삽입으로 기록해 5분 보존(1분 주기 배치 정리)하며 저장소를 확인할 수 없으면 요청을 거부한다. Challenge 기반 증명은 Device 등록·키 회전·만료 세션 재발급·세션 회전·연결 티켓에 사용하고 256bit 이상 난수·바인딩·짧은 TTL·원자적 단일 사용을 적용한다.
 - **무로그인 세션 재발급**: 만료된 세션은 신뢰 디바이스의 Challenge 기반 소유 증명으로 새 세션을 발급받을 수 있다. 이는 장기 Bearer Refresh Token이 아니며 서버의 Device 신뢰 레코드와 비대칭 키가 모두 필요하다. 디바이스 신뢰 만료·폐기·키 손실 시 거부한다.
 - **세션 토큰·회전**: 토큰은 CSPRNG 256bit 이상, 서버에는 해시만 저장한다. 토큰 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 회전하며 이전 토큰은 인증에만 쓰고 재회전·Step-up에 쓰지 못한다. 로그아웃·폐기 시 패밀리 전체와 CSRF를 즉시 무효화한다. 유휴·절대 만료와 디바이스 신뢰 만료를 분리하고 디바이스 신뢰 만료를 우선한다.
 - **활동**: 유휴 만료는 채팅 전송·실제 음성 상호작용·사용자 UI 조작·인증된 WS의 실제 사용자 요청만으로 연장한다. heartbeat·ping/pong·polling·자동 동기화·서버 내부 작업·단순 연결 유지·재연결은 연장하지 않는다. 활동 시각은 서버가 판정하고 조건부 갱신으로 쓰기를 제한한다.
-- **Step-up**: Passkey 등록·폐기, OIDC 연결 변경, 디바이스 등록·신뢰 변경·폐기, 다른 세션·디바이스 폐기, 복구 코드 생성·재발급, 인증 정책 변경, 인증 비활성화, 외부 서비스 Credential·API Key 관리, 개인정보·민감 데이터 내보내기, 파괴적 데이터 삭제, 시스템 보안 경계 변경은 최근 WebAuthn UV를 요구한다. 디바이스 소유 증명은 UV를 대체하지 않는다. Step-up Challenge는 세션·디바이스·동작·origin에 바인딩하고 성공 시 토큰·CSRF를 회전하되 절대 만료를 연장하지 않는다.
-- **복구**: 복구 성공 시 모든 세션·디바이스 신뢰·디바이스 키·진행 중 Challenge·나머지 복구 코드를 원자적으로 폐기하고 짧은 수명의 제한 복구 세션만 발급한다. 복구 세션은 새 Credential 등록(UV)과 새 디바이스 등록 외 작업을 할 수 없고 재발급·신뢰 연장을 할 수 없다. 기존 Credential은 검토 대상으로 남긴다.
+- **Step-up**: Passkey 등록·폐기, OIDC 연결 변경(OIDC 범위 제외 — 2026-12-31 #461), 디바이스 등록·신뢰 변경·폐기, 다른 세션·디바이스 폐기, 복구 코드 생성·재발급, 인증 정책 변경, 인증 비활성화, 외부 서비스 Credential·API Key 관리, 개인정보·민감 데이터 내보내기, 파괴적 데이터 삭제, 시스템 보안 경계 변경은 최근 WebAuthn UV를 요구한다. 디바이스 소유 증명은 UV를 대체하지 않는다. Step-up Challenge는 세션·디바이스·동작·origin에 바인딩하고 성공 시 토큰·CSRF를 회전하되 절대 만료를 연장하지 않는다.
+- **복구**: 복구 성공과 같은 트랜잭션에서 모든 세션·디바이스 신뢰·디바이스 키·진행 중 Challenge·나머지 복구 코드·기존 Credential을 원자적으로 폐기하고 짧은 수명의 제한 복구 세션만 발급한다(2026-12-31 #461). 복구 세션은 새 Credential 등록(UV)과 새 디바이스 등록 외 작업을 할 수 없고 재발급·신뢰 연장을 할 수 없다. 등록 완료 전 중단 시 백업 복원 외 복구 수단이 없음을 안내한다.
 - **저장소·동시성**: 정규화된 PostgreSQL을 단일 권위 저장소로 쓰고 전역 JSONB 잠금·요청별 전체 상태 재쓰기·접근 감사 기록을 없앤다. 세션·디바이스 행 잠금·조건부 갱신·원자적 Challenge 소비·토큰 패밀리로 회전·폐기·재발급 경쟁을 직렬화한다. Redis는 인증 권위·필수 캐시가 아니다.
 - **폐기 전파**: HTTP는 다음 요청에서 즉시 거부하고 WebSocket·SSE·음성 연결은 폐기 커밋 후 최대 5초 이내 종료한다. 다중 인스턴스는 DB 재검증으로 같은 상한을 보장한다. 장기 연결은 단일 사용 연결 티켓과 주기 재증명을 사용한다.
 - **장애·복원**: PostgreSQL·Rate Limit 저장소 장애와 인증 상태 불확실은 Fail-closed다. `disabled` 모드에서도 저장소 장애 시 Fail-closed를 유지한다. 인증 저장소 유실·백업 복원 시 폐기 원장을 대조·재적용하고 완전성을 증명할 수 없으면 모든 세션·디바이스 신뢰를 무효화하는 복구 상태로 진입한다. 기존 감사 기록·폐기 원장을 보존하고 이전에 폐기한 세션·디바이스·Credential을 부활시키지 않는다.
 - **내부 작업**: 서버 내부 백그라운드 작업은 Owner 내부 주체로 실행하고 브라우저 세션에 종속되지 않는다. 인증 장애와 내부 작업 장애 범위를 분리하되 보안 민감 효과는 최신 정책·자격 상태를 검증한다.
-- **외부 OIDC**: IdP Access/Refresh Token은 서버에서만 교환·검증·관리하고 자체 세션으로 쓰지 않는다. 필요 없으면 폐기하고 보관 시 암호화된 비밀 참조로 저장한다.
-- **시간축 후보**: 유휴 Level 1 7일/Level 2 14일/Level 0 30분, 절대 Level 1 30일/Level 2 90일/Level 0 24시간, 회전 24시간, 요청 증명 허용 창 ±60초·장기 연결 재증명 5분, 디바이스 신뢰 Level 1 180일/Level 2 365일, UV 신선도 300초, Grace 60초, Challenge TTL 120초. 모두 설정 후보이며 사용자 승인·측정 후 ADR에서 확정한다.
+- **외부 OIDC**: IdP Access/Refresh Token은 서버에서만 교환·검증·관리하고 자체 세션으로 쓰지 않는다. 필요 없으면 폐기하고 보관 시 암호화된 비밀 참조로 저장한다. (OIDC 범위 제외 — 2026-12-31 #461.)
+- **시간축 확정**(2026-12-31 #461): 유휴 Level 1 7일/Level 2 14일/Level 0 30분, 절대 Level 1 30일/Level 2 90일/Level 0 24시간, 회전 24시간, 요청 증명 허용 창 ±60초·장기 연결 재증명 5분, 디바이스 신뢰 Level 1 180일/Level 2 365일, UV 신선도 300초, Grace 60초, Challenge TTL 120초, 연결 티켓 TTL 30초. 허용 범위는 양의 정수와 논리 제약만 검증한다.
 
-### 2.3 OIDC RP
+### 2.3 OIDC RP (OIDC 범위 제외 — 2026-12-31 #461, #4 NOT_PLANNED)
 - HTTPS issuer allowlist(관리자가 등록), Discovery issuer exact match, JWKS fetch/cache/rotation 및 특정 issuer별 key binding. metadata URL 검증, SSRF 제한/redirect 정책; private IdP 주소는 관리자 전용 명시 allowlist.
 - Authorization Code Flow, PKCE S256, 무작위 state 및 nonce, session/issuer/redirect/PKCE verifier 연결 및 짧은 TTL, 일회성 callback.
 - 정확한 redirect URI(등록 값, open redirect 금지), server-side token exchange(TLS), 허용 알고리즘 서명 검증, iss/aud/azp(해당 시), exp/iat/nonce 및 시간 오차, token replay/교체 방지. ID Token을 OAuth access token 대체로 사용 금지.

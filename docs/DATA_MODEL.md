@@ -59,9 +59,9 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | 테이블 | 주요 속성/제약 |
 |---|---|
 | owner | id, singleton_key(unique), display_name, preferences, created_at, updated_at |
-| auth_identity | owner_id, type(OIDC), issuer, subject, linked_at, active; (issuer,subject) unique for OIDC |
+| auth_identity | (OIDC 범위 제외 — 2026-12-31 #461로 테이블을 두지 않는다) |
 | passkey_credential | id, owner_id, credential_id unique, public_key, aaguid, transports, sign_count, flags, backup_eligible, backup_state, label, created_at, last_used_at, revoked_at, revoked_reason |
-| oidc_provider | provider_key unique, issuer, client_id, credential_ref, scopes, enabled, discovery metadata version; redirect config |
+| oidc_provider | (OIDC 범위 제외 — 2026-12-31 #461) |
 | device | id, owner_id, name, client_type, assurance_level, trust_state(pending/trusted/expired/revoked), trust_established_at, trust_expires_at, created_at, last_seen_at, last_proof_at, capabilities(jsonb), revoked_at, revoked_reason, version |
 | device_key | id, device_id, key_id unique, public_key_jwk, algorithm, protection(software_non_extractable/browser_managed/hardware_backed/unknown), created_at, last_used_at, expires_at, rotated_from_key_id, retired_at, revoked_at, revoked_reason |
 | session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
@@ -80,7 +80,7 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
 | provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
 
-인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
+인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 마이그레이션 트랜잭션에서 즉시 삭제한다(호환 기간 보존 없음, 2026-12-31 #461; 롤백은 마이그레이션 전 DB 백업 복원으로만). 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |
