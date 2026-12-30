@@ -7,6 +7,7 @@ import functools
 import hashlib
 import inspect
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
@@ -105,9 +106,23 @@ def _widget_template_result(
     return template, usage
 
 
+_WIDGET_ID_PREFIX = "tool."
+_WIDGET_ID_MAX_LENGTH = 64
+_WIDGET_ID_HASH_LENGTH = 8
+
+
 def _tool_widget_id(tool_name: str) -> str:
-    digest = hashlib.sha256(tool_name.encode("utf-8")).hexdigest()[:24]
-    return f"tool.{digest}"
+    """Readable neutral widget id naming the tool whose output it renders."""
+    sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", tool_name)
+    if sanitized == tool_name and len(sanitized) <= (
+        _WIDGET_ID_MAX_LENGTH - len(_WIDGET_ID_PREFIX)
+    ):
+        return f"{_WIDGET_ID_PREFIX}{sanitized}"
+    digest = hashlib.sha256(tool_name.encode("utf-8")).hexdigest()[
+        :_WIDGET_ID_HASH_LENGTH
+    ]
+    keep = _WIDGET_ID_MAX_LENGTH - len(_WIDGET_ID_PREFIX) - 1 - len(digest)
+    return f"{_WIDGET_ID_PREFIX}{sanitized[:keep]}_{digest}"
 
 
 def _tool_widget_fingerprint(tool: IntegrationTool) -> str:
@@ -937,6 +952,7 @@ class MCPManager:
 
     async def _refresh(self, integration: Integration) -> None:
         """Discover tools and widgets, then refresh neutral matched widgets."""
+        logger.info("%s refresh start", integration.label)
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
@@ -998,6 +1014,11 @@ class MCPManager:
                 continue
             tools.append(tool)
         self._schema_invalid[integration.id] = frozenset(rejected_schemas)
+        logger.info(
+            "%s list of available tools: %s",
+            integration.label,
+            [tool.name for tool in tools],
+        )
         await self.repository.replace_tools(integration.owner_id, integration.id, tools)
         existing = await self.repository.list_widgets(
             integration.owner_id, integration.id
@@ -1034,6 +1055,8 @@ class MCPManager:
             mcp_widgets
             + [widget for widget in neutral_widgets if widget.widget_id not in mcp_ids],
         )
+        logger.info("%s save complete", integration.label)
+        logger.info("%s refresh complete", integration.label)
 
     async def _neutral_widgets(
         self,
@@ -1047,6 +1070,18 @@ class MCPManager:
             for widget in existing
             if widget.origin is WidgetOrigin.NEUTRAL and widget.tool_name is not None
         }
+        eligible = [
+            tool
+            for tool in tools
+            if tool.enabled
+            and tool.input_schema is not None
+            and tool.output_schema is not None
+        ]
+        logger.info(
+            "%s list of auto widget gerater available tools: %s",
+            integration.label,
+            [tool.name for tool in eligible],
+        )
         result: list[WidgetSpec] = []
         for tool in tools:
             if (
@@ -1064,7 +1099,11 @@ class MCPManager:
                 and previous.mode is WidgetMode.TEMPLATE
                 and previous.template
             ):
-                result.append(previous)
+                result.append(
+                    previous.model_copy(
+                        update={"widget_id": _tool_widget_id(tool.name)}
+                    )
+                )
                 continue
             if self.widget_generator is None:
                 await self._record_widget_audit(
@@ -1099,6 +1138,14 @@ class MCPManager:
                 )
                 continue
             template, usage = _widget_template_result(raw)
+            if template is not None:
+                logger.info(
+                    "%s raw template tool=%r widget_id=%s: %s",
+                    integration.label,
+                    tool.name,
+                    widget_id,
+                    template,
+                )
             if template is None or not template.strip():
                 code = (
                     "generator_unavailable"
