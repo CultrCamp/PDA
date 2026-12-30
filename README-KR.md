@@ -112,7 +112,7 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 | `vapid_subject` | `mailto:owner@example.invalid` | 아니오 | VAPID 연락처 subject |
 | `debug` | `false` | 아니오 | 리로드와 디버그 로깅 |
 | `log_file` | — | 아니오 | 로그 파일 경로. 지정하면 로그를 해당 파일에 추가 기록한다 |
-| `chat_logging` | `false` | 아니오 | 채팅 요청·응답 원문 로그 |
+| `chat_logging` | `false` | 아니오 | 채팅 요청·응답 원문 로그(도구 호출 시도, 음성, 위젯 part 포함) |
 | `llm_timeout_seconds` | `60` | 아니오 | LLM 요청 타임아웃 |
 | `llm_connect_timeout_seconds` | `10` | 아니오 | LLM 연결 타임아웃 |
 | `tool_call_ttl` | `300` | 아니오 | 도구 호출 승인 유효 시간 |
