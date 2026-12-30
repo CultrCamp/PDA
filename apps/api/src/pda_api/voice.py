@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import inspect
 import io
 import logging
 import wave
@@ -37,6 +38,20 @@ logger = logging.getLogger(__name__)
 
 MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 60
 MAX_CHUNK_BYTES = 32768
+VOICE_USER_ACTIVITY_TYPES = frozenset(
+    {"voice.start", "voice.audio", "voice.commit", "voice.cancel"}
+)
+
+
+def _accepts_keyword(function: Any, name: str) -> bool:
+    try:
+        parameters = inspect.signature(function).parameters
+    except TypeError, ValueError:
+        return False
+    return name in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
 
 
 async def _settle_cancelled(task: asyncio.Task[Any]) -> None:
@@ -119,11 +134,19 @@ class VoiceSession:
         self.has_character_context = False
         self.send_lock = asyncio.Lock()
 
-    async def authorize(self) -> None:
-        if (
-            await self.app.state.auth.authorize(self.socket, revalidate=True)
-            != self.owner_id
+    async def authorize(self, *, record_user_activity: bool = False) -> None:
+        auth = self.app.state.auth
+        if record_user_activity and _accepts_keyword(
+            auth.authorize, "record_user_activity"
         ):
+            authorized = await auth.authorize(
+                self.socket,
+                revalidate=True,
+                record_user_activity=True,
+            )
+        else:
+            authorized = await auth.authorize(self.socket, revalidate=True)
+        if authorized != self.owner_id:
             raise HTTPException(401)
 
     async def emit(self, generation: UUID, kind: str, **payload: Any) -> None:
@@ -189,7 +212,9 @@ class VoiceSession:
             raise ValueError("frame_too_large")
         frame = VoiceFrame.model_validate_json(raw)
         generation = UUID(frame.generation_id)
-        await self.authorize()
+        await self.authorize(
+            record_user_activity=frame.type in VOICE_USER_ACTIVITY_TYPES
+        )
         data = frame.payload
         if frame.type == "voice.start":
             if frame.seq != 0 or generation in self.used or len(self.used) >= 64:

@@ -1025,16 +1025,27 @@ def test_authenticated_request_throttles_activity_writes():
     )
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
+
+        def activity_request():
+            return client.put(
+                "/api/v1/settings/expression",
+                json={"expression_intensity": 0.5},
+                headers={
+                    "Origin": ORIGIN,
+                    "X-CSRF-Token": client.cookies.get("__Host-pda-csrf", ""),
+                },
+            )
+
         initial_activity = raw_sessions(store)[0].last_activity_at
         store.clear_audit()
-        assert client.get("/api/v1/messages").status_code != 401
-        assert client.get("/api/v1/messages").status_code != 401
+        assert activity_request().status_code != 401
+        assert activity_request().status_code != 401
         assert store.audit_records == []
         assert raw_sessions(store)[0].last_activity_at == initial_activity
         old_activity = utc_now() - timedelta(seconds=61)
         asyncio.run(store.update_sessions(last_activity_at=old_activity))
         before = utc_now()
-        assert client.get("/api/v1/messages").status_code != 401
+        assert activity_request().status_code != 401
         updated = raw_sessions(store)[0].last_activity_at
         assert updated > old_activity
         assert updated >= before

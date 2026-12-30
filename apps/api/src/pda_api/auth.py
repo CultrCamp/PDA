@@ -118,6 +118,87 @@ def _request_method(request: Request | WebSocket) -> str:
     return "GET" if isinstance(request, WebSocket) else request.method
 
 
+ACTIVITY_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+USER_ACTIVITY_PATH_PREFIXES = (
+    "/api/v1/chat",
+    "/api/v1/turns",
+    "/api/v1/messages",
+    "/api/v1/conversations",
+    "/api/v1/voice",
+    "/api/v1/speech",
+    "/api/v1/settings",
+    "/api/v1/user",
+    "/api/v1/users",
+    "/api/v1/character",
+    "/api/v1/characters",
+    "/api/v1/providers",
+    "/api/v1/integrations",
+    "/api/v1/mail",
+    "/api/v1/memories",
+    "/api/v1/knowledge",
+    "/api/v1/notifications",
+    "/api/v1/push",
+    "/api/v1/jobs",
+    "/api/v1/dead-letters",
+    "/api/v1/setup",
+    "/api/v1/timezone",
+    "/api/v1/diagnostics",
+    "/api/v1/vision",
+    "/api/v1/capture",
+    "/api/v1/attachments",
+    "/api/v1/ephemeral",
+    "/api/v1/proactive",
+)
+NON_ACTIVITY_PATH_PREFIXES = (
+    "/api/v1/auth",
+    "/api/v1/events",
+    "/api/v1/tools",
+    "/api/v1/ops",
+)
+
+
+def _path_matches_prefix(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(f"{prefix}/")
+
+
+def is_user_activity_request(request: Request | WebSocket) -> bool:
+    """Classify server-side whether a request is genuine user activity.
+
+    Only mutating user-facing endpoints count. Polling, reads, SSE/WS
+    connection setup, reconnect/revalidation and auth proof/rotation/list
+    commands never extend idle. Client-supplied headers, flags and timestamps
+    are ignored: the server route, method and clock are authoritative.
+    """
+    scope = getattr(request, "scope", None)
+    if isinstance(request, WebSocket) or (
+        isinstance(scope, dict) and scope.get("type") == "websocket"
+    ):
+        # A WebSocket handshake or keepalive is not user activity. Callers
+        # record activity explicitly only for an accepted user message.
+        return False
+    method = getattr(request, "method", None)
+    if not isinstance(method, str) and isinstance(scope, dict):
+        method = scope.get("method")
+    if not isinstance(method, str) or method.upper() not in ACTIVITY_HTTP_METHODS:
+        return False
+    url = getattr(request, "url", None)
+    path = getattr(url, "path", None)
+    if not isinstance(path, str) and isinstance(scope, dict):
+        path = scope.get("path")
+    if not isinstance(path, str):
+        return False
+    normalized = path.rstrip("/") or "/"
+    if any(
+        _path_matches_prefix(normalized, prefix)
+        for prefix in NON_ACTIVITY_PATH_PREFIXES
+    ):
+        return False
+    return any(
+        _path_matches_prefix(normalized, prefix)
+        for prefix in USER_ACTIVITY_PATH_PREFIXES
+    )
+
+
 def _proof_payload(proof: str) -> dict | None:
     """Decode unverified JWS payload; callers still verify the signature."""
     segments = proof.split(".")
@@ -712,10 +793,16 @@ class AuthService:
         *,
         revalidate: bool = False,
         purpose: Literal["api", "tool"] = "api",
+        record_user_activity: bool | None = None,
     ) -> UUID:
         mutation = isinstance(request, WebSocket) or request.method not in (
             "GET",
             "HEAD",
+        )
+        activity = (
+            record_user_activity
+            if record_user_activity is not None
+            else (not revalidate and is_user_activity_request(request))
         )
         try:
             self.boundary(request, mutation=mutation)
@@ -748,7 +835,7 @@ class AuthService:
                         raise HTTPException(401)
                     if mutation and not isinstance(request, WebSocket):
                         self.csrf(session, request)
-                    if not revalidate:
+                    if activity:
                         await tx.sessions.record_activity(
                             session.session_id,
                             now=now_dt,
