@@ -17,6 +17,7 @@ export function toServerChatMode(mode: ChatMode): ServerChatMode {
 
 const CHAT_MODE_KEY = "pda:chat-mode";
 const SIDEBAR_COLLAPSED_KEY = "pda:sidebar-collapsed";
+const CHAT_SHEET_RATIO_KEY = "pda:chat-sheet-ratio";
 
 function readItem(key: string): string | null {
   if (typeof window === "undefined") return null;
@@ -51,4 +52,27 @@ export function readSidebarCollapsed(): boolean {
 
 export function writeSidebarCollapsed(collapsed: boolean): void {
   writeItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "true" : "false");
+}
+
+/** Mobile conversation-sheet height as a fraction of the chat workspace (0–1). */
+export function readChatSheetRatio(): number | null {
+  const stored = readItem(CHAT_SHEET_RATIO_KEY);
+  if (stored === null) return null;
+  const value = Number(stored);
+  if (!Number.isFinite(value) || value <= 0 || value > 1) return null;
+  return value;
+}
+
+export function writeChatSheetRatio(ratio: number | null): void {
+  if (ratio === null) {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.removeItem(CHAT_SHEET_RATIO_KEY);
+    } catch {
+      // Device-local preference; ignore storage failures.
+    }
+    return;
+  }
+  if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 1) return;
+  writeItem(CHAT_SHEET_RATIO_KEY, String(ratio));
 }

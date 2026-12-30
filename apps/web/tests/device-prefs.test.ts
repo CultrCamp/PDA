@@ -4,9 +4,11 @@ import {
   isSpeechEnabledMode,
   isVoiceMode,
   readChatMode,
+  readChatSheetRatio,
   readSidebarCollapsed,
   toServerChatMode,
   writeChatMode,
+  writeChatSheetRatio,
   writeSidebarCollapsed,
 } from "../src/devicePrefs.ts";
 
@@ -118,6 +120,42 @@ test("storage failures do not throw for chat mode or sidebar preferences", () =>
     assert.equal(readSidebarCollapsed(), false);
     assert.doesNotThrow(() => writeSidebarCollapsed(true));
     assert.equal(readSidebarCollapsed(), false);
+    assert.equal(readChatSheetRatio(), null);
+    assert.doesNotThrow(() => writeChatSheetRatio(0.6));
+    assert.doesNotThrow(() => writeChatSheetRatio(null));
+    assert.equal(readChatSheetRatio(), null);
+  });
+});
+
+test("chat sheet ratio round-trips and rejects invalid stored values", () => {
+  const storage = createMemoryStorage();
+  withWindow({ localStorage: storage }, () => {
+    assert.equal(readChatSheetRatio(), null);
+    writeChatSheetRatio(0.625);
+    assert.equal(readChatSheetRatio(), 0.625);
+    writeChatSheetRatio(1);
+    assert.equal(readChatSheetRatio(), 1);
+    writeChatSheetRatio(null);
+    assert.equal(readChatSheetRatio(), null);
+  });
+  for (const stored of ["", "0", "-0.5", "1.5", "abc", "NaN", "Infinity"]) {
+    const invalidStorage = createMemoryStorage();
+    invalidStorage.setItem("pda:chat-sheet-ratio", stored);
+    withWindow({ localStorage: invalidStorage }, () => {
+      assert.equal(readChatSheetRatio(), null, stored);
+    });
+  }
+  withWindow({ localStorage: createMemoryStorage() }, () => {
+    writeChatSheetRatio(0);
+    writeChatSheetRatio(-1);
+    writeChatSheetRatio(2);
+    writeChatSheetRatio(Number.NaN);
+    assert.equal(readChatSheetRatio(), null);
+  });
+  withoutWindow(() => {
+    assert.equal(readChatSheetRatio(), null);
+    assert.doesNotThrow(() => writeChatSheetRatio(0.5));
+    assert.doesNotThrow(() => writeChatSheetRatio(null));
   });
 });
 
