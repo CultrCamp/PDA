@@ -2,6 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { failureMessage } from "./integrations";
 import { integrationApiFetch } from "./integrationsApi";
 
+export type IntegrationResourceEndpoint =
+  | "tools"
+  | "widgets"
+  | "prompts"
+  | "resources";
+
 export type IntegrationResource<T> = {
   open: boolean;
   loading: boolean;
@@ -11,23 +17,32 @@ export type IntegrationResource<T> = {
   reload: () => Promise<void>;
 };
 
-export function useIntegrationResource<T>(
+export type IntegrationResourceResponse<T> = {
+  open: boolean;
+  loading: boolean;
+  error: string;
+  data: T | null;
+  toggle: () => void;
+  reload: () => Promise<void>;
+};
+
+export function useIntegrationResourceResponse<T>(
   integrationId: string,
-  endpoint: "tools" | "widgets",
+  endpoint: IntegrationResourceEndpoint,
   errorFallback: string,
   autoLoadKey?: string,
-): IntegrationResource<T> {
+): IntegrationResourceResponse<T> {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [items, setItems] = useState<T[] | null>(null);
+  const [data, setData] = useState<T | null>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const data = await integrationApiFetch<{ items: T[] }>(`/${integrationId}/${endpoint}`);
-      setItems(data.items);
+      const response = await integrationApiFetch<T>(`/${integrationId}/${endpoint}`);
+      setData(response);
     } catch (failure) {
       setError(failureMessage(failure, errorFallback));
     } finally {
@@ -49,5 +64,23 @@ export function useIntegrationResource<T>(
     void reload();
   }
 
-  return { open, loading, error, items, toggle, reload };
+  return { open, loading, error, data, toggle, reload };
+}
+
+export function useIntegrationResource<T>(
+  integrationId: string,
+  endpoint: "tools" | "widgets" | "prompts",
+  errorFallback: string,
+  autoLoadKey?: string,
+): IntegrationResource<T> {
+  const response = useIntegrationResourceResponse<{ items: T[] }>(
+    integrationId,
+    endpoint,
+    errorFallback,
+    autoLoadKey,
+  );
+  return {
+    ...response,
+    items: response.data?.items ?? null,
+  };
 }

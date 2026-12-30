@@ -148,7 +148,7 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 
 - MCP OAuth 2.1 인증 규격 전환(Protected Resource Metadata RFC 9728, 클라이언트 ID 메타데이터 문서, 동적 클라이언트 등록, 리소스 지표). 기존 [ADR-030](adrs/ADR-030.md) 인증 방식을 유지한다.
 - 2024-11-05 폐기 HTTP+SSE 전송 폴백(GET endpoint 이벤트).
-- `resources/*`·`prompts/*` 클라이언트 기능과 서버 구현, `subscriptions/listen` 장기 알림 스트림, `sampling`·`elicitation`·`roots` 클라이언트 기능.
+- `resources/*`·`prompts/*` 서버 구현, `subscriptions/listen` 장기 알림 스트림, `sampling`·`elicitation`·`roots` 클라이언트 기능. 클라이언트의 프롬프트·리소스 소비는 [MCP 프롬프트·리소스 관리와 모델 활용 스펙](mcp-prompts-resources-spec.md)과 [ADR-045](adrs/ADR-045.md)에서 다룬다.
 - MRTR 입력 UI와 `tools/call` 자동 재시도. PDA는 `input_required`를 오류로 표면화한다.
 - `widgets/list`의 표준 확장 승격·이름 변경, 서버 아이콘 렌더, 도구 `annotations` 기반 UI.
 - [ADR-043](adrs/ADR-043.md)의 목적지 신뢰·TLS·리다이렉트·DNS pinning·metadata/link-local 차단 정책 변경, STDIO allowlist·비밀값·스키마·정책·위젯 매칭 정책 변경.

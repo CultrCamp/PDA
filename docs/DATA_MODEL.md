@@ -59,9 +59,9 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | 테이블 | 주요 속성/제약 |
 |---|---|
 | owner | id, singleton_key(unique), display_name, preferences, created_at, updated_at |
-| auth_identity | owner_id, type(OIDC), issuer, subject, linked_at, active; (issuer,subject) unique for OIDC |
+| auth_identity | (OIDC 범위 제외 — 2026-12-31 #461로 테이블을 두지 않는다) |
 | passkey_credential | id, owner_id, credential_id unique, public_key, aaguid, transports, sign_count, flags, backup_eligible, backup_state, label, created_at, last_used_at, revoked_at, revoked_reason |
-| oidc_provider | provider_key unique, issuer, client_id, credential_ref, scopes, enabled, discovery metadata version; redirect config |
+| oidc_provider | (OIDC 범위 제외 — 2026-12-31 #461) |
 | device | id, owner_id, name, client_type, assurance_level, trust_state(pending/trusted/expired/revoked), trust_established_at, trust_expires_at, created_at, last_seen_at, last_proof_at, capabilities(jsonb), revoked_at, revoked_reason, version |
 | device_key | id, device_id, key_id unique, public_key_jwk, algorithm, protection(software_non_extractable/browser_managed/hardware_backed/unknown), created_at, last_used_at, expires_at, rotated_from_key_id, retired_at, revoked_at, revoked_reason |
 | session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
@@ -80,7 +80,7 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
 | provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
 
-인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 시 호환 기간 동안만 보존한다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
+인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 마이그레이션 트랜잭션에서 즉시 삭제한다(호환 기간 보존 없음, 2026-12-31 #461; 롤백은 마이그레이션 전 DB 백업 복원으로만). 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |
@@ -143,6 +143,9 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 |---|---|
 | integration | kind(mcp_stdio/mcp_http/native), source(bundled/user), cwd, auth_type(none/bearer/oauth2/header/query), auth_header, auth_query_param, oauth2_flow(client_credentials/authorization_code), oauth2_authorization_url, oauth2_token_url, oauth2_client_id(최대 2048자, CIMD HTTPS URL 포함), oauth2_scope, enabled, config_schema, secret_ref, server fingerprint; 비밀값·OAuth2 토큰·DCR 클라이언트 비밀값은 secret_ref 테이블에 write-only 암호화 저장(ADR-030). OAuth2 자동 검색 결과는 기존 OAuth2 컬럼에, 검증된 issuer와 issuer 필수 여부는 `config_schema.oauth_discovery`에 저장하며 DB 스키마 변경은 없다. 데이터소스별 독립 MCP, 단일 MCP 관리자. 번들 MCP(시계·달력·일정)는 source=bundled로 기본 등록. `widget_enabled` 컬럼은 0043에서 제거(ADR-042) |
 | integration_tool | integration_id, name, description, schema_hash, input_schema(JSONB, nullable), output_schema(JSONB, nullable), effect(default server_write), enabled; schema_hash는 서버가 저장된 input_schema/output_schema에서 계산. 스키마가 없는 기존 행은 다음 refresh 전까지 모델 도구 목록에서 제외(fail closed). effect DB 기본값은 IntegrationTool 모델 기본값 server_write와 일치(0041). 기존 저장 행(레거시 server_read 포함)은 재작성하지 않으며, USER 통합 권한 판정은 classify_tool_effect가 저장값을 무시하고 server_write로 fail closed, BUNDLED 통합은 서버 소유 reported/config_schema 값을 사용 |
+| integration_prompt | integration_id, name(PK), title, description, arguments(JSONB 배열: name·description·required, 최대 32개·중복 금지), enabled; MCP `prompts/list`에서 발견한 프롬프트 템플릿(0044, ADR-045). 서버가 프롬프트를 지원하지 않으면 빈 목록 |
+| integration_resource | integration_id, uri(PK), name, title, description, mime_type(nullable), enabled; MCP `resources/list`에서 발견한 정적 리소스(0044, ADR-045) |
+| integration_resource_template | integration_id, uri_template(PK), name, title, description, mime_type(nullable), enabled; MCP `resources/templates/list`에서 발견한 URI 템플릿(0044, ADR-045). RFC 6570 단순 표현식 부분집합만 허용 |
 | mail_account | owner_id, label, mode(smtp_imap/smtp/imap), enabled, access_read, access_write, smtp/imap host·port·tls, username_cipher, password_cipher, created_at/updated_at |
 | mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |
@@ -158,7 +161,7 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | outbox | event_id unique, topic, payload/schema_version, trace_id, created_at, published_at, retry_state |
 | inbox_consumption | consumer, event_id, processed_at; unique(consumer,event_id) |
 | gateway_request | request_id unique, key_scope_hash, lifecycle_state, remote_id, started/ended, owner_epoch, unknown_status |
-MCP 위젯 지원은 수동 `widget_enabled` 플래그 없이 등록·업데이트·재발견 때 `widgets/list` 제공 여부와 `outputSchema` 도구 유무로 자동 판단한다(ADR-042). MCP가 `widgets/list`로 제공한 위젯은 `origin=mcp`, `tool_name` 없음으로 저장하고, `outputSchema` 도구마다 중립 모델이 생성한 템플릿은 `origin=neutral`, `tool_name`, `schema_fingerprint`로 도구와 1:1 저장한다. 위젯 지원 여부와 무관하게 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). `widget_registry.template_or_guideline`은 평문으로 저장하고, `message_part`·`widget_instance`의 렌더링 payload(정제 HTML·source·data)는 암호화해 저장한다. 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
+MCP 위젯 지원은 수동 `widget_enabled` 플래그 없이 등록·업데이트·재발견 때 `widgets/list` 제공 여부와 `outputSchema` 도구 유무로 자동 판단한다(ADR-042). MCP 프롬프트·리소스·리소스 템플릿은 연동별로 `integration_prompt`·`integration_resource`·`integration_resource_template`에 저장하며 연동 삭제 시 CASCADE로 함께 삭제한다. 모델에는 활성 연동별 읽기 전용 `<scope>.prompt.get`·`<scope>.resource.read` 도구로 노출하고 결과는 불신 데이터로 제한한다(ADR-045). MCP가 `widgets/list`로 제공한 위젯은 `origin=mcp`, `tool_name` 없음으로 저장하고, `outputSchema` 도구마다 중립 모델이 생성한 템플릿은 `origin=neutral`, `tool_name`, `schema_fingerprint`로 도구와 1:1 저장한다. 위젯 지원 여부와 무관하게 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). `widget_registry.template_or_guideline`은 평문으로 저장하고, `message_part`·`widget_instance`의 렌더링 payload(정제 HTML·source·data)는 암호화해 저장한다. 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
 
 번들 일정 MCP의 일정·할 일(VTODO)·리마인더는 DB 테이블이 아니라 설치 설정 YAML의 `server.mcp_schedule_data_dir`(기본 `./deploy/.smoke-secrets/schedule`) 아래 리소스별 JSON 파일(`<resource>.json`, `version: 1`)에 저장된다. 파일에는 개인 일정 원문이 애플리케이션 암호화 없이 들어가므로 파일 권한·볼륨 보호·백업 정책을 적용한다. 기존 `schedule` 테이블은 스케줄러 작업용이며 번들 일정 MCP 저장소와 구분한다.
 

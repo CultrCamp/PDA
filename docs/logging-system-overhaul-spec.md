@@ -1,7 +1,7 @@
 # PDA 로깅 시스템 전면 개선 스펙
 
 - **출처**: 2026-12-31 사용자 지시(`@to-spec`) — PDA 전 구성 요소의 로깅을 하나의 구조화된 아키텍처로 통합하고, `server.logging.*` 설정·부팅 시 기본값 보완·양방향 감사 연계를 도입한다.
-- **관련**: [FR-23](srs/FR-23.md), [NFR-10](srs/NFR.md), [ADR-045](adrs/ADR-045.md), [US-25](user_story/US-25.md), [SECURITY](SECURITY.md), [DEPLOYMENT](DEPLOYMENT.md), [logging-audit-work-order](logging-audit-work-order.md)
+- **관련**: [FR-23](srs/FR-23.md), [NFR-10](srs/NFR.md), [ADR-046](adrs/ADR-046.md), [US-26](user_story/US-26.md), [SECURITY](SECURITY.md), [DEPLOYMENT](DEPLOYMENT.md), [logging-audit-work-order](logging-audit-work-order.md)
 - **통합 이슈**: [#492 PDA 로깅 시스템 전면 개선 (통합 이슈)](https://github.com/CultrCamp/PDA/issues/492) — 하위 이슈 `LOG-01`~`LOG-44` (마일스톤 `v1.0.0`)
 - **상태**: 승인됨 (미구현·미검증)
 
@@ -23,7 +23,7 @@ PDA의 현재 로깅은 `apps/api/src/pda_api/server.py`의 `logging.basicConfig
 
 ## User Stories
 
-사용자 스토리는 [US-25 — PDA 로깅 시스템 전면 개선](user_story/US-25.md)에 있다. 공통 형식·레벨·컨텍스트 전파, 채팅·JSONC·LLM·도구·스트리밍·위젯·음성·기억·감정·성격·인증·설정·캐릭터·TTL·임시·알림, 오류 처리와 노이즈 제거, `server.logging.*` 설정과 부팅 보완, 양방향 감사 연계, 전후 비교 검증을 포함한 39개 스토리(`US-25.1`~`US-25.39`)로 정리한다.
+사용자 스토리는 [US-26 — PDA 로깅 시스템 전면 개선](user_story/US-26.md)에 있다. 공통 형식·레벨·컨텍스트 전파, 채팅·JSONC·LLM·도구·스트리밍·위젯·음성·기억·감정·성격·인증·설정·캐릭터·TTL·임시·알림, 오류 처리와 노이즈 제거, `server.logging.*` 설정과 부팅 보완, 양방향 감사 연계, 전후 비교 검증을 포함한 39개 스토리(`US-26.1`~`US-26.39`)로 정리한다.
 
 ## Implementation Decisions
 
@@ -269,27 +269,27 @@ ToolOutcome
 
 | 원문 및 승인 근거 | 보존할 동작·제약 | 변경 후 위치 또는 담당 이슈 | 처리 상태와 변경 승인 근거 | 검증 기준·증거 |
 | --- | --- | --- | --- | --- |
-| §1 패키지 경계 (Q1) | 표준 라이브러리만 사용하는 별도 로깅 패키지, 순환 import 금지 | 이 스펙 §1, ADR-045 | 신규 추가(2026-12-31 사용자 지시) | Seam 1, 의존성·import 검사 |
-| §2 `EventEnvelope` | 고정 필드 순서, schema version, UTC 시각, 단조 `duration_ms`, 허용 필드 | 이 스펙 §2, ADR-045 | 신규 추가 | Seam 1 |
+| §1 패키지 경계 (Q1) | 표준 라이브러리만 사용하는 별도 로깅 패키지, 순환 import 금지 | 이 스펙 §1, ADR-046 | 신규 추가(2026-12-31 사용자 지시) | Seam 1, 의존성·import 검사 |
+| §2 `EventEnvelope` | 고정 필드 순서, schema version, UTC 시각, 단조 `duration_ms`, 허용 필드 | 이 스펙 §2, ADR-046 | 신규 추가 | Seam 1 |
 | §3 Console/JSON 출력 | 1줄 콘솔 기본, JSON 옵션, 단일 루트 핸들러, Uvicorn 격리 | 이 스펙 §3 | 신규 추가 | Seam 1 |
 | §4 레벨·격리·비동기·`emit_once` | trace~error, SafeSink/SafeFormatter, 유계 큐, terminal 정확히 1회 | 이 스펙 §4 | 신규 추가 | Seam 1, Seam 4 |
 | §5 컨텍스트 전파 | `ContextVars`·`TraceCarrier`, 누락 ID 미생성, `spawn_branch` 병렬 격리 | 이 스펙 §5 | 신규 추가 | Seam 1, Seam 7 |
-| §6 `server.logging.*` 설정 (Q2) | 레거시 4개 키 마이그레이션, 독립 콘텐츠 토글 기본 비활성, 검증 | 이 스펙 §6, ADR-045 | 신규 추가 | Seam 2 |
-| §7 부팅 기본값 보완 (Q2) | 부팅 전용, advisory lock, 원자적 `0600` 교체, 쓰기 불가 시 읽기 전용 저하 | 이 스펙 §7, ADR-045 | 신규 추가 | Seam 2 |
-| §8 프라이버시·콘텐츠 sink (Q4) | 기본 비활성 독립 토글, 격리 `0600` sink, 경로·예외·해시 마스킹 | 이 스펙 §8, ADR-045, [SECURITY](SECURITY.md) | 신규 추가, 기존 FR-23·ADR-003 추가 승인 유지 | Seam 3 |
+| §6 `server.logging.*` 설정 (Q2) | 레거시 4개 키 마이그레이션, 독립 콘텐츠 토글 기본 비활성, 검증 | 이 스펙 §6, ADR-046 | 신규 추가 | Seam 2 |
+| §7 부팅 기본값 보완 (Q2) | 부팅 전용, advisory lock, 원자적 `0600` 교체, 쓰기 불가 시 읽기 전용 저하 | 이 스펙 §7, ADR-046 | 신규 추가 | Seam 2 |
+| §8 프라이버시·콘텐츠 sink (Q4) | 기본 비활성 독립 토글, 격리 `0600` sink, 경로·예외·해시 마스킹 | 이 스펙 §8, ADR-046, [SECURITY](SECURITY.md) | 신규 추가, 기존 FR-23·ADR-003 추가 승인 유지 | Seam 3 |
 | §9 채팅 수명주기·terminal summary | 턴 이벤트, `wall_ms`/`child_sum_ms`/`parallel_overlap_ms`, `emit_once` | 이 스펙 §9 | 신규 추가 | Seam 4 |
 | §10 JSONC 파서 진단 | `version`/`chat`/`voice`/`parts`/레거시 `widget`/`parts_error`/복구 진단, 파서·프롬프트 불변 | 이 스펙 §10, [reply-format-spec](reply-format-spec.md) 유지 | 신규 추가, 응답 포맷 변경 없음 | Seam 4, `tests/test_reply_format.py` |
 | §11 LLM·Gateway 지표 | monotonic TTFT·지연, 슬롯 이력, 취소·종료 확인 구분 | 이 스펙 §11 | 신규 추가 | Seam 4 |
-| §12 도구 10개 outcome·요약 | `proposed`~`unknown` 10개 상태, 구조화 요약, 자동 재시도 금지, 해시 미확산 | 이 스펙 §12, ADR-045 | 신규 추가 | Seam 4 |
+| §12 도구 10개 outcome·요약 | `proposed`~`unknown` 10개 상태, 구조화 요약, 자동 재시도 금지, 해시 미확산 | 이 스펙 §12, ADR-046 | 신규 추가 | Seam 4 |
 | §13 스트리밍 세션 요약 | 세션 시작·종료·실패·취소, 프레임·delta 집계, 지연 청크 폐기 | 이 스펙 §13 | 신규 추가 | Seam 4 |
 | §14 위젯 단계별 실패 | lookup~persist 단계와 안전한 reason, 원문·해시 제외 | 이 스펙 §14 | 신규 추가 | Seam 4 |
 | §15 STT/TTS | RTF·TTFA, 재생 지연 분리, 오디오·Base64 미기록 | 이 스펙 §15 | 신규 추가 | Seam 4 |
 | §16 기억·감정·성격·인증·설정·캐릭터·TTL·임시·알림 | delta 전용·no-op 억제, 감사 필드·버전, TTL 건수, 알림 추적 | 이 스펙 §16 | 신규 추가, 작업지시서 요구 유지 | Seam 5 |
-| §17 `logging_audit`·오류·노이즈 (Q3) | `AuditCoordinator`+`LoggingAuditBridge`+`LoggingAuditView`, 3겹 루프 방지, 단일 스택 트레이스 | 이 스펙 §17, ADR-045 | 신규 추가 | Seam 6, Seam 7 |
-| Q1 패키지·의존성 결정 | `pda-logging` 별도 패키지, 표준 라이브러리 전용 | 이 스펙 §1, ADR-045 대안 표 | 승인된 결정 | Seam 1 |
-| Q2 설정·보완 결정 | 레거시 마이그레이션 + 부팅 시 기본값 보완 | 이 스펙 §6~§7, ADR-045 대안 표 | 승인된 결정 | Seam 2 |
-| Q3 감사 연계 결정 | 로거 직접 감사 쓰기·새 통합 테이블 대신 명시적 브리지·읽기 모델 | 이 스펙 §17, ADR-045 대안 표 | 승인된 결정 | Seam 6 |
-| Q4 콘텐츠 보호 결정 | 기본 `false` 독립 토글 + 격리 `0600` 콘텐츠 sink | 이 스펙 §8, ADR-045 대안 표 | 승인된 결정 | Seam 3 |
+| §17 `logging_audit`·오류·노이즈 (Q3) | `AuditCoordinator`+`LoggingAuditBridge`+`LoggingAuditView`, 3겹 루프 방지, 단일 스택 트레이스 | 이 스펙 §17, ADR-046 | 신규 추가 | Seam 6, Seam 7 |
+| Q1 패키지·의존성 결정 | `pda-logging` 별도 패키지, 표준 라이브러리 전용 | 이 스펙 §1, ADR-046 대안 표 | 승인된 결정 | Seam 1 |
+| Q2 설정·보완 결정 | 레거시 마이그레이션 + 부팅 시 기본값 보완 | 이 스펙 §6~§7, ADR-046 대안 표 | 승인된 결정 | Seam 2 |
+| Q3 감사 연계 결정 | 로거 직접 감사 쓰기·새 통합 테이블 대신 명시적 브리지·읽기 모델 | 이 스펙 §17, ADR-046 대안 표 | 승인된 결정 | Seam 6 |
+| Q4 콘텐츠 보호 결정 | 기본 `false` 독립 토글 + 격리 `0600` 콘텐츠 sink | 이 스펙 §8, ADR-046 대안 표 | 승인된 결정 | Seam 3 |
 | [FR-23](srs/FR-23.md) LLM 사용량/TTFT/오류, STT/TTS, 도구/큐/기억/모니터링/알림 계측 | 기존 계측 요구와 민감 원문 비기록, 사용자 선택 LLM 대화 로그 기본 OFF·ON 시 전문 보존 | FR-23 유지, 이 스펙 §8·§9·§11·§15·§16, ADR-003 추가 승인 | 유지·구체화 | Seam 3, Seam 4, Seam 5 |
 | [NFR-10](srs/NFR.md) 관측성/로그 비밀 미노출/감사 추적 | 운영 로그·감사·메트릭의 비밀·원문 제외와 추적 가능성 | NFR-10 유지, 이 스펙 §2·§8·§17 | 유지·구체화 | Seam 3, Seam 6 |
 | [#269](https://github.com/CultrCamp/PDA/issues/269) 사용자 선택 LLM 원문 로그와 일반 로그 보호 | `chat_logging` ON 시 요청·미필터 응답 전문 보존, 그 외 로그 보호 | 이 스펙 §8, §6, §7 | 유지(작업지시서 통합) | Seam 3 |

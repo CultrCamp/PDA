@@ -51,6 +51,9 @@ def _app_with_store(
     widget_definitions: list[dict[str, object]] | None = None,
     tool_definitions: list[dict[str, object]] | None = None,
     oauth_transport: httpx2.AsyncBaseTransport | None = None,
+    prompt_definitions: list[dict[str, object]] | None = None,
+    resource_definitions: list[dict[str, object]] | None = None,
+    resource_template_definitions: list[dict[str, object]] | None = None,
 ) -> tuple[TestClient, UUID, InMemoryIntegrationStore, MCPManager]:
     owner_id = uuid4()
 
@@ -96,8 +99,20 @@ def _app_with_store(
     async def widgets(integration, config):
         return definitions
 
+    async def prompts(integration, config):
+        return list(prompt_definitions or [])
+
+    async def resources(integration, config):
+        return list(resource_definitions or [])
+
+    async def resource_templates(integration, config):
+        return list(resource_template_definitions or [])
+
     manager.discover = discover
     manager.discover_widgets = widgets
+    manager.discover_prompts = prompts
+    manager.discover_resources = resources
+    manager.discover_resource_templates = resource_templates
     return _client_for_manager(manager, owner_id), owner_id, store, manager
 
 
@@ -723,3 +738,76 @@ def test_integration_writes_require_origin() -> None:
     client, _owner = _app()
     with client:
         assert client.post("/api/v1/integrations", json=_http_body()).status_code == 403
+
+
+def test_integration_api_exposes_prompts_resources_and_templates() -> None:
+    client, _owner, _store, _manager = _app_with_store(
+        prompt_definitions=[
+            {
+                "name": "review",
+                "title": "Code review",
+                "description": "Review code",
+                "arguments": [
+                    {"name": "code", "description": "Code", "required": True}
+                ],
+            }
+        ],
+        resource_definitions=[
+            {
+                "uri": "contained://servers",
+                "name": "Managed servers",
+                "description": "Server list",
+                "mimeType": "application/json",
+            }
+        ],
+        resource_template_definitions=[
+            {
+                "uriTemplate": "contained://servers/{name}",
+                "name": "Server detail",
+                "mimeType": "application/json",
+            }
+        ],
+    )
+    with client:
+        created = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert created.status_code == 201
+        integration_id = created.json()["id"]
+        prompts = client.get(
+            f"/api/v1/integrations/{integration_id}/prompts"
+        )
+        assert prompts.status_code == 200
+        prompt_items = prompts.json()["items"]
+        assert [item["name"] for item in prompt_items] == ["review"]
+        assert prompt_items[0]["arguments"] == [
+            {"name": "code", "description": "Code", "required": True}
+        ]
+        resources = client.get(
+            f"/api/v1/integrations/{integration_id}/resources"
+        )
+        assert resources.status_code == 200
+        resource_body = resources.json()
+        assert [item["uri"] for item in resource_body["items"]] == [
+            "contained://servers"
+        ]
+        assert [item["uri_template"] for item in resource_body["templates"]] == [
+            "contained://servers/{name}"
+        ]
+        # Disabled integrations return empty primitive lists.
+        updated = client.patch(
+            f"/api/v1/integrations/{integration_id}",
+            json={"enabled": False},
+            headers=_headers(client),
+        )
+        assert updated.status_code == 200
+        assert (
+            client.get(f"/api/v1/integrations/{integration_id}/prompts").json()[
+                "items"
+            ]
+            == []
+        )
+        disabled_resources = client.get(
+            f"/api/v1/integrations/{integration_id}/resources"
+        ).json()
+        assert disabled_resources == {"items": [], "templates": []}

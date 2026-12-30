@@ -286,6 +286,12 @@ _SERVER_SAFE_RESULT_FIELDS: frozenset[str] = frozenset(
         "local",
         "offset_seconds",
         "epoch_seconds",
+        "messages",
+        "contents",
+        "role",
+        "type",
+        "mime_type",
+        "omitted",
     }
 )
 
