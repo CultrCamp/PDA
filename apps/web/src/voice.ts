@@ -1,3 +1,5 @@
+import type { ChatMode } from './devicePrefs';
+
 export type VoiceOptions = {
   sample_rate: 24000;
   speech?: boolean;
@@ -39,14 +41,23 @@ const TTS_FAILURE_REASONS: Record<string, string> = {
   audio_limit: '음성 응답이 길이 한도를 초과했습니다',
 };
 
-export function voiceFailedMessage(payload: Payload) {
+export function voiceFallbackHint(mode: ChatMode) {
+  return mode === 'voice' ? 'Normal 모드에서 텍스트를 사용하세요.' : '텍스트를 사용하세요.';
+}
+
+export function voiceFailedMessage(payload: Payload, mode: ChatMode = 'normal') {
   if (payload.stage === 'stt' && payload.code === 'empty_transcript') {
     return '음성을 인식하지 못했습니다. 다시 말씀해 주세요.';
   }
   if (payload.stage === 'tts') {
     const code = typeof payload.code === 'string' ? payload.code : 'provider_error';
     const reason = TTS_FAILURE_REASONS[code] ?? '알 수 없는 오류';
-    return `음성 합성에 실패했습니다. (${reason}) 텍스트로 확인하세요.`;
+    return mode === 'voice'
+      ? `음성 합성에 실패했습니다. (${reason}) 응답 텍스트는 대화 영역에서 확인할 수 있습니다.`
+      : `음성 합성에 실패했습니다. (${reason}) 텍스트로 확인하세요.`;
+  }
+  if (mode === 'voice') {
+    return `음성 처리에 실패했습니다. ${voiceFallbackHint(mode)}`;
   }
   return '음성 처리에 실패했습니다. 텍스트 응답을 확인하세요.';
 }

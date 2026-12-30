@@ -4,6 +4,7 @@ import type { SpeechPlanPayload } from "./speechPlan.ts";
 import { publishSpeechCue } from "./speechSync.ts";
 import type { SpeechDirectionCue } from "./speechSync.ts";
 import { speechChunkAudio, voiceFailedMessage } from "./voice.ts";
+import type { ChatMode } from "./devicePrefs";
 
 export const MAX_PENDING_PLANS = 16;
 const MAX_ENDED_GENERATIONS = 64;
@@ -22,6 +23,7 @@ export interface SpeechPlayer {
 export type SpeechPerformanceOptions = {
   player: SpeechPlayer;
   owner: string;
+  failureMode?: ChatMode;
   onStatus?: (status: string) => void;
   publishCue?: (owner: string, cue: SpeechDirectionCue | null) => void;
   scheduleFrame?: (callback: () => void) => number;
@@ -76,6 +78,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export class SpeechPerformance {
   private readonly player: SpeechPlayer;
   private readonly owner: string;
+  private readonly failureMode: ChatMode;
   private readonly onStatus: ((status: string) => void) | undefined;
   private readonly publishCue: (owner: string, cue: SpeechDirectionCue | null) => void;
   private readonly scheduleFrame: (callback: () => void) => number;
@@ -95,6 +98,7 @@ export class SpeechPerformance {
   constructor(options: SpeechPerformanceOptions) {
     this.player = options.player;
     this.owner = options.owner;
+    this.failureMode = options.failureMode ?? "normal";
     this.onStatus = options.onStatus;
     this.publishCue = options.publishCue ?? publishSpeechCue;
     this.scheduleFrame = options.scheduleFrame ?? defaultScheduleFrame;
@@ -330,7 +334,7 @@ export class SpeechPerformance {
     const generationId = this.eventGeneration(payload, event.generationId);
     if (!this.admitGeneration(generationId)) return;
     this.markActiveEnded();
-    this.player.stop(voiceFailedMessage(payload));
+    this.player.stop(voiceFailedMessage(payload, this.failureMode));
     this.clearState();
     this.emit(null);
   }

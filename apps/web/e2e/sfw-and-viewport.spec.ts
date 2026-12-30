@@ -110,12 +110,23 @@ test("voice assistant mode keeps only the PTT input, persists, and restores Norm
       page.getByRole("button", { name: "음성 녹음 시작", exact: true }),
     ).toBeVisible();
     await expect(
+      page.getByText("음성 인식을 사용할 수 없습니다. Normal 모드에서 텍스트를 사용하세요."),
+    ).toBeVisible();
+    await expect(
       page.getByRole("button", { name: "음성 어시스턴트 모드", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
     await expect
       .poll(() => page.evaluate(() => window.localStorage.getItem("pda:chat-mode")))
       .toBe("voice");
     await page.screenshot({ path: "test-results/voice-assistant-mode.png", fullPage: true });
+
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "voice");
+    await expect(page.getByRole("textbox", { name: "메시지" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "음성 녹음 시작", exact: true }),
+    ).toBeVisible();
+    await page.screenshot({ path: "test-results/voice-assistant-mode-fold.png", fullPage: true });
 
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "voice");
@@ -144,6 +155,62 @@ test("voice assistant mode keeps only the PTT input, persists, and restores Norm
     await expect(page.getByRole("button", { name: "화면 공유", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "전송", exact: true })).toBeVisible();
   } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
+test("voice assistant mode discards an attachment upload that completes after switching", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await prepareOwnerAndProvider(page, meta);
+    await openCompanion(page, meta);
+
+    let releaseUpload!: () => void;
+    const uploadGate = new Promise<void>((resolve) => {
+      releaseUpload = resolve;
+    });
+    await page.route("**/api/v1/attachments", async (route) => {
+      if (route.request().method() === "POST") {
+        await uploadGate;
+      }
+      await route.continue();
+    });
+    const uploadStarted = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/v1/attachments",
+    );
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "race.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("race"),
+    });
+    await uploadStarted;
+
+    await page.getByRole("button", { name: "음성 어시스턴트 모드", exact: true }).click();
+    await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "voice");
+    const deleted = page.waitForRequest(
+      (request) =>
+        request.method() === "DELETE" &&
+        new URL(request.url()).pathname.startsWith("/api/v1/attachments/"),
+    );
+    releaseUpload();
+    await deleted;
+
+    await page.getByRole("button", { name: "Normal", exact: true }).click();
+    await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "normal");
+    await expect(page.locator(".attachment-list")).toHaveCount(0);
+    await expect(page.getByText("race.txt")).toHaveCount(0);
+  } finally {
+    await page.unroute("**/api/v1/attachments").catch(() => {});
     if (child !== undefined && meta !== undefined) {
       stopRealServerHarness(child, meta.workdir);
     }

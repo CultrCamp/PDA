@@ -89,15 +89,16 @@ export function ChatComposer({
   capture,
 }: ChatComposerProps) {
   const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const noticeElement = notice ? (
+    <p className="notice" role="alert">
+      {notice}
+    </p>
+  ) : null;
 
   if (chatMode === "voice") {
     return (
       <footer className="chat-composer chat-composer-voice" data-mode="voice">
-        {notice && (
-          <p className="notice" role="alert">
-            {notice}
-          </p>
-        )}
+        {noticeElement}
         <div className="composer-voice-only">
           <VoiceControls
             disabled={voice.disabled}
@@ -176,11 +177,7 @@ export function ChatComposer({
 
   return (
     <footer className="chat-composer">
-      {notice && (
-        <p className="notice" role="alert">
-          {notice}
-        </p>
-      )}
+      {noticeElement}
       <form onSubmit={onSubmit}>
         <label htmlFor="draft" className="sr-only">
           메시지

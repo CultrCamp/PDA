@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VoiceSession, speechChunkAudio, voiceFailedMessage } from '../src/voice.ts';
+import { VoiceSession, speechChunkAudio, voiceFailedMessage, voiceFallbackHint } from '../src/voice.ts';
 test('cancel invalidates a generation and rejects late transcript status', () => {
  const frames: string[] = []; let statuses = 0;
  const voice = new VoiceSession(frame => frames.push(frame), () => { statuses++; });
@@ -102,6 +102,25 @@ test('voice failure messages distinguish empty transcripts and TTS failure codes
  assert.equal(unknown, '음성 합성에 실패했습니다. (알 수 없는 오류) 텍스트로 확인하세요.');
  assert.ok(!unknown.includes('unexpected_code'));
  assert.ok(!unknown.includes('코드:'));
+});
+test('voice assistant mode failure messages point to Normal mode text input', () => {
+ assert.equal(
+  voiceFallbackHint('voice'),
+  'Normal 모드에서 텍스트를 사용하세요.',
+ );
+ assert.equal(voiceFallbackHint('normal'), '텍스트를 사용하세요.');
+ assert.equal(
+  voiceFailedMessage({stage: 'stt', code: 'timeout'}, 'voice'),
+  '음성 처리에 실패했습니다. Normal 모드에서 텍스트를 사용하세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'stt', code: 'empty_transcript'}, 'voice'),
+  '음성을 인식하지 못했습니다. 다시 말씀해 주세요.',
+ );
+ assert.equal(
+  voiceFailedMessage({stage: 'tts', code: 'not_configured'}, 'voice'),
+  '음성 합성에 실패했습니다. (음성 합성이 설정되지 않았습니다) 응답 텍스트는 대화 영역에서 확인할 수 있습니다.',
+ );
 });
 test('event handler failures are reported to console without payload data', () => {
  const logged: unknown[][] = [];
