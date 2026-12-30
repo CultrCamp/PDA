@@ -116,7 +116,7 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `log_file` | — | No | Log file path; when set, logs are appended to this file with size-based rotation |
 | `log_max_bytes` | `10485760` (10 MiB) | No | Maximum log file size in bytes before rotation (1024–1073741824) |
 | `log_backup_count` | `5` | No | Number of rotated files kept as `<log_file>.1` … `<log_file>.N` (0–100) |
-| `chat_logging` | `false` | No | Log raw chat request/response text |
+| `chat_logging` | `false` | No | Log raw chat request/response data (including tool-call attempts, voice, and widget parts) |
 | `llm_timeout_seconds` | `60` | No | LLM request timeout |
 | `llm_connect_timeout_seconds` | `10` | No | LLM connection timeout |
 | `tool_call_ttl` | `300` | No | Tool call authorization lifetime |
