@@ -148,3 +148,5 @@ TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, env
 공개 전 소스/asset license, secret scan(현재 파일+Git history), 개인 도메인/호스트/토큰/기억/설정 제거, 라이선스 attribution와 대응 소스 의무 검증. 유출 의심 자격 증명은 즉시 교체.
 
 캐릭터 생성/설정/전환·핵심 편집·바인딩 설정/패키지 작업도 actor/character/version/generation/outcome로 감사한다. 위젯 렌더·MCP 데이터 도구 호출·템플릿/가이드라인 변경은 tool_call·audit_event에 통합 id, 위젯/템플릿 해시, sanitize 결과를 원문·비밀 없이 기록한다. MCP 스키마 저장·출력 검증 실패·중립 위젯 생성 시도/결과도 스키마·템플릿 해시와 오류 코드만 기록하고 도구 설명·스키마·출력 원문과 비밀은 남기지 않는다. 원문·오디오·비밀을 넣지 않고 사용량/표현 손실·폴백·terminal 상태만 필요한 범위로 기록한다. 실제 제공자 테스트/미리 듣기는 명시 허용 범위와 비용 정책에서 수행하며 CI는 Mock을 사용한다. 본 문서는 승인 설계의 동기화이며 공격/실기기 검증 통과를 주장하지 않는다.
+
+운영 로그와 감사 연결([ADR-046](adrs/ADR-046.md), [로깅 시스템 전면 개선 스펙](logging-system-overhaul-spec.md))은 `logging_audit`와의 양방향 브리지를 도입하되 append-only 감사 내구성, 상태 변경과 감사의 같은 트랜잭션 또는 비민감 durable receipt 의미, 3중 순환 기록 방지를 유지한다. 원문·비밀은 감사 경계를 넘어 기록하지 않는다. 민감 내용 캡처(`server.logging.chat_logging`과 독립 내용 토글, 모두 기본 `false`)는 운영·감사 파이프라인과 물리적으로 분리된 `0600` content sink를 사용하며 임시 모드에서는 억제한다.
