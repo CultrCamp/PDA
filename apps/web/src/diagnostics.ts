@@ -1,4 +1,4 @@
-import { csrfToken } from "./authApi.ts";
+import { DEVICE_PROOF_HEADER, csrfToken, deviceProofHeader } from "./authApi.ts";
 import { ChatRequestError, chatRequest } from "./chat.ts";
 
 export type CaptureStreamKind = "conversation" | "agentic_task_run";
@@ -349,14 +349,15 @@ export async function downloadCaptureExport(
   options: { redacted?: boolean } = {},
 ): Promise<string> {
   const redacted = options.redacted ?? false;
-  const response = await fetch(
-    `/api/v1/diagnostics/context/streams/${kind}/${encodeURIComponent(streamId)}/export?redacted=${redacted ? "true" : "false"}`,
-    {
-      method: "GET",
-      cache: "no-store",
-      headers: { "X-CSRF-Token": csrfToken() },
-    },
-  );
+  const exportUrl = `/api/v1/diagnostics/context/streams/${kind}/${encodeURIComponent(streamId)}/export?redacted=${redacted ? "true" : "false"}`;
+  const proof = await deviceProofHeader("GET", exportUrl);
+  const headers: Record<string, string> = { "X-CSRF-Token": csrfToken() };
+  if (proof) headers[DEVICE_PROOF_HEADER] = proof;
+  const response = await fetch(exportUrl, {
+    method: "GET",
+    cache: "no-store",
+    headers,
+  });
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as {
       code?: string;

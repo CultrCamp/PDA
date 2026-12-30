@@ -14,7 +14,15 @@ import { SettingsFrame } from "./SettingsFrame";
 import { SettingsHub } from "./SettingsHub";
 import { SetupWizard } from "./SetupWizard";
 import type { SetupStatus } from "./setupApi";
-import { command, passkey } from "./authApi";
+import {
+  authenticatedFetch,
+  command,
+  deviceTrustKindMessage,
+  onDeviceAuthIssue,
+  passkey,
+} from "./authApi";
+import type { DeviceTrustErrorKind } from "./authApi";
+import { setActiveDeviceBinding } from "./deviceKey.ts";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
 import {
   isSettingsPath,
@@ -36,7 +44,48 @@ import {
 import { AuthLayout, MobileTopBar, ReadySoonView } from "./ui/shell";
 import { Button } from "./ui/primitives";
 
-type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
+export type DeviceKeyState = "none" | "active" | "retired" | "revoked" | "missing";
+
+export type Status = {
+  mode: "enforce" | "disabled";
+  authenticated: boolean;
+  setup_pending: boolean;
+  recovery_pending?: boolean;
+  warning?: string;
+  device_trusted?: boolean;
+  assurance_level?: number;
+  step_up_required?: boolean;
+  device_key_state?: DeviceKeyState;
+  device_id?: string | null;
+  session_id?: string | null;
+};
+
+/**
+ * Mirror the server-reported session assurance into the in-memory Device
+ * binding. Level 0, unauthenticated, revoked and logout states clear it; a
+ * Level 0 login is never promoted automatically.
+ */
+export function syncDeviceBindingFromStatus(
+  status: Partial<Status> | null | undefined,
+): void {
+  if (
+    status?.authenticated === true &&
+    typeof status.assurance_level === "number" &&
+    status.assurance_level >= 1 &&
+    typeof status.device_id === "string" &&
+    status.device_id !== "" &&
+    typeof status.session_id === "string" &&
+    status.session_id !== "" &&
+    status.device_key_state !== "revoked"
+  ) {
+    setActiveDeviceBinding({
+      deviceId: status.device_id,
+      sessionId: status.session_id,
+    });
+    return;
+  }
+  setActiveDeviceBinding(null);
+}
 
 export function AuthGate({ children }: { children: ReactNode }) {
   useAppearance();
@@ -49,10 +98,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [page, setPage] = useState(location.pathname);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null | undefined>(undefined);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  const [deviceIssue, setDeviceIssue] = useState<DeviceTrustErrorKind | null>(null);
   const [online, setOnline] = useState(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
   );
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  const deviceIssueRef = useRef<DeviceTrustErrorKind | null>(null);
   const { busy, error, setError, run } = useCommandAction(() => refreshRef.current());
 
   useEffect(() => {
@@ -68,17 +119,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const response = await fetch("/api/v1/auth/status", { cache: "no-store" });
+      const response = await authenticatedFetch("/api/v1/auth/status", { cache: "no-store" });
       // Existing isolated chat fixtures do not install the authentication module.
-      if (response.status === 404) { setLegacy(true); return; }
+      if (response.status === 404) { setLegacy(true); setActiveDeviceBinding(null); return; }
       if (!response.ok) throw new Error("인증 서비스에 연결할 수 없습니다.");
       const next = await response.json() as Status;
       setStatus(next);
+      if (deviceIssueRef.current === null) {
+        syncDeviceBindingFromStatus(next);
+      } else {
+        // A device recovery is pending; never restore a broken Level 1 binding
+        // until the user completes a fresh login.
+        setActiveDeviceBinding(null);
+      }
       setUnavailable(false);
       const signedIn = next.authenticated || (next.mode === "disabled" && !next.setup_pending);
       if (signedIn) {
         try {
-          const setupResponse = await fetch("/api/v1/setup/status", { cache: "no-store" });
+          const setupResponse = await authenticatedFetch("/api/v1/setup/status", { cache: "no-store" });
           setSetupStatus(setupResponse.ok ? await setupResponse.json() as SetupStatus : null);
         } catch {
           setSetupStatus(null);
@@ -101,6 +159,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
   refreshRef.current = refresh;
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    return onDeviceAuthIssue((kind) => {
+      const previous = deviceIssueRef.current;
+      deviceIssueRef.current = kind;
+      setDeviceIssue(kind);
+      const message = deviceTrustKindMessage(kind);
+      if (message) setError(message);
+      if (previous !== kind) void refreshRef.current();
+    });
+  }, [setError]);
   useEffect(() => {
     const syncPath = () => setPage(location.pathname);
     window.addEventListener("popstate", syncPath);
@@ -168,7 +236,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
+  const loggedIn = !deviceIssue && (status?.authenticated || (status?.mode === "disabled" && !status.setup_pending));
 
   if (loggedIn && !settingsPath && !setup && !licenses && !unavailable) {
     return (
@@ -224,7 +292,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
           ) : server ? (
             <ServerSettings status={setupStatus} onRefresh={refresh} />
           ) : security ? (
-            <SecuritySettings onChanged={refresh} />
+            <SecuritySettings
+              onChanged={refresh}
+              deviceStatus={{
+                deviceTrusted: status?.device_trusted,
+                assuranceLevel: status?.assurance_level,
+                stepUpRequired: status?.step_up_required,
+                deviceKeyState: status?.device_key_state,
+                deviceId: status?.device_id,
+                sessionId: status?.session_id,
+              }}
+            />
           ) : diagnostics ? (
             <DiagnosticsSettings />
           ) : automation ? (
@@ -287,6 +365,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
               await command("recover", { code });
               setCode("");
               await passkey("register-options", {}, passkeyLabel());
+              deviceIssueRef.current = null;
+              setDeviceIssue(null);
               navigate("/settings/security");
             })
           }
@@ -329,6 +409,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
           onLogin={() =>
             void run(async () => {
               await passkey("login-options");
+              deviceIssueRef.current = null;
+              setDeviceIssue(null);
               navigate(returnPath);
             })
           }

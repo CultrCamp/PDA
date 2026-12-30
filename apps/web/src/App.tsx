@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AvatarMotionState } from "@pda/live2d-adapter";
+import { authenticatedFetch } from "./authApi.ts";
 import { AvatarStage } from "./AvatarStage";
 import {
   chatRequest,
@@ -338,7 +339,7 @@ export function App() {
   // Detect TTS capability so expression degrades when voice output is unavailable.
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/v1/voice/capabilities", {
+    void authenticatedFetch("/api/v1/voice/capabilities", {
       cache: "no-store",
       signal: controller.signal,
     })

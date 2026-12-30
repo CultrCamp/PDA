@@ -1,4 +1,4 @@
-import { csrfToken } from "./authApi";
+import { csrfToken, withDeviceProofHeaders } from "./authApi.ts";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
 export type DecisionProviderCapability = "decision";
@@ -265,17 +265,20 @@ export class ProviderRequestError extends Error {
 }
 
 export async function providerApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
-  if (init.method && init.method !== "GET" && init.method !== "HEAD") {
+  if (method !== "GET" && method !== "HEAD") {
     headers.set("X-CSRF-Token", csrfToken());
   }
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(`/api/v1/providers${path}`, {
+  const url = `/api/v1/providers${path}`;
+  const proofHeaders = await withDeviceProofHeaders(method, url, headers);
+  const response = await fetch(url, {
     ...init,
     cache: "no-store",
-    headers,
+    headers: proofHeaders,
   });
   if (!response.ok) {
     let message = "Provider 요청을 처리할 수 없습니다.";

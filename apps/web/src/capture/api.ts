@@ -1,3 +1,5 @@
+import { withDeviceProofHeaders } from "../authApi.ts";
+
 export const VISION_FRAME_TIMEOUT_MS = 12_000;
 export const VISION_UNAVAILABLE_MESSAGE = "Vision 미설정 · 텍스트만 전송";
 export const VISION_FAILURE_MESSAGE = "프레임 분석 실패 · 텍스트만 전송";
@@ -58,10 +60,14 @@ function csrfToken(): string {
   );
 }
 
-function csrfHeaders(extra?: Record<string, string>): Headers {
+async function csrfHeaders(
+  method: string,
+  url: string,
+  extra?: Record<string, string>,
+): Promise<Headers> {
   const headers = new Headers(extra);
   headers.set("X-CSRF-Token", csrfToken());
-  return headers;
+  return withDeviceProofHeaders(method, url, headers);
 }
 
 export async function readVisionCapabilities(
@@ -69,10 +75,11 @@ export async function readVisionCapabilities(
   signal?: AbortSignal,
 ): Promise<VisionCapabilities> {
   try {
-    const response = await fetchImpl("/api/v1/vision/capabilities", {
+    const url = "/api/v1/vision/capabilities";
+    const response = await fetchImpl(url, {
       method: "GET",
       cache: "no-store",
-      headers: csrfHeaders(),
+      headers: await csrfHeaders("GET", url),
       signal,
     });
     if (!response.ok) return { available: false };
@@ -106,10 +113,11 @@ export async function analyzeFrame(
 
   let response: Response;
   try {
-    response = await fetchImpl("/api/v1/vision/frames", {
+    const url = "/api/v1/vision/frames";
+    response = await fetchImpl(url, {
       method: "POST",
       cache: "no-store",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
+      headers: await csrfHeaders("POST", url, { "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
       signal: combined,
     });
@@ -143,11 +151,12 @@ export async function cancelCaptureSession(
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
   try {
-    await fetchImpl(`/api/v1/vision/frames/sessions/${encodeURIComponent(sessionId)}`, {
+    const url = `/api/v1/vision/frames/sessions/${encodeURIComponent(sessionId)}`;
+    await fetchImpl(url, {
       method: "DELETE",
       cache: "no-store",
       keepalive: true,
-      headers: csrfHeaders(),
+      headers: await csrfHeaders("DELETE", url),
     });
   } catch {
     // Best-effort cleanup: never retried.

@@ -1,3 +1,5 @@
+import { withDeviceProofHeaders } from "./authApi.ts";
+
 export type RuntimeInfo = {
   readonly debug: boolean;
   readonly git_hash: string | null;
@@ -18,10 +20,12 @@ export async function readRuntimeInfo(
   signal?: AbortSignal,
 ): Promise<RuntimeInfo | null> {
   try {
+    const headers = await withDeviceProofHeaders("GET", "/api/v1/runtime");
     const response = await fetchImpl("/api/v1/runtime", {
       method: "GET",
       cache: "no-store",
       signal,
+      headers,
     });
     if (!response.ok) return null;
     const data: unknown = await response.json();

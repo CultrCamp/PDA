@@ -1,4 +1,4 @@
-import { csrfToken } from "./authApi";
+import { csrfToken, withDeviceProofHeaders } from "./authApi.ts";
 
 export type ServerTimezoneView = {
   timezone: string;
@@ -101,7 +101,9 @@ async function request(
 ): Promise<ServerTimezoneView> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, cache: "no-store" });
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers = await withDeviceProofHeaders(method, url, init.headers);
+    response = await fetch(url, { ...init, cache: "no-store", headers });
   } catch (error) {
     if (signal?.aborted || isAbortError(error)) throw error;
     throw new ServerTimezoneRequestError(

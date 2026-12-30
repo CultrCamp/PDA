@@ -1,4 +1,4 @@
-import { csrfToken } from "./authApi.ts";
+import { csrfToken, withDeviceProofHeaders } from "./authApi.ts";
 import type { OpsDiagnostics } from "./slotDiagnostics";
 import type { CharacterBundle } from "./characters";
 import { isChatEvent, isOwnerEvent } from "./events.ts";
@@ -143,9 +143,17 @@ export class ChatRequestError extends Error {
 export async function chatRequest<T>(path: string, options?: RequestInit, timeoutMs = 7000): Promise<T> {
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const method = (options?.method ?? "GET").toUpperCase();
   const headers = new Headers(options?.headers);
   headers.set("X-CSRF-Token", csrfToken());
-  const response = await fetch(`/api/v1${path}`, { cache: "no-store", ...options, headers, signal });
+  const url = `/api/v1${path}`;
+  const proofHeaders = await withDeviceProofHeaders(method, url, headers);
+  const response = await fetch(url, {
+    cache: "no-store",
+    ...options,
+    headers: proofHeaders,
+    signal,
+  });
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as {
       code?: string;

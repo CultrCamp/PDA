@@ -1,21 +1,110 @@
 import { useCallback, useEffect, useState } from "react";
-import { command, passkey } from "./authApi";
+import {
+  authErrorCode,
+  command,
+  deviceTrustErrorMessage,
+  passkey,
+  registerTrustedDevice,
+} from "./authApi";
+import { getDeviceKeyState, isDeviceKeySupported } from "./deviceKey.ts";
 import { useCommandAction } from "./useCommandAction";
 import { Button } from "./ui/primitives";
 
 type Item = { id: string; label?: string; current?: boolean };
 
+export type DeviceKeyState = "none" | "active" | "retired" | "revoked" | "missing";
+
+export interface DeviceTrustStatus {
+  readonly deviceTrusted?: boolean;
+  readonly assuranceLevel?: number;
+  readonly stepUpRequired?: boolean;
+  readonly deviceKeyState?: DeviceKeyState;
+  readonly deviceId?: string | null;
+  readonly sessionId?: string | null;
+}
+
+export type DeviceTrustState =
+  | "trusted"
+  | "untrusted"
+  | "unsupported"
+  | "revoked"
+  | "missing";
+
+export function deviceTrustState(
+  status: DeviceTrustStatus | undefined,
+  keySupported: boolean,
+  keyMissing = false,
+): DeviceTrustState {
+  if (!keySupported) return "unsupported";
+  if (status?.deviceKeyState === "revoked") return "revoked";
+  if (status?.deviceKeyState === "missing") return "missing";
+  if (keyMissing && (status?.assuranceLevel ?? 0) >= 1) return "missing";
+  if (status?.deviceTrusted === true) return "trusted";
+  if (status?.deviceTrusted === undefined && (status?.assuranceLevel ?? 0) >= 1) {
+    return "trusted";
+  }
+  return "untrusted";
+}
+
+export function deviceTrustLabel(state: DeviceTrustState): string {
+  switch (state) {
+    case "trusted":
+      return "신뢰된 기기";
+    case "untrusted":
+      return "임시 세션 (미등록)";
+    case "unsupported":
+      return "기기 키 미지원";
+    case "revoked":
+      return "기기 신뢰 해제됨";
+    case "missing":
+      return "기기 키 없음";
+  }
+}
+
+export function assuranceLevelLabel(level: number | undefined): string {
+  return (level ?? 0) >= 1 ? "보안 수준: 높음" : "보안 수준: 기본";
+}
+
+export function stepUpLabel(required: boolean): string {
+  return required ? "본인 확인: 필요" : "본인 확인: 완료";
+}
+
 export interface SecuritySettingsProps {
   /** Called after any change so the auth gate can refresh the session status. */
   readonly onChanged: () => Promise<void>;
+  readonly deviceStatus?: DeviceTrustStatus;
+  readonly deviceKeySupported?: boolean;
 }
 
 /** Passkey, session and recovery-code management (`/settings/security`). */
-export function SecuritySettings({ onChanged }: SecuritySettingsProps) {
+export function SecuritySettings({
+  onChanged,
+  deviceStatus,
+  deviceKeySupported = isDeviceKeySupported(),
+}: SecuritySettingsProps) {
   const [passkeyName, setPasskeyName] = useState("");
   const [codes, setCodes] = useState<string[]>([]);
   const [sessions, setSessions] = useState<Item[]>([]);
   const [devices, setDevices] = useState<Item[]>([]);
+  const [localKeyMissing, setLocalKeyMissing] = useState(false);
+  const trustState = deviceTrustState(deviceStatus, deviceKeySupported, localKeyMissing);
+  const registrationDisabled =
+    trustState === "trusted" ||
+    trustState === "unsupported" ||
+    trustState === "revoked" ||
+    trustState === "missing";
+
+  useEffect(() => {
+    let active = true;
+    void getDeviceKeyState()
+      .then((state) => {
+        if (active) setLocalKeyMissing(state.status === "missing");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const inspect = useCallback(async () => {
     const [sessionList, deviceList] = await Promise.all([
@@ -35,8 +124,23 @@ export function SecuritySettings({ onChanged }: SecuritySettingsProps) {
     await onChanged();
   });
 
-  async function runAuthorized(work: () => Promise<unknown>) {
+  function mapFailure(failure: unknown): unknown {
+    const message = deviceTrustErrorMessage(authErrorCode(failure));
+    return message ? new Error(message) : failure;
+  }
+
+  async function runMapped(work: () => Promise<unknown>) {
     await run(async () => {
+      try {
+        await work();
+      } catch (failure) {
+        throw mapFailure(failure);
+      }
+    });
+  }
+
+  async function runAuthorized(work: () => Promise<unknown>) {
+    await runMapped(async () => {
       await passkey("reauth-options");
       await work();
     });
@@ -49,6 +153,33 @@ export function SecuritySettings({ onChanged }: SecuritySettingsProps) {
 
   return (
     <div className="settings-grid">
+      <div className="ui-card settings-card">
+        <h2>이 기기</h2>
+        <p className="auth-note">{deviceTrustLabel(trustState)}</p>
+        <p className="auth-note">{assuranceLevelLabel(deviceStatus?.assuranceLevel)}</p>
+        {deviceStatus?.stepUpRequired !== undefined && (
+          <p className="auth-note">{stepUpLabel(deviceStatus.stepUpRequired)}</p>
+        )}
+        {trustState === "unsupported" && (
+          <p className="auth-note">
+            이 브라우저에서는 기기 신뢰 등록을 사용할 수 없습니다. 임시 세션으로 계속 사용할 수 있습니다.
+          </p>
+        )}
+        {trustState === "revoked" && (
+          <p className="auth-note">다시 로그인해 주세요.</p>
+        )}
+        {trustState === "missing" && (
+          <p className="auth-note">{deviceTrustErrorMessage("missing")}</p>
+        )}
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={busy || registrationDisabled}
+          onClick={() => void runMapped(() => registerTrustedDevice({ clientType: "web" }))}
+        >
+          이 기기 신뢰 등록
+        </Button>
+      </div>
       <form
         className="ui-card settings-card"
         onSubmit={(event) => {
@@ -145,7 +276,7 @@ export function SecuritySettings({ onChanged }: SecuritySettingsProps) {
         >
           복구 코드 새로 발행
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => command("logout"))}>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runMapped(() => command("logout"))}>
           로그아웃
         </Button>
       </div>

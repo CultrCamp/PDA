@@ -1,5 +1,6 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
+import { authenticatedFetch } from './authApi.ts';
 import { MicIcon } from './ui/icons';
 import { VoiceSession, voiceFallbackHint } from './voice';
 import { VoicePlayer } from './voicePlayer';
@@ -81,7 +82,7 @@ export function VoiceControls({
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch('/api/v1/voice/capabilities', { cache: 'no-store', signal: controller.signal })
+    void authenticatedFetch('/api/v1/voice/capabilities', { cache: 'no-store', signal: controller.signal })
       .then(response => { if (!response.ok) throw new Error('Unavailable'); return response.json(); })
       .then((value: Capabilities) => {
         if (!Array.isArray(value.tts?.voices) || typeof value.tts?.available !== 'boolean'
