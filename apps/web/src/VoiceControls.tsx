@@ -1,10 +1,12 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
 import { MicIcon } from './ui/icons';
-import { VoiceSession } from './voice';
+import { VoiceSession, voiceFallbackHint } from './voice';
 import { VoicePlayer } from './voicePlayer';
 import { SpeechPerformance } from './speechPerformance';
 import { subscribeCharacterChanged } from './activeCharacter';
+import { toServerChatMode } from './devicePrefs';
+import type { ChatMode } from './devicePrefs';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -35,7 +37,7 @@ export function VoiceControls({
   disabled: boolean;
   cancelSignal?: number;
   speechEnabled: boolean;
-  mode?: 'normal' | 'sfw';
+  mode?: ChatMode;
   status: string;
   onStatus: (status: string) => void;
 }) {
@@ -154,7 +156,7 @@ export function VoiceControls({
     const token = attempt.current;
     let context: AudioContext | undefined;
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
-      setStatus('음성을 지원하지 않습니다. 텍스트를 사용하세요.');
+      setStatus(`음성을 지원하지 않습니다. ${voiceFallbackHint(mode)}`);
       return;
     }
     setStatus('마이크 권한 요청 중');
@@ -171,6 +173,7 @@ export function VoiceControls({
       const performance = new SpeechPerformance({
         player,
         owner: 'voice',
+        failureMode: mode,
         onStatus: statusText => {
           if (current.current === active) setStatus(statusText);
         },
@@ -199,7 +202,7 @@ export function VoiceControls({
       });
       // Capture a rejection even while the permission prompt remains pending.
       void opened.catch(() => {});
-      socket.onclose = () => { if (current.current === active) { stop(); setStatus('음성 연결이 끊겼습니다. 텍스트를 사용하세요.'); } };
+      socket.onclose = () => { if (current.current === active) { stop(); setStatus(`음성 연결이 끊겼습니다. ${voiceFallbackHint(mode)}`); } };
       socket.onmessage = event => {
         if (current.current === active && typeof event.data === 'string') session.receive(event.data);
       };
@@ -207,7 +210,7 @@ export function VoiceControls({
       if (current.current !== active) { stream.getTracks().forEach(track => track.stop()); return; }
       active.stream = stream;
       stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => {
-        if (current.current === active) { stop(); setStatus("마이크 권한 또는 장치 연결이 종료되었습니다. 텍스트를 사용하세요."); }
+        if (current.current === active) { stop(); setStatus(`마이크 권한 또는 장치 연결이 종료되었습니다. ${voiceFallbackHint(mode)}`); }
       }, { once: true }));
       await context.audioWorklet.addModule(captureUrl);
       await opened;
@@ -215,7 +218,7 @@ export function VoiceControls({
       generationId = session.start({
         sample_rate: 24000,
         speech: speechEnabledRef.current,
-        mode,
+        mode: toServerChatMode(mode),
       });
       active.generationId = generationId;
       performance.beginGeneration(generationId);
@@ -243,13 +246,24 @@ export function VoiceControls({
       if (token === attempt.current) {
         stop();
         if (context && context.state !== 'closed') void context.close();
-        setStatus('마이크 거부됨 또는 음성 연결 불가. 텍스트를 사용하세요.');
+        setStatus(`마이크 거부됨 또는 음성 연결 불가. ${voiceFallbackHint(mode)}`);
       }
     }
   }
 
   return <section className="voice-dock" aria-label="음성 대화">
-    {capabilities && !capabilities.tts.available && <span className="voice-feedback" role="alert">음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.</span>}
+    {mode === 'voice' && capabilities && !capabilities.stt.available && (
+      <span className="voice-feedback" role="alert">
+        음성 인식을 사용할 수 없습니다. Normal 모드에서 텍스트를 사용하세요.
+      </span>
+    )}
+    {capabilities && !capabilities.tts.available && (
+      <span className="voice-feedback" role="alert">
+        {mode === 'voice'
+          ? '음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 응답 텍스트는 대화 영역에서 확인할 수 있습니다.'
+          : '음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.'}
+      </span>
+    )}
     <span className={`voice-float${recording ? ' voice-float-active' : ''}`}>
       {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
       <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>

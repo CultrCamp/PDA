@@ -7,7 +7,7 @@
 | 화면 | Desktop (`1440×900`) | Fold (`1024×768`) | Mobile (`390×844`) | 비고 |
 |---|---|---|---|---|
 | 진입 · 인증 · 공개 (`/setup`, `/login`, `/recover`, `/licenses`) | 완료 (반응형 단일) | 반응형 공유 | 반응형 공유 | Penpot `Auth & Public` 페이지 · [auth-public.md](specs/auth-public.md) |
-| 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 Companion 레이아웃 · Normal/SFW ([ADR-019](../adrs/ADR-019.md)) |
+| 채팅 메인 (`/app`, `/app/chat/:conversationId`) | 완료 | 완료 | 완료 | 단일 Companion 레이아웃 · Normal/SFW/음성 어시스턴트 ([ADR-019](../adrs/ADR-019.md)) |
 | 대화 이력 (`/app/history`) | 완료 | 완료 | 완료 | 검색·캐릭터·서버 타임존 날짜 필터, 원래 캐릭터·출처·TTL, 삭제·복구 상태 계약 · [history.md](specs/history.md) |
 | 인박스 · 알림 상세 (`/app/inbox`, `/app/inbox/notifications/:id`) | 완료 | 완료 | 완료 | 등급·읽음·확인 필터, 미확인 CRITICAL 강조·재통지, 전달 이력, 일회성 승인 응답, 딥링크·상태 계약 · [inbox.md](specs/inbox.md) |
 | 설정 — 캐릭터 · 음성 (`/settings/character`) | 완료 | 완료 | 완료 | 하위 모달·생성/이력·음성 평가 미디자인 |
@@ -98,6 +98,7 @@
 ## 3. 후속 스코프 · 횡단 상태
 
 - [ ] **Normal/SFW 모드 전환·SFW 레이아웃** ([ADR-019](../adrs/ADR-019.md), [IA.md §3](../IA.md), [FR-13](../srs/FR-13.md)): 상단바 전환 컨트롤은 2026-12-26 반영됨. SFW 전용 정적 보드(채팅창이 Live2D 영역 전체 차지, TTS·음성 입력 비활성)는 후속 범위
+- [ ] **음성 어시스턴트 모드 Penpot 시안** ([ADR-019](../adrs/ADR-019.md), [chat.md](specs/chat.md), [FR-13](../srs/FR-13.md), [음성 어시스턴트 모드 스펙](../voice-assistant-mode-spec.md)): 2026-12-30 코드·문서 반영. `ChatTopBar` 3모드 전환과 PTT 전용 컴포저의 Penpot 정적 보드는 후속 범위
 - [x] ~~**채팅 외 4개 UI 모드** (`Assistant`, `Dashboard`, `Mini`, `Ambient`)~~ — 2026-12-25 사용자 지시로 제거. 화면 모드는 `Normal`/`SFW` 2종으로 변경([ADR-019](../adrs/ADR-019.md))
 - [x] **레이아웃 팩 적용** ([ADR-018](../adrs/ADR-018.md), [IA.md §4](../IA.md)): Penpot `PDA` 디자인 기반 `Affection` 레이아웃 팩을 기본·유일 레이아웃 팩으로 적용(2026-12-26). `topbar`/`split` 변형은 제거하고 추후 신규 레이아웃 팩은 `LAYOUT_IDS`에 추가한다.
 - [ ] **횡단 상태 · 오버레이** ([IA.md §5–§6](../IA.md), [chat.md §5.2](specs/chat.md)): `EMERGENCY` / `DEGRADED_DB` / `AUTH_DISABLED` / 오프라인 PWA 배너, 마이크·카메라·화면 공유 권한 거부 및 활성 중지 인디케이터, 공통 비동기 상태(`loading`/`empty`/`error`/`denied`/`stale`/`degraded`)

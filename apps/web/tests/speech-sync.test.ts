@@ -551,6 +551,21 @@ test("SpeechPerformance handles stopped and failed audio without retrying and cl
   assert.equal(player.plays.length, 2);
 });
 
+test("SpeechPerformance uses voice assistant failure guidance for voice failures", () => {
+  const player = new FakePlayer();
+  const performance = new SpeechPerformance({
+    player,
+    owner: "voice",
+    failureMode: "voice",
+  });
+  performance.beginGeneration("gen-1");
+  performance.handleEvent({
+    type: "voice.failed",
+    payload: { generation_id: "gen-1", stage: "stt", code: "timeout" },
+  });
+  assert.equal(player.stops.at(-1), "음성 처리에 실패했습니다. Normal 모드에서 텍스트를 사용하세요.");
+});
+
 test("SpeechPerformance treats skipped and text_fallback completion distinctly as terminal", () => {
   const { player, performance } = createPerformance();
   performance.beginGeneration("gen-1");

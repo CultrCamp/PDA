@@ -415,6 +415,43 @@ test('floating PTT auto-submits with stable composer on desktop and mobile', asy
   }
 });
 
+test('voice assistant mode runs PTT with TTS and hides other inputs', async ({ page }) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await prepareOwnerAndProvider(page, meta, {
+      endpoint: scriptedProvider!.endpoint,
+      capabilities: ['llm', 'stt', 'tts'],
+      capabilityModels: {
+        llm: 'synthetic-chat',
+        stt: 'synthetic-stt',
+        tts: 'synthetic-tts',
+      },
+    });
+    await page.goto(`${meta.origin}/app`);
+    await page.getByRole('button', { name: '음성 어시스턴트 모드', exact: true }).click();
+    await expect(page.locator('.chat-workspace')).toHaveAttribute('data-mode', 'voice');
+    await expect(page.getByRole('textbox', { name: '메시지' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '첨부', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '화면 공유', exact: true })).toHaveCount(0);
+    const start = page.getByRole('button', { name: '음성 녹음 시작', exact: true });
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(page.getByText('녹음 중', { exact: true })).toBeVisible();
+    await page.waitForTimeout(150);
+    await page.getByRole('button', { name: '녹음 완료', exact: true }).click();
+    await expect(page.getByRole('region', { name: '내 발화' })).toContainText('합성 음성 입력');
+    await expect(page.locator('.voice-dock [aria-live]')).toContainText('음성 재생 완료');
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
 async function send(page: Page, text: string) {
   await page.getByRole('textbox', { name: '메시지' }).fill(text);
   await page.getByRole('button', { name: '전송' }).click();

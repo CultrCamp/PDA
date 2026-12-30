@@ -1,6 +1,19 @@
 // Device-local UI preferences (never synced across devices).
 
-export type ChatMode = "normal" | "sfw";
+export type ChatMode = "normal" | "sfw" | "voice";
+export type ServerChatMode = "normal" | "sfw";
+
+export function isSpeechEnabledMode(mode: ChatMode): boolean {
+  return mode !== "sfw";
+}
+
+export function isVoiceMode(mode: ChatMode): boolean {
+  return mode === "voice";
+}
+
+export function toServerChatMode(mode: ChatMode): ServerChatMode {
+  return mode === "sfw" ? "sfw" : "normal";
+}
 
 const CHAT_MODE_KEY = "pda:chat-mode";
 const SIDEBAR_COLLAPSED_KEY = "pda:sidebar-collapsed";
@@ -24,7 +37,8 @@ function writeItem(key: string, value: string): void {
 }
 
 export function readChatMode(): ChatMode {
-  return readItem(CHAT_MODE_KEY) === "sfw" ? "sfw" : "normal";
+  const stored = readItem(CHAT_MODE_KEY);
+  return stored === "sfw" || stored === "voice" ? stored : "normal";
 }
 
 export function writeChatMode(mode: ChatMode): void {
