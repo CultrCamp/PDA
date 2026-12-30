@@ -224,6 +224,83 @@ def normalize_install_config_mapping(
     return normalized
 
 
+def _validated_normalized_install_config(
+    raw_data: Mapping[str, Any],
+) -> InstallConfig:
+    try:
+        normalized = normalize_install_config_mapping(raw_data)
+    except ValidationError as exc:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=_validation_fields(exc),
+        ) from None
+    except ValueError as exc:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=[{"field": "server.logging", "message": str(exc)}],
+        ) from None
+    try:
+        return InstallConfig.model_validate(_without_legacy_server_keys(normalized))
+    except ValidationError as exc:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=_validation_fields(exc),
+        ) from None
+
+
+def render_normalized_install_yaml(raw_data: Mapping[str, Any]) -> str:
+    """Normalize, validate, and render install YAML with nested ``server.logging``.
+
+    Legacy top-level logging keys are migrated into ``server.logging`` and
+    removed from the rendered ``server`` mapping before ``InstallConfig``
+    validation. The returned YAML is validated against the same ``extra="forbid"``
+    schema as the install loader.
+
+    PyYAML does not preserve YAML comments or some formatting; re-saving through
+    this helper can drop comments. This is the accepted tradeoff for using only
+    PyYAML instead of adding a third-party YAML dependency (spec §7).
+    """
+    config = _validated_normalized_install_config(raw_data)
+    data = config.model_dump(mode="json")
+    server = data.get("server")
+    if isinstance(server, dict):
+        for legacy_key in _LEGACY_LOGGING_SERVER_KEYS:
+            server.pop(legacy_key, None)
+    return yaml.safe_dump(
+        data,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
+
+
+def parse_normalized_install_yaml(yaml_text: str) -> InstallConfig:
+    """Parse and validate normalized install YAML with nested ``server.logging``.
+
+    Malformed YAML and non-mapping roots are rejected with ``config_corrupt``;
+    invalid types and unknown ``server.logging`` keys are rejected through
+    ``InstallConfig`` validation with ``extra="forbid"``.
+
+    PyYAML cannot preserve YAML comments when parsing and re-rendering; callers
+    that write the normalized result may lose comments. This is the accepted
+    tradeoff of using only PyYAML (spec §7).
+    """
+    try:
+        raw = yaml.safe_load(yaml_text)
+    except yaml.YAMLError:
+        raise InstallConfigError(
+            "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
+        ) from None
+    if not isinstance(raw, Mapping):
+        raise InstallConfigError(
+            "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
+        )
+    return _validated_normalized_install_config(raw)
+
+
 def _without_legacy_server_keys(raw: dict[str, object]) -> dict[str, object]:
     """Drop removed server keys so existing install YAML keeps loading (ADR-039)."""
     server = raw.get("server")

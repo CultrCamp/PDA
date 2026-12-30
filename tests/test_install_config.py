@@ -17,7 +17,9 @@ from pda_persistence.install_config import (
     load_install_config,
     normalize_install_config_mapping,
     normalize_server_logging_mapping,
+    parse_normalized_install_yaml,
     render_install_yaml,
+    render_normalized_install_yaml,
     write_install_config,
 )
 
@@ -704,3 +706,191 @@ def test_normalize_server_logging_mapping_rejects_non_mapping_logging(
 ) -> None:
     with pytest.raises(ValueError):
         normalize_server_logging_mapping({"logging": logging_value})
+
+
+def _raw_install_data(**server_overrides: object) -> dict[str, object]:
+    server: dict[str, object] = {
+        "postgres_host": "db.example.test",
+        "postgres_port": 5432,
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+        "postgres_password": "db-secret",
+        "origin": "https://companion.example.test",
+        "timezone": "Asia/Seoul",
+    }
+    server.update(server_overrides)
+    return {"schema_version": 1, "server": server}
+
+
+def test_normalized_install_yaml_round_trip_preserves_nested_logging(
+    tmp_path: Path,
+) -> None:
+    logging_values: dict[str, object] = {
+        "level": "debug",
+        "component_levels": {"api": "debug", "worker": "warning"},
+        "third_party_levels": {"httpx": "warning"},
+        "format": "json",
+        "timestamp_format": "iso8601",
+        "timezone": "Europe/Berlin",
+        "file": "deploy/logs/server.log",
+        "max_bytes": 4096,
+        "backup_count": 3,
+        "retention_days": 14,
+        "max_field_length": 512,
+        "max_line_bytes": 1024,
+        "sampling": 0.25,
+        "chat_logging": True,
+        "log_user_messages": True,
+        "log_assistant_responses": True,
+        "log_tool_io": True,
+        "tool_io_scope": "both",
+        "log_raw_model_jsonc": True,
+        "log_stream_frames": True,
+        "log_network_metadata": True,
+        "content_file": "deploy/logs/content.log",
+    }
+    raw_data = _raw_install_data(logging=logging_values)
+
+    rendered = render_normalized_install_yaml(raw_data)
+    rendered_raw = yaml.safe_load(rendered)
+    assert rendered_raw["server"]["logging"] == logging_values
+
+    path = tmp_path / "deploy" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(rendered, encoding="utf-8")
+
+    loaded = parse_normalized_install_yaml(path.read_text(encoding="utf-8"))
+    assert loaded == InstallConfig.model_validate(raw_data)
+    assert load_install_config(path) == loaded
+    logging = loaded.server.logging
+    assert logging is not None
+    assert logging.level == "debug"
+    assert logging.component_levels == {"api": "debug", "worker": "warning"}
+    assert logging.third_party_levels == {"httpx": "warning"}
+    assert logging.format == "json"
+    assert logging.timestamp_format == "iso8601"
+    assert logging.timezone == "Europe/Berlin"
+    assert logging.file == "deploy/logs/server.log"
+    assert logging.max_bytes == 4096
+    assert logging.backup_count == 3
+    assert logging.retention_days == 14
+    assert logging.max_field_length == 512
+    assert logging.max_line_bytes == 1024
+    assert logging.sampling == 0.25
+    assert logging.chat_logging is True
+    assert logging.log_user_messages is True
+    assert logging.log_assistant_responses is True
+    assert logging.log_tool_io is True
+    assert logging.tool_io_scope == "both"
+    assert logging.log_raw_model_jsonc is True
+    assert logging.log_stream_frames is True
+    assert logging.log_network_metadata is True
+    assert logging.content_file == "deploy/logs/content.log"
+
+
+def test_normalized_install_yaml_round_trip_migrates_legacy_logging(
+    tmp_path: Path,
+) -> None:
+    raw_data = _raw_install_data(
+        debug=True,
+        chat_logging=True,
+        log_file="   ",
+        log_max_bytes=4096,
+        log_backup_count=2,
+    )
+
+    rendered = render_normalized_install_yaml(raw_data)
+    rendered_raw = yaml.safe_load(rendered)
+    rendered_server = rendered_raw["server"]
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in rendered_server
+    assert rendered_server["debug"] is True
+    rendered_logging = rendered_server["logging"]
+    assert rendered_logging["level"] == "debug"
+    assert rendered_logging["chat_logging"] is True
+    assert rendered_logging["file"] is None
+    assert rendered_logging["max_bytes"] == 4096
+    assert rendered_logging["backup_count"] == 2
+    assert rendered_logging["log_user_messages"] is False
+    assert rendered_logging["tool_io_scope"] == "off"
+    assert rendered_logging["content_file"] is None
+
+    path = tmp_path / "config.yaml"
+    path.write_text(rendered, encoding="utf-8")
+    loaded = parse_normalized_install_yaml(path.read_text(encoding="utf-8"))
+
+    assert loaded.server.debug is True
+    logging = loaded.server.logging
+    assert logging is not None
+    assert logging.level == "debug"
+    assert logging.chat_logging is True
+    assert logging.file is None
+    assert logging.max_bytes == 4096
+    assert logging.backup_count == 2
+    assert logging.log_user_messages is False
+    assert logging.tool_io_scope == "off"
+    assert logging.content_file is None
+    assert loaded.server.chat_logging is False
+    assert loaded.server.log_file is None
+    assert loaded.server.log_max_bytes == 10 * 1024 * 1024
+    assert loaded.server.log_backup_count == 5
+
+
+@pytest.mark.parametrize(
+    "logging_value",
+    [
+        {"unknown_key": True},
+        {"level": "verbose"},
+        {"max_bytes": "not-an-int"},
+        {"max_bytes": 1},
+        {"backup_count": -1},
+        {"chat_logging": {"nested": True}},
+        {"component_levels": {"unknown_component": "debug"}},
+        [],
+        1,
+        "info",
+    ],
+)
+def test_normalized_install_yaml_rejects_invalid_logging(
+    logging_value: object,
+) -> None:
+    raw_data = _raw_install_data(logging=logging_value)
+
+    with pytest.raises(InstallConfigError) as render_error:
+        render_normalized_install_yaml(raw_data)
+    assert render_error.value.code == "invalid_config"
+
+    yaml_text = yaml.safe_dump(raw_data, sort_keys=False)
+    with pytest.raises(InstallConfigError) as parse_error:
+        parse_normalized_install_yaml(yaml_text)
+    assert parse_error.value.code == "invalid_config"
+
+
+def test_normalized_install_yaml_rejects_unknown_server_key() -> None:
+    raw_data = _raw_install_data(unknown_key=True)
+
+    with pytest.raises(InstallConfigError) as render_error:
+        render_normalized_install_yaml(raw_data)
+    assert render_error.value.code == "invalid_config"
+
+    with pytest.raises(InstallConfigError) as parse_error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+    assert parse_error.value.code == "invalid_config"
+
+
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "server: [unterminated",
+        "- just\n- a list\n",
+        "",
+        "null\n",
+        "42\n",
+    ],
+)
+def test_parse_normalized_install_yaml_rejects_malformed_or_non_mapping(
+    yaml_text: str,
+) -> None:
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml_text)
+    assert error.value.code == "config_corrupt"
