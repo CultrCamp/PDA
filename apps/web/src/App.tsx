@@ -72,6 +72,7 @@ import {
   parseAppRoute,
   usePathname,
 } from "./navigation";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry";
 import {
   isSpeechEnabledMode,
   isVoiceMode,
@@ -342,7 +343,10 @@ export function App() {
       cache: "no-store",
       signal: controller.signal,
     })
-      .then((response) => (response.ok ? response.json() : null))
+      .then((response) => {
+        if (isSessionExpiredStatus(response.status)) expireSession();
+        return response.ok ? response.json() : null;
+      })
       .then((value: { tts?: { available?: boolean } } | null) => {
         if (controller.signal.aborted) return;
         if (typeof value?.tts?.available === "boolean") {

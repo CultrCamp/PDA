@@ -1,4 +1,5 @@
 import { csrfToken } from "./authApi";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type SetupFieldError = { field: string; code: string; message: string };
 
@@ -89,6 +90,10 @@ export class SetupRequestError extends Error {
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { ...init, cache: "no-store" });
+  // Setup-token bootstrap errors are 401 too, but they are not session expiry.
+  if (!url.startsWith("/api/v1/setup/bootstrap") && isSessionExpiredStatus(response.status)) {
+    expireSession();
+  }
   if (!response.ok) {
     let code = "setup_request_failed";
     let message = "설정 요청을 처리할 수 없습니다.";

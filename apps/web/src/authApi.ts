@@ -1,6 +1,21 @@
 // Low-level auth command helpers shared by the auth gate, security settings and
 // the API clients that need the CSRF cookie token.
 
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
+
+const SESSION_ACTIONS: ReadonlySet<string> = new Set([
+  "register-options",
+  "reauth-options",
+  "sessions",
+  "credentials",
+  "revoke-session",
+  "revoke-all",
+  "revoke-credential",
+  "recovery-codes",
+  "rotate",
+  "logout",
+]);
+
 export function csrfToken(): string {
   return (
     document.cookie
@@ -27,6 +42,9 @@ export async function command<T>(action: string, body: unknown = {}): Promise<T>
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify(body),
   });
+  if (isSessionExpiredStatus(response.status) && SESSION_ACTIONS.has(action)) {
+    expireSession();
+  }
   if (!response.ok) {
     throw new RequestError(
       response.status === 401
