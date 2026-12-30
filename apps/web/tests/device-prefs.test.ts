@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isSpeechEnabledMode,
+  isVoiceMode,
   readChatMode,
   readSidebarCollapsed,
+  toServerChatMode,
   writeChatMode,
   writeSidebarCollapsed,
 } from "../src/devicePrefs.ts";
@@ -62,14 +65,28 @@ test("chat mode defaults to normal without stored preferences or window", () => 
   });
 });
 
-test("chat mode sfw and normal round-trip through device-local storage", () => {
+test("chat mode sfw, voice and normal round-trip through device-local storage", () => {
   const storage = createMemoryStorage();
   withWindow({ localStorage: storage }, () => {
     writeChatMode("sfw");
     assert.equal(readChatMode(), "sfw");
+    writeChatMode("voice");
+    assert.equal(readChatMode(), "voice");
     writeChatMode("normal");
     assert.equal(readChatMode(), "normal");
   });
+});
+
+test("chat mode helpers keep speech enabled for voice and map voice to normal server mode", () => {
+  assert.equal(isSpeechEnabledMode("normal"), true);
+  assert.equal(isSpeechEnabledMode("voice"), true);
+  assert.equal(isSpeechEnabledMode("sfw"), false);
+  assert.equal(isVoiceMode("normal"), false);
+  assert.equal(isVoiceMode("sfw"), false);
+  assert.equal(isVoiceMode("voice"), true);
+  assert.equal(toServerChatMode("normal"), "normal");
+  assert.equal(toServerChatMode("voice"), "normal");
+  assert.equal(toServerChatMode("sfw"), "sfw");
 });
 
 test("unknown stored chat mode falls back to normal", () => {
@@ -116,10 +133,12 @@ test("sidebar collapsed preference round-trips independently from chat mode", ()
 
     writeChatMode("sfw");
     assert.equal(readChatMode(), "sfw");
+    writeChatMode("voice");
+    assert.equal(readChatMode(), "voice");
     assert.equal(readSidebarCollapsed(), true);
 
     writeSidebarCollapsed(false);
     assert.equal(readSidebarCollapsed(), false);
-    assert.equal(readChatMode(), "sfw");
+    assert.equal(readChatMode(), "voice");
   });
 });

@@ -72,8 +72,11 @@ import {
   usePathname,
 } from "./navigation";
 import {
+  isSpeechEnabledMode,
+  isVoiceMode,
   readChatMode,
   readSidebarCollapsed,
+  toServerChatMode,
   writeChatMode,
   writeSidebarCollapsed,
 } from "./devicePrefs";
@@ -264,6 +267,7 @@ export function App() {
   const textPerformanceRef = useRef<SpeechPerformance | null>(null);
   const cancelledTurnIdsRef = useRef<Set<string>>(new Set());
   const pending = useRef<{ text: string; key: string; attachmentIds: string[] } | null>(null);
+  const attachmentEpochRef = useRef(0);
   const end = useRef<HTMLDivElement>(null);
   const scrollNearEnd = useRef(true);
   const retryDelay = useRef(1000);
@@ -303,7 +307,7 @@ export function App() {
     setChatMode(mode);
     writeChatMode(mode);
     chatModeRef.current = mode;
-    if (mode === "sfw") {
+    if (!isSpeechEnabledMode(mode)) {
       setVoiceCancel((value) => value + 1);
       const performance = textPerformanceRef.current;
       const hadPlayback = performance
@@ -312,6 +316,11 @@ export function App() {
       if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
     } else if (speechOutputRef.current) {
       textPerformanceRef.current?.resume();
+    }
+    if (isVoiceMode(mode)) {
+      attachmentEpochRef.current += 1;
+      setAttachments([]);
+      capture.stop("chat_mode_changed");
     }
   }
 
@@ -1173,6 +1182,7 @@ export function App() {
     setWidgetRailHidden(true);
     setCompletedTurn(null);
     setSynced(false);
+    attachmentEpochRef.current += 1;
     setAttachments([]);
     setAwaitingTurnId(null);
     diagnosticsIssueRef.current = null;
@@ -1230,14 +1240,15 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: false }),
       }).catch(() => {});
-    } else if (chatModeRef.current === "normal") {
+    } else if (isSpeechEnabledMode(chatModeRef.current)) {
       textPerformanceRef.current?.resume();
     }
   }
 
   async function attachFiles(fileList: FileList | null) {
     const files = Array.from(fileList ?? []);
-    if (files.length === 0 || attaching || !conversation) return;
+    if (files.length === 0 || attaching || !conversation || isVoiceMode(chatModeRef.current)) return;
+    const uploadEpoch = attachmentEpochRef.current;
     setAttaching(true);
     setNotice("");
     let count = attachments.length;
@@ -1253,13 +1264,19 @@ export function App() {
           break;
         }
         const uploaded = await uploadAttachment(file);
+        if (uploadEpoch !== attachmentEpochRef.current || isVoiceMode(chatModeRef.current)) {
+          await deleteAttachment(uploaded.id).catch(() => {});
+          break;
+        }
         count += 1;
         setAttachments((previous) => [...previous, uploaded]);
       }
     } catch (error) {
-      setNotice(
-        error instanceof ChatRequestError ? error.message : "첨부 파일을 올리지 못했습니다.",
-      );
+      if (uploadEpoch === attachmentEpochRef.current && !isVoiceMode(chatModeRef.current)) {
+        setNotice(
+          error instanceof ChatRequestError ? error.message : "첨부 파일을 올리지 못했습니다.",
+        );
+      }
     } finally {
       setAttaching(false);
     }
@@ -1281,14 +1298,15 @@ export function App() {
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending || awaitingTurnId || attaching || !conversation) return;
+    if (isVoiceMode(chatModeRef.current)) return;
     setCompletedTurn(null);
     setVoiceCancel(value => value + 1);
     const performance = textPerformance();
     const player = textPlayer();
     performance.beginTurn();
     player.begin();
-    if (chatModeRef.current === "sfw") performance.suppress("sfw");
-    const speechRequested = chatMode === "normal" && speechOutputRef.current;
+    if (!isSpeechEnabledMode(chatModeRef.current)) performance.suppress("sfw");
+    const speechRequested = isSpeechEnabledMode(chatMode) && speechOutputRef.current;
     if (speechRequested) player.prepare();
     const attachmentIds = attachments.map((item) => item.id);
     const samePending =
@@ -1334,14 +1352,14 @@ export function App() {
         body: JSON.stringify({
           text,
           speech: speechRequested,
-          mode: chatMode,
+          mode: toServerChatMode(chatMode),
           attachment_ids: submission.attachmentIds,
         }),
       });
       pending.current = null;
       if (epoch !== conversationEpochRef.current) return;
       if (cancelledTurnIdsRef.current.has(turn.id)) return;
-      if (chatModeRef.current === "normal" && speechOutputRef.current) {
+      if (isSpeechEnabledMode(chatModeRef.current) && speechOutputRef.current) {
         performance.beginGeneration(turn.id);
       }
       if (fallbackNotice) setNotice(fallbackNotice);
@@ -1518,7 +1536,7 @@ export function App() {
     titleSource.length > 30 ? `${titleSource.slice(0, 29)}…` : titleSource || "대화";
   const micCaption = voiceStatus.includes("녹음") ? "마이크 활성" : "마이크 꺼짐";
   const evidenceCount = (displayedReply?.parts ?? []).filter((part) => part.type === "widget").length;
-  const speechEnabledEffective = chatMode === "normal" && speechOutput;
+  const speechEnabledEffective = isSpeechEnabledMode(chatMode) && speechOutput;
   const composerBusy = sending || awaitingTurnId !== null;
 
   function scrollNearEndHandler(currentTarget: HTMLElement) {
@@ -1663,14 +1681,14 @@ export function App() {
             )}
 
             <div className="chat-workspace" data-mode={chatMode}>
-              {chatMode === "normal" && (
+              {isSpeechEnabledMode(chatMode) && (
                 <section className="companion-stage" aria-label="캐릭터 스테이지">
                   <AvatarStage
                     character={activeCharacterBundle ?? conversation?.character}
                     motionState={avatarMotion}
                     expressionPlan={emotion?.expression ?? null}
                     expressionIntensity={expressionIntensity}
-                    voiceAvailable={voiceAvailable && chatMode === "normal"}
+                    voiceAvailable={voiceAvailable}
                     personaName={activeCharacterBundle?.name ?? conversation?.persona_name ?? "Main"}
                     externalGaze={captureGaze}
                   />
@@ -1753,7 +1771,7 @@ export function App() {
                     maskSensitiveAreas: capture.maskSensitiveAreas,
                     onMaskSensitiveAreasChange: capture.setMaskSensitiveAreas,
                     onStart: (kind) => {
-                      if (!conversation || !online || authDenied) return;
+                      if (!conversation || !online || authDenied || isVoiceMode(chatMode)) return;
                       void refreshVisionCapabilities();
                       void capture.start(kind);
                     },

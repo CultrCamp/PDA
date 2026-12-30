@@ -82,6 +82,44 @@ npm run dev
 
 Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 
+### 컨테이너 이미지 실행
+
+`Containerfile`은 API 서버와 웹 클라이언트를 하나의 이미지로 빌드합니다. 배포 이미지는 `linux/amd64`, `linux/arm64`를 지원합니다.
+
+| 태그 | 생성 조건 | 설명 |
+| --- | --- | --- |
+| `dev-latest` | `develop` push 또는 머지 | 최신 `develop` 이미지를 가리킵니다 |
+| `latest` | release 게시 | 최신 릴리스 이미지를 가리킵니다 |
+| 릴리스 태그(예: `v0.3.0`) | release 게시 | 해당 릴리스에 고정된 이미지 |
+
+| 경로 | 용도 |
+| --- | --- |
+| `/app/deploy` | 설치용 YAML(`/app/deploy/config.yaml`), 키 링, 로컬 TLS 파일, 로그, 일정 데이터를 보관하는 영속 볼륨 |
+| `/app/apps/web/dist`, `/app/apps/web/public` | 이미지에 포함된 웹 클라이언트 빌드 결과와 정적 자산 |
+| `/app/migrations` | 시작 시 적용되는 Alembic 마이그레이션 |
+| `/app/.venv` | 이미지에 포함된 Python 환경 |
+
+`PDA_CONFIG_FILE` 기본값은 `/app/deploy/config.yaml`입니다. 다른 파일을 사용하려면 `--config <경로>`를 전달하거나 `PDA_CONFIG_FILE`을 설정합니다. 서비스는 설정을 위해 다른 환경변수를 읽지 않습니다. 컨테이너는 UID/GID `10001`로 실행되므로 `/app/deploy`는 이 사용자가 쓸 수 있어야 합니다.
+
+서버는 `server.origin`에 지정한 포트로 바인딩하며, origin 호스트가 localhost가 아니면 `0.0.0.0`을 사용합니다. 이미지는 기본 origin 포트인 `9444`를 노출합니다. `https://pda.example.test:9444`처럼 localhost가 아닌 origin을 `/app/deploy/config.yaml`에 설정한 경우 같은 포트를 게시합니다.
+
+```bash
+docker run -d --name pda \
+  -p 9444:9444 \
+  -v pda-deploy:/app/deploy \
+  ghcr.io/cultrcamp/pda:latest
+```
+
+기본 origin(`https://localhost:9444`)을 사용하면 최초 설정 화면을 포함해 서버가 컨테이너 내부 `127.0.0.1`에만 바인딩되므로 포트 매핑으로 접근할 수 없습니다. 컨테이너에서 최초 설정을 하려면 localhost가 아닌 origin을 담은 설치용 YAML을 마운트하거나, Linux에서 `--network host`로 실행한 뒤 `https://localhost:9444/setup`을 엽니다.
+
+PostgreSQL과 Redis는 이미지에 포함되지 않습니다. 설치용 YAML의 연결 필드에 컨테이너에서 접근할 수 있는 호스트를 지정합니다.
+
+알림 워커는 같은 이미지와 볼륨을 사용합니다.
+
+```bash
+docker run --rm -v pda-deploy:/app/deploy ghcr.io/cultrcamp/pda:latest python -m pda_worker.notify
+```
+
 ## 설정
 
 서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 최초 설치 시에는 YAML 없이 서버를 시작해 `/setup` 화면에서 서버 연결 정보를 입력하면 서버가 이 파일을 생성합니다. 이어서 소유자 등록과 Provider 설정을 마치면 같은 경로의 YAML을 Provider 설정과 함께 갱신합니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.

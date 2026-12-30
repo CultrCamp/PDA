@@ -59,9 +59,7 @@ export function IntegrationCreateDialog({
     await onCreate(payload);
   }
 
-  const secretRequired =
-    auth.authType !== "none" &&
-    !(auth.authType === "oauth2" && auth.oauth2Flow === "authorization_code");
+  const secretRequired = auth.authType !== "none" && auth.authType !== "oauth2";
 
   return (
     <div

@@ -7,6 +7,7 @@ import {
   linkClickHandler,
 } from "../navigation";
 import type { MainNavId, MobileTabId } from "../navigation";
+import type { ChatMode } from "../devicePrefs";
 import {
   AgenticTasksIcon,
   CalendarIcon,
@@ -234,8 +235,8 @@ export function MobileTopBar({
 
 export interface ChatTopBarProps {
   readonly title: string;
-  readonly mode: "normal" | "sfw";
-  readonly onModeChange: (mode: "normal" | "sfw") => void;
+  readonly mode: ChatMode;
+  readonly onModeChange: (mode: ChatMode) => void;
   readonly speechEnabled: boolean;
   readonly onToggleSpeech: () => void;
   readonly ephemeralActive: boolean;
@@ -287,6 +288,16 @@ export function ChatTopBar({
             onClick={() => onModeChange("sfw")}
           >
             SFW
+          </button>
+          <button
+            type="button"
+            className="mode-option"
+            aria-label="음성 어시스턴트 모드"
+            aria-pressed={mode === "voice"}
+            title="음성 어시스턴트 모드"
+            onClick={() => onModeChange("voice")}
+          >
+            음성
           </button>
         </div>
         <button

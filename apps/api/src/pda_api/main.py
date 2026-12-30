@@ -394,6 +394,7 @@ def create_app(
     )
     speech_output = SpeechOutputService(app)
     app.state.speech_output = speech_output
+    app.state.origin = origin
     app.state.models_path = models_path
     app.state.voice_sessions = VoiceSessionRegistry()
     app.state.character_activation_service = CharacterActivationService(app=app)

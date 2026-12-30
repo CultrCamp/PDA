@@ -13,7 +13,7 @@ from uuid import UUID
 
 import httpx2
 
-from pda_mcp.model import Integration
+from pda_mcp.model import Integration, canonical_resource_uri
 from pda_mcp.transports import (
     MAX_MCP_RESPONSE_BYTES,
     TransportTimeout,
@@ -33,6 +33,8 @@ class PendingAuthorization:
     verifier: str
     redirect_uri: str
     expires_at: float
+    issuer: str | None = None
+    issuer_required: bool = False
 
 
 class PendingOAuthStore:
@@ -43,7 +45,13 @@ class PendingOAuthStore:
         self._pending: dict[str, PendingAuthorization] = {}
 
     def create(
-        self, owner_id: UUID, integration_id: UUID, redirect_uri: str
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        redirect_uri: str,
+        *,
+        issuer: str | None = None,
+        issuer_required: bool = False,
     ) -> tuple[str, str]:
         self._purge()
         state = secrets.token_urlsafe(32)
@@ -54,6 +62,8 @@ class PendingOAuthStore:
             verifier=verifier,
             redirect_uri=redirect_uri,
             expires_at=time.monotonic() + self._ttl_seconds,
+            issuer=issuer,
+            issuer_required=issuer_required,
         )
         return state, verifier
 
@@ -99,6 +109,7 @@ def build_authorization_url(
             "code_challenge",
             "code_challenge_method",
             "scope",
+            "resource",
         }
     ]
     query.extend(
@@ -113,6 +124,8 @@ def build_authorization_url(
     )
     if integration.oauth2_scope:
         query.append(("scope", integration.oauth2_scope))
+    if integration.endpoint:
+        query.append(("resource", canonical_resource_uri(integration.endpoint)))
     return urlunsplit(
         (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
     )
@@ -257,6 +270,8 @@ async def exchange_authorization_code(
     }
     if client_secret:
         data["client_secret"] = client_secret
+    if integration.endpoint:
+        data["resource"] = canonical_resource_uri(integration.endpoint)
     return await _token_request(
         integration.oauth2_token_url,
         data,
@@ -288,6 +303,8 @@ async def refresh_authorization_code_token(
         data["client_secret"] = client_secret
     if integration.oauth2_scope:
         data["scope"] = integration.oauth2_scope
+    if integration.endpoint:
+        data["resource"] = canonical_resource_uri(integration.endpoint)
     return await _token_request(
         integration.oauth2_token_url,
         data,

@@ -430,6 +430,10 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 }
 .chat-composer textarea:focus-visible { outline: none; }
 .chat-composer textarea:focus { box-shadow: 0 0 0 2px var(--color-focus); border-radius: 6px; }
+.chat-composer-voice { align-items: center; }
+.composer-voice-only { display: flex; justify-content: center; width: 100%; }
+.chat-composer-voice .voice-dock { justify-content: center; }
+.chat-composer-voice .voice-start { min-height: 44px; }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .composer-caption { font-size: 11px; color: var(--color-text-muted); }
 .composer-capture-caption { color: var(--color-text-muted); }
@@ -878,6 +882,35 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .provider-checkboxes label { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); font-size: 12px; }
 .provider-checkboxes input { min-height: 0; padding: 0; }
 .provider-cap-fieldset { display: flex; flex-direction: column; gap: 8px; }
+.provider-auth-accordion { border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-base); }
+.provider-auth-accordion > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--color-text);
+  font-size: 12px;
+}
+.provider-auth-accordion > summary::-webkit-details-marker { display: none; }
+.provider-auth-summary-label { display: inline-flex; align-items: center; gap: 6px; }
+.provider-auth-chevron {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+.provider-auth-accordion[open] .provider-auth-chevron { transform: rotate(0deg); }
+.provider-auth-body { display: flex; flex-direction: column; gap: 8px; padding: 0 10px 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .provider-auth-chevron { transition: none; }
+}
 .provider-models { display: flex; flex-direction: column; gap: 8px; }
 .provider-add-button { align-self: center; }
 .provider-modal-backdrop {

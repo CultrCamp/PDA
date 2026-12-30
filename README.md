@@ -84,6 +84,44 @@ npm run dev
 
 Vite proxies `/api` to `https://localhost:9444`.
 
+### Run the container image
+
+The `Containerfile` builds one image with the API server and the web client. Published images support `linux/amd64` and `linux/arm64`.
+
+| Tag | Created on | Description |
+| --- | --- | --- |
+| `dev-latest` | push or merge to `develop` | Follows the latest `develop` image |
+| `latest` | published release | Follows the latest release |
+| release tag (for example `v0.3.0`) | published release | Fixed image for that release |
+
+| Path | Purpose |
+| --- | --- |
+| `/app/deploy` | Persistent volume for the install YAML (`/app/deploy/config.yaml`), key rings, local TLS files, logs, and schedule data |
+| `/app/apps/web/dist`, `/app/apps/web/public` | Built web client and static assets in the image |
+| `/app/migrations` | Alembic migrations applied at startup |
+| `/app/.venv` | Python environment in the image |
+
+`PDA_CONFIG_FILE` defaults to `/app/deploy/config.yaml`. Pass `--config <path>` or set `PDA_CONFIG_FILE` to use another file. The service reads no other environment variables for configuration. The container runs as UID/GID `10001`, so `/app/deploy` must be writable by that user.
+
+The server binds to the port in `server.origin` and uses `0.0.0.0` for non-localhost origins. The image exposes `9444`, the default origin port. With a non-localhost origin such as `https://pda.example.test:9444` in `/app/deploy/config.yaml`, publish the same port:
+
+```bash
+docker run -d --name pda \
+  -p 9444:9444 \
+  -v pda-deploy:/app/deploy \
+  ghcr.io/cultrcamp/pda:latest
+```
+
+With the default origin (`https://localhost:9444`), the server binds to `127.0.0.1` inside the container, including the first-boot setup page, so published ports do not reach it. For first-boot setup in a container, mount an install YAML with a non-localhost origin, or run with `--network host` on Linux and open `https://localhost:9444/setup`.
+
+PostgreSQL and Redis are not included in the image. Set their connection fields in the install YAML to hosts reachable from the container.
+
+The notification worker uses the same image and volume:
+
+```bash
+docker run --rm -v pda-deploy:/app/deploy ghcr.io/cultrcamp/pda:latest python -m pda_worker.notify
+```
+
 ## Configuration
 
 The server reads a versioned install YAML (`schema_version: 1`) validated by `packages/persistence/src/pda_persistence/install_config.py`. `deploy/config.yaml` is gitignored because it contains connection passwords and Provider API keys. For first-time setup, start the server without the YAML and enter the server connection settings on `/setup`; the server writes the file, restarts, and later updates it with Provider settings after owner registration. Startup, error codes, transition, and rollback are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).

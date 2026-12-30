@@ -5,10 +5,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict
 
@@ -46,6 +46,14 @@ _STATUS = {
     "oauth2_client_id_required": (422, "OAuth2 Client ID를 입력해 주세요."),
     "oauth2_authorization_url_required": (422, "OAuth2 인증 URL을 입력해 주세요."),
     "oauth2_authorization_url_invalid": (422, "OAuth2 인증 URL은 HTTPS여야 합니다."),
+    "oauth_discovery_failed": (
+        503,
+        "MCP 서버의 OAuth 설정을 자동으로 찾지 못했습니다.",
+    ),
+    "oauth_registration_failed": (
+        503,
+        "OAuth 클라이언트를 자동으로 등록하지 못했습니다.",
+    ),
     "oauth_not_configured": (
         422,
         "OAuth2 Authorization Code 설정이 완료되지 않았습니다.",
@@ -98,6 +106,18 @@ class OAuthAuthorization(BaseModel):
     model_config = ConfigDict(extra="forbid")
     authorization_url: str
     redirect_uri: str
+
+
+class OAuthClientMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: str
+    client_name: str
+    client_uri: str
+    redirect_uris: list[str]
+    grant_types: list[str]
+    response_types: list[str]
+    token_endpoint_auth_method: str
+    application_type: str
 
 
 def _manager(request: Request) -> MCPManager:
@@ -156,7 +176,16 @@ def install_integrations(
     if manager is not None:
         app.state.mcp_manager = manager
     elif existing is None:
-        app.state.mcp_manager = MCPManager(InMemoryIntegrationStore())
+        origin = getattr(app.state, "origin", None)
+        client_metadata_url = (
+            f"{origin.rstrip('/')}/api/v1/integrations/oauth/client-metadata"
+            if isinstance(origin, str) and origin.startswith("https://")
+            else None
+        )
+        app.state.mcp_manager = MCPManager(
+            InMemoryIntegrationStore(),
+            client_metadata_url=client_metadata_url,
+        )
     if getattr(app.state, "integrations_installed", False):
         return app.state.mcp_manager
     app.state.integrations_installed = True
@@ -198,19 +227,43 @@ def install_integrations(
 
     Owner = Depends(authorize)
 
+    @app.get("/api/v1/integrations/oauth/client-metadata")
+    async def oauth_client_metadata(request: Request) -> OAuthClientMetadata:
+        origin = getattr(request.app.state, "origin", None)
+        if not isinstance(origin, str) or not origin.startswith("https://"):
+            raise HTTPException(status_code=404)
+        origin = origin.rstrip("/")
+        host = (urlsplit(origin).hostname or "").lower()
+        application_type = (
+            "native" if host in {"localhost", "127.0.0.1", "::1"} else "web"
+        )
+        return OAuthClientMetadata(
+            client_id=f"{origin}/api/v1/integrations/oauth/client-metadata",
+            client_name="PDA",
+            client_uri=origin,
+            redirect_uris=[f"{origin}/api/v1/integrations/oauth/callback"],
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            token_endpoint_auth_method="none",
+            application_type=application_type,
+        )
+
     @app.get("/api/v1/integrations/oauth/callback")
     async def oauth_callback(
         request: Request,
         code: str | None = None,
         state: str | None = None,
         error: str | None = None,
+        iss: str | None = None,
         owner_id: UUID = Owner,
     ) -> RedirectResponse:
         target = "/settings/integrations"
         if error or not code or not state:
             return RedirectResponse(url=f"{target}?oauth=error", status_code=303)
         try:
-            await _manager(request).complete_oauth(owner_id, state, code)
+            await _manager(request).complete_oauth(
+                owner_id, state, code, issuer_claim=iss
+            )
         except (IntegrationTransportDenied, MCPServerUnavailable) as exc:
             reason = quote(getattr(exc, "code", "oauth_exchange_failed"))
             return RedirectResponse(
