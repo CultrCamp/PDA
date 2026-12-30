@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-ADR-001부터 ADR-042까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037(2026-12-26 제안)과 ADR-040(2026-12-30 제안)은 사용자 검토·승인 대기 중이며 Accepted가 아니다.
+ADR-001부터 ADR-043까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037(2026-12-26 제안)과 ADR-040(2026-12-30 제안)은 사용자 검토·승인 대기 중이며 Accepted가 아니다.
 
 | ID | 제목 | 요구사항 |
 | --- | --- | --- |
@@ -46,6 +46,7 @@ ADR-001부터 ADR-042까지 개별 파일로 관리한다. 각 파일은 한 결
 | [ADR-040](ADR-040.md) | 범용 Preflight Request 및 모델별 Reasoning Effort 제어 (제안) | FR-06/10/11/13/14/23, NFR-03/10 |
 | [ADR-041](ADR-041.md) | FileStorageProvider와 영속 파일 저장소 설정 | FR-17/24~26 |
 | [ADR-042](ADR-042.md) | MCP 스키마 검증과 자동 위젯 매칭 | FR-06/11/13, NFR-05/10/13 |
+| [ADR-043](ADR-043.md) | MCP HTTP 사설·루프백 주소 신뢰와 allow_private_network 의존 제거 | FR-11/16 |
 
 ## 작성 규칙
 

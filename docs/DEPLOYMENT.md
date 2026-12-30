@@ -78,7 +78,7 @@ server:
   # log_file: ./deploy/logs/server.log
   # log_max_bytes: 10485760
   # log_backup_count: 5
-  # allow_private_network: false
+  # allow_private_network: false  # Decision Provider 등 서버 발 요청용 (MCP HTTP는 이 설정과 무관)
 providers: []
 ```
 
@@ -86,9 +86,9 @@ providers: []
 
 **로그 파일·회전·보존(`server.log_file`):** 선택적 `server.log_file`을 설정하면 서버는 기본 로그 스트림 외에 해당 파일에 로그를 추가(append)합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되고 기동 시 절대 경로로 정규화됩니다. POSIX에서는 서버가 새로 생성한 부모 디렉터리만 `0700`으로 설정하고, 이미 존재하던 부모 디렉터리의 권한은 변경하지 않습니다. 로그 파일은 새로 생성하거나 기존 권한을 `0600`으로 보정하고, 회전된 파일(`<log_file>.1` … `<log_file>.N`)도 `0600`을 유지합니다. Windows에서는 POSIX 권한 비트를 적용하지 않으며 대상 디렉터리의 상속된 NTFS ACL을 따릅니다. 서비스 사용자 소유의 전용 로그 디렉터리 사용을 권장하며 `/tmp` 같은 공유 디렉터리는 피합니다. 기존 부모 디렉터리의 권한은 서버가 바꾸지 않으므로 운영자가 별도로 제한해야 합니다. 로그는 `server.log_max_bytes`(기본 `10485760` = 10 MiB, 허용 범위 1024–1073741824)에 도달하면 크기 기준으로 회전하고, `server.log_backup_count`(기본 `5`, 허용 범위 0–100)개의 이전 파일을 보존한 뒤 가장 오래된 파일을 삭제합니다. 따라서 보존 로그 용량은 대략 `(log_backup_count + 1) × log_max_bytes`로 제한됩니다. `chat_logging: true`이면 대화 원문이 기록될 수 있으므로 로그 볼륨은 소유자만 접근 가능한 영속 경로로 마운트하고 백업·보존 정책을 별도로 정합니다. 경로를 열 수 없으면 서버는 `log_file_unavailable` 경고를 표준 로그 스트림에 남기고 파일 로그 없이 계속 기동합니다.
 
-**사설 네트워크 허용(`server.allow_private_network`):** 기본값은 `false`이며, 이 경우 MCP HTTP 전송과 Decision Provider 엔드포인트(설치용 YAML로 적용하는 Decision Provider 포함)는 loopback·사설·링크 로컬 등 비공개 네트워크 주소를 SSRF 방지 정책으로 차단합니다. 집 안 LAN의 MCP 서버처럼 운영자가 신뢰하는 사설 엔드포인트를 명시적으로 사용할 때만 `true`로 설정합니다. 이 값을 켜면 해당 서버 발 요청의 사설 주소 차단이 해제되어 SSRF 보호가 약화되므로 신뢰할 수 있는 엔드포인트만 등록하고 외부에 노출하지 않아야 합니다. Web Push와 알림 채널의 대상 검증은 채널별 `allow_private_network` 설정을 따릅니다.
+**사설 네트워크 허용(`server.allow_private_network`):** 기본값은 `false`이며, 이 경우 Decision Provider 엔드포인트(설치용 YAML로 적용하는 Decision Provider 포함) 등 다른 서버 발 요청은 loopback·사설·링크 로컬 등 비공개 네트워크 주소를 SSRF 방지 정책으로 차단합니다. 운영자가 신뢰하는 사설 엔드포인트를 명시적으로 사용할 때만 `true`로 설정합니다. 이 값을 켜면 해당 서버 발 요청의 사설 주소 차단이 해제되어 SSRF 보호가 약화되므로 신뢰할 수 있는 엔드포인트만 등록하고 외부에 노출하지 않아야 합니다. MCP HTTP endpoint·OAuth2 토큰 URL은 이 설정과 무관하게 소유자가 입력한 사설·루프백 주소를 허용합니다([ADR-043](adrs/ADR-043.md)). Web Push와 알림 채널의 대상 검증은 채널별 `allow_private_network` 설정을 따릅니다.
 
-**MCP HTTP endpoint allowlist 제거(ADR-039):** MCP HTTP endpoint와 OAuth2 토큰 URL에는 별도 hostname allowlist를 두지 않습니다. HTTPS 형식과 SSRF 목적지 검증을 통과하면 공인 HTTPS 주소는 등록 후 즉시 사용할 수 있고, 사설·루프백 주소는 `server.allow_private_network: true`를 명시한 경우에만 허용됩니다. 이전 설치 YAML에 남아 있는 `server.mcp_http_allowlist`는 하위 호환을 위해 읽을 때 무시되고 다음 저장 시 제거됩니다. STDIO `server.mcp_command_allowlist`·`server.mcp_cwd_allowlist`는 유지됩니다.
+**MCP HTTP endpoint allowlist 제거와 사설·루프백 주소 신뢰(ADR-039, ADR-043):** MCP HTTP endpoint와 OAuth2 토큰 URL에는 별도 hostname allowlist를 두지 않습니다. HTTPS 형식과 SSRF 목적지 검증을 통과하면 공인 HTTPS 주소는 등록 후 즉시 사용할 수 있고, 사설·루프백 주소는 `server.allow_private_network` 설정 없이 허용됩니다. metadata·link-local·unspecified·multicast·reserved 주소는 계속 차단하고 TLS 인증서 검증·리다이렉트 금지·DNS pinning을 유지합니다. 이전 설치 YAML에 남아 있는 `server.mcp_http_allowlist`는 하위 호환을 위해 읽을 때 무시되고 다음 저장 시 제거됩니다. STDIO `server.mcp_command_allowlist`·`server.mcp_cwd_allowlist`는 유지됩니다.
 
 1. 서버를 지정한 파일로 시작한다. 우선순위는 `--config` 인자 > `PDA_CONFIG_FILE` 환경변수 > 기본값 `deploy/config.yaml`이다.
    ```bash
