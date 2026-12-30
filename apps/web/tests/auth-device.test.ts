@@ -92,6 +92,74 @@ function installFetchStub(
   };
 }
 
+function installDocumentCookie(cookie: string): () => void {
+  const globalObject = globalThis as { document?: unknown };
+  const original = globalObject.document;
+  globalObject.document = { cookie };
+  return () => {
+    if (original === undefined) {
+      delete globalObject.document;
+    } else {
+      globalObject.document = original;
+    }
+  };
+}
+
+function installBroadcastChannelStub(): {
+  messages: Array<{ channel: string; message: unknown }>;
+  deliver: (message: unknown) => void;
+  restore: () => void;
+} {
+  const globalObject = globalThis as { BroadcastChannel?: unknown };
+  const original = globalObject.BroadcastChannel;
+  const messages: Array<{ channel: string; message: unknown }> = [];
+  type MessageListener = (event: { data: unknown }) => void;
+  const openChannels = new Set<FakeBroadcastChannel>();
+  class FakeBroadcastChannel {
+    readonly name: string;
+    onmessage: MessageListener | null = null;
+    private readonly listeners = new Set<MessageListener>();
+    constructor(name: string) {
+      this.name = name;
+      openChannels.add(this);
+    }
+    postMessage(message: unknown): void {
+      messages.push({ channel: this.name, message });
+    }
+    addEventListener(type: string, listener: MessageListener): void {
+      if (type === "message") this.listeners.add(listener);
+    }
+    removeEventListener(type: string, listener: MessageListener): void {
+      if (type === "message") this.listeners.delete(listener);
+    }
+    dispatch(message: unknown): void {
+      const event = { data: message };
+      for (const listener of Array.from(this.listeners)) listener(event);
+      this.onmessage?.(event);
+    }
+    close(): void {
+      this.listeners.clear();
+      this.onmessage = null;
+      openChannels.delete(this);
+    }
+  }
+  globalObject.BroadcastChannel = FakeBroadcastChannel;
+  return {
+    messages,
+    deliver(message: unknown) {
+      for (const channel of Array.from(openChannels)) channel.dispatch(message);
+    },
+    restore() {
+      openChannels.clear();
+      if (original === undefined) {
+        delete globalObject.BroadcastChannel;
+      } else {
+        globalObject.BroadcastChannel = original;
+      }
+    },
+  };
+}
+
 function decodeSegment(segment: string): Uint8Array {
   const normalized = segment.replaceAll("-", "+").replaceAll("_", "/");
   const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
@@ -104,6 +172,14 @@ function decodeJson(segment: string): Record<string, unknown> {
     string,
     unknown
   >;
+}
+
+function proofPayload(proof: string): Record<string, unknown> {
+  const parts = proof.split(".");
+  assert.equal(parts.length, 3);
+  const payload = parts[1];
+  assert.ok(payload);
+  return decodeJson(payload);
 }
 
 async function verifyProof(
@@ -769,4 +845,588 @@ test("SecuritySettings renders trusted, untrusted, unsupported and revoked devic
   assertNoForbiddenTerms(missingKeyLevelZero, "SecuritySettings(level0)");
   assert.match(missingKeyLevelZero, /임시 세션 \(미등록\)/);
   assert.ok(!registrationButton(missingKeyLevelZero).includes("disabled"));
+});
+
+test("authenticatedFetch silently reissues an expired Level 1 session and retries the original request once", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  const record = await deviceKey.generateDeviceKey({ deviceId: "device-1" });
+  deviceKey.setActiveDeviceBinding({
+    deviceId: "device-1",
+    sessionId: "session-old",
+  });
+  const restoreDocument = installDocumentCookie(
+    "__Host-pda-csrf=csrf-reissue",
+  );
+  const broadcast = installBroadcastChannelStub();
+  const issues: string[] = [];
+  const unsubscribe = authApi.onDeviceAuthIssue((kind: string) => {
+    issues.push(kind);
+  });
+  let originalCalls = 0;
+  const fetchStub = installFetchStub(async (call) => {
+    if (call.url === "/api/v1/items") {
+      originalCalls += 1;
+      if (originalCalls === 1) {
+        return jsonResponse(
+          { code: "session_idle_expired", message: "세션이 만료되었습니다." },
+          401,
+        );
+      }
+      assert.equal(call.method, "POST");
+      assert.equal(call.headers.get("X-CSRF-Token"), "csrf-reissue");
+      assert.equal(call.body.message, "hello");
+      const proof = call.headers.get(authApi.DEVICE_PROOF_HEADER);
+      assert.ok(proof);
+      const verified = await verifyProof(proof, record.publicKeyJwk);
+      assert.equal(verified.payload.sid, "session-new");
+      assert.equal(verified.payload.did, "device-1");
+      assert.equal(
+        verified.payload.htu,
+        "https://assistant.example.test/api/v1/items",
+      );
+      return jsonResponse({ ok: true });
+    }
+    if (call.url === "/api/v1/auth/device-proof-options") {
+      assert.deepEqual(call.body, {
+        device_id: "device-1",
+        session_id: "session-old",
+      });
+      return jsonResponse({
+        challenge: "challenge-reissue",
+        device_id: "device-1",
+        session_id: "session-old",
+        expires_in: 120,
+      });
+    }
+    if (call.url === "/api/v1/auth/device-proof/complete") {
+      assert.equal(call.body.device_id, "device-1");
+      assert.equal(call.body.session_id, "session-old");
+      assert.equal(call.body.challenge, "challenge-reissue");
+      const verified = await verifyProof(
+        call.body.proof as string,
+        record.publicKeyJwk,
+      );
+      assert.equal(verified.payload.sid, "session-old");
+      assert.equal(verified.payload.did, "device-1");
+      assert.equal(verified.payload.ch, "challenge-reissue");
+      assert.equal(
+        verified.payload.htu,
+        "https://assistant.example.test/api/v1/auth/device-proof/complete",
+      );
+      return jsonResponse({
+        ok: true,
+        device_id: "device-1",
+        session_id: "session-new",
+        assurance_level: 1,
+        device_trusted: true,
+      });
+    }
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  try {
+    const response = await authApi.authenticatedFetch("/api/v1/items", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "hello" }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+    assert.deepEqual(
+      fetchStub.calls.map((call) => `${call.method} ${call.url}`),
+      [
+        "POST /api/v1/items",
+        "POST /api/v1/auth/device-proof-options",
+        "POST /api/v1/auth/device-proof/complete",
+        "POST /api/v1/items",
+      ],
+    );
+    assert.equal(originalCalls, 2);
+    assert.deepEqual(deviceKey.getActiveDeviceBinding(), {
+      deviceId: "device-1",
+      sessionId: "session-new",
+    });
+    assert.deepEqual(issues, []);
+    assert.deepEqual(
+      broadcast.messages.map((entry) => entry.message),
+      [
+        {
+          type: "session_reissued",
+          sessionId: "session-new",
+          deviceId: "device-1",
+        },
+      ],
+    );
+  } finally {
+    unsubscribe();
+    fetchStub.restore();
+    broadcast.restore();
+    restoreDocument();
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+  }
+});
+
+test("concurrent 401 session_expired requests share a single reissue attempt", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  await deviceKey.generateDeviceKey({ deviceId: "device-1" });
+  deviceKey.setActiveDeviceBinding({
+    deviceId: "device-1",
+    sessionId: "session-old",
+  });
+  const restoreDocument = installDocumentCookie(
+    "__Host-pda-csrf=csrf-concurrent",
+  );
+  const broadcast = installBroadcastChannelStub();
+  let optionsCalls = 0;
+  let completeCalls = 0;
+  const originalCalls: Record<string, number> = {};
+  const fetchStub = installFetchStub((call) => {
+    if (call.url.startsWith("/api/v1/items/")) {
+      originalCalls[call.url] = (originalCalls[call.url] ?? 0) + 1;
+      if (originalCalls[call.url] === 1) {
+        return jsonResponse(
+          { code: "session_expired", message: "세션이 만료되었습니다." },
+          401,
+        );
+      }
+      const proof = call.headers.get(authApi.DEVICE_PROOF_HEADER);
+      assert.ok(proof);
+      assert.equal(proofPayload(proof).sid, "session-new");
+      return jsonResponse({ ok: true, url: call.url });
+    }
+    if (call.url === "/api/v1/auth/device-proof-options") {
+      optionsCalls += 1;
+      return jsonResponse({
+        challenge: "challenge-concurrent",
+        device_id: "device-1",
+        session_id: "session-old",
+        expires_in: 120,
+      });
+    }
+    if (call.url === "/api/v1/auth/device-proof/complete") {
+      completeCalls += 1;
+      return jsonResponse({
+        ok: true,
+        device_id: "device-1",
+        session_id: "session-new",
+        assurance_level: 1,
+        device_trusted: true,
+      });
+    }
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  try {
+    const [first, second] = await Promise.all([
+      authApi.authenticatedFetch("/api/v1/items/1", { cache: "no-store" }),
+      authApi.authenticatedFetch("/api/v1/items/2", { cache: "no-store" }),
+    ]);
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.equal(optionsCalls, 1);
+    assert.equal(completeCalls, 1);
+    assert.deepEqual(originalCalls, {
+      "/api/v1/items/1": 2,
+      "/api/v1/items/2": 2,
+    });
+    assert.deepEqual(deviceKey.getActiveDeviceBinding(), {
+      deviceId: "device-1",
+      sessionId: "session-new",
+    });
+  } finally {
+    fetchStub.restore();
+    broadcast.restore();
+    restoreDocument();
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+  }
+});
+
+test("failed reissue clears the binding, emits the issue and never loops", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  await deviceKey.generateDeviceKey({ deviceId: "device-1" });
+  deviceKey.setActiveDeviceBinding({
+    deviceId: "device-1",
+    sessionId: "session-old",
+  });
+  const broadcast = installBroadcastChannelStub();
+  const issues: string[] = [];
+  const unsubscribe = authApi.onDeviceAuthIssue((kind: string) => {
+    issues.push(kind);
+  });
+  let optionsCalls = 0;
+  let completeCalls = 0;
+  let itemCalls = 0;
+  const fetchStub = installFetchStub((call) => {
+    if (call.url.startsWith("/api/v1/items/")) {
+      itemCalls += 1;
+      return jsonResponse(
+        { code: "session_expired", message: "세션이 만료되었습니다." },
+        401,
+      );
+    }
+    if (call.url === "/api/v1/auth/device-proof-options") {
+      optionsCalls += 1;
+      return jsonResponse(
+        { code: "device_revoked", message: "폐기된 디바이스입니다." },
+        401,
+      );
+    }
+    if (call.url === "/api/v1/auth/device-proof/complete") {
+      completeCalls += 1;
+      return jsonResponse({ ok: true }, 200);
+    }
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  try {
+    const [first, second] = await Promise.all([
+      authApi.authenticatedFetch("/api/v1/items/1", { cache: "no-store" }),
+      authApi.authenticatedFetch("/api/v1/items/2", { cache: "no-store" }),
+    ]);
+    assert.equal(first.status, 401);
+    assert.equal(second.status, 401);
+    assert.equal(optionsCalls, 1);
+    assert.equal(completeCalls, 0);
+    assert.equal(itemCalls, 2);
+    assert.equal(deviceKey.getActiveDeviceBinding(), null);
+    assert.deepEqual(issues, ["revoked"]);
+    assert.deepEqual(
+      broadcast.messages.map((entry) => entry.message),
+      [
+        {
+          type: "session_revoked",
+          sessionId: "session-old",
+          deviceId: "device-1",
+        },
+      ],
+    );
+  } finally {
+    unsubscribe();
+    fetchStub.restore();
+    broadcast.restore();
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+  }
+});
+
+test("rotateSessionToken sends Device Proof and CSRF and deduplicates concurrent calls", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  const record = await deviceKey.generateDeviceKey({ deviceId: "device-1" });
+  deviceKey.setActiveDeviceBinding({
+    deviceId: "device-1",
+    sessionId: "session-1",
+  });
+  const restoreDocument = installDocumentCookie(
+    "__Host-pda-csrf=csrf-rotate",
+  );
+  const broadcast = installBroadcastChannelStub();
+  const fetchStub = installFetchStub(async (call) => {
+    if (call.url === "/api/v1/auth/rotate") {
+      assert.equal(call.method, "POST");
+      assert.equal(call.headers.get("X-CSRF-Token"), "csrf-rotate");
+      const proof = call.headers.get(authApi.DEVICE_PROOF_HEADER);
+      assert.ok(proof);
+      const verified = await verifyProof(proof, record.publicKeyJwk);
+      assert.equal(verified.payload.sid, "session-1");
+      assert.equal(verified.payload.did, "device-1");
+      assert.equal(
+        verified.payload.htu,
+        "https://assistant.example.test/api/v1/auth/rotate",
+      );
+      return jsonResponse({ ok: true });
+    }
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  try {
+    await Promise.all([
+      authApi.rotateSessionToken(),
+      authApi.rotateSessionToken(),
+      authApi.rotateSessionToken(),
+    ]);
+    assert.equal(fetchStub.calls.length, 1);
+    assert.deepEqual(fetchStub.calls[0].body, {});
+    assert.deepEqual(
+      broadcast.messages.map((entry) => entry.message),
+      [
+        {
+          type: "session_rotated",
+          sessionId: "session-1",
+          deviceId: "device-1",
+        },
+      ],
+    );
+    const serialized = JSON.stringify(
+      broadcast.messages.map((entry) => entry.message),
+    );
+    assert.ok(!serialized.includes("csrf-rotate"));
+    assert.ok(!serialized.includes("proof"));
+  } finally {
+    fetchStub.restore();
+    broadcast.restore();
+    restoreDocument();
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+  }
+});
+
+test("startPeriodicSessionRotation is a no-op for Level 0 and rotates Level 1 sessions", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  const levelZeroFetch = installFetchStub(() => {
+    throw new Error("Level 0 must not rotate");
+  });
+  try {
+    const stop = authApi.startPeriodicSessionRotation(5);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    stop();
+    assert.equal(levelZeroFetch.calls.length, 0);
+  } finally {
+    levelZeroFetch.restore();
+  }
+
+  await deviceKey.generateDeviceKey({ deviceId: "device-1" });
+  deviceKey.setActiveDeviceBinding({
+    deviceId: "device-1",
+    sessionId: "session-1",
+  });
+  const restoreDocument = installDocumentCookie(
+    "__Host-pda-csrf=csrf-periodic",
+  );
+  const broadcast = installBroadcastChannelStub();
+  const rotateFetch = installFetchStub((call) => {
+    if (call.url === "/api/v1/auth/rotate") return jsonResponse({ ok: true });
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  let stop: (() => void) | null = null;
+  try {
+    stop = authApi.startPeriodicSessionRotation(30);
+    const deadline = Date.now() + 1000;
+    while (rotateFetch.calls.length < 1 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    stop();
+    assert.ok(rotateFetch.calls.length >= 1);
+    const callsAtStop = rotateFetch.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(rotateFetch.calls.length, callsAtStop);
+  } finally {
+    stop?.();
+    rotateFetch.restore();
+    broadcast.restore();
+    restoreDocument();
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+  }
+});
+
+test("subscribeAuthSessionChannel mirrors non-secret session events across tabs and unsubscribes", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const broadcast = installBroadcastChannelStub();
+  const issues: string[] = [];
+  const unsubscribeIssue = authApi.onDeviceAuthIssue((kind: string) => {
+    issues.push(kind);
+  });
+  let unsubscribeChannel: (() => void) | null = null;
+  try {
+    deviceKey.setActiveDeviceBinding(null);
+    unsubscribeChannel = authApi.subscribeAuthSessionChannel();
+
+    broadcast.deliver({
+      type: "session_reissued",
+      deviceId: "device-1",
+      sessionId: "session-1",
+      token: "secret-token",
+      csrf: "secret-csrf",
+      proof: "secret-proof",
+    });
+    assert.deepEqual(deviceKey.getActiveDeviceBinding(), {
+      deviceId: "device-1",
+      sessionId: "session-1",
+    });
+
+    // Incomplete reissue events are ignored and never create a binding.
+    deviceKey.setActiveDeviceBinding(null);
+    broadcast.deliver({ type: "session_reissued", deviceId: "device-1" });
+    assert.equal(deviceKey.getActiveDeviceBinding(), null);
+
+    deviceKey.setActiveDeviceBinding({
+      deviceId: "device-1",
+      sessionId: "session-1",
+    });
+    broadcast.deliver({ type: "session_rotated", sessionId: "session-2" });
+    assert.deepEqual(deviceKey.getActiveDeviceBinding(), {
+      deviceId: "device-1",
+      sessionId: "session-2",
+    });
+
+    broadcast.deliver({
+      type: "session_revoked",
+      sessionId: "session-2",
+      deviceId: "device-1",
+    });
+    assert.equal(deviceKey.getActiveDeviceBinding(), null);
+    assert.deepEqual(issues, ["revoked"]);
+
+    unsubscribeChannel();
+    unsubscribeChannel = null;
+    deviceKey.setActiveDeviceBinding({
+      deviceId: "device-1",
+      sessionId: "session-1",
+    });
+    broadcast.deliver({ type: "session_revoked" });
+    assert.deepEqual(deviceKey.getActiveDeviceBinding(), {
+      deviceId: "device-1",
+      sessionId: "session-1",
+    });
+    assert.deepEqual(issues, ["revoked"]);
+  } finally {
+    unsubscribeChannel?.();
+    unsubscribeIssue();
+    deviceKey.setActiveDeviceBinding(null);
+    broadcast.restore();
+  }
+});
+
+test("reissueExpiredSession recovers a stored device key when no in-memory binding exists", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  const record = await deviceKey.generateDeviceKey({ deviceId: "device-1" });
+  const restoreDocument = installDocumentCookie(
+    "__Host-pda-csrf=csrf-recover",
+  );
+  const broadcast = installBroadcastChannelStub();
+  const fetchStub = installFetchStub(async (call) => {
+    if (call.url === "/api/v1/auth/device-proof-options") {
+      assert.equal(call.method, "POST");
+      assert.equal(call.headers.get("X-CSRF-Token"), "csrf-recover");
+      assert.deepEqual(call.body, { device_id: "device-1" });
+      return jsonResponse({
+        challenge: "challenge-recover",
+        device_id: "device-1",
+        session_id: "session-recovered",
+        expires_in: 120,
+      });
+    }
+    if (call.url === "/api/v1/auth/device-proof/complete") {
+      assert.equal(call.body.device_id, "device-1");
+      assert.equal(call.body.session_id, "session-recovered");
+      assert.equal(call.body.challenge, "challenge-recover");
+      const verified = await verifyProof(
+        call.body.proof as string,
+        record.publicKeyJwk,
+      );
+      assert.equal(verified.payload.sid, "session-recovered");
+      assert.equal(verified.payload.did, "device-1");
+      return jsonResponse({
+        ok: true,
+        device_id: "device-1",
+        session_id: "session-new",
+        assurance_level: 1,
+        device_trusted: true,
+      });
+    }
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  try {
+    const reissued = await authApi.reissueExpiredSession();
+    assert.equal(reissued, true);
+    assert.deepEqual(deviceKey.getActiveDeviceBinding(), {
+      deviceId: "device-1",
+      sessionId: "session-new",
+    });
+    assert.deepEqual(
+      broadcast.messages.map((entry) => entry.message),
+      [
+        {
+          type: "session_reissued",
+          sessionId: "session-new",
+          deviceId: "device-1",
+        },
+      ],
+    );
+  } finally {
+    fetchStub.restore();
+    broadcast.restore();
+    restoreDocument();
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+  }
+});
+
+test("Level 0 session_expired does not call device-proof-options", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  await deviceKey.generateDeviceKey({ deviceId: "device-1" });
+  const broadcast = installBroadcastChannelStub();
+  const fetchStub = installFetchStub((call) => {
+    if (call.url === "/api/v1/items") {
+      return jsonResponse(
+        { code: "session_expired", message: "세션이 만료되었습니다." },
+        401,
+      );
+    }
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  try {
+    const response = await authApi.authenticatedFetch("/api/v1/items", {
+      cache: "no-store",
+    });
+    assert.equal(response.status, 401);
+    assert.deepEqual(
+      fetchStub.calls.map((call) => `${call.method} ${call.url}`),
+      ["GET /api/v1/items"],
+    );
+    assert.equal(deviceKey.getActiveDeviceBinding(), null);
+  } finally {
+    fetchStub.restore();
+    broadcast.restore();
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+  }
 });

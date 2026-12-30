@@ -11,7 +11,11 @@ import {
   setActiveDeviceBinding,
   signDeviceProof,
 } from "./deviceKey.ts";
-import type { DeviceKeyEnvironment } from "./deviceKey.ts";
+import type {
+  ActiveDeviceBinding,
+  DeviceKeyEnvironment,
+  DeviceKeyRecord,
+} from "./deviceKey.ts";
 
 export { DEVICE_PROOF_HEADER } from "./deviceKey.ts";
 
@@ -97,6 +101,148 @@ export function emitDeviceAuthIssue(kind: DeviceAuthIssueKind): void {
       // Listener failures must not break request handling.
     }
   }
+}
+
+export type SessionBroadcastType =
+  | "session_rotated"
+  | "session_reissued"
+  | "session_revoked";
+
+export type SessionBroadcastEvent = {
+  type: SessionBroadcastType;
+  sessionId?: string;
+  deviceId?: string;
+};
+
+const AUTH_SESSION_CHANNEL = "pda-auth-session";
+
+/**
+ * Notify other tabs about a non-secret session lifecycle change. Raw session
+ * tokens, CSRF tokens and device proofs must never be broadcast.
+ */
+function broadcastSessionEvent(
+  type: SessionBroadcastType,
+  binding?: ActiveDeviceBinding | null,
+): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  const active = binding === undefined ? getActiveDeviceBinding() : binding;
+  const event: SessionBroadcastEvent = { type };
+  if (active) {
+    event.sessionId = active.sessionId;
+    event.deviceId = active.deviceId;
+  }
+  let channel: BroadcastChannel | null = null;
+  try {
+    channel = new BroadcastChannel(AUTH_SESSION_CHANNEL);
+    channel.postMessage(event);
+  } catch {
+    // Cross-tab coordination is best-effort and must never break auth.
+  } finally {
+    try {
+      channel?.close();
+    } catch {
+      // Ignore channel close failures.
+    }
+  }
+}
+
+/**
+ * Mirror non-secret session lifecycle events from other tabs into this tab's
+ * in-memory Device binding. Returns an unsubscribe function. Only
+ * `type`/`sessionId`/`deviceId` are read; tokens, CSRF values and proofs are
+ * never transmitted or accepted over the channel.
+ */
+export function subscribeAuthSessionChannel(): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  let channel: BroadcastChannel;
+  try {
+    channel = new BroadcastChannel(AUTH_SESSION_CHANNEL);
+  } catch {
+    return () => {};
+  }
+  const onMessage = (event: MessageEvent): void => {
+    const data: unknown = event.data;
+    if (data === null || typeof data !== "object") return;
+    const record = data as {
+      type?: unknown;
+      sessionId?: unknown;
+      deviceId?: unknown;
+    };
+    const type = record.type;
+    if (
+      type !== "session_reissued" &&
+      type !== "session_revoked" &&
+      type !== "session_rotated"
+    ) {
+      return;
+    }
+    const sessionId =
+      typeof record.sessionId === "string" && record.sessionId !== ""
+        ? record.sessionId
+        : undefined;
+    const deviceId =
+      typeof record.deviceId === "string" && record.deviceId !== ""
+        ? record.deviceId
+        : undefined;
+    if (type === "session_reissued") {
+      if (!sessionId || !deviceId) return;
+      setActiveDeviceBinding({ deviceId, sessionId });
+      return;
+    }
+    if (type === "session_revoked") {
+      setActiveDeviceBinding(null);
+      emitDeviceAuthIssue("revoked");
+      return;
+    }
+    // session_rotated: keep the active binding consistent with the new ids.
+    if (deviceId && sessionId) {
+      setActiveDeviceBinding({ deviceId, sessionId });
+      return;
+    }
+    const current = getActiveDeviceBinding();
+    if (!current) return;
+    setActiveDeviceBinding({
+      deviceId: deviceId ?? current.deviceId,
+      sessionId: sessionId ?? current.sessionId,
+    });
+  };
+  const supportsListeners = typeof channel.addEventListener === "function";
+  try {
+    if (supportsListeners) {
+      channel.addEventListener("message", onMessage);
+    } else {
+      channel.onmessage = onMessage;
+    }
+  } catch {
+    try {
+      channel.close();
+    } catch {
+      // Ignore channel close failures.
+    }
+    return () => {};
+  }
+  return () => {
+    try {
+      if (supportsListeners) {
+        channel.removeEventListener("message", onMessage);
+      } else {
+        channel.onmessage = null;
+      }
+    } catch {
+      // Ignore listener removal failures.
+    }
+    try {
+      channel.close();
+    } catch {
+      // Ignore channel close failures.
+    }
+  };
+}
+
+function clearBindingForRevocation(): void {
+  const binding = getActiveDeviceBinding();
+  setActiveDeviceBinding(null);
+  if (binding) broadcastSessionEvent("session_revoked", binding);
 }
 
 export function deviceTrustKindMessage(
@@ -204,6 +350,51 @@ function isRequest(input: RequestInfo | URL): input is Request {
   return typeof Request !== "undefined" && input instanceof Request;
 }
 
+const SESSION_EXPIRED_CODES = new Set([
+  "session_expired",
+  "session_idle_expired",
+]);
+
+const REISSUE_EXCLUDED_PATHS = new Set([
+  "/api/v1/auth/device-proof-options",
+  "/api/v1/auth/device-proof/complete",
+  "/api/v1/auth/device-proof-complete",
+]);
+
+function isReissueExcludedUrl(url: string): boolean {
+  try {
+    return REISSUE_EXCLUDED_PATHS.has(
+      new URL(url, "https://placeholder.invalid").pathname,
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function responseErrorCode(response: Response): Promise<string | undefined> {
+  try {
+    const payload = await readErrorPayload(response.clone());
+    return typeof payload?.code === "string" && payload.code !== ""
+      ? payload.code
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function hasReadyActiveBinding(
+  options: DeviceKeyEnvironment,
+): Promise<boolean> {
+  const binding = getActiveDeviceBinding();
+  if (!binding) return false;
+  try {
+    const state = await getDeviceKeyState(options);
+    return state.status === "ready" && state.record.deviceId === binding.deviceId;
+  } catch {
+    return false;
+  }
+}
+
 export async function authenticatedFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
@@ -216,39 +407,88 @@ export async function authenticatedFetch(
       ? input.href
       : String(input);
   const method = (init.method ?? request?.method ?? "GET").toUpperCase();
-  const headers = new Headers(request?.headers);
-  new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-  if (method !== "GET" && method !== "HEAD") {
-    headers.set("X-CSRF-Token", csrfToken());
-  }
-  const proofHeaders = await withDeviceProofHeaders(method, url, headers, options);
-  const response = await fetch(input, { ...init, headers: proofHeaders });
-  if (response.status === 401) {
+  const baseHeaders = new Headers(request?.headers);
+  new Headers(init.headers).forEach((value, key) => baseHeaders.set(key, value));
+
+  let retryInput: RequestInfo | URL | null = input;
+  if (request && init.body === undefined && request.body !== null) {
     try {
-      const payload = await readErrorPayload(response.clone());
-      const code =
-        typeof payload?.code === "string" && payload.code !== ""
-          ? payload.code
-          : undefined;
-      await handleDeviceAuthFailure(code, options);
+      retryInput = request.clone();
     } catch {
-      // An unreadable error body must not hide the original 401 response.
+      retryInput = null;
     }
   }
+
+  const send = async (target: RequestInfo | URL): Promise<Response> => {
+    const headers = new Headers(baseHeaders);
+    headers.delete(DEVICE_PROOF_HEADER);
+    if (method !== "GET" && method !== "HEAD") {
+      headers.set("X-CSRF-Token", csrfToken());
+    }
+    const proofHeaders = await withDeviceProofHeaders(
+      method,
+      url,
+      headers,
+      options,
+    );
+    return fetch(target, { ...init, headers: proofHeaders });
+  };
+
+  const signedBinding = getActiveDeviceBinding();
+  let response = await send(input);
+  if (response.status !== 401) return response;
+
+  const code = await responseErrorCode(response);
+  if (
+    code !== undefined &&
+    SESSION_EXPIRED_CODES.has(code) &&
+    !isReissueExcludedUrl(url) &&
+    retryInput !== null
+  ) {
+    const activeBinding = getActiveDeviceBinding();
+    const alreadyReissued =
+      signedBinding !== null &&
+      activeBinding !== null &&
+      (activeBinding.sessionId !== signedBinding.sessionId ||
+        activeBinding.deviceId !== signedBinding.deviceId);
+    if (alreadyReissued) {
+      response = await send(retryInput);
+      if (response.status === 401) {
+        await handleDeviceAuthFailure(await responseErrorCode(response), options);
+      }
+      return response;
+    }
+    if (await hasReadyActiveBinding(options)) {
+      const reissued = await reissueExpiredSession(undefined, options);
+      if (reissued) {
+        response = await send(retryInput);
+        if (response.status === 401) {
+          await handleDeviceAuthFailure(
+            await responseErrorCode(response),
+            options,
+          );
+        }
+        return response;
+      }
+      return response;
+    }
+  }
+
+  await handleDeviceAuthFailure(code, options);
   return response;
 }
 
 async function handleDeviceAuthFailure(
   code: string | undefined,
-  options: DeviceProofHeaderOptions,
+  options: DeviceKeyEnvironment & { nowMs?: number },
 ): Promise<void> {
-  if (code === "device_revoked") {
-    setActiveDeviceBinding(null);
+  if (code === "device_revoked" || code === "session_revoked") {
+    clearBindingForRevocation();
     emitDeviceAuthIssue("revoked");
     return;
   }
   if (code === "device_trust_expired") {
-    setActiveDeviceBinding(null);
+    clearBindingForRevocation();
     emitDeviceAuthIssue("trust_expired");
     return;
   }
@@ -270,6 +510,231 @@ async function handleDeviceAuthFailure(
     setActiveDeviceBinding(null);
     emitDeviceAuthIssue("missing");
   }
+}
+
+export type ReissueExpiredSessionOptions = DeviceKeyEnvironment & {
+  nowMs?: number;
+};
+
+type AuthJsonResponse = {
+  ok: boolean;
+  status: number;
+  payload: Record<string, unknown> | null;
+};
+
+async function postAuthJson(
+  path: string,
+  body: unknown,
+): Promise<AuthJsonResponse> {
+  const response = await fetch(path, {
+    method: "POST",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken(),
+    },
+    body: JSON.stringify(body),
+  });
+  let payload: Record<string, unknown> | null = null;
+  try {
+    const value: unknown = await response.json();
+    if (value !== null && typeof value === "object") {
+      payload = value as Record<string, unknown>;
+    }
+  } catch {
+    payload = null;
+  }
+  return { ok: response.ok, status: response.status, payload };
+}
+
+function stringField(
+  payload: Record<string, unknown> | null,
+  key: string,
+): string | null {
+  const value = payload?.[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function errorCodeFromPayload(
+  payload: Record<string, unknown> | null,
+): string | undefined {
+  const value = payload?.code;
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function normalizeBinding(
+  binding: ActiveDeviceBinding | null | undefined,
+): ActiveDeviceBinding | null {
+  if (!binding) return null;
+  if (
+    typeof binding.deviceId !== "string" ||
+    binding.deviceId === "" ||
+    typeof binding.sessionId !== "string" ||
+    binding.sessionId === ""
+  ) {
+    return null;
+  }
+  return { deviceId: binding.deviceId, sessionId: binding.sessionId };
+}
+
+async function getDeviceKeyRecord(
+  options: ReissueExpiredSessionOptions,
+): Promise<DeviceKeyRecord | null> {
+  try {
+    const state = await getDeviceKeyState(options);
+    return state.status === "ready" ? state.record : null;
+  } catch {
+    return null;
+  }
+}
+
+type ReissueTarget = {
+  deviceId: string;
+  sessionId: string | null;
+  record: DeviceKeyRecord;
+};
+
+async function resolveReissueTarget(
+  binding: ActiveDeviceBinding | null | undefined,
+  options: ReissueExpiredSessionOptions,
+): Promise<ReissueTarget | null> {
+  const record = await getDeviceKeyRecord(options);
+  if (!record) return null;
+  let candidate = normalizeBinding(binding);
+  if (!candidate) {
+    candidate = getActiveDeviceBinding();
+  }
+  if (!candidate) {
+    // Browser/PWA restart or long idle: no in-memory binding remains, but the
+    // local device key still exists. The server resolves the expired session
+    // from its cookie when only `device_id` is sent.
+    return { deviceId: record.deviceId, sessionId: null, record };
+  }
+  if (record.deviceId !== candidate.deviceId) return null;
+  return { deviceId: candidate.deviceId, sessionId: candidate.sessionId, record };
+}
+
+async function handleReissueFailure(
+  code: string | undefined,
+  options: ReissueExpiredSessionOptions,
+): Promise<void> {
+  if (!code) return;
+  if (code === "session_revoked") {
+    clearBindingForRevocation();
+    emitDeviceAuthIssue("revoked");
+    return;
+  }
+  if (
+    code === "device_proof_required" ||
+    code === "device_proof_invalid" ||
+    code === "challenge_invalid" ||
+    code === "session_missing"
+  ) {
+    clearBindingForRevocation();
+    emitDeviceAuthIssue("device_proof");
+    return;
+  }
+  await handleDeviceAuthFailure(code, options);
+}
+
+async function performReissue(
+  binding: ActiveDeviceBinding | null | undefined,
+  options: ReissueExpiredSessionOptions,
+): Promise<boolean> {
+  const resolved = await resolveReissueTarget(binding, options);
+  if (!resolved) return false;
+  try {
+    const optionsBody: Record<string, string> = {
+      device_id: resolved.deviceId,
+    };
+    if (resolved.sessionId) optionsBody.session_id = resolved.sessionId;
+    const issued = await postAuthJson(
+      "/api/v1/auth/device-proof-options",
+      optionsBody,
+    );
+    if (!issued.ok) {
+      await handleReissueFailure(errorCodeFromPayload(issued.payload), options);
+      return false;
+    }
+    const challenge = stringField(issued.payload, "challenge");
+    const deviceId =
+      stringField(issued.payload, "device_id") ?? resolved.deviceId;
+    const sessionId =
+      stringField(issued.payload, "session_id") ?? resolved.sessionId;
+    if (!challenge || !sessionId) {
+      await handleReissueFailure("challenge_invalid", options);
+      return false;
+    }
+    if (deviceId !== resolved.record.deviceId) {
+      await handleReissueFailure("device_proof_invalid", options);
+      return false;
+    }
+    const proof = await signDeviceProof(
+      resolved.record,
+      {
+        url: "/api/v1/auth/device-proof/complete",
+        method: "POST",
+        sessionId,
+        challenge,
+      },
+      {
+        crypto: options.crypto,
+        nowMs: options.nowMs,
+        origin: options.origin,
+      },
+    );
+    const completed = await postAuthJson("/api/v1/auth/device-proof/complete", {
+      device_id: deviceId,
+      session_id: sessionId,
+      challenge,
+      proof,
+    });
+    if (!completed.ok) {
+      await handleReissueFailure(errorCodeFromPayload(completed.payload), options);
+      return false;
+    }
+    const newDeviceId = stringField(completed.payload, "device_id");
+    const newSessionId = stringField(completed.payload, "session_id");
+    if (!newDeviceId || !newSessionId) {
+      await handleReissueFailure("device_proof_invalid", options);
+      return false;
+    }
+    setActiveDeviceBinding({ deviceId: newDeviceId, sessionId: newSessionId });
+    broadcastSessionEvent("session_reissued", {
+      deviceId: newDeviceId,
+      sessionId: newSessionId,
+    });
+    return true;
+  } catch (failure) {
+    const code = authErrorCode(failure);
+    if (code) await handleReissueFailure(code, options);
+    return false;
+  }
+}
+
+let inFlightReissue: Promise<boolean> | null = null;
+
+/**
+ * Silently reissue an expired Level 1 session using the trusted device key.
+ * Concurrent callers share a single in-flight request.
+ */
+export function reissueExpiredSession(
+  binding?: ActiveDeviceBinding | null,
+  options: ReissueExpiredSessionOptions = {},
+): Promise<boolean> {
+  if (inFlightReissue) return inFlightReissue;
+  const run = async (): Promise<boolean> => {
+    try {
+      return await performReissue(binding, options);
+    } catch {
+      return false;
+    } finally {
+      inFlightReissue = null;
+    }
+  };
+  const promise = run();
+  inFlightReissue = promise;
+  return promise;
 }
 
 type ErrorPayload = { code?: unknown; message?: unknown };
@@ -316,10 +781,12 @@ function clearBindingAfterCommand(action: string, body: unknown): void {
 }
 
 function clearBindingOnAuthError(code: string | undefined): void {
+  if (code === "device_revoked" || code === "session_revoked") {
+    clearBindingForRevocation();
+    return;
+  }
   if (
-    code === "device_revoked" ||
     code === "session_missing" ||
-    code === "session_revoked" ||
     code === "session_expired" ||
     code === "session_idle_expired"
   ) {
@@ -350,6 +817,68 @@ export async function command<T>(action: string, body: unknown = {}): Promise<T>
   const result = (await response.json()) as T;
   clearBindingAfterCommand(action, body);
   return result;
+}
+
+let inFlightRotation: Promise<void> | null = null;
+
+/**
+ * Rotate the session token and CSRF pair. Concurrent callers share a single
+ * in-flight rotation so multiple tabs and requests never race the family.
+ */
+export function rotateSessionToken(): Promise<void> {
+  if (inFlightRotation) return inFlightRotation;
+  const run = async (): Promise<void> => {
+    try {
+      await command<{ ok?: boolean }>("rotate", {});
+      const binding = getActiveDeviceBinding();
+      broadcastSessionEvent("session_rotated", binding);
+    } finally {
+      inFlightRotation = null;
+    }
+  };
+  const promise = run();
+  inFlightRotation = promise;
+  return promise;
+}
+
+export const DEFAULT_SESSION_ROTATION_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Start periodic Level 1 session token rotation. Returns a cleanup function.
+ * A Level 0 or unauthenticated client gets a no-op cleanup function.
+ */
+export function startPeriodicSessionRotation(
+  intervalMs = DEFAULT_SESSION_ROTATION_INTERVAL_MS,
+): () => void {
+  if (getActiveDeviceBinding() === null || !isDeviceKeySupported()) {
+    return () => {};
+  }
+  const period =
+    Number.isFinite(intervalMs) && intervalMs > 0
+      ? intervalMs
+      : DEFAULT_SESSION_ROTATION_INTERVAL_MS;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+  const tick = () => {
+    if (stopped) return;
+    if (getActiveDeviceBinding() === null) {
+      stop();
+      return;
+    }
+    void rotateSessionToken().catch(() => {
+      // Failures are surfaced through device auth issues where applicable.
+    });
+  };
+  timer = setInterval(tick, period);
+  return stop;
 }
 
 export type DeviceRegisterOptionsResponse = {

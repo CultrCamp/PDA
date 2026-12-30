@@ -20,9 +20,12 @@ import {
   deviceTrustKindMessage,
   onDeviceAuthIssue,
   passkey,
+  reissueExpiredSession,
+  startPeriodicSessionRotation,
+  subscribeAuthSessionChannel,
 } from "./authApi";
 import type { DeviceTrustErrorKind } from "./authApi";
-import { setActiveDeviceBinding } from "./deviceKey.ts";
+import { getDeviceKeyState, setActiveDeviceBinding } from "./deviceKey.ts";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
 import {
   isSettingsPath,
@@ -104,6 +107,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   );
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   const deviceIssueRef = useRef<DeviceTrustErrorKind | null>(null);
+  const reissueAttemptedRef = useRef(false);
   const { busy, error, setError, run } = useCommandAction(() => refreshRef.current());
 
   useEffect(() => {
@@ -123,7 +127,36 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // Existing isolated chat fixtures do not install the authentication module.
       if (response.status === 404) { setLegacy(true); setActiveDeviceBinding(null); return; }
       if (!response.ok) throw new Error("인증 서비스에 연결할 수 없습니다.");
-      const next = await response.json() as Status;
+      let next = await response.json() as Status;
+      if (
+        !next.authenticated &&
+        next.mode === "enforce" &&
+        !next.setup_pending &&
+        !next.recovery_pending &&
+        deviceIssueRef.current === null &&
+        !reissueAttemptedRef.current
+      ) {
+        // Browser/PWA restart or long idle: try to resume the expired session
+        // once per page lifecycle using the stored device key, then re-read
+        // the status so the user never sees a login screen unnecessarily.
+        try {
+          const keyState = await getDeviceKeyState();
+          if (keyState.status === "ready") {
+            reissueAttemptedRef.current = true;
+            const reissued = await reissueExpiredSession();
+            if (reissued) {
+              const retry = await authenticatedFetch("/api/v1/auth/status", {
+                cache: "no-store",
+              });
+              if (retry.ok && retry.status !== 404) {
+                next = await retry.json() as Status;
+              }
+            }
+          }
+        } catch {
+          // Resume is best-effort; fall through to the normal login flow.
+        }
+      }
       setStatus(next);
       if (deviceIssueRef.current === null) {
         syncDeviceBindingFromStatus(next);
@@ -178,6 +211,19 @@ export function AuthGate({ children }: { children: ReactNode }) {
       window.removeEventListener("pda:navigate", syncPath);
     };
   }, []);
+
+  const levelOneAuthenticated =
+    status?.authenticated === true && (status.assurance_level ?? 0) >= 1;
+  useEffect(() => {
+    const unsubscribeSession = subscribeAuthSessionChannel();
+    const stopRotation = levelOneAuthenticated
+      ? startPeriodicSessionRotation()
+      : () => {};
+    return () => {
+      stopRotation();
+      unsubscribeSession();
+    };
+  }, [levelOneAuthenticated]);
 
   function navigate(path: string) {
     navigateTo(path, { replace: true });
