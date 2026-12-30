@@ -109,7 +109,10 @@ def _validate_resolved_ips(resolved: Iterable[str]) -> str:
             raise LLMEndpointBlocked("Resolved IP is blocked by SSRF policy")
         validated.append(str(resolved_ip))
     if not validated:
-        raise LLMEndpointBlocked("Provider host resolved to no addresses")
+        raise LLMEndpointBlocked(
+            "Provider host resolved to no addresses",
+            code="endpoint_unresolved",
+        )
     return min(validated)
 
 
@@ -128,13 +131,22 @@ async def resolve_and_validate_host(
         return _validate_resolved_ips([str(ip_literal)])
 
     if resolve_ips is not None:
-        resolved = resolve_ips(hostname)
+        try:
+            resolved = resolve_ips(hostname)
+        except OSError as exc:
+            raise LLMEndpointBlocked(
+                "Provider host could not be resolved",
+                code="endpoint_unresolved",
+            ) from exc
     else:
         loop = asyncio.get_running_loop()
         try:
             infos = await loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
         except OSError as exc:
-            raise LLMEndpointBlocked("Provider host could not be resolved") from exc
+            raise LLMEndpointBlocked(
+                "Provider host could not be resolved",
+                code="endpoint_unresolved",
+            ) from exc
         resolved = {str(info[4][0]) for info in infos}
     return _validate_resolved_ips(resolved)
 
@@ -227,7 +239,14 @@ def validate_provider_endpoint(
         raise LLMEndpointBlocked("Provider endpoint must use http or https")
 
     if resolve_ips is not None and ip_literal is None:
-        _validate_resolved_ips(resolve_ips(hostname))
+        try:
+            resolved = resolve_ips(hostname)
+        except OSError as exc:
+            raise LLMEndpointBlocked(
+                "Provider host could not be resolved",
+                code="endpoint_unresolved",
+            ) from exc
+        _validate_resolved_ips(resolved)
 
     path = parsed.path.rstrip("/")
     netloc = parsed.netloc.lower()

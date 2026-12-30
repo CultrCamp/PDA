@@ -500,6 +500,38 @@ def test_ssrf_network_backend_pins_validated_ip_and_blocks_rebind() -> None:
     asyncio.run(run())
 
 
+def test_unresolvable_host_reports_endpoint_unresolved_code() -> None:
+    from pda_providers.http_support import resolve_and_validate_host
+
+    def failing_resolver(_host: str) -> set[str]:
+        raise OSError("getaddrinfo failed")
+
+    async def run() -> None:
+        with pytest.raises(LLMEndpointBlocked) as excinfo:
+            await resolve_and_validate_host(
+                "api.typecase.ai", 443, resolve_ips=failing_resolver
+            )
+        assert excinfo.value.code == "endpoint_unresolved"
+
+        with pytest.raises(LLMEndpointBlocked) as excinfo:
+            await resolve_and_validate_host(
+                "api.typecase.ai", 443, resolve_ips=lambda _host: set()
+            )
+        assert excinfo.value.code == "endpoint_unresolved"
+
+        with pytest.raises(LLMEndpointBlocked) as excinfo:
+            validate_provider_endpoint(
+                "https://api.typecase.ai", resolve_ips=failing_resolver
+            )
+        assert excinfo.value.code == "endpoint_unresolved"
+
+        with pytest.raises(LLMEndpointBlocked) as excinfo:
+            validate_provider_endpoint("https://169.254.169.254/v1")
+        assert excinfo.value.code == "endpoint_blocked"
+
+    asyncio.run(run())
+
+
 def test_local_source_without_api_key_omits_auth_header() -> None:
     seen_headers: dict[str, str] = {}
 

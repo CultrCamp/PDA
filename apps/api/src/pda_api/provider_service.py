@@ -199,6 +199,11 @@ class ProviderService:
                 endpoint, allow_private_network=active_allow_private
             )
         except UnsafeDestinationError as exc:
+            if exc.code in {"dns_resolution_failed", "dns_no_addresses"}:
+                raise ProviderValidationError(
+                    "endpoint_unresolved",
+                    "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
+                ) from exc
             raise ProviderValidationError(
                 "endpoint_blocked",
                 "보안 정책상 허용되지 않는 엔드포인트 주소입니다.",
@@ -552,15 +557,15 @@ class ProviderService:
             supports_streaming = result.supports_streaming
             supports_remote_cancel = result.supports_remote_cancel
             supports_usage_reporting = result.supports_usage_reporting
+        except LLMEndpointBlocked as exc:
+            status = "error"
+            error_code = exc.code
         except LLMProviderError as exc:
             status = "error"
             _, error_code = classify_llm_error(exc)
         except SpeechProviderError as exc:
             status = "error"
             error_code = _SPEECH_TEST_ERROR_CODES.get(exc.code, "provider_error")
-        except LLMEndpointBlocked:
-            status = "error"
-            error_code = "endpoint_blocked"
         except ValueError:
             status = "error"
             error_code = "provider_error"
@@ -644,9 +649,9 @@ class ProviderService:
             if not health.healthy:
                 status = "error"
                 error_code = "provider_error"
-        except ProviderValidationError:
+        except ProviderValidationError as exc:
             status = "error"
-            error_code = "endpoint_blocked"
+            error_code = exc.code
         except DecisionError as exc:
             status = "error"
             error_code = _DECISION_TEST_ERROR_CODES.get(exc.code, "provider_error")
