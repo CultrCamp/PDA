@@ -101,7 +101,7 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 
 `PDA_CONFIG_FILE` 기본값은 `/app/deploy/config.yaml`입니다. 다른 파일을 사용하려면 `--config <경로>`를 전달하거나 `PDA_CONFIG_FILE`을 설정합니다. 서비스는 설정을 위해 다른 환경변수를 읽지 않습니다. 컨테이너는 UID/GID `10001`로 실행되므로 `/app/deploy`는 이 사용자가 쓸 수 있어야 합니다.
 
-서버는 `server.origin`에 지정한 포트로 바인딩하며, origin 호스트가 localhost가 아니면 `0.0.0.0`을 사용합니다. 이미지는 기본 origin 포트인 `9444`를 노출합니다. `https://pda.example.test:9444`처럼 localhost가 아닌 origin을 `/app/deploy/config.yaml`에 설정한 경우 같은 포트를 게시합니다.
+서버는 `server.origin`에 지정한 포트로 바인딩하며, localhost origin이면 `127.0.0.1`, 아니면 `0.0.0.0`을 사용합니다. 이미지는 서버를 `--host 0.0.0.0`으로 시작하므로 기본 origin(`https://localhost:9444`)을 포함한 모든 origin에서 게시한 포트로 최초 설정 화면과 서버에 접근할 수 있습니다. 이미지는 기본 origin 포트인 `9444`를 노출합니다. `https://pda.example.test:9444`처럼 localhost가 아닌 origin을 `/app/deploy/config.yaml`에 설정한 경우 같은 포트를 게시합니다.
 
 ```bash
 docker run -d --name pda \
@@ -109,8 +109,6 @@ docker run -d --name pda \
   -v pda-deploy:/app/deploy \
   ghcr.io/cultrcamp/pda:latest
 ```
-
-기본 origin(`https://localhost:9444`)을 사용하면 최초 설정 화면을 포함해 서버가 컨테이너 내부 `127.0.0.1`에만 바인딩되므로 포트 매핑으로 접근할 수 없습니다. 컨테이너에서 최초 설정을 하려면 localhost가 아닌 origin을 담은 설치용 YAML을 마운트하거나, Linux에서 `--network host`로 실행한 뒤 `https://localhost:9444/setup`을 엽니다.
 
 PostgreSQL과 Redis는 이미지에 포함되지 않습니다. 설치용 YAML의 연결 필드에 컨테이너에서 접근할 수 있는 호스트를 지정합니다.
 
