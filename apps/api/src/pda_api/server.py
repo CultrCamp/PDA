@@ -664,6 +664,10 @@ def create_server_app(
                 command_allowlist=command_allowlist,
                 cwd_allowlist=mcp_cwd_allowlist,
                 max_concurrency=config.mcp_max_concurrency,
+                client_metadata_url=(
+                    f"{config.origin.rstrip('/')}/api/v1/integrations/oauth/"
+                    "client-metadata"
+                ),
                 allow_private_network=config.allow_private_network,
                 transport_factory=lambda integration, secret: build_transport(
                     integration,

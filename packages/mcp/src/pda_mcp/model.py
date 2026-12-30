@@ -8,7 +8,7 @@ import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 from pydantic import (
@@ -84,6 +84,23 @@ class OAuth2Flow(StrEnum):
     AUTHORIZATION_CODE = "authorization_code"
 
 
+def canonical_resource_uri(url: str) -> str:
+    """Return the RFC 8707 canonical resource URI used by MCP OAuth requests."""
+    parts = urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    default_port = 443 if scheme == "https" else 80
+    authority = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    if port is not None and port != default_port:
+        authority = f"{authority}:{port}"
+    path = parts.path.rstrip("/")
+    return urlunsplit((scheme, authority, path, "", ""))
+
+
 def validate_mcp_auth(
     auth_type: MCPServerAuthType,
     *,
@@ -95,6 +112,7 @@ def validate_mcp_auth(
     oauth2_client_id: str | None,
     has_secret: bool,
 ) -> None:
+    del oauth2_client_id
     if auth_type is MCPServerAuthType.NONE:
         return
     if auth_type is MCPServerAuthType.HEADER:
@@ -108,21 +126,14 @@ def validate_mcp_auth(
         if not has_secret:
             raise ValueError("secret_required")
     elif auth_type is MCPServerAuthType.OAUTH2:
-        if not oauth2_token_url:
-            raise ValueError("oauth2_token_url_required")
-        parts = urlsplit(oauth2_token_url)
-        if parts.scheme != "https" or not parts.hostname:
-            raise ValueError("oauth2_token_url_invalid")
-        if not oauth2_client_id or not oauth2_client_id.strip():
-            raise ValueError("oauth2_client_id_required")
-        if oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE:
-            if not oauth2_authorization_url:
-                raise ValueError("oauth2_authorization_url_required")
+        if oauth2_token_url:
+            parts = urlsplit(oauth2_token_url)
+            if parts.scheme != "https" or not parts.hostname:
+                raise ValueError("oauth2_token_url_invalid")
+        if oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE and oauth2_authorization_url:
             auth_parts = urlsplit(oauth2_authorization_url)
             if auth_parts.scheme != "https" or not auth_parts.hostname:
                 raise ValueError("oauth2_authorization_url_invalid")
-        elif not has_secret:
-            raise ValueError("secret_required")
     elif not has_secret:
         raise ValueError("secret_required")
 
@@ -150,7 +161,7 @@ class IntegrationCreate(Model):
     oauth2_flow: OAuth2Flow = OAuth2Flow.CLIENT_CREDENTIALS
     oauth2_authorization_url: str | None = Field(default=None, max_length=2048)
     oauth2_token_url: str | None = Field(default=None, max_length=2048)
-    oauth2_client_id: str | None = Field(default=None, max_length=255)
+    oauth2_client_id: str | None = Field(default=None, max_length=2048)
     oauth2_scope: str | None = Field(default=None, max_length=512)
     secret: str | None = Field(default=None, max_length=4096)
     enabled: bool = True
@@ -207,7 +218,7 @@ class IntegrationUpdate(Model):
     oauth2_flow: OAuth2Flow | None = None
     oauth2_authorization_url: str | None = Field(default=None, max_length=2048)
     oauth2_token_url: str | None = Field(default=None, max_length=2048)
-    oauth2_client_id: str | None = Field(default=None, max_length=255)
+    oauth2_client_id: str | None = Field(default=None, max_length=2048)
     oauth2_scope: str | None = Field(default=None, max_length=512)
     secret: str | None = Field(default=None, max_length=4096)
     clear_secret: bool = False
@@ -445,6 +456,7 @@ __all__ = [
     "WidgetOrigin",
     "WidgetSpec",
     "canonical_hash",
+    "canonical_resource_uri",
     "template_hash",
     "validate_mcp_auth",
 ]

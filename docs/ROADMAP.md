@@ -145,3 +145,12 @@ Phase 2/3의 감정·기억 구현과 독립적으로 캐릭터 구성 등록을
 - Migration/rollback: DB·설정·프로세스 migration 없음. 코드·문서 diff를 되돌려 롤백할 수 있다.
 - 미검증: Penpot MCP 세션이 연결되지 않아 `PDA` 정적 시안·컴포넌트 갱신과 디자인 정합성 대조는 수행하지 못했다. 실제 마이크·실기기·실제 TTS Provider 음성 품질은 검증하지 않았고, E2E는 스크립트 Provider와 Playwright 뷰포트 기준이다. 어느 Phase의 exit criteria도 변경하지 않는다.
 - 다음 과제: Penpot `ChatTopBar`/`ChatComposer`의 음성 어시스턴트 상태 정적 시안 반영과 실제 기기 마이크 권한·STT 미지원 흐름 수동 확인.
+
+## 2026-12-30 MCP OAuth2 자동 설정과 CIMD
+
+- 변경 범위: `MCP HTTP 인증`을 기본 접힘 아코디언으로 바꾸고 OAuth2 항목(인증 흐름, 인증 URL, 토큰 URL, 클라이언트 ID, 권한 범위, 비밀값)을 선택 입력으로 전환했다. OAuth2 필드가 비어 있으면 서버가 Protected Resource Metadata·Authorization Server Metadata를 자동 검색하고 사전 등록 Client ID → CIMD → Dynamic Client Registration 순으로 클라이언트를 확보한다. Authorization Code는 PKCE·RFC 8707 `resource`·콜백 `iss` 검증을 적용한다. OAuth2 외 인증 방식의 필수 입력 검증과 인증 방식 자동 추론은 변경하지 않았다. [MCP OAuth2 자동 설정과 CIMD 스펙](mcp-oauth-auto-discovery-spec.md), [US-22](user_story/US-22.md), [ADR-030](adrs/ADR-030.md) 후속 결정, [FR-11](srs/FR-11.md), [IA](IA.md), [DATA_MODEL](DATA_MODEL.md), [SECURITY](SECURITY.md)을 갱신했다.
+- 구현: `MCPServerAuthFields` 아코디언과 OAuth2 선택 입력 UI, MCP OAuth 검색·CIMD·DCR 모듈, MCP 관리자 자동 설정과 issuer 검증, 공개 CIMD 메타데이터 경로, OAuth2 `resource` 파라미터, 오류 코드와 한국어 안내.
+- 검증: `uv run --locked pytest -q` → 2677 passed, 10 skipped. 최종 CIMD 조기 설정 보정 후 `tests/test_mcp_api.py`, `tests/test_mcp_manager.py`, `tests/test_mcp_transports.py`, `tests/test_mcp_oauth_discovery.py` → 104 passed. `uv run --locked ruff check` 변경 파일 통과, `uv run --locked ty check` 변경 프로덕션 파일 통과. 웹 `npm test` 387 passed, `npm run typecheck`·`npm run lint`·`npm run build` 통과. 실제 서버 기반 `npm run test:e2e:integrations` 1 passed. 화면 증거는 `apps/web/test-results/integrations-auth-collapsed.png`, `apps/web/test-results/integrations-auth-expanded.png`. 전체 `ruff format --check`는 이번 변경과 무관한 기존 파일 6개에서 실패한다.
+- Migration/rollback: DB 스키마·마이그레이션·설정 파일 변경 없음. 코드·문서 diff를 되돌려 롤백할 수 있다. 기존 통합의 저장된 OAuth2 값은 유지된다.
+- 미검증: 실제 외부 MCP 서버·IdP 대상 OAuth2 검색·CIMD·토큰 발급 검증과 ARM64·컨테이너 검증은 실행하지 않았다. 테스트는 합성 HTTP 전송·로컬 API·웹 단위 기준이다.
+- 다음 과제: 실제 공개 MCP 서버와 CIMD 지원 Authorization Server 대상 통합 검증.

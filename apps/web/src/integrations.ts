@@ -186,6 +186,8 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   oauth2_authorization_url_required: "인증 URL을 입력해 주세요.",
   oauth2_authorization_url_invalid: "인증 URL은 HTTPS여야 합니다.",
   oauth2_client_id_required: "클라이언트 ID를 입력해 주세요.",
+  oauth_discovery_failed: "MCP 서버의 OAuth 설정을 자동으로 찾지 못했습니다.",
+  oauth_registration_failed: "OAuth 클라이언트를 자동으로 등록하지 못했습니다.",
   oauth_not_configured: "인증 설정이 완료되지 않았습니다.",
   oauth_state_invalid: "인증 상태가 유효하지 않거나 만료되었습니다.",
   oauth_exchange_failed: "토큰 교환에 실패했습니다.",

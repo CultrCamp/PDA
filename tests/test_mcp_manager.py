@@ -20,6 +20,7 @@ from pda_mcp.manager import MCPManager, ToolDisabled
 from pda_mcp.model import (
     MAX_TOOL_DESCRIPTION_CHARS,
     MAX_TOOL_SCHEMA_HASH_CHARS,
+    Integration,
     IntegrationCreate,
     IntegrationKind,
     IntegrationMissing,
@@ -28,6 +29,7 @@ from pda_mcp.model import (
     IntegrationTransportDenied,
     IntegrationUpdate,
     MCPServerUnavailable,
+    OAuth2Flow,
     ToolSpec,
     TransportKind,
     canonical_hash,
@@ -351,9 +353,9 @@ def test_widget_discovery_failure_or_unsupported_does_not_block_registration(
         manager.discover_widgets = mixed_widgets
         with caplog.at_level(logging.WARNING):
             second = await manager.register(owner, _http("mixed"))
-        assert [item.widget_id for item in await manager.list_widgets(owner, second.id)] == [
-            "good-card"
-        ]
+        assert [
+            item.widget_id for item in await manager.list_widgets(owner, second.id)
+        ] == ["good-card"]
         warnings = [
             record.getMessage()
             for record in caplog.records
@@ -524,6 +526,365 @@ def test_stdio_cwd_and_http_auth_secrets_are_validated(tmp_path) -> None:
         assert oauth.oauth2_token_url == "https://auth.example.test/token"
         await manager.remove(owner, http.id)
         assert await manager.repository.get_secret(owner, http.id) is None
+
+    asyncio.run(exercise())
+
+
+def test_oauth2_auto_discovers_metadata_and_registers_client_credentials() -> None:
+    async def exercise() -> None:
+        requests: list[tuple[str, str, bytes]] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            requests.append((request.method, str(request.url), request.content))
+            url = str(request.url)
+            if request.method == "POST" and url == f"https://{HTTP_HOST}/mcp":
+                return httpx2.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": (
+                            'Bearer resource_metadata="https://'
+                            f"{HTTP_HOST}/.well-known/oauth-protected-resource/mcp"
+                            '", scope="mcp.read"'
+                        )
+                    },
+                )
+            if url == f"https://{HTTP_HOST}/.well-known/oauth-protected-resource/mcp":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "resource": f"https://{HTTP_HOST}/mcp",
+                        "authorization_servers": ["https://auth.example.test"],
+                        "scopes_supported": ["mcp.read", "mcp.write"],
+                    },
+                )
+            if (
+                url
+                == "https://auth.example.test/.well-known/oauth-authorization-server"
+            ):
+                return httpx2.Response(
+                    200,
+                    json={
+                        "issuer": "https://auth.example.test",
+                        "token_endpoint": "https://auth.example.test/token",
+                        "registration_endpoint": "https://auth.example.test/register",
+                        "grant_types_supported": ["client_credentials"],
+                        "authorization_response_iss_parameter_supported": True,
+                    },
+                )
+            if url == "https://auth.example.test/register":
+                return httpx2.Response(
+                    201,
+                    json={"client_id": "auto-client", "client_secret": "auto-secret"},
+                )
+            return httpx2.Response(404)
+
+        captured: list[tuple[Integration, str | None]] = []
+
+        def transport_factory(integration, secret):
+            captured.append((integration, secret))
+            return MockMCPTransport(tools=[{"name": "status"}])
+
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            transport_factory=transport_factory,
+            oauth_http_transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+        )
+        owner = uuid4()
+        created = await manager.register(owner, _http("auto-oauth", auth_type="oauth2"))
+        assert created.oauth2_token_url == "https://auth.example.test/token"
+        assert created.oauth2_authorization_url is None
+        assert created.oauth2_client_id == "auto-client"
+        assert created.oauth2_scope == "mcp.read"
+        assert created.oauth2_flow is OAuth2Flow.CLIENT_CREDENTIALS
+        assert created.has_secret is True
+        assert await store.get_secret(owner, created.id) == "auto-secret"
+        assert captured[-1][0].oauth2_client_id == "auto-client"
+        assert captured[-1][1] == "auto-secret"
+        assert [tool.name for tool in await manager.list_tools(owner, created.id)] == [
+            "status"
+        ]
+
+        registration = [
+            json.loads(content)
+            for method, url, content in requests
+            if method == "POST" and url == "https://auth.example.test/register"
+        ]
+        assert registration == [
+            {
+                "client_name": "PDA",
+                "grant_types": ["client_credentials"],
+                "token_endpoint_auth_method": "client_secret_post",
+                "scope": "mcp.read",
+            }
+        ]
+
+    asyncio.run(exercise())
+
+
+def test_oauth2_auto_switches_to_authorization_code_and_registers_at_start() -> None:
+    async def exercise() -> None:
+        requests: list[tuple[str, str, bytes]] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            requests.append((request.method, str(request.url), request.content))
+            url = str(request.url)
+            if request.method == "POST" and url == f"https://{HTTP_HOST}/mcp":
+                return httpx2.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": (
+                            'Bearer resource_metadata="https://'
+                            f"{HTTP_HOST}/.well-known/oauth-protected-resource/mcp"
+                            '"'
+                        )
+                    },
+                )
+            if url == f"https://{HTTP_HOST}/.well-known/oauth-protected-resource/mcp":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "resource": f"https://{HTTP_HOST}/mcp",
+                        "authorization_servers": ["https://auth.example.test"],
+                        "scopes_supported": ["mcp.read"],
+                    },
+                )
+            if (
+                url
+                == "https://auth.example.test/.well-known/oauth-authorization-server"
+            ):
+                return httpx2.Response(
+                    200,
+                    json={
+                        "issuer": "https://auth.example.test",
+                        "authorization_endpoint": "https://auth.example.test/authorize",
+                        "token_endpoint": "https://auth.example.test/token",
+                        "registration_endpoint": "https://auth.example.test/register",
+                        "grant_types_supported": [
+                            "authorization_code",
+                            "refresh_token",
+                        ],
+                        "authorization_response_iss_parameter_supported": True,
+                    },
+                )
+            if url == "https://auth.example.test/register":
+                return httpx2.Response(
+                    201,
+                    json={
+                        "client_id": "auto-code-client",
+                        "client_secret": "auto-code-secret",
+                    },
+                )
+            if url == "https://auth.example.test/token":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "access_token": "access-1",
+                        "refresh_token": "refresh-1",
+                        "expires_in": 3600,
+                    },
+                )
+            return httpx2.Response(404)
+
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            transport_factory=lambda integration, secret: MockMCPTransport(
+                tools=[{"name": "status"}]
+            ),
+            oauth_http_transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+        )
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            _http(
+                "auto-code",
+                auth_type="oauth2",
+                oauth2_flow="client_credentials",
+                enabled=False,
+            ),
+        )
+        redirect_uri = "https://app.example.test/api/v1/integrations/oauth/callback"
+        authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
+        query = parse_qs(urlsplit(authorization_url).query)
+        assert query["response_type"] == ["code"]
+        assert query["client_id"] == ["auto-code-client"]
+        assert query["redirect_uri"] == [redirect_uri]
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["scope"] == ["mcp.read"]
+        assert query["resource"] == [f"https://{HTTP_HOST}/mcp"]
+
+        registration = [
+            json.loads(content)
+            for method, url, content in requests
+            if method == "POST" and url == "https://auth.example.test/register"
+        ]
+        assert registration == [
+            {
+                "client_name": "PDA",
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+                "application_type": "web",
+                "scope": "mcp.read",
+            }
+        ]
+        stored = await manager.get(owner, created.id)
+        assert stored.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
+        assert stored.oauth2_authorization_url == "https://auth.example.test/authorize"
+        assert stored.oauth2_token_url == "https://auth.example.test/token"
+        assert stored.oauth2_client_id == "auto-code-client"
+        assert stored.oauth2_scope == "mcp.read"
+        blob = json.loads(await store.get_secret(owner, created.id) or "{}")
+        assert blob["client_secret"] == "auto-code-secret"
+
+        state = query["state"][0]
+        with pytest.raises(IntegrationTransportDenied, match="oauth_state_invalid"):
+            await manager.complete_oauth(
+                owner,
+                state,
+                "code-1",
+                issuer_claim="https://attacker.example.test",
+            )
+        assert not any(
+            method == "POST" and url == "https://auth.example.test/token"
+            for method, url, _ in requests
+        )
+
+        authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
+        query = parse_qs(urlsplit(authorization_url).query)
+        completed = await manager.complete_oauth(
+            owner,
+            query["state"][0],
+            "code-1",
+            issuer_claim="https://auth.example.test",
+        )
+        assert completed.has_secret is True
+        token_request = [
+            request
+            for request in requests
+            if request[0] == "POST" and request[1] == "https://auth.example.test/token"
+        ][-1]
+        form = parse_qs(token_request[2].decode())
+        assert form["grant_type"] == ["authorization_code"]
+        assert form["client_id"] == ["auto-code-client"]
+        assert form["client_secret"] == ["auto-code-secret"]
+        assert form["resource"] == [f"https://{HTTP_HOST}/mcp"]
+        assert pkce_challenge(form["code_verifier"][0]) == query["code_challenge"][0]
+        final_blob = json.loads(await store.get_secret(owner, created.id) or "{}")
+        assert final_blob["access_token"] == "access-1"
+        assert final_blob["refresh_token"] == "refresh-1"
+
+    asyncio.run(exercise())
+
+
+def test_oauth2_cimd_uses_client_metadata_url_before_dynamic_registration() -> None:
+    async def exercise() -> None:
+        requests: list[tuple[str, str, bytes]] = []
+        metadata_url = (
+            "https://app.example.test/api/v1/integrations/oauth/client-metadata"
+        )
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            requests.append((request.method, str(request.url), request.content))
+            url = str(request.url)
+            if request.method == "POST" and url == f"https://{HTTP_HOST}/mcp":
+                return httpx2.Response(
+                    401,
+                    headers={
+                        "WWW-Authenticate": (
+                            'Bearer resource_metadata="https://'
+                            f"{HTTP_HOST}/.well-known/oauth-protected-resource/mcp"
+                            '"'
+                        )
+                    },
+                )
+            if url == f"https://{HTTP_HOST}/.well-known/oauth-protected-resource/mcp":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "resource": f"https://{HTTP_HOST}/mcp",
+                        "authorization_servers": ["https://auth.example.test"],
+                        "scopes_supported": ["mcp.read"],
+                    },
+                )
+            if (
+                url
+                == "https://auth.example.test/.well-known/oauth-authorization-server"
+            ):
+                return httpx2.Response(
+                    200,
+                    json={
+                        "issuer": "https://auth.example.test",
+                        "authorization_endpoint": "https://auth.example.test/authorize",
+                        "token_endpoint": "https://auth.example.test/token",
+                        "registration_endpoint": "https://auth.example.test/register",
+                        "grant_types_supported": ["authorization_code"],
+                        "client_id_metadata_document_supported": True,
+                        "authorization_response_iss_parameter_supported": True,
+                    },
+                )
+            if url == "https://auth.example.test/token":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "access_token": "access-cimd",
+                        "refresh_token": "refresh-cimd",
+                        "expires_in": 3600,
+                    },
+                )
+            return httpx2.Response(404)
+
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            transport_factory=lambda integration, secret: MockMCPTransport(
+                tools=[{"name": "status"}]
+            ),
+            oauth_http_transport=httpx2.MockTransport(handler),
+            client_metadata_url=metadata_url,
+            validator=_public_validator(),
+        )
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            _http(
+                "cimd",
+                auth_type="oauth2",
+                oauth2_flow="authorization_code",
+                enabled=False,
+            ),
+        )
+        assert created.oauth2_client_id == metadata_url
+        redirect_uri = "https://app.example.test/api/v1/integrations/oauth/callback"
+        authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
+        query = parse_qs(urlsplit(authorization_url).query)
+        assert query["client_id"] == [metadata_url]
+        assert not any(
+            url == "https://auth.example.test/register" for _, url, _ in requests
+        )
+        stored = await manager.get(owner, created.id)
+        assert stored.oauth2_client_id == metadata_url
+        assert stored.has_secret is False
+
+        await manager.complete_oauth(
+            owner,
+            query["state"][0],
+            "code-cimd",
+            issuer_claim="https://auth.example.test",
+        )
+        token_request = [
+            request
+            for request in requests
+            if request[0] == "POST" and request[1] == "https://auth.example.test/token"
+        ][-1]
+        form = parse_qs(token_request[2].decode())
+        assert form["client_id"] == [metadata_url]
+        assert "client_secret" not in form
+        assert form["resource"] == [f"https://{HTTP_HOST}/mcp"]
 
     asyncio.run(exercise())
 
