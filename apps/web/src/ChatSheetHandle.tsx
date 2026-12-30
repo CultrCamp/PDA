@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
@@ -47,15 +47,23 @@ interface SeparatorState {
 export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHandleProps) {
   const [separator, setSeparator] = useState<SeparatorState | null>(null);
   const [dragging, setDragging] = useState(false);
+  const handleRef = useRef<HTMLDivElement>(null);
   const heightRef = useRef<number | null>(null);
   const ratioRef = useRef<number | null>(null);
   const ratioLoadedRef = useRef(false);
   const metricsRef = useRef<SheetMetrics | null>(null);
   const dragRef = useRef<DragState | null>(null);
 
+  const resolveElements = useCallback(() => {
+    const handle = handleRef.current;
+    const workspace =
+      workspaceRef.current ?? handle?.closest<HTMLElement>(".chat-workspace") ?? null;
+    const pane = paneRef.current ?? handle?.closest<HTMLElement>(".chat-pane") ?? null;
+    return { workspace, pane };
+  }, [paneRef, workspaceRef]);
+
   const measure = useCallback((): SheetMetrics | null => {
-    const workspace = workspaceRef.current;
-    const pane = paneRef.current;
+    const { workspace, pane } = resolveElements();
     if (!workspace || !pane) return null;
     const workspaceHeight = workspace.getBoundingClientRect().height;
     if (!Number.isFinite(workspaceHeight) || workspaceHeight <= 0) return null;
@@ -65,13 +73,13 @@ export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHan
       workspaceHeight,
       bounds: chatSheetBounds(workspaceHeight, composerHeight),
     };
-  }, [paneRef, workspaceRef]);
+  }, [resolveElements]);
 
   const applyHeight = useCallback(
     (height: number, metrics: SheetMetrics): number => {
       const rounded = Math.round(clampChatSheetHeight(height, metrics.bounds));
       heightRef.current = rounded;
-      workspaceRef.current?.style.setProperty("--chat-sheet-height", `${rounded}px`);
+      resolveElements().workspace?.style.setProperty("--chat-sheet-height", `${rounded}px`);
       setSeparator({
         min: Math.round(metrics.bounds.minHeight),
         max: Math.round(metrics.bounds.maxHeight),
@@ -79,7 +87,7 @@ export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHan
       });
       return rounded;
     },
-    [workspaceRef],
+    [resolveElements],
   );
 
   const commitRatio = useCallback((height: number, workspaceHeight: number) => {
@@ -88,9 +96,11 @@ export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHan
     writeChatSheetRatio(ratio);
   }, []);
 
-  useLayoutEffect(() => {
+  // Passive effect: ancestor refs (workspace/pane) are attached after child
+  // layout effects, so measuring here is the first point where they are valid.
+  useEffect(() => {
     if (!enabled) {
-      workspaceRef.current?.style.removeProperty("--chat-sheet-height");
+      resolveElements().workspace?.style.removeProperty("--chat-sheet-height");
       return;
     }
     if (!ratioLoadedRef.current) {
@@ -112,8 +122,7 @@ export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHan
 
     sync();
 
-    const workspace = workspaceRef.current;
-    const pane = paneRef.current;
+    const { workspace, pane } = resolveElements();
     if (typeof ResizeObserver !== "undefined") {
       const observer = new ResizeObserver(sync);
       if (workspace) observer.observe(workspace);
@@ -123,7 +132,7 @@ export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHan
     }
     window.addEventListener("resize", sync);
     return () => window.removeEventListener("resize", sync);
-  }, [enabled, measure, applyHeight, workspaceRef, paneRef]);
+  }, [enabled, measure, applyHeight, resolveElements]);
 
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!enabled) return;
@@ -186,6 +195,7 @@ export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHan
 
   return (
     <div
+      ref={handleRef}
       className="chat-sheet-handle"
       role="separator"
       tabIndex={0}
