@@ -1,5 +1,7 @@
 """Passkey authentication for a single owner (FR-12/26/27)."""
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -35,11 +37,27 @@ from pda_persistence.auth_credentials import (
     PasskeyCredentialRecord,
     RecoveryCodeRecord,
 )
-from pda_persistence.auth_devices import AuthAuditRecord
+from pda_persistence.auth_devices import (
+    AuthAuditRecord,
+    DeviceKeyRecord,
+    DeviceRecord,
+    NewDevice,
+    NewDeviceKey,
+    is_device_trust_active,
+)
+from pda_persistence.auth_proof import (
+    DeviceProofAuditRecord,
+    DeviceProofChallengeContext,
+    MemoryJtiReplayStore,
+    _load_public_key,
+    hash_challenge,
+    verify_device_proof,
+)
 from pda_persistence.auth_sessions import (
     AuthMethod,
     NewSession,
     NewSessionToken,
+    SessionRecord,
     TokenSessionView,
     is_token_valid_for_auth,
 )
@@ -52,13 +70,101 @@ from pda_persistence.auth_store import (
 COOKIE = "__Host-pda-session"
 FLOW = "__Host-pda-ceremony"
 CSRF = "__Host-pda-csrf"
+DEVICE_PROOF_HEADER = "x-pda-device-proof"
 RECOVERY_KDF_ITERATIONS = 100_000
 MAX_RECOVERY_KDF_ITERATIONS = 1_000_000
+DEVICE_PROTECTIONS = frozenset(
+    {"software_non_extractable", "browser_managed", "hardware_backed", "unknown"}
+)
+MAX_ACTIVE_CHALLENGES = 32
+AUTH_ERROR_MESSAGES = {
+    "device_proof_required": "디바이스 증명이 필요합니다.",
+    "device_proof_invalid": "디바이스 증명을 확인할 수 없습니다.",
+    "device_revoked": "폐기된 디바이스입니다.",
+    "device_trust_expired": "디바이스 신뢰가 만료되었습니다.",
+    "step_up_required": "최근 사용자 검증이 필요합니다.",
+    "challenge_invalid": "요청 챌린지가 유효하지 않습니다.",
+    "session_expired": "세션이 만료되었습니다.",
+    "session_idle_expired": "세션이 유휴 상태로 만료되었습니다.",
+    "session_revoked": "세션이 폐기되었습니다.",
+    "auth_unavailable": "인증 저장소를 사용할 수 없습니다.",
+    "csrf_rejected": "CSRF 토큰이 유효하지 않습니다.",
+    "rate_limited": "요청 한도를 초과했습니다.",
+    "invalid_request": "입력값을 확인해 주세요.",
+}
 logger = logging.getLogger(__name__)
 
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def canonical_uri(request: Request | WebSocket) -> str:
+    """Canonical request URI for Device Proof ``htu`` binding."""
+    url = request.url
+    scheme = url.scheme.lower()
+    hostname = (url.hostname or "").lower()
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    port = url.port
+    default_port = 443 if scheme in ("https", "wss") else 80
+    netloc = hostname if port is None or port == default_port else f"{hostname}:{port}"
+    path = url.path or "/"
+    query = url.query
+    return f"{scheme}://{netloc}{path}" + (f"?{query}" if query else "")
+
+
+def _request_method(request: Request | WebSocket) -> str:
+    return "GET" if isinstance(request, WebSocket) else request.method
+
+
+def _proof_payload(proof: str) -> dict | None:
+    """Decode unverified JWS payload; callers still verify the signature."""
+    segments = proof.split(".")
+    if len(segments) != 3 or any(not segment for segment in segments):
+        return None
+    try:
+        padded = segments[1] + "=" * (-len(segments[1]) % 4)
+        parsed = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except ValueError, UnicodeDecodeError, binascii.Error:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+class _TxDeviceProofLookup:
+    """Read-only Device Proof lookups bound to one auth transaction."""
+
+    def __init__(self, tx: NormalizedAuthTx) -> None:
+        self._tx = tx
+
+    async def get_device_key_by_key_id(self, key_id: str) -> DeviceKeyRecord | None:
+        return await self._tx.devices.get_device_key_by_key_id(key_id)
+
+    async def get_device(self, device_id: UUID) -> DeviceRecord | None:
+        return await self._tx.devices.get_device(device_id)
+
+    async def get_session(self, session_id: UUID) -> SessionRecord | None:
+        return await self._tx.sessions.lock_session(session_id)
+
+
+class _RegistrationDeviceProofLookup(_TxDeviceProofLookup):
+    """Lookup adapter exposing the not-yet-persisted registration Device/Key."""
+
+    def __init__(
+        self,
+        tx: NormalizedAuthTx,
+        device: DeviceRecord,
+        key: DeviceKeyRecord,
+    ) -> None:
+        super().__init__(tx)
+        self._device = device
+        self._key = key
+
+    async def get_device_key_by_key_id(self, key_id: str) -> DeviceKeyRecord | None:
+        return self._key if key_id == self._key.key_id else None
+
+    async def get_device(self, device_id: UUID) -> DeviceRecord | None:
+        return self._device if device_id == self._device.id else None
 
 
 def utc_now(now: float | None = None) -> datetime:
@@ -122,6 +228,8 @@ class AuthSettings(BaseModel):
     recovery_seconds: PositiveInt = 2592000
     token_grace_seconds: int = Field(default=60, gt=0)
     activity_write_interval_seconds: int = Field(default=60, ge=0)
+    proof_iat_window_seconds: int = Field(default=60, ge=0)
+    device_trust_seconds: PositiveInt = 180 * 86400
     attempt_limit: PositiveInt = 20
     attempt_window: PositiveInt = 300
     api_limit: PositiveInt = 600
@@ -194,6 +302,9 @@ class AuthService:
         tx: NormalizedAuthTx,
         request: Request | WebSocket,
         now_dt: datetime,
+        *,
+        enforce_device_proof: bool = True,
+        revalidate: bool = False,
     ) -> TokenSessionView:
         view = await tx.sessions.find_token(digest(request.cookies.get(COOKIE, "")))
         if view is None:
@@ -212,6 +323,10 @@ class AuthService:
         )
         if not allowed:
             raise AuthFailure(401, "session_revoked")
+        if enforce_device_proof and view.binding_level >= 1:
+            await self.enforce_device_proof(
+                tx, view, request, now_dt, revalidate=revalidate
+            )
         return view
 
     def require_current_token(self, view: TokenSessionView) -> None:
@@ -224,6 +339,128 @@ class AuthService:
             < timedelta(seconds=self.settings.reauth_seconds)
         )
 
+    async def enforce_device_proof(
+        self,
+        tx: NormalizedAuthTx,
+        session: TokenSessionView,
+        request: Request | WebSocket,
+        now_dt: datetime,
+        *,
+        revalidate: bool = False,
+    ) -> None:
+        """Require a valid ``X-PDA-Device-Proof`` for Device-bound sessions."""
+        if session.binding_level < 1:
+            return
+        proof = request.headers.get(DEVICE_PROOF_HEADER)
+        if not isinstance(proof, str) or not proof.strip():
+            raise AuthFailure(401, "device_proof_required")
+        device: DeviceRecord | None = None
+        if session.device_id is not None:
+            device = await tx.devices.get_device(session.device_id)
+        if device is None:
+            raise AuthFailure(401, "device_proof_invalid")
+        if device.revoked_at is not None or device.trust_state == "revoked":
+            raise AuthFailure(401, "device_revoked")
+        if not is_device_trust_active(device, now=now_dt):
+            raise AuthFailure(401, "device_trust_expired")
+
+        verified = getattr(request.state, "_verified_device_proof", None)
+        if (
+            isinstance(verified, tuple)
+            and len(verified) == 4
+            and verified[0] == digest(proof)
+            and verified[1] == session.session_id
+            and verified[2] == session.device_id
+        ):
+            # This exact proof was already verified on this Request/WebSocket.
+            # Re-check live device key state, but never record the single-use
+            # ``jti`` twice for one request/connection.
+            key_id = verified[3]
+            key = (
+                await tx.devices.get_device_key_by_key_id(key_id)
+                if isinstance(key_id, str)
+                else None
+            )
+            if (
+                key is None
+                or key.key_id != key_id
+                or key.device_id != device.id
+                or key.revoked_at is not None
+                or (key.expires_at is not None and key.expires_at <= now_dt)
+            ):
+                raise AuthFailure(401, "device_proof_invalid")
+            if not revalidate:
+                interval = self.settings.activity_write_interval_seconds
+                await tx.sessions.record_proof(
+                    session.session_id, now=now_dt, min_interval_seconds=interval
+                )
+                await tx.devices.record_device_proof(
+                    device.id, now=now_dt, min_interval_seconds=interval
+                )
+                await tx.devices.record_device_key_use(
+                    key.id, now=now_dt, min_interval_seconds=interval
+                )
+            return
+
+        async def audit_denied(record: DeviceProofAuditRecord) -> None:
+            if record.outcome != "denied":
+                return
+            await tx.append_audit(
+                AuthAuditRecord(
+                    event="device_proof",
+                    outcome="denied",
+                    trace_id=request_trace_id(request),
+                    occurred_at=record.occurred_at,
+                    actor_id=session.owner_id,
+                    session_id=session.session_id,
+                    target_id=(
+                        f"device:{session.device_id}" if session.device_id else None
+                    ),
+                    status_code=401,
+                    error_code=record.error_code or "device_proof_invalid",
+                    device_id=record.device_id or session.device_id,
+                    key_id=record.key_id,
+                    reason=record.reason,
+                )
+            )
+
+        result = await verify_device_proof(
+            proof=proof,
+            expected_aud=self.settings.origin,
+            expected_htm=_request_method(request),
+            expected_htu=canonical_uri(request),
+            now=now_dt,
+            lookup=_TxDeviceProofLookup(tx),
+            replay_store=tx.jti,
+            expected_session_id=session.session_id,
+            iat_window_seconds=self.settings.proof_iat_window_seconds,
+            audit=audit_denied,
+        )
+        if not result.ok:
+            if result.error_code == "auth_unavailable":
+                raise AuthUnavailable
+            raise AuthFailure(401, result.error_code or "device_proof_invalid")
+        if result.device_key is not None and session.device_id is not None:
+            request.state._verified_device_proof = (
+                digest(proof),
+                session.session_id,
+                session.device_id,
+                result.device_key.key_id,
+            )
+        if not revalidate:
+            interval = self.settings.activity_write_interval_seconds
+            await tx.sessions.record_proof(
+                session.session_id, now=now_dt, min_interval_seconds=interval
+            )
+            if result.device is not None:
+                await tx.devices.record_device_proof(
+                    result.device.id, now=now_dt, min_interval_seconds=interval
+                )
+            if result.device_key is not None:
+                await tx.devices.record_device_key_use(
+                    result.device_key.id, now=now_dt, min_interval_seconds=interval
+                )
+
     async def audit_context(
         self,
         tx: NormalizedAuthTx,
@@ -234,7 +471,7 @@ class AuthService:
             digest(request.cookies.get(COOKIE, ""))
         )
         try:
-            await self.resolve_session(tx, request, now_dt)
+            await self.resolve_session(tx, request, now_dt, enforce_device_proof=False)
             owner = await tx.devices.get_owner()
             actor_id = owner.id if owner is not None else None
         except HTTPException:
@@ -296,6 +533,22 @@ class AuthService:
                 }.get(failure.status_code, "request_rejected"),
             )
         )
+        device_id = None
+        key_id = None
+        assurance_level = None
+        if action == "device-register" and failure is None:
+            raw_device_id = getattr(request.state, "device_register_device_id", None)
+            if isinstance(raw_device_id, UUID):
+                device_id = raw_device_id
+                target = f"device:{device_id}"
+            raw_key_id = getattr(request.state, "device_register_key_id", None)
+            if isinstance(raw_key_id, str):
+                key_id = raw_key_id
+            raw_assurance = getattr(
+                request.state, "device_register_assurance_level", None
+            )
+            if isinstance(raw_assurance, int):
+                assurance_level = raw_assurance
         return AuthAuditRecord(
             event=action
             if action in ACTIONS
@@ -309,6 +562,9 @@ class AuthService:
             target_id=target,
             status_code=failure.status_code if failure else 200,
             error_code=error_code,
+            device_id=device_id,
+            key_id=key_id,
+            assurance_level=assurance_level,
         )
 
     async def record_rejection(
@@ -405,7 +661,9 @@ class AuthService:
                             window=self.settings.api_window,
                         )
                 else:
-                    session = await self.resolve_session(tx, request, now_dt)
+                    session = await self.resolve_session(
+                        tx, request, now_dt, revalidate=revalidate
+                    )
                     if session.recovery:
                         raise HTTPException(401)
                     if mutation and not isinstance(request, WebSocket):
@@ -485,6 +743,8 @@ class AuthService:
         recovery: bool = False,
         expires_at: datetime | None = None,
         verified_at: datetime | None = None,
+        device_id: UUID | None = None,
+        binding_level: int = 0,
     ) -> UUID:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         absolute = expires_at or now_dt + timedelta(
@@ -503,6 +763,8 @@ class AuthService:
                 last_activity_at=now_dt,
                 absolute_expires_at=absolute,
                 initial_credential_id=credential_id,
+                device_id=device_id,
+                binding_level=binding_level,
                 recovery=recovery,
                 last_verified_at=verified_at,
             ),
@@ -620,6 +882,22 @@ def install_auth(
             status_code=503,
         )
 
+    @app.exception_handler(AuthFailure)
+    async def auth_failure(request: Request, exc: AuthFailure):
+        response = JSONResponse(
+            {
+                "code": exc.code,
+                "message": AUTH_ERROR_MESSAGES.get(
+                    exc.code, "요청을 처리할 수 없습니다."
+                ),
+                "trace_id": str(request_trace_id(request)),
+            },
+            status_code=exc.status_code,
+        )
+        if exc.headers:
+            response.headers.update(exc.headers)
+        return response
+
     @app.get("/api/v1/auth/status")
     async def status(request: Request):
         try:
@@ -631,13 +909,17 @@ def install_auth(
             owner = await tx.devices.get_owner()
             authenticated = False
             recovery_pending = False
+            session: TokenSessionView | None = None
+            now_dt = utc_now()
             try:
-                session = await service.resolve_session(tx, request, utc_now())
+                session = await service.resolve_session(
+                    tx, request, now_dt, enforce_device_proof=False
+                )
                 authenticated = not session.recovery
                 recovery_pending = session.recovery
             except HTTPException:
-                pass
-            return {
+                session = None
+            payload = {
                 "mode": settings.mode,
                 "setup_pending": owner is None,
                 "authenticated": authenticated,
@@ -646,6 +928,50 @@ def install_auth(
                 if settings.mode == "disabled"
                 else None,
             }
+            if authenticated and session is not None:
+                device = (
+                    await tx.devices.get_device(session.device_id)
+                    if session.device_id is not None
+                    else None
+                )
+                device_key_state = "none"
+                if session.binding_level >= 1:
+                    if device is None:
+                        device_key_state = "missing"
+                    else:
+                        keys = await tx.devices.list_device_keys(device.id)
+                        if any(
+                            key.revoked_at is None
+                            and key.retired_at is None
+                            and (key.expires_at is None or key.expires_at > now_dt)
+                            for key in keys
+                        ):
+                            device_key_state = "active"
+                        elif any(key.revoked_at is not None for key in keys):
+                            device_key_state = "revoked"
+                        elif any(key.retired_at is not None for key in keys):
+                            device_key_state = "retired"
+                        else:
+                            device_key_state = "missing"
+                payload.update(
+                    {
+                        "device_trusted": bool(
+                            session.device_id is not None
+                            and device is not None
+                            and is_device_trust_active(device, now=now_dt)
+                        ),
+                        "assurance_level": session.binding_level,
+                        "step_up_required": not service.is_uv_fresh(session, now_dt),
+                        "device_key_state": device_key_state,
+                        "device_id": (
+                            str(session.device_id)
+                            if session.device_id is not None
+                            else None
+                        ),
+                        "session_id": str(session.session_id),
+                    }
+                )
+            return payload
 
     @app.post("/api/v1/auth/{action}")
     async def command(action: str, request: Request, response: Response):
@@ -710,6 +1036,8 @@ ACTIONS = {
     "login-options",
     "register-options",
     "reauth-options",
+    "device-register-options",
+    "device-register",
     "complete",
     "recover",
     "sessions",
@@ -741,6 +1069,286 @@ async def dispatch(
     if action not in ACTIONS:
         raise HTTPException(404)
     owner = await tx.devices.get_owner()
+    if action == "device-register-options":
+        if owner is None:
+            raise HTTPException(401)
+        device_session = await service.resolve_session(tx, request, now_dt)
+        service.require_current_token(device_session)
+        if device_session.recovery:
+            raise HTTPException(401)
+        service.csrf(device_session, request)
+        if not service.is_uv_fresh(device_session, now_dt):
+            raise AuthFailure(403, "step_up_required")
+        if (
+            await tx.credentials.count_active_challenges(now=now_dt)
+            >= MAX_ACTIVE_CHALLENGES
+        ):
+            raise AuthFailure(429, "rate_limited")
+        device_id = uuid4()
+        challenge_value = secrets.token_urlsafe(32)
+        inserted = await tx.credentials.insert_challenge(
+            NewChallenge(
+                purpose="device_register",
+                challenge_hash=hash_challenge(challenge_value),
+                binding_type="session",
+                binding_id=str(device_session.session_id),
+                created_at=now_dt,
+                expires_at=now_dt + timedelta(seconds=settings.challenge_seconds),
+                session_id=device_session.session_id,
+                device_id=None,
+                action_hash=digest("device-register"),
+                state={"device_id": str(device_id)},
+            )
+        )
+        if not inserted:
+            raise AuthFailure(429, "rate_limited")
+        return {
+            "challenge": challenge_value,
+            "expires_in": settings.challenge_seconds,
+            "device_id": str(device_id),
+            "session_id": str(device_session.session_id),
+        }
+    if action == "device-register":
+        if owner is None:
+            raise HTTPException(401)
+        device_session = await service.resolve_session(tx, request, now_dt)
+        service.require_current_token(device_session)
+        if device_session.recovery:
+            raise HTTPException(401)
+        service.csrf(device_session, request)
+        if not service.is_uv_fresh(device_session, now_dt):
+            raise AuthFailure(403, "step_up_required")
+        name = body.get("name")
+        if not isinstance(name, str):
+            raise AuthFailure(422, "invalid_request")
+        name = name.strip()
+        if not 1 <= len(name) <= 120:
+            raise AuthFailure(422, "invalid_request")
+        client_type = body.get("client_type")
+        if not isinstance(client_type, str) or not 1 <= len(client_type.strip()) <= 64:
+            raise AuthFailure(422, "invalid_request")
+        client_type = client_type.strip()
+        key_id = body.get("key_id")
+        if not isinstance(key_id, str) or not 1 <= len(key_id.strip()) <= 128:
+            raise AuthFailure(422, "invalid_request")
+        key_id = key_id.strip()
+        jwk = body.get("public_key_jwk")
+        if not isinstance(jwk, dict) or _load_public_key(jwk) is None:
+            raise AuthFailure(422, "invalid_request")
+        protection = body.get("protection", "software_non_extractable")
+        if not isinstance(protection, str) or protection not in DEVICE_PROTECTIONS:
+            raise AuthFailure(422, "invalid_request")
+        proof = body.get("proof")
+        if not isinstance(proof, str) or not proof.strip():
+            raise AuthFailure(401, "device_proof_required")
+        claims = _proof_payload(proof)
+        if claims is None:
+            raise AuthFailure(401, "device_proof_invalid")
+        challenge_value = claims.get("ch")
+        if not isinstance(challenge_value, str) or not challenge_value:
+            raise AuthFailure(401, "challenge_invalid")
+        try:
+            claimed_device_id = UUID(str(claims.get("did", "")))
+            claimed_session_id = UUID(str(claims.get("sid", "")))
+        except ValueError:
+            raise AuthFailure(401, "device_proof_invalid") from None
+        challenge_hash = hash_challenge(challenge_value)
+        challenge_record = await tx.get_challenge_by_hash(challenge_hash)
+        if (
+            challenge_record is None
+            or challenge_record.consumed_at is not None
+            or challenge_record.expires_at <= now_dt
+            or challenge_record.purpose != "device_register"
+            or challenge_record.binding_type != "session"
+            or challenge_record.binding_id != str(device_session.session_id)
+            or challenge_record.session_id != device_session.session_id
+            or challenge_record.action_hash != digest("device-register")
+        ):
+            raise AuthFailure(401, "challenge_invalid")
+        raw_device_id = challenge_record.state.get("device_id")
+        if not isinstance(raw_device_id, str):
+            raise AuthFailure(401, "challenge_invalid")
+        try:
+            new_device_id = UUID(raw_device_id)
+        except ValueError:
+            raise AuthFailure(401, "challenge_invalid") from None
+        if claimed_device_id != new_device_id:
+            raise AuthFailure(401, "device_proof_invalid")
+        if claimed_session_id != device_session.session_id:
+            raise AuthFailure(401, "device_proof_invalid")
+        body_device_id = body.get("device_id")
+        if body_device_id is not None and str(body_device_id) != str(new_device_id):
+            raise AuthFailure(401, "challenge_invalid")
+        if await tx.devices.get_device_key_by_key_id(key_id) is not None:
+            raise AuthFailure(409, "conflict")
+        trust_expires_at = now_dt + timedelta(seconds=settings.device_trust_seconds)
+        device_record = DeviceRecord(
+            id=new_device_id,
+            owner_id=owner.id,
+            name=name,
+            client_type=client_type,
+            assurance_level=1,
+            trust_state="trusted",
+            trust_established_at=now_dt,
+            trust_expires_at=trust_expires_at,
+            created_at=now_dt,
+            last_seen_at=None,
+            last_proof_at=None,
+            capabilities={},
+            revoked_at=None,
+            revoked_reason=None,
+            version=1,
+        )
+        key_record = DeviceKeyRecord(
+            id=uuid4(),
+            device_id=new_device_id,
+            key_id=key_id,
+            public_key_jwk=dict(jwk),
+            algorithm="ES256",
+            protection=protection,
+            created_at=now_dt,
+            last_used_at=None,
+            expires_at=None,
+            rotated_from_key_id=None,
+            retired_at=None,
+            revoked_at=None,
+            revoked_reason=None,
+        )
+
+        async def registration_audit(record: DeviceProofAuditRecord) -> None:
+            if record.outcome != "denied":
+                return
+            await tx.append_audit(
+                AuthAuditRecord(
+                    event="device_proof",
+                    outcome="denied",
+                    trace_id=request_trace_id(request),
+                    occurred_at=record.occurred_at,
+                    actor_id=owner.id,
+                    session_id=device_session.session_id,
+                    target_id=f"device:{new_device_id}",
+                    status_code=401,
+                    error_code=record.error_code or "device_proof_invalid",
+                    device_id=new_device_id,
+                    key_id=key_id,
+                    reason=record.reason,
+                )
+            )
+
+        consumed = False
+
+        async def consume_registration_challenge(
+            context: DeviceProofChallengeContext,
+        ) -> bool:
+            nonlocal consumed
+            if context.device_id != new_device_id:
+                return False
+            record = await tx.credentials.consume_challenge(
+                challenge_hash=challenge_hash,
+                purpose="device_register",
+                binding_type="session",
+                binding_id=str(device_session.session_id),
+                session_id=device_session.session_id,
+                device_id=None,
+                action_hash=digest("device-register"),
+                now=now_dt,
+            )
+            if record is None or record.state.get("device_id") != str(new_device_id):
+                return False
+            consumed = True
+            return True
+
+        result = await verify_device_proof(
+            proof=proof,
+            expected_aud=settings.origin,
+            expected_htm="POST",
+            expected_htu=canonical_uri(request),
+            now=now_dt,
+            lookup=_RegistrationDeviceProofLookup(tx, device_record, key_record),
+            replay_store=MemoryJtiReplayStore(),
+            expected_session_id=None,
+            allow_sessionless=True,
+            allow_pending_device=True,
+            iat_window_seconds=settings.proof_iat_window_seconds,
+            expected_challenge_hash=challenge_hash,
+            consume_challenge=consume_registration_challenge,
+            challenge_purpose="device_register",
+            audit=registration_audit,
+        )
+        if not result.ok:
+            if result.error_code == "auth_unavailable":
+                raise AuthUnavailable
+            if result.audit_reason in (
+                "challenge_rejected",
+                "challenge_mismatch",
+                "challenge_missing",
+            ):
+                raise AuthFailure(401, "challenge_invalid")
+            raise AuthFailure(401, result.error_code or "device_proof_invalid")
+        if not consumed:
+            raise AuthFailure(401, "challenge_invalid")
+        await tx.devices.insert_device(
+            NewDevice(
+                id=new_device_id,
+                owner_id=owner.id,
+                name=name,
+                client_type=client_type,
+                created_at=now_dt,
+                assurance_level=1,
+                trust_state="trusted",
+                trust_established_at=now_dt,
+                trust_expires_at=trust_expires_at,
+                capabilities={},
+            )
+        )
+        inserted_key = await tx.devices.insert_device_key(
+            NewDeviceKey(
+                id=key_record.id,
+                device_id=new_device_id,
+                key_id=key_id,
+                public_key_jwk=dict(jwk),
+                created_at=now_dt,
+                algorithm="ES256",
+                protection=protection,
+            )
+        )
+        if not inserted_key:
+            await tx.devices.mark_device_revoked(
+                new_device_id, reason="device_key_conflict", now=now_dt
+            )
+            raise AuthFailure(409, "conflict")
+        revoked = await tx.sessions.revoke_session(
+            device_session.session_id, reason="device_registered", now=now_dt
+        )
+        if revoked:
+            await tx.devices.append_revocation(
+                entity_type="auth_session",
+                entity_id=device_session.session_id,
+                reason="device_registered",
+                actor="owner",
+                trace_id=request_trace_id(request),
+                now=now_dt,
+            )
+        new_session_id = await service.issue_session(
+            tx,
+            response,
+            now_dt,
+            owner.id,
+            device_session.initial_credential_id,
+            verified_at=device_session.last_verified_at,
+            device_id=new_device_id,
+            binding_level=1,
+        )
+        request.state.device_register_device_id = new_device_id
+        request.state.device_register_key_id = key_id
+        request.state.device_register_assurance_level = 1
+        return {
+            "ok": True,
+            "device_id": str(new_device_id),
+            "session_id": str(new_session_id),
+            "assurance_level": 1,
+            "device_trusted": True,
+        }
     owner_id = owner.id if owner is not None else None
     active_credentials = (
         await tx.credentials.list_credentials(owner_id, active_only=True)
@@ -775,15 +1383,13 @@ async def dispatch(
             service.csrf(session_view, request)
             if purpose == "reauth" and session_view.recovery:
                 raise HTTPException(401)
-            recovery_registration = (
-                purpose == "register" and session_view.recovery
-            )
+            recovery_registration = purpose == "register" and session_view.recovery
             if (
                 purpose == "register"
                 and not session_view.recovery
                 and not service.is_uv_fresh(session_view, now_dt)
             ):
-                raise HTTPException(401)
+                raise AuthFailure(401, "step_up_required")
             if owner is None:
                 raise HTTPException(401)
             binding_type = "session"
@@ -799,9 +1405,7 @@ async def dispatch(
             raise HTTPException(404)
         if await tx.credentials.count_active_challenges(now=now_dt) >= 32:
             raise HTTPException(429)
-        credentials = [
-            attested_credential_data(item) for item in active_credentials
-        ]
+        credentials = [attested_credential_data(item) for item in active_credentials]
         if purpose in ("setup", "register"):
             if len(active_credentials) >= 16 and not recovery_registration:
                 raise HTTPException(409)
@@ -828,8 +1432,7 @@ async def dispatch(
                 binding_type=binding_type,
                 binding_id=binding_id,
                 created_at=now_dt,
-                expires_at=now_dt
-                + timedelta(seconds=settings.challenge_seconds),
+                expires_at=now_dt + timedelta(seconds=settings.challenge_seconds),
                 session_id=(
                     session_view.session_id if session_view is not None else None
                 ),
@@ -873,7 +1476,7 @@ async def dispatch(
                 and not session_view.recovery
                 and not service.is_uv_fresh(session_view, now_dt)
             ):
-                raise HTTPException(401)
+                raise AuthFailure(401, "step_up_required")
         elif purpose == "setup":
             if (
                 owner is not None
@@ -939,9 +1542,7 @@ async def dispatch(
                     challenge.binding_id, now=now_dt
                 ):
                     raise HTTPException(401)
-                if not await tx.devices.create_owner(
-                    candidate_owner_id, now=now_dt
-                ):
+                if not await tx.devices.create_owner(candidate_owner_id, now=now_dt):
                     raise HTTPException(401)
                 await tx.credentials.invalidate_challenges(
                     now=now_dt, all_challenges=True
@@ -959,14 +1560,10 @@ async def dispatch(
                     owner_id=new_owner_id,
                     credential_id=identifier,
                     public_key=bytes(data)[18 + len(data.credential_id) :],
-                    aaguid=(
-                        UUID(bytes=aaguid_bytes) if any(aaguid_bytes) else None
-                    ),
+                    aaguid=(UUID(bytes=aaguid_bytes) if any(aaguid_bytes) else None),
                     sign_count=auth_data.counter,
                     flags=int(auth_data.flags),
-                    backup_eligible=bool(
-                        auth_data.flags & AuthenticatorData.FLAG.BE
-                    ),
+                    backup_eligible=bool(auth_data.flags & AuthenticatorData.FLAG.BE),
                     backup_state=bool(auth_data.flags & AuthenticatorData.FLAG.BS),
                     label=(str(body.get("label") or "").strip() or "Passkey")[:80],
                     created_at=now_dt,
@@ -991,9 +1588,7 @@ async def dispatch(
                         now=now_dt,
                     )
                 expires_at = (
-                    None
-                    if session_view.recovery
-                    else session_view.absolute_expires_at
+                    None if session_view.recovery else session_view.absolute_expires_at
                 )
                 await service.issue_session(
                     tx,
@@ -1032,16 +1627,14 @@ async def dispatch(
             auth_data = assertion.response.authenticator_data
             uv = auth_data.is_user_verified()
             if purpose == "reauth" and not uv:
-                raise HTTPException(401)
+                raise AuthFailure(401, "step_up_required")
             if assertion.response.user_handle not in (None, owner.id.bytes):
                 raise HTTPException(401)
             updated = await tx.credentials.update_credential_assertion(
                 item.id,
                 sign_count=auth_data.counter,
                 flags=int(auth_data.flags),
-                backup_eligible=bool(
-                    auth_data.flags & AuthenticatorData.FLAG.BE
-                ),
+                backup_eligible=bool(auth_data.flags & AuthenticatorData.FLAG.BE),
                 backup_state=bool(auth_data.flags & AuthenticatorData.FLAG.BS),
                 last_used_at=now_dt,
                 now=now_dt,
@@ -1082,9 +1675,7 @@ async def dispatch(
                 break
         if selected is None:
             raise HTTPException(401)
-        if not await tx.credentials.consume_recovery_code(
-            selected.id, now=now_dt
-        ):
+        if not await tx.credentials.consume_recovery_code(selected.id, now=now_dt):
             raise HTTPException(401)
         revoked_sessions = await tx.sessions.revoke_all_sessions(
             owner.id, reason="recovery", now=now_dt
@@ -1099,9 +1690,7 @@ async def dispatch(
                 now=now_dt,
             )
         await tx.credentials.invalidate_challenges(now=now_dt, all_challenges=True)
-        await service.issue_session(
-            tx, response, now_dt, owner.id, None, recovery=True
-        )
+        await service.issue_session(tx, response, now_dt, owner.id, None, recovery=True)
         return {"ok": True, "registration_required": True}
     if owner is None:
         raise HTTPException(401)
@@ -1114,7 +1703,7 @@ async def dispatch(
     elif action not in ("sessions", "credentials", "logout"):
         service.require_current_token(session)
         if not service.is_uv_fresh(session, now_dt):
-            raise HTTPException(401)
+            raise AuthFailure(401, "step_up_required")
     if action == "sessions":
         credential_names: dict[UUID, str | None] = {}
         items = []
@@ -1156,8 +1745,7 @@ async def dispatch(
                 NewRecoveryCode(
                     salt=salt,
                     digest=recovery_digest(salt, code),
-                    expires_at=now_dt
-                    + timedelta(seconds=settings.recovery_seconds),
+                    expires_at=now_dt + timedelta(seconds=settings.recovery_seconds),
                 )
             )
         await tx.credentials.replace_recovery_codes(

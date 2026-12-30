@@ -75,7 +75,9 @@ def install_tools(
                         raise AuthFailure(429, "rate_limited")
                 session_id = None
                 if auth.settings.mode == "enforce":
-                    session = await auth.resolve_session(tx, request, now_dt)
+                    session = await auth.resolve_session(
+                        tx, request, now_dt, revalidate=revalidate
+                    )
                     if request.method not in ("GET", "HEAD"):
                         auth.csrf(session, request)
                     session_id = session.session_id
@@ -88,9 +90,7 @@ def install_tools(
             except HTTPException as exc:
                 failure = exc
                 await tx.append_audit(
-                    await auth.audit_record(
-                        tx, request, "session_access", now_dt, exc
-                    )
+                    await auth.audit_record(tx, request, "session_access", now_dt, exc)
                 )
         if failure:
             raise failure
