@@ -126,7 +126,7 @@ class Trace(Model):
 @dataclass(frozen=True)
 class RegisteredTool:
     definition: ToolDefinition
-    invoke: Callable[[ToolArguments, Trace], Awaitable[dict[str, JsonValue]]]
+    invoke: Callable[[ToolArguments, Trace], Awaitable[JsonValue]]
     # Model-facing description. MCP descriptions are untrusted external data.
     description: str = ""
     revalidate: Callable[[], Awaitable[None]] | None = None
@@ -156,6 +156,13 @@ class ToolOutputInvalid(ToolError):
 
     def __init__(self) -> None:
         super().__init__("tool_output_invalid", 502)
+
+
+class ToolInputRequired(ToolError):
+    """The MCP server requested additional input (MRTR); do not auto-retry."""
+
+    def __init__(self) -> None:
+        super().__init__("tool_input_required", 409)
 
 
 def unavailable_tool_error(exc: Exception) -> ToolError:
@@ -197,6 +204,7 @@ TOOL_ERROR_MESSAGES: dict[str, str] = {
     "invalid_arguments": "도구 인수 형식이 올바르지 않습니다. 인수 스키마를 확인해 주세요.",
     "tool_schema_invalid": "MCP 도구 스키마가 올바르지 않아 사용할 수 없습니다.",
     "tool_output_invalid": "도구 출력이 MCP outputSchema와 맞지 않아 결과를 사용할 수 없습니다. 자동으로 다시 실행하지 않습니다.",
+    "tool_input_required": "도구가 추가 입력을 요구해 자동으로 실행하지 않았습니다. 새 호출을 만들어 입력을 제공해 주세요.",
     "unknown_tool": "등록되지 않은 도구입니다. 도구 ID를 확인해 주세요.",
     "tool_storage_unavailable": "도구 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
     "tool_call_missing": "요청한 도구 호출을 찾을 수 없습니다.",
@@ -304,7 +312,7 @@ class Policy:
 class ExecutionReceipt(Model):
     call_id: UUID
     status: Literal["succeeded", "unknown"]
-    result: dict[str, JsonValue] | None
+    result: JsonValue | None
     error_code: str | None = None
 
 

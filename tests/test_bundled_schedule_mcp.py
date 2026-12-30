@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 
-from pda_mcp.bundled.http import StreamableHttpApp
+from pda_mcp.bundled.http import StreamableHttpApp, handle_http_request
 from pda_mcp.bundled.schedule import (
     JsonScheduleStore,
     MemoryScheduleStore,
@@ -32,6 +32,17 @@ from pda_mcp.model import (
     IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
+)
+from pda_mcp.protocol import (
+    JSONRPC_INVALID_PARAMS,
+    MCP_PROTOCOL_VERSION_HEADER,
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
+    META_SERVER_INFO,
+    PDA_META_TOOL_EFFECT,
+    PROTOCOL_VERSION_LATEST,
+    PROTOCOL_VERSION_LEGACY,
+    MCPToolErrorResult,
 )
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.templates import validate_widget_spec
@@ -108,6 +119,49 @@ def _principal(owner: UUID) -> Principal:
         authenticated=True,
         role="owner",
         source="agent",
+    )
+
+
+def _latest_request(
+    method: str,
+    params: dict[str, object] | None = None,
+    *,
+    request_id: int | str = 1,
+) -> dict[str, object]:
+    body: dict[str, object] = dict(params or {})
+    body["_meta"] = {
+        META_PROTOCOL_VERSION: PROTOCOL_VERSION_LATEST,
+        META_CLIENT_CAPABILITIES: {},
+    }
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": method,
+        "params": body,
+    }
+
+
+def _latest_headers(method: str, *, name: str | None = None) -> dict[str, str]:
+    headers = {
+        MCP_PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION_LATEST,
+        "Mcp-Method": method,
+    }
+    if name is not None:
+        headers["Mcp-Name"] = name
+    return headers
+
+
+def _post(
+    server: ScheduleServer,
+    payload: dict[str, object],
+    headers: dict[str, str],
+) -> tuple[int, dict[str, object] | None]:
+    return handle_http_request(
+        server,
+        "POST",
+        "/mcp",
+        json.dumps(payload).encode(),
+        headers=headers,
     )
 
 
@@ -770,13 +824,14 @@ def test_schedule_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
             owner, integration.id, "schedule.create", EVENT_ARGS
         )
         assert created["created"] is True
-        with pytest.raises(MCPServerUnavailable):
-            await manager.call_tool(
-                owner,
-                integration.id,
-                "schedule.list",
-                {"resource": "other"},
-            )
+        error = await manager.call_tool(
+            owner,
+            integration.id,
+            "schedule.list",
+            {"resource": "other"},
+        )
+        assert isinstance(error, MCPToolErrorResult)
+        assert error.as_dict()["isError"] is True
 
         await manager.update(owner, integration.id, IntegrationUpdate(enabled=False))
         assert await manager.list_tools(owner, integration.id) == []
@@ -888,3 +943,131 @@ def test_schedule_transport_timeout_is_enforced_by_the_manager() -> None:
         assert exc.value.code == "transport_timeout"
 
     asyncio.run(exercise())
+
+
+def test_schedule_latest_protocol_discovery_tools_and_errors() -> None:
+    server = _server()
+    status, body = _post(
+        server,
+        _latest_request("server/discover"),
+        _latest_headers("server/discover"),
+    )
+    assert status == 200 and body is not None
+    discovered = cast(dict[str, object], body["result"])
+    assert discovered["resultType"] == "complete"
+    assert discovered["supportedVersions"] == [
+        PROTOCOL_VERSION_LATEST,
+        PROTOCOL_VERSION_LEGACY,
+    ]
+    assert discovered["_meta"] == {
+        META_SERVER_INFO: {"name": "pda-schedule", "version": "0.1.0"}
+    }
+    assert discovered["ttlMs"] == 60_000
+    assert discovered["cacheScope"] == "private"
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        _latest_headers("tools/list"),
+    )
+    assert status == 200 and body is not None
+    tools = cast(
+        list[dict[str, object]],
+        cast(dict[str, object], body["result"])["tools"],
+    )
+    assert [item["name"] for item in tools] == [
+        "schedule.list",
+        "schedule.read",
+        "schedule.create",
+        "schedule.update",
+        "schedule.delete",
+    ]
+    expected_effects = {
+        "schedule.list": Effect.CALENDAR_READ.value,
+        "schedule.read": Effect.CALENDAR_READ.value,
+        "schedule.create": Effect.CALENDAR_WRITE.value,
+        "schedule.update": Effect.CALENDAR_WRITE.value,
+        "schedule.delete": Effect.CALENDAR_WRITE.value,
+    }
+    for item in tools:
+        assert "effect" not in item
+        assert "schema_hash" not in item
+        assert item["_meta"] == {
+            PDA_META_TOOL_EFFECT: expected_effects[cast(str, item["name"])]
+        }
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {"name": "schedule.create", "arguments": EVENT_ARGS},
+        ),
+        _latest_headers("tools/call", name="schedule.create"),
+    )
+    assert status == 200 and body is not None
+    called = cast(dict[str, object], body["result"])
+    assert called["resultType"] == "complete"
+    created = cast(dict[str, object], called["structuredContent"])
+    assert created["created"] is True
+    assert cast(dict[str, Any], created["item"])["title"] == "치과"
+    assert called["content"] == [
+        {
+            "type": "text",
+            "text": json.dumps(
+                called["structuredContent"], ensure_ascii=False
+            ),
+        }
+    ]
+    assert "isError" not in called
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {
+                "name": "schedule.list",
+                "arguments": {"resource": "other"},
+            },
+        ),
+        _latest_headers("tools/call", name="schedule.list"),
+    )
+    assert status == 200 and body is not None
+    failed = cast(dict[str, object], body["result"])
+    assert failed["isError"] is True
+    assert failed["content"] == [
+        {"type": "text", "text": "resource_scope_denied"}
+    ]
+    assert "structuredContent" not in failed
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {"name": "schedule.missing", "arguments": {}},
+        ),
+        _latest_headers("tools/call", name="schedule.missing"),
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": JSONRPC_INVALID_PARAMS,
+        "message": "unknown_tool",
+    }
+
+    status, body = _post(
+        server,
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION_LEGACY,
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        },
+        {},
+    )
+    assert status == 200 and body is not None
+    init = cast(dict[str, object], body["result"])
+    assert init["serverInfo"] == {"name": "pda-schedule", "version": "0.1.0"}
+    assert init["protocolVersion"] == PROTOCOL_VERSION_LEGACY

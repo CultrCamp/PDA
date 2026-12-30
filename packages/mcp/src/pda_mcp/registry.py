@@ -8,6 +8,12 @@ from typing import Literal, cast
 from pydantic import ConfigDict, JsonValue
 
 from pda_mcp.model import Identifier, Integration, IntegrationTool
+from pda_mcp.protocol import (
+    MCPInputRequired,
+    MCPToolErrorResult,
+    bound_content_blocks,
+    coerce_tool_outcome,
+)
 from pda_mcp.transports import MCPTransport
 from pda_security.schema import validate_instance
 from pda_security.tools import (
@@ -15,8 +21,10 @@ from pda_security.tools import (
     RegisteredTool,
     ToolArguments,
     ToolDefinition,
+    ToolInputRequired,
     ToolOutputInvalid,
     Trace,
+    canonical,
 )
 
 
@@ -35,26 +43,49 @@ def mcp_arguments(arguments: ToolArguments) -> dict[str, object]:
 
 def validated_tool_output(
     item: IntegrationTool, result: object
-) -> dict[str, JsonValue]:
-    """Validate outputSchema when present and return the result as a JSON object."""
+) -> JsonValue:
+    """Validate outputSchema when present and return any valid JSON value."""
+    if isinstance(result, MCPToolErrorResult):
+        return cast(JsonValue, result.as_dict())
     if item.output_schema is not None:
-        if not isinstance(result, dict):
-            raise ToolOutputInvalid
         try:
             validate_instance(result, item.output_schema)
         except ValueError:
             raise ToolOutputInvalid from None
-    if not isinstance(result, dict):
-        raise ToolOutputInvalid
-    return dict(result)
+    try:
+        canonical(result)
+    except (TypeError, ValueError):
+        raise ToolOutputInvalid from None
+    if isinstance(result, dict):
+        return dict(result)
+    return cast(JsonValue, result)
 
 
 def _invoke(
     transport: MCPTransport, item: IntegrationTool
-) -> Callable[[ToolArguments, Trace], Awaitable[dict[str, JsonValue]]]:
-    async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, JsonValue]:
+) -> Callable[[ToolArguments, Trace], Awaitable[JsonValue]]:
+    async def invoke(arguments: ToolArguments, trace: Trace) -> JsonValue:
         del trace
-        result = await transport.call_tool(item.name, mcp_arguments(arguments))
+        try:
+            raw = await transport.call_tool(
+                item.name, mcp_arguments(arguments)
+            )
+        except MCPInputRequired:
+            raise ToolInputRequired() from None
+        outcome = coerce_tool_outcome(raw)
+        if outcome.is_error:
+            return validated_tool_output(
+                item,
+                MCPToolErrorResult(
+                    content=bound_content_blocks(list(outcome.content))
+                ),
+            )
+        if outcome.has_structured_content:
+            result: object = outcome.structured_content
+        elif item.output_schema is not None:
+            raise ToolOutputInvalid() from None
+        else:
+            result = {"content": [dict(block) for block in outcome.content]}
         return validated_tool_output(item, result)
 
     return invoke

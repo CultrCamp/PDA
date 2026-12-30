@@ -29,6 +29,7 @@ from pda_mcp.model import (
     canonical_hash,
     template_hash,
 )
+from pda_mcp.protocol import MCPInputRequired, MCPToolCallOutcome
 from pda_mcp.registry import build_registered_tools
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
@@ -41,7 +42,10 @@ from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
     Principal,
+    RegisteredTool,
+    ToolArguments,
     ToolAudit,
+    ToolDefinition,
     ToolError,
     ToolRegistry,
     Trace,
@@ -1140,5 +1144,162 @@ def test_neutral_widget_ids_are_readable_and_rename_legacy_hashes() -> None:
         }
         assert refreshed["status"].widget_id == "tool.status"
         assert refreshed["status"].template_hash == legacy.template_hash
+
+    asyncio.run(exercise())
+
+
+class _OutcomeTransport(MockMCPTransport):
+    def __init__(self, outcomes: dict[str, object]) -> None:
+        super().__init__()
+        self.outcomes = outcomes
+        self.calls = 0
+
+    async def call_tool(self, name, arguments):
+        del name, arguments
+        self.calls += 1
+        outcome = self.outcomes["status"]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+@pytest.mark.parametrize(
+    "value",
+    [["a", 1], "text", 7, 1.5, True, None],
+)
+def test_tool_service_accepts_non_object_json_results(value: object) -> None:
+    async def exercise() -> None:
+        integration = _integration()
+        transport = _OutcomeTransport(
+            {
+                "status": MCPToolCallOutcome(
+                    structured_content=value,
+                    has_structured_content=True,
+                )
+            }
+        )
+        tools = build_registered_tools(
+            integration,
+            [
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="status",
+                    input_schema={"type": "object"},
+                )
+            ],
+            transport,
+            effect=Effect.SERVER_READ,
+            resource_id="monitoring",
+        )
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry(tools))
+        principal = _principal(integration.owner_id)
+        reader = _reader(principal)
+        arguments = {"resource_id": "monitoring"}
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "monitoring.status",
+            arguments,
+            uuid4(),
+        )
+        receipt = await service.execute(
+            reader, call.id, "monitoring.status", arguments
+        )
+        assert receipt.status == "succeeded"
+        assert receipt.result == value
+        assert store.calls[call.id].status == "succeeded"
+        assert transport.calls == 1
+
+    asyncio.run(exercise())
+
+
+def test_tool_service_rejects_non_finite_json_result() -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> float:
+            del arguments, trace
+            return float("nan")
+
+        tool = RegisteredTool(
+            ToolDefinition(
+                tool_id="fixture",
+                effect=Effect.SERVER_READ,
+                argument_type=ToolArguments,
+                roles=frozenset({"owner"}),
+                resources=frozenset({"monitoring"}),
+            ),
+            invoke,
+        )
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry([tool]))
+        principal = _principal(owner_id)
+        reader = _reader(principal)
+        arguments = {"resource_id": "monitoring"}
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "fixture",
+            arguments,
+            uuid4(),
+        )
+        receipt = await service.execute(
+            reader, call.id, "fixture", arguments
+        )
+        assert receipt.status == "unknown"
+        assert receipt.error_code == "tool_adapter_failed"
+        assert store.calls[call.id].status == "unknown"
+
+    asyncio.run(exercise())
+
+
+def test_tool_service_blocks_input_required_without_retry_or_request_state() -> None:
+    async def exercise() -> None:
+        integration = _integration()
+        transport = _OutcomeTransport(
+            {
+                "status": MCPInputRequired(
+                    has_input_requests=True, has_request_state=True
+                )
+            }
+        )
+        tools = build_registered_tools(
+            integration,
+            [
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="status",
+                    input_schema={"type": "object"},
+                )
+            ],
+            transport,
+            effect=Effect.SERVER_READ,
+            resource_id="monitoring",
+        )
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry(tools))
+        principal = _principal(integration.owner_id)
+        reader = _reader(principal)
+        arguments = {"resource_id": "monitoring"}
+        call = await service.prepare(
+            reader,
+            Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
+            "monitoring.status",
+            arguments,
+            uuid4(),
+        )
+        with pytest.raises(ToolError) as excinfo:
+            await service.execute(
+                reader, call.id, "monitoring.status", arguments
+            )
+        assert excinfo.value.code == "tool_input_required"
+        assert transport.calls == 1
+        assert store.calls[call.id].status == "blocked"
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == "tool_input_required"
+        dumped = " ".join(audit.model_dump_json() for audit in store.audit)
+        assert "requestState" not in dumped
+        assert "inputRequests" not in dumped
 
     asyncio.run(exercise())

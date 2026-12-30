@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from uuid import UUID, uuid4
 
 import httpx2
@@ -14,7 +15,7 @@ from pda_api.integrations import install_integrations
 from pda_api.main import create_app
 from pda_mcp.manager import MCPManager
 from pda_mcp.store import InMemoryIntegrationStore
-from pda_mcp.transports import build_transport
+from pda_mcp.transports import TransportUnavailable, build_transport
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
 from pda_security.safe_destination import SafeDestinationValidator
 
@@ -274,9 +275,20 @@ def test_integration_private_https_endpoint_discovery_and_metadata_block() -> No
 
     async def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
-        return httpx2.Response(
-            200,
-            json={
+        body = json.loads(request.content)
+        method = body.get("method")
+        request_id = body.get("id")
+        if method == "server/discover":
+            result: dict[str, object] = {
+                "resultType": "complete",
+                "supportedVersions": ["2026-07-28"],
+                "capabilities": {"tools": {}},
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }
+        elif method == "tools/list":
+            result = {
+                "resultType": "complete",
                 "tools": [
                     {
                         "name": "status",
@@ -284,8 +296,16 @@ def test_integration_private_https_endpoint_discovery_and_metadata_block() -> No
                         "inputSchema": {"type": "object"},
                     }
                 ],
-                "widgets": [],
-            },
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }
+        elif method == "widgets/list":
+            result = {"resultType": "complete", "widgets": []}
+        else:
+            raise AssertionError(f"unexpected method {method}")
+        return httpx2.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": request_id, "result": result},
         )
 
     manager = MCPManager(
@@ -671,6 +691,32 @@ def test_integration_manifest_refresh_rediscovers_tools_and_widgets() -> None:
         )
         assert missing.status_code == 404
         assert missing.json()["code"] == "integration_missing"
+
+
+def test_integration_discovery_transport_error_returns_503_discovery_failed() -> None:
+    class FailingTransport:
+        async def list_tools(self) -> list[dict[str, object]]:
+            raise TransportUnavailable("server_error")
+
+        async def list_widgets(self) -> list[dict[str, object]]:
+            return []
+
+        async def call_tool(
+            self, name: str, arguments: dict[str, object]
+        ) -> dict[str, object]:
+            raise AssertionError("not dispatched")
+
+    owner_id = uuid4()
+    manager = MCPManager(
+        InMemoryIntegrationStore(),
+        transport_factory=lambda _, _secret: FailingTransport(),
+    )
+    with _client_for_manager(manager, owner_id) as client:
+        created = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert created.status_code == 503
+        assert created.json()["code"] == "discovery_failed"
 
 
 def test_integration_writes_require_origin() -> None:

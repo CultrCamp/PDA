@@ -320,7 +320,11 @@ class ToolService:
                 result = await tool.invoke(validated, call.trace)
             if deadline.expired():
                 raise TimeoutError("Adapter completed after deadline")
-            if not isinstance(result, dict) or len(canonical(result)) > 32768:
+            try:
+                encoded_result = canonical(result)
+            except (TypeError, ValueError):
+                raise ValueError("Invalid tool result") from None
+            if len(encoded_result) > 32768:
                 raise ValueError("Invalid tool result")
         except asyncio.CancelledError:
             await self.finish(call, "unknown", code="execution_cancelled")

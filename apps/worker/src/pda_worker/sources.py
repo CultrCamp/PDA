@@ -23,6 +23,7 @@ from pydantic import (
 
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import Identifier, IntegrationKind, IntegrationTool
+from pda_mcp.protocol import MCPToolErrorResult
 from pda_mcp.sources.config import Target
 from pda_mcp.sources.productivity import validate_fields
 from pda_mcp.sources.profiles import ProfileName, load_server
@@ -173,6 +174,10 @@ async def source_service(
             params,
             expected_integration=integration,
         )
+        if isinstance(result, MCPToolErrorResult):
+            return TypeAdapter(dict[str, JsonValue]).validate_python(
+                result.as_dict()
+            )
         if (
             set(result) != {"source", "resource", "data"}
             or result["source"] != name.partition(".")[0]

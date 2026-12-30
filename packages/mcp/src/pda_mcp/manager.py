@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
+from typing import Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
@@ -58,20 +59,30 @@ from pda_mcp.oauth import (
     refresh_token_from_blob,
     serialize_secret_blob,
 )
+from pda_mcp.protocol import (
+    PDA_META_TOOL_EFFECT,
+    MCPInputRequired,
+    MCPToolErrorResult,
+    bound_content_blocks,
+    coerce_tool_outcome,
+)
 from pda_mcp.templates import TemplateValidationError, validate_widget_spec
 from pda_mcp.transports import (
     MCPTransport,
     TransportUnavailable,
     build_transport,
+    close_integration_transport,
     validate_cwd_registration,
     validate_cwd_runtime,
 )
 from pda_security.safe_destination import SafeDestinationValidator
-from pda_security.schema import SchemaError, validate_tool_schema
+from pda_security.schema import SchemaError, validate_instance, validate_tool_schema
 from pda_security.tools import (
     Effect,
     ToolAudit,
     ToolError,
+    ToolInputRequired,
+    ToolOutputInvalid,
     Trace,
     unavailable_tool_error,
 )
@@ -143,6 +154,14 @@ def _tool_widget_fingerprint(tool: IntegrationTool) -> str:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_exception_code(exc: BaseException) -> str:
+    """Return a bounded log-safe code without raw messages or untrusted data."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code:
+        return code[:128]
+    return type(exc).__name__[:128]
 
 
 def _utc_now() -> datetime:
@@ -591,6 +610,9 @@ class MCPManager:
         transport = await self._transport(integration)
         if transport is None:
             return []
+        if getattr(transport, "supports_list_tools_bypass", False):
+            bypass_transport = cast(Any, transport)
+            return await bypass_transport.list_tools(bypass_cache=True)
         return await transport.list_tools()
 
     async def discover_widgets(
@@ -599,7 +621,15 @@ class MCPManager:
         transport = await self._transport(integration)
         if transport is None:
             return []
-        return await transport.list_widgets()
+        try:
+            return await transport.list_widgets()
+        except Exception as exc:  # noqa: BLE001 - optional MCP capability.
+            logger.info(
+                "mcp_widget_discovery_unavailable integration_id=%s code=%s",
+                integration.id,
+                _safe_exception_code(exc),
+            )
+            return []
 
     async def call_tool(
         self,
@@ -611,7 +641,7 @@ class MCPManager:
         expected_integration: Integration | None = None,
         expected_tool: IntegrationTool | None = None,
         expected_effect: Effect | None = None,
-    ) -> dict[str, object]:
+    ) -> JsonValue | MCPToolErrorResult:
         """Invoke one tool on an active integration; fail closed when disabled.
 
         Pre-dispatch failures (repository, integration state, transport setup)
@@ -665,7 +695,7 @@ class MCPManager:
                 integration, tools = await self._recheck_snapshot(
                     owner_id, integration_id, integration
                 )
-                self._check_tool_snapshot(
+                current_tool = self._check_tool_snapshot(
                     integration,
                     tools,
                     name,
@@ -677,9 +707,52 @@ class MCPManager:
             except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
                 raise unavailable_tool_error(exc) from None
             try:
-                return await transport.call_tool(name, arguments)
+                if getattr(transport, "supports_tool_schema", False):
+                    schema_transport = cast(Any, transport)
+                    raw_outcome = await schema_transport.call_tool(
+                        name,
+                        arguments,
+                        tool_schema=(
+                            current_tool.input_schema
+                            if current_tool is not None
+                            else None
+                        ),
+                    )
+                else:
+                    raw_outcome = await transport.call_tool(name, arguments)
+                outcome = coerce_tool_outcome(raw_outcome)
+                if outcome.is_error:
+                    return MCPToolErrorResult(
+                        content=bound_content_blocks(list(outcome.content))
+                    )
+                if outcome.has_structured_content:
+                    if (
+                        current_tool is not None
+                        and current_tool.output_schema is not None
+                    ):
+                        try:
+                            validate_instance(
+                                outcome.structured_content,
+                                current_tool.output_schema,
+                            )
+                        except ValueError:
+                            raise ToolOutputInvalid() from None
+                    return cast(JsonValue, outcome.structured_content)
+                if (
+                    current_tool is not None
+                    and current_tool.output_schema is not None
+                ):
+                    raise ToolOutputInvalid() from None
+                return cast(
+                    JsonValue,
+                    {"content": [dict(block) for block in outcome.content]},
+                )
+            except MCPInputRequired:
+                raise ToolInputRequired() from None
             except TransportUnavailable as exc:
-                raise MCPServerUnavailable(str(exc)) from exc
+                raise MCPServerUnavailable(
+                    exc.code or "tool_unavailable"
+                ) from exc
 
     async def _recheck_integration(
         self,
@@ -725,7 +798,7 @@ class MCPManager:
         *,
         expected_tool: IntegrationTool | None,
         expected_effect: Effect | None,
-    ) -> None:
+    ) -> IntegrationTool | None:
         """Re-check stored tool state immediately before the transport call."""
         current = next((item for item in tools if item.name == name), None)
         if current is None:
@@ -733,7 +806,7 @@ class MCPManager:
             # unchanged; catalog callers always pass expected_tool.
             if expected_tool is not None or expected_effect is not None or tools:
                 raise ToolDisabled()
-            return
+            return None
         if current.input_schema is None:
             raise ToolError("tool_schema_invalid", 422)
         if not current.enabled:
@@ -753,6 +826,7 @@ class MCPManager:
                 )
             if current_effect != snapshot_effect:
                 raise ToolDefinitionChanged()
+        return current
 
     async def connector(self, integration: Integration) -> None:
         """Default connection hook; transport adapters override this."""
@@ -768,7 +842,7 @@ class MCPManager:
         oauth2_token_url: str | None = None,
         *,
         cwd_validator: Callable[
-            [str, frozenset[str]], None
+            [str, frozenset[str]], object
         ] = validate_cwd_registration,
     ) -> None:
         if kind is IntegrationKind.MCP_STDIO:
@@ -1006,6 +1080,15 @@ class MCPManager:
             "oauth2_token_url",
             "oauth2_client_id",
         }
+        transport_changed = (
+            should_write_secret
+            or updated.enabled != current.enabled
+            or any(
+                field in updates
+                and getattr(updated, field) != getattr(current, field)
+                for field in transport_fields | {"oauth2_scope"}
+            )
+        )
         if updated.enabled or transport_fields & updates.keys():
             self._check_transport(
                 updated.kind,
@@ -1033,15 +1116,20 @@ class MCPManager:
                 else:
                     await self.repository.delete_secret(owner_id, integration_id)
             raise
+        if transport_changed:
+            close_integration_transport(stored)
         stored, _ = await self._ensure_oauth_configuration(stored, discover_scope=True)
         if stored.enabled:
             stored = await self._refresh(stored)
         return stored
 
     async def remove(self, owner_id: UUID, integration_id: UUID) -> None:
-        await self.repository.get_integration(owner_id, integration_id)
+        integration = await self.repository.get_integration(
+            owner_id, integration_id
+        )
         await self.repository.delete_integration(owner_id, integration_id)
         await self.repository.delete_secret(owner_id, integration_id)
+        close_integration_transport(integration)
         self._schema_invalid.pop(integration_id, None)
 
     async def start_oauth(
@@ -1203,23 +1291,16 @@ class MCPManager:
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
-            code = getattr(exc, "code", None)
-            if code is None and isinstance(exc, TransportUnavailable):
-                code = str(exc)
-            if not code:
-                code = type(exc).__name__
             cause = exc.__cause__
             cause_code = (
-                getattr(cause, "code", None) or type(cause).__name__
-                if cause is not None
-                else ""
+                _safe_exception_code(cause) if cause is not None else ""
             )
             logger.warning(
                 "%s refresh failed integration_id=%s code=%s cause=%s",
                 integration.label,
                 integration.id,
-                str(code)[:128],
-                str(cause_code)[:128],
+                _safe_exception_code(exc),
+                cause_code,
             )
             raise MCPServerUnavailable("discovery_failed") from exc
         tools: list[IntegrationTool] = []
@@ -1259,6 +1340,13 @@ class MCPManager:
                 else ""
             )
             try:
+                meta = item.get("_meta")
+                reported_effect = (
+                    meta.get(PDA_META_TOOL_EFFECT)
+                    if isinstance(meta, Mapping)
+                    and PDA_META_TOOL_EFFECT in meta
+                    else item.get("effect")
+                )
                 tool = IntegrationTool(
                     integration_id=integration.id,
                     name=name,
@@ -1268,7 +1356,9 @@ class MCPManager:
                     ),
                     input_schema=input_schema,
                     output_schema=output_schema,
-                    effect=classify_tool_effect(integration, name, item.get("effect")),
+                    effect=classify_tool_effect(
+                        integration, name, reported_effect
+                    ),
                 )
             except ValidationError:
                 logger.warning(
@@ -1300,7 +1390,7 @@ class MCPManager:
             logger.info(
                 "mcp_widget_discovery_unavailable integration_id=%s code=%s",
                 integration.id,
-                type(exc).__name__,
+                _safe_exception_code(exc),
             )
         else:
             for item in raw_widgets:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -13,7 +14,7 @@ import httpx2
 import pytest
 
 from pda_mcp.bundled.calendar import CalendarServer
-from pda_mcp.bundled.http import StreamableHttpApp
+from pda_mcp.bundled.http import StreamableHttpApp, handle_http_request
 from pda_mcp.bundled.server import MemoryBundledClient
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
@@ -24,6 +25,17 @@ from pda_mcp.model import (
     IntegrationSource,
     IntegrationUpdate,
     MCPServerUnavailable,
+)
+from pda_mcp.protocol import (
+    JSONRPC_INVALID_PARAMS,
+    MCP_PROTOCOL_VERSION_HEADER,
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
+    META_SERVER_INFO,
+    PDA_META_TOOL_EFFECT,
+    PROTOCOL_VERSION_LATEST,
+    PROTOCOL_VERSION_LEGACY,
+    MCPToolErrorResult,
 )
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.templates import validate_widget_spec
@@ -83,6 +95,49 @@ def _principal(owner: UUID) -> Principal:
         authenticated=True,
         role="owner",
         source="agent",
+    )
+
+
+def _latest_request(
+    method: str,
+    params: dict[str, object] | None = None,
+    *,
+    request_id: int | str = 1,
+) -> dict[str, object]:
+    body: dict[str, object] = dict(params or {})
+    body["_meta"] = {
+        META_PROTOCOL_VERSION: PROTOCOL_VERSION_LATEST,
+        META_CLIENT_CAPABILITIES: {},
+    }
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": method,
+        "params": body,
+    }
+
+
+def _latest_headers(method: str, *, name: str | None = None) -> dict[str, str]:
+    headers = {
+        MCP_PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION_LATEST,
+        "Mcp-Method": method,
+    }
+    if name is not None:
+        headers["Mcp-Name"] = name
+    return headers
+
+
+def _post(
+    server: CalendarServer,
+    payload: dict[str, object],
+    headers: dict[str, str],
+) -> tuple[int, dict[str, object] | None]:
+    return handle_http_request(
+        server,
+        "POST",
+        "/mcp",
+        json.dumps(payload).encode(),
+        headers=headers,
     )
 
 
@@ -437,10 +492,11 @@ def test_calendar_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
             {"date": "2028-02-28", "days": 1},
         )
         assert result["date"] == "2028-02-29"
-        with pytest.raises(MCPServerUnavailable):
-            await manager.call_tool(
-                owner, integration.id, "calendar.weekday", {"date": "2026-02-30"}
-            )
+        error = await manager.call_tool(
+            owner, integration.id, "calendar.weekday", {"date": "2026-02-30"}
+        )
+        assert isinstance(error, MCPToolErrorResult)
+        assert error.as_dict()["isError"] is True
 
         await manager.update(owner, integration.id, IntegrationUpdate(enabled=False))
         assert await manager.list_tools(owner, integration.id) == []
@@ -540,3 +596,124 @@ def test_calendar_tools_run_through_policy_audit_and_timeout_wrapper() -> None:
         assert exc.value.code == "transport_timeout"
 
     asyncio.run(exercise())
+
+
+def test_calendar_latest_protocol_discovery_tools_and_errors() -> None:
+    server = _calendar()
+    status, body = _post(
+        server,
+        _latest_request("server/discover"),
+        _latest_headers("server/discover"),
+    )
+    assert status == 200 and body is not None
+    discovered = cast(dict[str, object], body["result"])
+    assert discovered["resultType"] == "complete"
+    assert discovered["supportedVersions"] == [
+        PROTOCOL_VERSION_LATEST,
+        PROTOCOL_VERSION_LEGACY,
+    ]
+    assert discovered["_meta"] == {
+        META_SERVER_INFO: {"name": "pda-calendar", "version": "0.1.0"}
+    }
+    assert discovered["ttlMs"] == 60_000
+    assert discovered["cacheScope"] == "private"
+
+    status, body = _post(
+        server,
+        _latest_request("tools/list"),
+        _latest_headers("tools/list"),
+    )
+    assert status == 200 and body is not None
+    tools = cast(
+        list[dict[str, object]],
+        cast(dict[str, object], body["result"])["tools"],
+    )
+    assert [item["name"] for item in tools] == [
+        "calendar.today",
+        "calendar.add_days",
+        "calendar.weekday",
+        "calendar.d_day",
+    ]
+    for item in tools:
+        assert "effect" not in item
+        assert "schema_hash" not in item
+        assert item["_meta"] == {
+            PDA_META_TOOL_EFFECT: Effect.SERVER_READ.value
+        }
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {"name": "calendar.today", "arguments": {}},
+        ),
+        _latest_headers("tools/call", name="calendar.today"),
+    )
+    assert status == 200 and body is not None
+    called = cast(dict[str, object], body["result"])
+    assert called["resultType"] == "complete"
+    assert called["structuredContent"] == {
+        "date": "2026-12-27",
+        "weekday": 7,
+        "weekday_name": "Sunday",
+        "timezone": "Asia/Seoul",
+    }
+    assert called["content"] == [
+        {
+            "type": "text",
+            "text": json.dumps(
+                called["structuredContent"], ensure_ascii=False
+            ),
+        }
+    ]
+    assert "isError" not in called
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {
+                "name": "calendar.today",
+                "arguments": {"timezone": "Mars/Olympus"},
+            },
+        ),
+        _latest_headers("tools/call", name="calendar.today"),
+    )
+    assert status == 200 and body is not None
+    failed = cast(dict[str, object], body["result"])
+    assert failed["isError"] is True
+    assert failed["content"] == [{"type": "text", "text": "invalid_timezone"}]
+    assert "structuredContent" not in failed
+
+    status, body = _post(
+        server,
+        _latest_request(
+            "tools/call",
+            {"name": "calendar.missing", "arguments": {}},
+        ),
+        _latest_headers("tools/call", name="calendar.missing"),
+    )
+    assert status == 400 and body is not None
+    assert body["error"] == {
+        "code": JSONRPC_INVALID_PARAMS,
+        "message": "unknown_tool",
+    }
+
+    status, body = _post(
+        server,
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION_LEGACY,
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        },
+        {},
+    )
+    assert status == 200 and body is not None
+    init = cast(dict[str, object], body["result"])
+    assert init["serverInfo"] == {"name": "pda-calendar", "version": "0.1.0"}
+    assert init["protocolVersion"] == PROTOCOL_VERSION_LEGACY
