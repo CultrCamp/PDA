@@ -84,7 +84,7 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 
 ### 컨테이너 이미지 실행
 
-`Containerfile`은 API 서버와 웹 클라이언트를 하나의 이미지로 빌드합니다. 배포 이미지는 `linux/amd64`, `linux/arm64`, `linux/arm/v7`, `linux/386`을 지원합니다.
+`Containerfile`은 API 서버와 웹 클라이언트를 하나의 이미지로 빌드합니다. 배포 이미지는 `linux/amd64`, `linux/arm64`를 지원합니다.
 
 | 태그 | 생성 조건 | 설명 |
 | --- | --- | --- |
