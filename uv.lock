@@ -11,6 +11,7 @@ members = [
     "pda-attachments",
     "pda-decision-providers",
     "pda-emotion",
+    "pda-logging",
     "pda-mail",
     "pda-mail-mcp",
     "pda-mcp",
@@ -846,6 +847,7 @@ dependencies = [
     { name = "pda-attachments" },
     { name = "pda-decision-providers" },
     { name = "pda-emotion" },
+    { name = "pda-logging" },
     { name = "pda-mail" },
     { name = "pda-mail-mcp" },
     { name = "pda-mcp" },
@@ -875,6 +877,7 @@ requires-dist = [
     { name = "pda-attachments", editable = "packages/attachments" },
     { name = "pda-decision-providers", editable = "packages/decision-providers" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-logging", editable = "packages/logging" },
     { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-mail-mcp", editable = "packages/mail-mcp" },
     { name = "pda-mcp", editable = "packages/mcp" },
@@ -1029,6 +1032,11 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+
+[[package]]
+name = "pda-logging"
+version = "1.0.0"
+source = { editable = "packages/logging" }
 
 [[package]]
 name = "pda-mail"
