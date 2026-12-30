@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID, uuid4
 
+import httpx2
 from fastapi import Request
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
@@ -14,14 +15,24 @@ from pda_api.main import create_app
 from pda_mcp.manager import MCPManager
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.widgets import WidgetEngine, WidgetRequest
+from pda_security.safe_destination import SafeDestinationValidator
 
 ORIGIN = "http://testserver"
 HTTP_HOST = "mcp.example.test"
 
 
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
+
+
 def _app_with_store(
     widget_definitions: list[dict[str, object]] | None = None,
     tool_definitions: list[dict[str, object]] | None = None,
+    oauth_transport: httpx2.AsyncBaseTransport | None = None,
 ) -> tuple[TestClient, UUID, InMemoryIntegrationStore, MCPManager]:
     owner_id = uuid4()
 
@@ -30,12 +41,22 @@ def _app_with_store(
             raise HTTPException(403)
         return owner_id
 
+    async def default_oauth_handler(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(404)
+
     app = create_app(authorize=authorize, origin=ORIGIN)
     store = InMemoryIntegrationStore()
     manager = MCPManager(
         store,
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
+        oauth_http_transport=(
+            oauth_transport
+            if oauth_transport is not None
+            else httpx2.MockTransport(default_oauth_handler)
+        ),
+        validator=_public_validator(),
     )
     tools = (
         tool_definitions
@@ -247,7 +268,7 @@ def test_http_auth_secret_is_write_only_and_validated() -> None:
         assert secret not in created.text
         listed = client.get("/api/v1/integrations")
         assert secret not in listed.text
-        # Missing secret is rejected before storage.
+        # Missing secret is rejected before storage for non-OAuth2 auth.
         missing = client.post(
             "/api/v1/integrations",
             json=_http_body(label="missing-secret", auth_type="bearer"),
@@ -304,6 +325,84 @@ def test_http_auth_secret_is_write_only_and_validated() -> None:
         )
         assert oauth.status_code == 201
         assert oauth.json()["oauth2_token_url"] == "https://auth.example.test/token"
+
+
+def test_http_oauth2_blank_fields_auto_discover_metadata_and_client() -> None:
+    async def oauth_handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if request.method == "POST" and url == f"https://{HTTP_HOST}/mcp":
+            return httpx2.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": (
+                        'Bearer resource_metadata="https://'
+                        f"{HTTP_HOST}/.well-known/oauth-protected-resource/mcp"
+                        '", scope="mcp.read"'
+                    )
+                },
+            )
+        if url == f"https://{HTTP_HOST}/.well-known/oauth-protected-resource/mcp":
+            return httpx2.Response(
+                200,
+                json={
+                    "resource": f"https://{HTTP_HOST}/mcp",
+                    "authorization_servers": ["https://auth.example.test"],
+                    "scopes_supported": ["mcp.read", "mcp.write"],
+                },
+            )
+        if url == "https://auth.example.test/.well-known/oauth-authorization-server":
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": "https://auth.example.test",
+                    "token_endpoint": "https://auth.example.test/token",
+                    "registration_endpoint": "https://auth.example.test/register",
+                    "grant_types_supported": ["client_credentials"],
+                },
+            )
+        if url == "https://auth.example.test/register":
+            return httpx2.Response(
+                201,
+                json={"client_id": "auto-client", "client_secret": "auto-secret"},
+            )
+        return httpx2.Response(404)
+
+    client, _owner, _store, _manager = _app_with_store(
+        oauth_transport=httpx2.MockTransport(oauth_handler)
+    )
+    with client:
+        created = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="auto-oauth", auth_type="oauth2"),
+            headers=_headers(client),
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert body["oauth2_token_url"] == "https://auth.example.test/token"
+        assert body["oauth2_client_id"] == "auto-client"
+        assert body["oauth2_scope"] == "mcp.read"
+        assert body["has_secret"] is True
+        assert "auto-secret" not in created.text
+
+
+def test_oauth_client_metadata_document_uses_configured_origin() -> None:
+    with TestClient(create_app(origin="https://app.example.test")) as client:
+        response = client.get("/api/v1/integrations/oauth/client-metadata")
+        assert response.status_code == 200
+        body = response.json()
+        assert (
+            body["client_id"]
+            == "https://app.example.test/api/v1/integrations/oauth/client-metadata"
+        )
+        assert body["client_name"] == "PDA"
+        assert body["client_uri"] == "https://app.example.test"
+        assert body["redirect_uris"] == [
+            "https://app.example.test/api/v1/integrations/oauth/callback"
+        ]
+        assert body["grant_types"] == ["authorization_code", "refresh_token"]
+        assert body["response_types"] == ["code"]
+        assert body["token_endpoint_auth_method"] == "none"
+        assert body["application_type"] == "web"
 
 
 def test_oauth2_authorization_code_start_and_invalid_callback() -> None:

@@ -235,7 +235,40 @@ def test_http_transport_oauth2_client_credentials_sends_bearer_token() -> None:
         assert b"grant_type=client_credentials" in token_request.content
         assert b"client_secret=client-secret" in token_request.content
         assert b"scope=mcp.read" in token_request.content
+        assert b"resource=https%3A%2F%2Fmcp.example.test%2Fmcp" in token_request.content
         assert tool_request.headers["authorization"] == "Bearer oauth-access-token"
+
+    asyncio.run(exercise())
+
+
+def test_http_transport_oauth2_client_credentials_allows_blank_secret() -> None:
+    async def exercise() -> None:
+        requests: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            if str(request.url) == "https://auth.example.test/oauth/token":
+                return httpx2.Response(
+                    200, json={"access_token": "oauth-access-token", "expires_in": 3600}
+                )
+            return httpx2.Response(200, json={"result": {"ok": True}})
+
+        integration = _integration(
+            auth_type="oauth2",
+            oauth2_token_url="https://auth.example.test/oauth/token",
+            oauth2_client_id="client-id",
+        )
+        transport = StreamableHttpTransport(
+            integration,
+            secret=None,
+            transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+            timeout=5.0,
+        )
+        assert await transport.call_tool("status", {}) == {"ok": True}
+        token_request = requests[0]
+        assert b"client_id=client-id" in token_request.content
+        assert b"client_secret" not in token_request.content
 
     asyncio.run(exercise())
 

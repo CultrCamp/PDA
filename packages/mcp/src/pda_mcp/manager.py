@@ -17,6 +17,13 @@ from weakref import WeakValueDictionary
 import httpx2
 from pydantic import JsonValue, ValidationError
 
+from pda_mcp.discovery import (
+    OAuthDiscovery,
+    OAuthDiscoveryError,
+    discover_oauth,
+    is_client_id_metadata_url,
+    register_oauth_client,
+)
 from pda_mcp.model import (
     MAX_TOOL_DESCRIPTION_CHARS,
     Integration,
@@ -155,6 +162,13 @@ def _host(endpoint: str) -> str:
     return parts.hostname.lower()
 
 
+def _normalize_auth_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
 def classify_tool_effect(
     integration: Integration,
     name: str,
@@ -273,6 +287,7 @@ class MCPManager:
         max_concurrency: int = 4,
         oauth_http_transport: httpx2.AsyncBaseTransport | None = None,
         oauth_timeout_seconds: float = 10.0,
+        client_metadata_url: str | None = None,
         validator: SafeDestinationValidator | None = None,
         allow_private_network: bool = False,
         widget_generator: WidgetTemplateGenerator | None = None,
@@ -292,6 +307,9 @@ class MCPManager:
         self.cwd_allowlist = cwd_allowlist
         self._oauth_http_transport = oauth_http_transport
         self._oauth_timeout_seconds = oauth_timeout_seconds
+        self._client_metadata_url = (
+            client_metadata_url.strip() if client_metadata_url else None
+        )
         self._validator = validator or SafeDestinationValidator()
         self._allow_private_network = allow_private_network
         if transport_factory is None and (
@@ -308,7 +326,192 @@ class MCPManager:
         self.transport_factory = transport_factory
         self._oauth_states = PendingOAuthStore()
 
+    def _oauth_metadata_missing(self, integration: Integration) -> bool:
+        if (
+            integration.kind is not IntegrationKind.MCP_HTTP
+            or integration.auth_type is not MCPServerAuthType.OAUTH2
+        ):
+            return False
+        if not integration.oauth2_token_url:
+            return True
+        if (
+            integration.oauth2_flow is OAuth2Flow.AUTHORIZATION_CODE
+            and not integration.oauth2_authorization_url
+        ):
+            return True
+        return not integration.oauth2_client_id
+
+    def _stored_oauth_issuer(self, integration: Integration) -> tuple[str | None, bool]:
+        stored = integration.config_schema.get("oauth_discovery")
+        if not isinstance(stored, dict):
+            return None, False
+        raw_issuer = stored.get("issuer")
+        issuer = raw_issuer if isinstance(raw_issuer, str) and raw_issuer else None
+        return issuer, stored.get("issuer_required") is True
+
+    def _oauth_discovery_updates(
+        self, integration: Integration, discovery: OAuthDiscovery
+    ) -> dict[str, object]:
+        updates: dict[str, object] = {}
+        if not integration.oauth2_token_url:
+            updates["oauth2_token_url"] = discovery.token_url
+        if discovery.flow is not integration.oauth2_flow:
+            updates["oauth2_flow"] = discovery.flow
+        if (
+            discovery.flow is OAuth2Flow.AUTHORIZATION_CODE
+            and not integration.oauth2_authorization_url
+            and discovery.authorization_url
+        ):
+            updates["oauth2_authorization_url"] = discovery.authorization_url
+        if not integration.oauth2_scope and discovery.scope:
+            updates["oauth2_scope"] = discovery.scope
+        discovery_meta: dict[str, object] = {
+            "issuer": discovery.issuer,
+            "issuer_required": (
+                discovery.authorization_response_iss_parameter_supported
+            ),
+        }
+        if integration.config_schema.get("oauth_discovery") != discovery_meta:
+            config_schema = dict(integration.config_schema)
+            config_schema["oauth_discovery"] = discovery_meta
+            updates["config_schema"] = config_schema
+        return updates
+
+    async def _ensure_oauth_client(
+        self,
+        integration: Integration,
+        discovery: OAuthDiscovery,
+        *,
+        redirect_uri: str | None,
+    ) -> tuple[dict[str, object], str | None, OAuthDiscoveryError | None]:
+        if integration.oauth2_client_id:
+            return {}, None, None
+        if (
+            discovery.flow is OAuth2Flow.AUTHORIZATION_CODE
+            and discovery.client_id_metadata_document_supported
+            and is_client_id_metadata_url(self._client_metadata_url)
+        ):
+            assert self._client_metadata_url is not None
+            return {"oauth2_client_id": self._client_metadata_url}, None, None
+        if discovery.flow is OAuth2Flow.AUTHORIZATION_CODE and redirect_uri is None:
+            return {}, None, None
+        try:
+            client_id, client_secret = await register_oauth_client(
+                discovery.registration_endpoint,
+                flow=discovery.flow,
+                scope=(integration.oauth2_scope or discovery.scope),
+                redirect_uri=redirect_uri,
+                transport=self._oauth_http_transport,
+                timeout=self._oauth_timeout_seconds,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
+            )
+        except OAuthDiscoveryError as exc:
+            logger.info(
+                "mcp_oauth_registration_unavailable integration_id=%s code=%s",
+                integration.id,
+                exc.code,
+            )
+            return {}, None, exc
+        return {"oauth2_client_id": client_id}, client_secret, None
+
+    async def _ensure_oauth_configuration(
+        self,
+        integration: Integration,
+        *,
+        redirect_uri: str | None = None,
+        raise_errors: bool = False,
+        discover_scope: bool = False,
+        verify_issuer: bool = False,
+    ) -> tuple[Integration, OAuthDiscovery | None]:
+        """Auto-discover OAuth metadata and register a client when fields are blank."""
+        if (
+            integration.kind is not IntegrationKind.MCP_HTTP
+            or integration.auth_type is not MCPServerAuthType.OAUTH2
+        ):
+            return integration, None
+        missing = self._oauth_metadata_missing(integration)
+        scope_missing = discover_scope and not integration.oauth2_scope
+        issuer_missing = (
+            verify_issuer and self._stored_oauth_issuer(integration)[0] is None
+        )
+        if not missing and not scope_missing and not issuer_missing:
+            return integration, None
+        try:
+            discovery = await discover_oauth(
+                integration.endpoint or "",
+                flow=integration.oauth2_flow,
+                transport=self._oauth_http_transport,
+                timeout=self._oauth_timeout_seconds,
+                validator=self._validator,
+                allow_private_network=self._allow_private_network,
+            )
+        except OAuthDiscoveryError as exc:
+            if missing and raise_errors:
+                raise IntegrationTransportDenied(exc.code) from exc
+            logger.info(
+                "mcp_oauth_discovery_unavailable integration_id=%s code=%s",
+                integration.id,
+                exc.code,
+            )
+            return integration, None
+
+        updates = self._oauth_discovery_updates(integration, discovery)
+        (
+            client_updates,
+            client_secret,
+            registration_error,
+        ) = await self._ensure_oauth_client(
+            integration, discovery, redirect_uri=redirect_uri
+        )
+        updates.update(client_updates)
+        existing_secret = (
+            await self.repository.get_secret(integration.owner_id, integration.id)
+            if client_secret
+            else None
+        )
+        new_secret_value: str | None = None
+        if client_secret:
+            if discovery.flow is OAuth2Flow.AUTHORIZATION_CODE:
+                blob = parse_secret_blob(existing_secret)
+                if not client_secret_from_blob(blob):
+                    blob["client_secret"] = client_secret
+                    new_secret_value = serialize_secret_blob(blob)
+            elif not existing_secret:
+                new_secret_value = client_secret
+
+        if updates:
+            updates["updated_at"] = _utc_now()
+        if new_secret_value is not None:
+            updates["secret_ref"] = f"secret://mcp/{integration.id}"
+            updates["updated_at"] = _utc_now()
+        updated = integration.model_copy(update=updates) if updates else integration
+        if updated != integration:
+            if new_secret_value is not None:
+                await self.repository.set_secret(
+                    integration.owner_id, integration.id, new_secret_value
+                )
+            try:
+                updated = await self.repository.update_integration(updated)
+            except Exception:
+                if new_secret_value is not None:
+                    if existing_secret is not None:
+                        await self.repository.set_secret(
+                            integration.owner_id, integration.id, existing_secret
+                        )
+                    else:
+                        await self.repository.delete_secret(
+                            integration.owner_id, integration.id
+                        )
+                raise
+        if registration_error is not None and raise_errors:
+            raise IntegrationTransportDenied(
+                registration_error.code
+            ) from registration_error
+        return updated, discovery
+
     async def _transport(self, integration: Integration) -> MCPTransport | None:
+        integration, _ = await self._ensure_oauth_configuration(integration)
         self.validate_transport(integration)
         if self.transport_factory is None:
             return None
@@ -594,13 +797,19 @@ class MCPManager:
         *,
         source: IntegrationSource = IntegrationSource.USER,
     ) -> Integration:
+        auth_header = _normalize_auth_text(data.auth_header)
+        auth_query_param = _normalize_auth_text(data.auth_query_param)
+        oauth2_authorization_url = _normalize_auth_text(data.oauth2_authorization_url)
+        oauth2_token_url = _normalize_auth_text(data.oauth2_token_url)
+        oauth2_client_id = _normalize_auth_text(data.oauth2_client_id)
+        oauth2_scope = _normalize_auth_text(data.oauth2_scope)
         self._check_transport(
             data.kind,
             data.endpoint,
             data.command,
             data.cwd,
             data.auth_type,
-            data.oauth2_token_url,
+            oauth2_token_url,
         )
         now = _utc_now()
         integration_id = uuid4()
@@ -628,13 +837,13 @@ class MCPManager:
             cwd=data.cwd,
             secret_ref=secret_ref,
             auth_type=data.auth_type,
-            auth_header=data.auth_header,
-            auth_query_param=data.auth_query_param,
+            auth_header=auth_header,
+            auth_query_param=auth_query_param,
             oauth2_flow=data.oauth2_flow,
-            oauth2_authorization_url=data.oauth2_authorization_url,
-            oauth2_token_url=data.oauth2_token_url,
-            oauth2_client_id=data.oauth2_client_id,
-            oauth2_scope=data.oauth2_scope,
+            oauth2_authorization_url=oauth2_authorization_url,
+            oauth2_token_url=oauth2_token_url,
+            oauth2_client_id=oauth2_client_id,
+            oauth2_scope=oauth2_scope,
             enabled=data.enabled,
             config_schema=dict(data.config_schema),
             created_at=now,
@@ -647,8 +856,11 @@ class MCPManager:
             except Exception:
                 await self.repository.delete_integration(owner_id, created.id)
                 raise
+        created, _ = await self._ensure_oauth_configuration(
+            created, discover_scope=True
+        )
         if created.enabled:
-            await self._refresh(created)
+            created = await self._refresh(created)
         return created
 
     async def get(self, owner_id: UUID, integration_id: UUID) -> Integration:
@@ -724,6 +936,16 @@ class MCPManager:
             if isinstance(secret_raw, str) and secret_raw.strip()
             else None
         )
+        for field in (
+            "auth_header",
+            "auth_query_param",
+            "oauth2_authorization_url",
+            "oauth2_token_url",
+            "oauth2_client_id",
+            "oauth2_scope",
+        ):
+            if field in updates:
+                updates[field] = _normalize_auth_text(updates[field])
         if not updates and secret is None and not clear_secret:
             return current
         previous_secret = await self.repository.get_secret(owner_id, integration_id)
@@ -806,8 +1028,9 @@ class MCPManager:
                 else:
                     await self.repository.delete_secret(owner_id, integration_id)
             raise
+        stored, _ = await self._ensure_oauth_configuration(stored, discover_scope=True)
         if stored.enabled:
-            await self._refresh(stored)
+            stored = await self._refresh(stored)
         return stored
 
     async def remove(self, owner_id: UUID, integration_id: UUID) -> None:
@@ -826,6 +1049,19 @@ class MCPManager:
             or integration.oauth2_flow is not OAuth2Flow.AUTHORIZATION_CODE
         ):
             raise IntegrationTransportDenied("oauth_not_configured")
+        integration, discovery = await self._ensure_oauth_configuration(
+            integration,
+            redirect_uri=redirect_uri,
+            raise_errors=True,
+            discover_scope=True,
+            verify_issuer=True,
+        )
+        if (
+            not integration.oauth2_token_url
+            or not integration.oauth2_authorization_url
+            or not integration.oauth2_client_id
+        ):
+            raise IntegrationTransportDenied("oauth_not_configured")
         self._check_transport(
             integration.kind,
             integration.endpoint,
@@ -834,8 +1070,19 @@ class MCPManager:
             integration.auth_type,
             integration.oauth2_token_url,
         )
+        issuer: str | None = None
+        issuer_required = False
+        if discovery is not None:
+            issuer = discovery.issuer
+            issuer_required = discovery.authorization_response_iss_parameter_supported
+        else:
+            issuer, issuer_required = self._stored_oauth_issuer(integration)
         state, verifier = self._oauth_states.create(
-            owner_id, integration_id, redirect_uri
+            owner_id,
+            integration_id,
+            redirect_uri,
+            issuer=issuer,
+            issuer_required=issuer_required,
         )
         try:
             return build_authorization_url(
@@ -848,11 +1095,21 @@ class MCPManager:
             raise IntegrationTransportDenied(str(exc)) from exc
 
     async def complete_oauth(
-        self, owner_id: UUID, state: str, code: str
+        self,
+        owner_id: UUID,
+        state: str,
+        code: str,
+        *,
+        issuer_claim: str | None = None,
     ) -> Integration:
         pending = self._oauth_states.consume(state)
         if pending is None or pending.owner_id != owner_id:
             raise IntegrationTransportDenied("oauth_state_invalid")
+        if pending.issuer is not None:
+            if pending.issuer_required and issuer_claim is None:
+                raise IntegrationTransportDenied("oauth_state_invalid")
+            if issuer_claim is not None and issuer_claim != pending.issuer:
+                raise IntegrationTransportDenied("oauth_state_invalid")
         integration = await self.repository.get_integration(
             owner_id, pending.integration_id
         )
@@ -890,7 +1147,7 @@ class MCPManager:
         )
         stored = await self.repository.update_integration(updated)
         if stored.enabled:
-            await self._refresh(stored)
+            stored = await self._refresh(stored)
         return stored
 
     async def refresh(self, owner_id: UUID, integration_id: UUID) -> Integration:
@@ -899,7 +1156,7 @@ class MCPManager:
         if not integration.enabled:
             raise MCPServerUnavailable("integration_disabled")
         await self.connector(integration)
-        await self._refresh(integration)
+        integration = await self._refresh(integration)
         return integration
 
     async def connect(self, owner_id: UUID, integration_id: UUID) -> Integration:
@@ -935,8 +1192,9 @@ class MCPManager:
             return []
         return await self.repository.list_widgets(owner_id, integration_id)
 
-    async def _refresh(self, integration: Integration) -> None:
+    async def _refresh(self, integration: Integration) -> Integration:
         """Discover tools and widgets, then refresh neutral matched widgets."""
+        integration, _ = await self._ensure_oauth_configuration(integration)
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
@@ -1034,6 +1292,7 @@ class MCPManager:
             mcp_widgets
             + [widget for widget in neutral_widgets if widget.widget_id not in mcp_ids],
         )
+        return integration
 
     async def _neutral_widgets(
         self,

@@ -27,6 +27,7 @@ from pda_mcp.model import (
     IntegrationKind,
     MCPServerAuthType,
     OAuth2Flow,
+    canonical_resource_uri,
 )
 from pda_security.safe_destination import (
     PinnedTransport,
@@ -38,7 +39,7 @@ from pda_security.safe_destination import (
 MAX_MCP_RESPONSE_BYTES = 1_048_576
 _STDIO_CHUNK_SIZE = 65536
 
-_OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str], tuple[str, float]] = {}
+_OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str, str], tuple[str, float]] = {}
 
 
 class _ResponseTooLarge(Exception):
@@ -244,13 +245,14 @@ class StreamableHttpTransport:
             port=destination.port,
         )
 
-    def _oauth2_cache_key(self) -> tuple[str, str, str, str]:
+    def _oauth2_cache_key(self) -> tuple[str, str, str, str, str]:
         secret_hash = hashlib.sha256((self._secret or "").encode()).hexdigest()
         return (
             self._oauth2_token_url or "",
             self._oauth2_client_id or "",
             self._oauth2_scope or "",
             secret_hash,
+            self.endpoint,
         )
 
     def _clear_oauth2_cache(self) -> None:
@@ -266,8 +268,6 @@ class StreamableHttpTransport:
             if not isinstance(token, str) or not token:
                 raise TransportUnavailable("oauth_not_authorized")
             return token
-        if not self._secret:
-            raise TransportUnavailable("secret_missing")
         token_url = self._oauth2_token_url
         if not token_url or not self._oauth2_client_id:
             raise TransportUnavailable("oauth2_config_invalid")
@@ -280,10 +280,12 @@ class StreamableHttpTransport:
         data = {
             "grant_type": "client_credentials",
             "client_id": self._oauth2_client_id,
-            "client_secret": self._secret,
         }
+        if self._secret:
+            data["client_secret"] = self._secret
         if self._oauth2_scope:
             data["scope"] = self._oauth2_scope
+        data["resource"] = canonical_resource_uri(self.endpoint)
         try:
             async with (
                 httpx2.AsyncClient(

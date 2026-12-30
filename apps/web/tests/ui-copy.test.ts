@@ -396,9 +396,13 @@ test("integration and speech settings render user-facing labels without internal
     ["OAuth2 흐름", "OAuth2 인증 URL", "OAuth2 토큰 URL", "Client Credentials는"],
     "MCPServerAuthFields",
   );
+  assert.match(authMarkup, /<details class="provider-auth-accordion">/);
+  assert.match(authMarkup, /<summary>/);
+  assert.match(authMarkup, /MCP HTTP 인증/);
   assert.match(authMarkup, /인증 흐름/);
   assert.match(authMarkup, /인증 URL/);
   assert.match(authMarkup, /토큰 URL/);
+  assert.ok(!authMarkup.includes(" required"), "MCP auth inputs stay optional");
 
   const cardMarkup = renderToStaticMarkup(
     React.createElement(IntegrationCard, {

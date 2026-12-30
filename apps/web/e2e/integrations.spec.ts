@@ -141,16 +141,34 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     await expect(renamed).toHaveCount(0);
     await expect(page.getByRole("status").filter({ hasText: "삭제했습니다" })).toBeVisible();
 
-    // HTTP MCP dialog supports OAuth fields; non-HTTPS endpoints are rejected.
+    // HTTP MCP dialog keeps auth fields optional inside a collapsed accordion;
+    // non-HTTPS endpoints are rejected.
     const secretValue = "sk-mcp-e2e-write-only-secret-never-echo";
     await page.getByRole("button", { name: "새 MCP 등록", exact: true }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("이름", { exact: true }).fill("monitoring");
     await dialog.getByLabel("서버 주소").fill("http://mcp.example.test/mcp");
+    const authAccordion = dialog.locator("details.provider-auth-accordion");
+    await expect(authAccordion).toBeVisible();
+    await expect(authAccordion).not.toHaveAttribute("open", "");
+    await page.screenshot({
+      path: "test-results/integrations-auth-collapsed.png",
+      fullPage: true,
+    });
+    await authAccordion.locator("summary").click();
+    await expect(authAccordion).toHaveAttribute("open", "");
+    await page.screenshot({
+      path: "test-results/integrations-auth-expanded.png",
+      fullPage: true,
+    });
     await dialog.getByLabel("인증 방식").selectOption("oauth2");
     await dialog.getByLabel("인증 흐름").selectOption("authorization_code");
     await expect(dialog.getByLabel("인증 URL")).toBeVisible();
     await expect(dialog.getByLabel("토큰 URL")).toBeVisible();
+    await dialog.getByRole("button", { name: "MCP 등록", exact: true }).click();
+    await expect(
+      dialog.getByRole("alert").filter({ hasText: "MCP 서버 주소를 사용할 수 없습니다" }),
+    ).toBeVisible();
     await dialog.getByLabel("인증 방식").selectOption("bearer");
     await dialog.getByLabel("비밀값 (토큰·비밀번호)").fill(secretValue);
     await dialog.getByRole("button", { name: "MCP 등록", exact: true }).click();

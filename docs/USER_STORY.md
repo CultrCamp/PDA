@@ -25,6 +25,7 @@
 | [US-19](user_story/US-19.md) | FileStorageProvider와 첨부 저장 전환 | [FileStorageProvider와 영속 파일 저장소 스펙](file-storage-provider-spec.md) · 2026-12-30 사용자 지시 | [FR-17](srs/FR-17.md), [FR-24/25/26](srs/FR-24-25-26.md), [ADR-017](adrs/ADR-017.md), [ADR-026](adrs/ADR-026.md), [ADR-041](adrs/ADR-041.md) |
 | [US-20](user_story/US-20.md) | MCP 스키마 검증과 중립 모델 위젯 매칭 | [MCP 스키마 검증과 중립 모델 위젯 매칭 스펙](mcp-schema-widget-spec.md) · 2026-12-29 사용자 지시 · 2026-12-30 추가 지시 | [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [ADR-015](adrs/ADR-015.md), [ADR-016](adrs/ADR-016.md), [ADR-019](adrs/ADR-019.md), [ADR-038](adrs/ADR-038.md), [ADR-042](adrs/ADR-042.md) |
 | [US-21](user_story/US-21.md) | 음성 어시스턴트 모드 | [음성 어시스턴트 모드 스펙](voice-assistant-mode-spec.md) · 2026-12-30 사용자 지시 | [FR-13](srs/FR-13.md), [FR-06](srs/FR-06.md), [FR-17](srs/FR-17.md), [ADR-019](adrs/ADR-019.md) |
+| [US-22](user_story/US-22.md) | MCP OAuth2 자동 설정과 CIMD | [MCP OAuth2 자동 설정과 CIMD 스펙](mcp-oauth-auto-discovery-spec.md) · 2026-12-30 사용자 지시 | [FR-11](srs/FR-11.md), [ADR-030](adrs/ADR-030.md), [ADR-031](adrs/ADR-031.md), [ADR-039](adrs/ADR-039.md) |
 
 ## 번호와 추적
 
