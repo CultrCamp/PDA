@@ -1321,7 +1321,7 @@ def _configure_logging(
         and current.backupCount == backup_count
     ):
         _restrict_log_permissions(target, 0o600)
-        current.setLevel(level)
+        current.setLevel(_TRACE_LOG_LEVEL)
         return
     if current is not None:
         root.removeHandler(current)
@@ -1341,7 +1341,9 @@ def _configure_logging(
         )
         return
     handler.setFormatter(logging.Formatter(_LOG_FORMAT))
-    handler.setLevel(level)
+    # Logger thresholds decide what is emitted; keep the file handler open to
+    # TRACE so demoted keepalive records reach the file when trace is enabled.
+    handler.setLevel(_TRACE_LOG_LEVEL)
     root.addHandler(handler)
     _log_file_handler = handler
 

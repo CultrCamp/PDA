@@ -89,7 +89,8 @@ def test_configure_logging_is_idempotent_for_same_log_file(
     _configure_logging(debug=True, log_file=target)
     handlers = _file_handlers()
     assert len(handlers) == 1
-    assert handlers[0].level == logging.DEBUG
+    assert handlers[0].level == server_module._TRACE_LOG_LEVEL
+    assert logging.getLogger().level == logging.DEBUG
 
 
 def test_configure_logging_replaces_previous_log_file_stream(
@@ -156,31 +157,25 @@ def test_configure_logging_drops_keepalive_and_ping_pong_debug_logs(
 
 
 def test_keepalive_logs_are_trace_level_below_debug(
-    isolated_root_logger: logging.Logger,
+    tmp_path: Path, isolated_root_logger: logging.Logger
 ) -> None:
+    target = tmp_path / "server.log"
     uvicorn_error = logging.getLogger("uvicorn.error")
     saved_level = uvicorn_error.level
-    records: list[logging.LogRecord] = []
-
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = _Capture()
     try:
-        _configure_logging(debug=True)
+        _configure_logging(debug=True, log_file=target)
         uvicorn_error.setLevel(server_module._TRACE_LOG_LEVEL)
-        isolated_root_logger.addHandler(handler)
         uvicorn_error.debug('> TEXT \'{"type":"keepalive"}\' [22 bytes]')
         uvicorn_error.debug("> PING '' [0 bytes]")
+        handler = server_module._log_file_handler
+        assert handler is not None
+        handler.flush()
+        content = target.read_text(encoding="utf-8")
     finally:
-        isolated_root_logger.removeHandler(handler)
         uvicorn_error.setLevel(saved_level)
-    assert [record.levelname for record in records] == ["TRACE", "TRACE"]
-    assert [record.levelno for record in records] == [
-        server_module._TRACE_LOG_LEVEL,
-        server_module._TRACE_LOG_LEVEL,
-    ]
+    assert content.count("TRACE uvicorn.error") == 2
+    assert "keepalive" in content
+    assert "> PING" in content
 
 
 def test_configure_logging_uses_size_rotating_handler_with_defaults(
