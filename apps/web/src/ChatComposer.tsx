@@ -2,6 +2,7 @@ import { useRef } from "react";
 import type { FormEvent } from "react";
 import { attachmentAcceptValue, canAttachMore } from "./attachments";
 import type { Attachment, AttachmentLimits, Conversation } from "./chat";
+import type { ChatMode } from "./devicePrefs";
 import type {
   CaptureCapabilities,
   CaptureKind,
@@ -41,7 +42,7 @@ export interface ComposerVoiceState {
   readonly disabled: boolean;
   readonly cancelSignal: number;
   readonly speechEnabled: boolean;
-  readonly mode?: "normal" | "sfw";
+  readonly mode?: ChatMode;
   readonly status: string;
   readonly onStatus: (status: string) => void;
 }
@@ -64,7 +65,7 @@ export interface ChatComposerProps {
   readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   readonly conversation: Conversation | undefined;
   readonly busy: boolean;
-  readonly chatMode: "normal" | "sfw";
+  readonly chatMode: ChatMode;
   readonly micCaption: string;
   readonly retentionDays: number;
   readonly attachments: ComposerAttachmentState;
@@ -88,6 +89,29 @@ export function ChatComposer({
   capture,
 }: ChatComposerProps) {
   const attachmentInputRef = useRef<HTMLInputElement>(null);
+
+  if (chatMode === "voice") {
+    return (
+      <footer className="chat-composer chat-composer-voice" data-mode="voice">
+        {notice && (
+          <p className="notice" role="alert">
+            {notice}
+          </p>
+        )}
+        <div className="composer-voice-only">
+          <VoiceControls
+            disabled={voice.disabled}
+            cancelSignal={voice.cancelSignal}
+            speechEnabled={voice.speechEnabled}
+            mode="voice"
+            status={voice.status}
+            onStatus={voice.onStatus}
+          />
+        </div>
+      </footer>
+    );
+  }
+
   const attachmentPickerDisabled =
     !conversation ||
     busy ||

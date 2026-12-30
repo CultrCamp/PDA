@@ -86,6 +86,70 @@ test("SFW mode hides the avatar and voice, submits sfw turns, persists on reload
   }
 });
 
+test("voice assistant mode keeps only the PTT input, persists, and restores Normal composer", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await prepareOwnerAndProvider(page, meta);
+    await openCompanion(page, meta);
+
+    await page.getByRole("button", { name: "음성 어시스턴트 모드", exact: true }).click();
+    await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "voice");
+    await expect(page.locator(".avatar-pane")).toHaveCount(1);
+    await expect(page.getByRole("textbox", { name: "메시지" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "첨부", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "카메라", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "화면 공유", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "전송", exact: true })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "음성 녹음 시작", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "음성 어시스턴트 모드", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .poll(() => page.evaluate(() => window.localStorage.getItem("pda:chat-mode")))
+      .toBe("voice");
+    await page.screenshot({ path: "test-results/voice-assistant-mode.png", fullPage: true });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "voice");
+    await expect(page.getByRole("textbox", { name: "메시지" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "음성 녹음 시작", exact: true }),
+    ).toBeVisible();
+    await page.screenshot({ path: "test-results/voice-assistant-mode-mobile.png", fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    await page.reload();
+    await expect(
+      page.getByRole("navigation", { name: "주 메뉴" }).getByRole("status"),
+    ).toHaveText(/정상/, { timeout: 20_000 });
+    await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "voice");
+    await expect(page.getByRole("textbox", { name: "메시지" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "음성 녹음 시작", exact: true }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Normal", exact: true }).click();
+    await expect(page.locator(".chat-workspace")).toHaveAttribute("data-mode", "normal");
+    await expect(page.getByRole("textbox", { name: "메시지" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "첨부", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "카메라", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "화면 공유", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "전송", exact: true })).toBeVisible();
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
 test("avatar viewport controls zoom, pan, persist per device, and reset", async ({ page }) => {
   let child: ChildProcess | undefined;
   let meta: RealServerMeta | undefined;

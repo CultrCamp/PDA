@@ -62,11 +62,13 @@ test("chat mode defaults to normal without stored preferences or window", () => 
   });
 });
 
-test("chat mode sfw and normal round-trip through device-local storage", () => {
+test("chat mode sfw, voice and normal round-trip through device-local storage", () => {
   const storage = createMemoryStorage();
   withWindow({ localStorage: storage }, () => {
     writeChatMode("sfw");
     assert.equal(readChatMode(), "sfw");
+    writeChatMode("voice");
+    assert.equal(readChatMode(), "voice");
     writeChatMode("normal");
     assert.equal(readChatMode(), "normal");
   });
@@ -116,10 +118,12 @@ test("sidebar collapsed preference round-trips independently from chat mode", ()
 
     writeChatMode("sfw");
     assert.equal(readChatMode(), "sfw");
+    writeChatMode("voice");
+    assert.equal(readChatMode(), "voice");
     assert.equal(readSidebarCollapsed(), true);
 
     writeSidebarCollapsed(false);
     assert.equal(readSidebarCollapsed(), false);
-    assert.equal(readChatMode(), "sfw");
+    assert.equal(readChatMode(), "voice");
   });
 });

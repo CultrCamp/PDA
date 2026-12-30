@@ -313,6 +313,10 @@ export function App() {
     } else if (speechOutputRef.current) {
       textPerformanceRef.current?.resume();
     }
+    if (mode === "voice") {
+      setAttachments([]);
+      capture.stop("chat_mode_changed");
+    }
   }
 
   function toggleSidebar() {
@@ -1230,14 +1234,14 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: false }),
       }).catch(() => {});
-    } else if (chatModeRef.current === "normal") {
+    } else if (chatModeRef.current !== "sfw") {
       textPerformanceRef.current?.resume();
     }
   }
 
   async function attachFiles(fileList: FileList | null) {
     const files = Array.from(fileList ?? []);
-    if (files.length === 0 || attaching || !conversation) return;
+    if (files.length === 0 || attaching || !conversation || chatModeRef.current === "voice") return;
     setAttaching(true);
     setNotice("");
     let count = attachments.length;
@@ -1281,6 +1285,7 @@ export function App() {
     event.preventDefault();
     const text = draft.trim();
     if (!text || sending || awaitingTurnId || attaching || !conversation) return;
+    if (chatModeRef.current === "voice") return;
     setCompletedTurn(null);
     setVoiceCancel(value => value + 1);
     const performance = textPerformance();
@@ -1288,7 +1293,7 @@ export function App() {
     performance.beginTurn();
     player.begin();
     if (chatModeRef.current === "sfw") performance.suppress("sfw");
-    const speechRequested = chatMode === "normal" && speechOutputRef.current;
+    const speechRequested = chatMode !== "sfw" && speechOutputRef.current;
     if (speechRequested) player.prepare();
     const attachmentIds = attachments.map((item) => item.id);
     const samePending =
@@ -1334,14 +1339,14 @@ export function App() {
         body: JSON.stringify({
           text,
           speech: speechRequested,
-          mode: chatMode,
+          mode: chatMode === "sfw" ? "sfw" : "normal",
           attachment_ids: submission.attachmentIds,
         }),
       });
       pending.current = null;
       if (epoch !== conversationEpochRef.current) return;
       if (cancelledTurnIdsRef.current.has(turn.id)) return;
-      if (chatModeRef.current === "normal" && speechOutputRef.current) {
+      if (chatModeRef.current !== "sfw" && speechOutputRef.current) {
         performance.beginGeneration(turn.id);
       }
       if (fallbackNotice) setNotice(fallbackNotice);
@@ -1518,7 +1523,7 @@ export function App() {
     titleSource.length > 30 ? `${titleSource.slice(0, 29)}…` : titleSource || "대화";
   const micCaption = voiceStatus.includes("녹음") ? "마이크 활성" : "마이크 꺼짐";
   const evidenceCount = (displayedReply?.parts ?? []).filter((part) => part.type === "widget").length;
-  const speechEnabledEffective = chatMode === "normal" && speechOutput;
+  const speechEnabledEffective = chatMode !== "sfw" && speechOutput;
   const composerBusy = sending || awaitingTurnId !== null;
 
   function scrollNearEndHandler(currentTarget: HTMLElement) {
@@ -1663,14 +1668,14 @@ export function App() {
             )}
 
             <div className="chat-workspace" data-mode={chatMode}>
-              {chatMode === "normal" && (
+              {chatMode !== "sfw" && (
                 <section className="companion-stage" aria-label="캐릭터 스테이지">
                   <AvatarStage
                     character={activeCharacterBundle ?? conversation?.character}
                     motionState={avatarMotion}
                     expressionPlan={emotion?.expression ?? null}
                     expressionIntensity={expressionIntensity}
-                    voiceAvailable={voiceAvailable && chatMode === "normal"}
+                    voiceAvailable={voiceAvailable}
                     personaName={activeCharacterBundle?.name ?? conversation?.persona_name ?? "Main"}
                     externalGaze={captureGaze}
                   />
@@ -1753,7 +1758,7 @@ export function App() {
                     maskSensitiveAreas: capture.maskSensitiveAreas,
                     onMaskSensitiveAreasChange: capture.setMaskSensitiveAreas,
                     onStart: (kind) => {
-                      if (!conversation || !online || authDenied) return;
+                      if (!conversation || !online || authDenied || chatMode === "voice") return;
                       void refreshVisionCapabilities();
                       void capture.start(kind);
                     },
