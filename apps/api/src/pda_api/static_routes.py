@@ -4,11 +4,44 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Scope
 
 _BOOTSTRAP_META = '    <meta name="pda-bootstrap" content="true" />\n  </head>'
+_IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+_STATIC_CACHE_CONTROL = "public, max-age=86400"
+
+
+class _CacheControlledStaticFiles(StaticFiles):
+    """StaticFiles that attaches a Cache-Control header to served files."""
+
+    def __init__(self, *, directory: Path, cache_control: str) -> None:
+        super().__init__(directory=directory)
+        self.cache_control = cache_control
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers.setdefault("Cache-Control", self.cache_control)
+        return response
+
+
+def _mount_static(
+    app: FastAPI,
+    prefix: str,
+    directory: Path,
+    *,
+    cache_control: str,
+) -> None:
+    if directory.is_dir():
+        app.mount(
+            prefix,
+            _CacheControlledStaticFiles(
+                directory=directory, cache_control=cache_control
+            ),
+        )
 
 
 def install_pwa_static_routes(
@@ -19,16 +52,22 @@ def install_pwa_static_routes(
     public_fallback_dir: Path | None = None,
     bootstrap_shell: bool = False,
 ) -> None:
-    """Mount static shell assets, PWA manifest/icons, and no-store Service Worker."""
-    if (dist_path / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=dist_path / "assets"))
+    """Mount static shell assets, PWA manifest/icons/fonts, models, and no-store Service Worker."""
+    _mount_static(
+        app,
+        "/assets",
+        dist_path / "assets",
+        cache_control=_IMMUTABLE_CACHE_CONTROL,
+    )
     icons_dir = dist_path / "icons"
     if not icons_dir.is_dir() and public_fallback_dir is not None:
         icons_dir = public_fallback_dir / "icons"
-    if icons_dir.is_dir():
-        app.mount("/icons", StaticFiles(directory=icons_dir))
-    if models_path.is_dir():
-        app.mount("/models", StaticFiles(directory=models_path))
+    _mount_static(app, "/icons", icons_dir, cache_control=_STATIC_CACHE_CONTROL)
+    fonts_dir = dist_path / "fonts"
+    if not fonts_dir.is_dir() and public_fallback_dir is not None:
+        fonts_dir = public_fallback_dir / "fonts"
+    _mount_static(app, "/fonts", fonts_dir, cache_control=_STATIC_CACHE_CONTROL)
+    _mount_static(app, "/models", models_path, cache_control=_STATIC_CACHE_CONTROL)
 
     def resolve_static(filename: str) -> Path:
         candidate = dist_path / filename

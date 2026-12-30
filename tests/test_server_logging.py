@@ -129,6 +129,60 @@ def test_configure_logging_quiets_aiosqlite_even_in_debug_mode(
         aiosqlite.setLevel(saved_level)
 
 
+def test_configure_logging_drops_keepalive_and_ping_pong_debug_logs(
+    tmp_path: Path, isolated_root_logger: logging.Logger
+) -> None:
+    target = tmp_path / "server.log"
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    saved_level = uvicorn_error.level
+    try:
+        _configure_logging(debug=True, log_file=target)
+        uvicorn_error.setLevel(logging.DEBUG)
+        uvicorn_error.debug('> TEXT \'{"type":"keepalive"}\' [22 bytes]')
+        uvicorn_error.debug("< PONG '' [4 bytes]")
+        uvicorn_error.debug("> PING '' [0 bytes]")
+        uvicorn_error.debug("% sent keepalive ping")
+        uvicorn_error.debug('> TEXT \'{"type":"chat"}\' [20 bytes]')
+        handler = server_module._log_file_handler
+        assert handler is not None
+        handler.flush()
+        content = target.read_text(encoding="utf-8")
+    finally:
+        uvicorn_error.setLevel(saved_level)
+    assert "keepalive" not in content
+    assert "PING" not in content
+    assert "PONG" not in content
+    assert '"type":"chat"' in content
+
+
+def test_keepalive_logs_are_trace_level_below_debug(
+    isolated_root_logger: logging.Logger,
+) -> None:
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    saved_level = uvicorn_error.level
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Capture()
+    try:
+        _configure_logging(debug=True)
+        uvicorn_error.setLevel(server_module._TRACE_LOG_LEVEL)
+        isolated_root_logger.addHandler(handler)
+        uvicorn_error.debug('> TEXT \'{"type":"keepalive"}\' [22 bytes]')
+        uvicorn_error.debug("> PING '' [0 bytes]")
+    finally:
+        isolated_root_logger.removeHandler(handler)
+        uvicorn_error.setLevel(saved_level)
+    assert [record.levelname for record in records] == ["TRACE", "TRACE"]
+    assert [record.levelno for record in records] == [
+        server_module._TRACE_LOG_LEVEL,
+        server_module._TRACE_LOG_LEVEL,
+    ]
+
+
 def test_configure_logging_uses_size_rotating_handler_with_defaults(
     tmp_path: Path, isolated_root_logger: logging.Logger
 ) -> None:

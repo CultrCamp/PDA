@@ -7,6 +7,7 @@ import ipaddress
 import logging
 import logging.handlers
 import os
+import re
 import secrets
 import time
 from collections.abc import AsyncGenerator
@@ -1198,7 +1199,41 @@ def _ensure_localhost_cert(cert_dir: Path) -> tuple[Path, Path]:
 
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 _QUIET_LOGGERS = ("aiosqlite",)
+_TRACE_LOG_LEVEL = 5
+_WEBSOCKET_KEEPALIVE_LOGGER = "uvicorn.error"
+_WEBSOCKET_CONTROL_FRAME = re.compile(r"^[<>] (?:PING|PONG)\b")
+_WEBSOCKET_KEEPALIVE_FRAME = re.compile(
+    r"""^[<>] (?:TEXT|BINARY|CONT)\b.*["']type["']\s*:\s*["']keepalive["']"""
+)
+_WEBSOCKET_KEEPALIVE_STATUS = re.compile(r"\bkeepalive (?:ping|pong)\b")
 _log_file_handler: logging.FileHandler | None = None
+
+
+def _is_websocket_keepalive_or_ping_pong(message: str) -> bool:
+    return bool(
+        _WEBSOCKET_CONTROL_FRAME.match(message)
+        or _WEBSOCKET_KEEPALIVE_FRAME.match(message)
+        or _WEBSOCKET_KEEPALIVE_STATUS.search(message)
+    )
+
+
+class _WebSocketKeepaliveFilter(logging.Filter):
+    """Lower keepalive and ping/pong frame logs below DEBUG (TRACE)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno != logging.DEBUG:
+            return True
+        if not _is_websocket_keepalive_or_ping_pong(record.getMessage()):
+            return True
+        record.levelno = _TRACE_LOG_LEVEL
+        record.levelname = "TRACE"
+        return record.levelno >= logging.getLogger(record.name).getEffectiveLevel()
+
+
+def _install_websocket_keepalive_filter() -> None:
+    logger = logging.getLogger(_WEBSOCKET_KEEPALIVE_LOGGER)
+    if not any(isinstance(item, _WebSocketKeepaliveFilter) for item in logger.filters):
+        logger.addFilter(_WebSocketKeepaliveFilter())
 
 
 def _restrict_log_permissions(path: Path, mode: int) -> None:
@@ -1264,12 +1299,14 @@ def _configure_logging(
     global _log_file_handler
     level = logging.DEBUG if debug else logging.INFO
     logging.basicConfig(level=level, format=_LOG_FORMAT)
+    logging.addLevelName(_TRACE_LOG_LEVEL, "TRACE")
     root = logging.getLogger()
     root.setLevel(level)
     # aiosqlite logs every low-level SQLite operation at DEBUG. The slot store
     # is polled on every worker tick, so keep debug mode readable.
     for name in _QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    _install_websocket_keepalive_filter()
     if log_file is None:
         return
     target = log_file.expanduser().resolve()
