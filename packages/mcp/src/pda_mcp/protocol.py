@@ -1016,9 +1016,14 @@ def _sanitize_prompt_content(content: object) -> dict[str, object]:
         if mime:
             nested["mime_type"] = mime
         text = resource.get("text")
+        blob = resource.get("blob")
+        if text is not None and not isinstance(text, str):
+            raise TransportUnavailable("transport_invalid_response")
+        if blob is not None and not isinstance(blob, str):
+            raise TransportUnavailable("transport_invalid_response")
         if isinstance(text, str):
             nested["text"] = text
-        elif isinstance(resource.get("blob"), str):
+        elif isinstance(blob, str):
             nested["omitted"] = True
         else:
             raise TransportUnavailable("transport_invalid_response")
@@ -1191,6 +1196,10 @@ def parse_read_resource_result(result: Mapping[str, object]) -> MCPResourceResul
             raise TransportUnavailable("transport_invalid_response")
         text = item.get("text")
         blob = item.get("blob")
+        if text is not None and not isinstance(text, str):
+            raise TransportUnavailable("transport_invalid_response")
+        if blob is not None and not isinstance(blob, str):
+            raise TransportUnavailable("transport_invalid_response")
         if text is None and blob is None:
             raise TransportUnavailable("transport_invalid_response")
         entry: dict[str, object] = {"uri": uri[:MAX_RESOURCE_URI_CHARS]}
