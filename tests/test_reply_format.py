@@ -1,6 +1,30 @@
 import json
 
-from pda_agent_runtime.reply_format import ReplyDelta, ReplyStreamParser
+from pda_agent_runtime.reply_format import (
+    ReplyDelta,
+    ReplyParseDiagnostics,
+    ReplyRecoveryPath,
+    ReplyStreamParser,
+)
+
+EXPECTED_LOG_FIELDS = frozenset(
+    {
+        "version",
+        "chat_present",
+        "chat_length",
+        "voice_present",
+        "voice_length",
+        "chat_voice_mirrored",
+        "parts_count",
+        "parts_type_counts",
+        "parts_valid",
+        "legacy_widget_present",
+        "legacy_widget_ignored",
+        "parts_error",
+        "mode",
+        "recovery_path",
+    }
+)
 
 
 def parse(chunks: list[str]) -> tuple[list[ReplyDelta], str, str]:
@@ -13,8 +37,77 @@ def parse(chunks: list[str]) -> tuple[list[ReplyDelta], str, str]:
     return deltas, finish.content.chat, finish.content.voice
 
 
+def parse_with_diagnostics(
+    chunks: list[str],
+) -> tuple[list[ReplyDelta], str, str, ReplyParseDiagnostics]:
+    parser = ReplyStreamParser()
+    deltas: list[ReplyDelta] = []
+    for chunk in chunks:
+        deltas.extend(parser.feed(chunk))
+    finish = parser.finish()
+    deltas.extend(finish.deltas)
+    return (
+        deltas,
+        finish.content.chat,
+        finish.content.voice,
+        finish.diagnostics,
+    )
+
+
 def joined(deltas: list[ReplyDelta], field: str) -> str:
     return "".join(delta.text for delta in deltas if delta.field == field)
+
+
+SAFE_LOG_STRINGS = frozenset(
+    {
+        "detect",
+        "json",
+        "plain",
+        "json_ok",
+        "plain_text_fallback",
+        "parts_error_text_fallback",
+        "parts_text_derived",
+        "chat_voice_mirrored",
+        "empty_reply_fallback",
+        "json_raw_text_fallback",
+        "text",
+        "widget",
+        "unknown",
+    }
+)
+
+
+def collect_nested_strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        collected: list[str] = []
+        for key, item in value.items():
+            collected.extend(collect_nested_strings(key))
+            collected.extend(collect_nested_strings(item))
+        return collected
+    if isinstance(value, (list, tuple)):
+        collected = []
+        for item in value:
+            collected.extend(collect_nested_strings(item))
+        return collected
+    return []
+
+
+def assert_no_raw_text(
+    diagnostics: ReplyParseDiagnostics, *raw_texts: str
+) -> None:
+    fields = diagnostics.to_log_fields()
+    assert set(fields) == EXPECTED_LOG_FIELDS
+    serialized = json.dumps(fields, ensure_ascii=False, sort_keys=True)
+    rendered = repr(diagnostics)
+    nested_strings = collect_nested_strings(fields)
+    for raw in raw_texts:
+        assert raw not in serialized
+        assert raw not in rendered
+        assert all(raw not in text for text in nested_strings)
+    for text in nested_strings:
+        assert text in SAFE_LOG_STRINGS or text in EXPECTED_LOG_FIELDS
 
 
 def test_streams_chat_and_voice_from_jsonc_envelope() -> None:
@@ -195,3 +288,308 @@ def test_skipped_container_comment_markers_inside_strings_do_not_hide_parts() ->
     assert finish.content.parts_error is False
     assert finish.content.parts == payload["parts"]
     assert joined(deltas, "chat") == "카드"
+
+
+def test_diagnostics_json_ok_reports_structure_without_raw_text() -> None:
+    chat = "진단 테스트 채팅 원문 502"
+    voice = "진단 테스트 음성 원문 502"
+    part_text = "진단 테스트 파트 원문 502"
+    widget_note = "진단 테스트 위젯 원문 502"
+    payload = {
+        "version": 1,
+        "chat": chat,
+        "voice": voice,
+        "parts": [
+            {"type": "text", "text": part_text},
+            {
+                "type": "widget",
+                "mode": "template",
+                "widget_id": "card",
+                "data": {"note": widget_note},
+            },
+        ],
+        "widget": [{"legacy": widget_note}],
+    }
+    text = json.dumps(payload, ensure_ascii=False)
+    deltas, parsed_chat, parsed_voice, diagnostics = parse_with_diagnostics([text])
+    assert parsed_chat == chat
+    assert parsed_voice == voice
+    assert joined(deltas, "chat") == chat
+    assert diagnostics.version == 1
+    assert diagnostics.chat_present is True
+    assert diagnostics.chat_length == len(chat)
+    assert diagnostics.voice_present is True
+    assert diagnostics.voice_length == len(voice)
+    assert diagnostics.chat_voice_mirrored is False
+    assert diagnostics.parts_count == 2
+    assert diagnostics.parts_type_counts == {"text": 1, "widget": 1}
+    assert diagnostics.parts_valid is True
+    assert diagnostics.legacy_widget_present is True
+    assert diagnostics.legacy_widget_ignored is True
+    assert diagnostics.parts_error is False
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.JSON_OK
+    fields = diagnostics.to_log_fields()
+    assert fields["recovery_path"] == "json_ok"
+    assert fields["parts_type_counts"] == {"text": 1, "widget": 1}
+    assert_no_raw_text(diagnostics, chat, voice, part_text, widget_note)
+    fields["parts_type_counts"]["text"] = 99
+    assert diagnostics.parts_type_counts == {"text": 1, "widget": 1}
+
+    _, _, _, char_diagnostics = parse_with_diagnostics(list(text))
+    assert char_diagnostics == diagnostics
+
+
+def test_diagnostics_plain_text_fallback() -> None:
+    raw = "도구 실행 결과 평문 502"
+    deltas, chat, voice, diagnostics = parse_with_diagnostics(
+        ["도구 실행 ", "결과 평문 502"]
+    )
+    assert chat == voice == raw
+    assert joined(deltas, "chat") == raw
+    assert diagnostics.version == -1
+    assert diagnostics.chat_present is True
+    assert diagnostics.chat_length == len(raw)
+    assert diagnostics.voice_present is True
+    assert diagnostics.voice_length == len(raw)
+    assert diagnostics.chat_voice_mirrored is True
+    assert diagnostics.parts_count == 0
+    assert diagnostics.parts_type_counts == {}
+    assert diagnostics.parts_valid is False
+    assert diagnostics.legacy_widget_present is False
+    assert diagnostics.legacy_widget_ignored is False
+    assert diagnostics.parts_error is False
+    assert diagnostics.mode == "plain"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.PLAIN_TEXT_FALLBACK
+    assert_no_raw_text(diagnostics, raw, "도구 실행 ")
+
+
+def test_diagnostics_parts_text_derived() -> None:
+    text = (
+        '{"version":1,"parts":[{"type":"text","text":"파트 유도 원문 502"},'
+        '{"type":"text","text":" 이어붙임"}]}'
+    )
+    deltas, chat, voice, diagnostics = parse_with_diagnostics(list(text))
+    expected = "파트 유도 원문 502 이어붙임"
+    assert chat == voice == expected
+    assert joined(deltas, "chat") == expected
+    assert diagnostics.version == 1
+    assert diagnostics.chat_present is True
+    assert diagnostics.chat_length == len(expected)
+    assert diagnostics.voice_present is True
+    assert diagnostics.voice_length == len(expected)
+    assert diagnostics.chat_voice_mirrored is True
+    assert diagnostics.parts_count == 2
+    assert diagnostics.parts_type_counts == {"text": 2}
+    assert diagnostics.parts_valid is True
+    assert diagnostics.legacy_widget_present is False
+    assert diagnostics.legacy_widget_ignored is False
+    assert diagnostics.parts_error is False
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.PARTS_TEXT_DERIVED
+    assert_no_raw_text(diagnostics, "파트 유도 원문 502", " 이어붙임")
+
+
+def test_diagnostics_parts_error_text_fallback() -> None:
+    raw = '{"version":1,"parts":[{"type":"text" "text":"깨진 파트 원문 502"}]}'
+    deltas, chat, voice, diagnostics = parse_with_diagnostics([raw])
+    assert chat == voice == raw
+    assert joined(deltas, "chat") == raw
+    assert diagnostics.version == 1
+    assert diagnostics.chat_present is True
+    assert diagnostics.chat_length == len(raw)
+    assert diagnostics.voice_present is True
+    assert diagnostics.voice_length == len(raw)
+    assert diagnostics.chat_voice_mirrored is True
+    assert diagnostics.parts_count == 0
+    assert diagnostics.parts_type_counts == {}
+    assert diagnostics.parts_valid is False
+    assert diagnostics.legacy_widget_present is False
+    assert diagnostics.legacy_widget_ignored is False
+    assert diagnostics.parts_error is True
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.PARTS_ERROR_TEXT_FALLBACK
+    assert_no_raw_text(diagnostics, raw, "깨진 파트 원문 502")
+
+
+def test_diagnostics_parts_error_with_chat_preserves_existing_path() -> None:
+    text = '{"chat":"본문 502","voice":"본문 502","parts":[{"type": "text" "text": "broken"}]}'
+    _, chat, voice, diagnostics = parse_with_diagnostics([text])
+    assert chat == voice == "본문 502"
+    assert diagnostics.version == -1
+    assert diagnostics.chat_present is True
+    assert diagnostics.voice_present is True
+    assert diagnostics.chat_voice_mirrored is False
+    assert diagnostics.parts_count == 0
+    assert diagnostics.parts_type_counts == {}
+    assert diagnostics.parts_valid is False
+    assert diagnostics.parts_error is True
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.JSON_OK
+    assert_no_raw_text(diagnostics, "본문 502", "broken")
+
+
+def test_diagnostics_chat_only_mirrors_voice() -> None:
+    text = '{"version":1,"chat":"채팅만 있는 원문 502"}'
+    deltas, chat, voice, diagnostics = parse_with_diagnostics([text])
+    expected = "채팅만 있는 원문 502"
+    assert chat == voice == expected
+    assert joined(deltas, "voice") == expected
+    assert diagnostics.version == 1
+    assert diagnostics.chat_present is True
+    assert diagnostics.chat_length == len(expected)
+    assert diagnostics.voice_present is True
+    assert diagnostics.voice_length == len(expected)
+    assert diagnostics.chat_voice_mirrored is True
+    assert diagnostics.parts_count == 0
+    assert diagnostics.parts_type_counts == {}
+    assert diagnostics.parts_valid is False
+    assert diagnostics.parts_error is False
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.CHAT_VOICE_MIRRORED
+    assert_no_raw_text(diagnostics, expected)
+
+
+def test_diagnostics_voice_only_mirrors_chat() -> None:
+    text = '{"voice":"음성만 있는 원문 502"}'
+    deltas, chat, voice, diagnostics = parse_with_diagnostics([text])
+    expected = "음성만 있는 원문 502"
+    assert chat == voice == expected
+    assert joined(deltas, "chat") == expected
+    assert diagnostics.version == -1
+    assert diagnostics.chat_voice_mirrored is True
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.CHAT_VOICE_MIRRORED
+    assert_no_raw_text(diagnostics, expected)
+
+
+def test_diagnostics_empty_reply_fallback() -> None:
+    deltas, chat, voice, diagnostics = parse_with_diagnostics([])
+    assert deltas == []
+    assert chat == voice == ""
+    assert diagnostics.version == -1
+    assert diagnostics.chat_present is False
+    assert diagnostics.chat_length == 0
+    assert diagnostics.voice_present is False
+    assert diagnostics.voice_length == 0
+    assert diagnostics.chat_voice_mirrored is False
+    assert diagnostics.parts_count == 0
+    assert diagnostics.parts_type_counts == {}
+    assert diagnostics.parts_valid is False
+    assert diagnostics.legacy_widget_present is False
+    assert diagnostics.legacy_widget_ignored is False
+    assert diagnostics.parts_error is False
+    assert diagnostics.mode == "detect"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.EMPTY_REPLY_FALLBACK
+    assert_no_raw_text(diagnostics)
+
+
+def test_diagnostics_whitespace_only_reply_is_empty_detect_fallback() -> None:
+    _, chat, voice, diagnostics = parse_with_diagnostics(["   \n"])
+    assert chat == voice == ""
+    assert diagnostics.chat_present is False
+    assert diagnostics.voice_present is False
+    assert diagnostics.chat_voice_mirrored is False
+    assert diagnostics.mode == "detect"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.EMPTY_REPLY_FALLBACK
+    assert_no_raw_text(diagnostics, "   \n")
+
+
+def test_diagnostics_json_without_chat_fields_uses_raw_text_fallback() -> None:
+    raw = '{"tool":"lookup","arguments":{"id":1}}'
+    deltas, chat, voice, diagnostics = parse_with_diagnostics([raw])
+    assert chat == voice == raw
+    assert joined(deltas, "chat") == raw
+    assert diagnostics.version == -1
+    assert diagnostics.chat_present is True
+    assert diagnostics.chat_length == len(raw)
+    assert diagnostics.voice_present is True
+    assert diagnostics.voice_length == len(raw)
+    assert diagnostics.chat_voice_mirrored is True
+    assert diagnostics.parts_count == 0
+    assert diagnostics.parts_type_counts == {}
+    assert diagnostics.parts_valid is False
+    assert diagnostics.legacy_widget_present is False
+    assert diagnostics.legacy_widget_ignored is False
+    assert diagnostics.parts_error is False
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.JSON_RAW_TEXT_FALLBACK
+    assert_no_raw_text(diagnostics, raw, "lookup")
+
+
+def test_diagnostics_legacy_widget_primitive_is_present_and_ignored() -> None:
+    text = '{"chat":"레거시 위젯 원문 502","widget": null}'
+    _, chat, voice, diagnostics = parse_with_diagnostics([text])
+    assert chat == voice == "레거시 위젯 원문 502"
+    assert diagnostics.legacy_widget_present is True
+    assert diagnostics.legacy_widget_ignored is True
+    assert diagnostics.parts_count == 0
+    assert diagnostics.parts_valid is False
+    assert diagnostics.mode == "json"
+    assert diagnostics.recovery_path is ReplyRecoveryPath.CHAT_VOICE_MIRRORED
+    assert_no_raw_text(diagnostics, "레거시 위젯 원문 502")
+
+
+def test_diagnostics_parts_type_distribution_handles_unknown_items() -> None:
+    text = (
+        '{"chat":"타입 분포 502","voice":"타입 분포 502","parts":['
+        '{"type":"text","text":"타입 분포 502"},'
+        '{"type":"custom"},'
+        '{"no_type":true},'
+        '"raw",'
+        '{"type":123}]}'
+    )
+    _, chat, voice, diagnostics = parse_with_diagnostics([text])
+    assert chat == voice == "타입 분포 502"
+    assert diagnostics.parts_count == 5
+    assert diagnostics.parts_type_counts == {
+        "text": 1,
+        "unknown": 4,
+    }
+    assert diagnostics.parts_valid is False
+    assert diagnostics.parts_error is False
+    assert diagnostics.recovery_path is ReplyRecoveryPath.JSON_OK
+    assert_no_raw_text(diagnostics, "타입 분포 502", '"raw"', "custom")
+
+
+def test_diagnostics_unknown_part_type_is_bucketed_and_not_logged() -> None:
+    secret = "SYNTHETIC_SECRET_TOKEN_XYZ"
+    payload = {
+        "chat": "비밀 타입 원문 502",
+        "voice": "비밀 타입 원문 502",
+        "parts": [{"type": secret, "payload": secret}],
+    }
+    text = json.dumps(payload, ensure_ascii=False)
+    _, chat, voice, diagnostics = parse_with_diagnostics([text])
+    assert chat == voice == "비밀 타입 원문 502"
+    assert diagnostics.parts_count == 1
+    assert diagnostics.parts_type_counts == {"unknown": 1}
+    assert diagnostics.parts_valid is False
+    assert diagnostics.parts_error is False
+    assert diagnostics.recovery_path is ReplyRecoveryPath.JSON_OK
+    assert secret not in json.dumps(diagnostics.to_log_fields(), ensure_ascii=False)
+    assert secret not in repr(diagnostics)
+    assert_no_raw_text(diagnostics, "비밀 타입 원문 502", secret)
+
+
+def test_diagnostics_version_fallback_matches_existing_version_rules() -> None:
+    parser = ReplyStreamParser()
+    parser.feed('{"chat":"버전 없음 502","voice":"버전 없음 502"}')
+    finish = parser.finish()
+    assert finish.content.version is None
+    assert finish.diagnostics.version == -1
+
+    parser = ReplyStreamParser()
+    parser.feed(
+        '{"version": broken, "chat":"버전 오류 502","voice":"버전 오류 502"}'
+    )
+    finish = parser.finish()
+    assert finish.content.version == -1
+    assert finish.diagnostics.version == -1
+
+    parser = ReplyStreamParser()
+    parser.feed('{"version":2,"chat":"버전 이 502","voice":"버전 이 502"}')
+    finish = parser.finish()
+    assert finish.content.version == 2
+    assert finish.diagnostics.version == 2
+    assert_no_raw_text(finish.diagnostics, "버전 이 502")
