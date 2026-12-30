@@ -1312,9 +1312,11 @@ def _configure_logging(
 LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
 
 
-def _listen_address(origin: str) -> tuple[str, int]:
+def _listen_address(origin: str, bind_host: str | None = None) -> tuple[str, int]:
     parsed = urlsplit(origin)
     port = parsed.port or 443
+    if bind_host is not None:
+        return bind_host, port
     host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
     return host, port
 
@@ -1355,7 +1357,12 @@ def create_server_app_from_config() -> FastAPI:
     )
 
 
-def _run_bootstrap_setup(yaml_path: Path, key_path: Path, cert_path: Path) -> bool:
+def _run_bootstrap_setup(
+    yaml_path: Path,
+    key_path: Path,
+    cert_path: Path,
+    bind_host: str | None = None,
+) -> bool:
     """Serve the first-boot setup app; return True after the install YAML is saved."""
     saved = False
     server_holder: dict[str, uvicorn.Server] = {}
@@ -1373,7 +1380,7 @@ def _run_bootstrap_setup(yaml_path: Path, key_path: Path, cert_path: Path) -> bo
         config_path=yaml_path,
         on_saved=on_saved,
     )
-    host, port = _listen_address(DEFAULT_ORIGIN)
+    host, port = _listen_address(DEFAULT_ORIGIN, bind_host)
     server = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -1398,18 +1405,26 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="Path to the install configuration YAML (overrides PDA_CONFIG_FILE)",
     )
+    parser.add_argument(
+        "--host",
+        default=None,
+        help=(
+            "Bind host (defaults to 127.0.0.1 for localhost origins, otherwise 0.0.0.0)"
+        ),
+    )
     args = parser.parse_args(argv)
     yaml_path = resolve_config_path(args.config)
+    bind_host = args.host
     key_path, cert_path = _ensure_localhost_cert(LOCAL_TLS_DIR)
     while True:
         install = load_boot_install_config(yaml_path)
         if install is None:
-            if not _run_bootstrap_setup(yaml_path, key_path, cert_path):
+            if not _run_bootstrap_setup(yaml_path, key_path, cert_path, bind_host):
                 return
             continue
         config = install.server
         debug = config.debug
-        host, port = _listen_address(config.origin)
+        host, port = _listen_address(config.origin, bind_host)
         if debug:
             # The reloader parent must not open the log file: the spawned
             # factory child owns the rotating handler. Two processes rotating

@@ -68,7 +68,7 @@ RUN mkdir -p /app/deploy \
 
 USER 10001:10001
 VOLUME ["/app/deploy"]
-# The server listens on the port of server.origin (default 9444) and binds
-# 0.0.0.0 for non-localhost origins, 127.0.0.1 for localhost origins.
+# The server listens on the port of server.origin (default 9444). The image
+# passes --host 0.0.0.0 so published ports reach the server for any origin.
 EXPOSE 9444
-CMD ["python", "-m", "pda_api.server"]
+CMD ["python", "-m", "pda_api.server", "--host", "0.0.0.0"]

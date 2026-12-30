@@ -103,7 +103,7 @@ The `Containerfile` builds one image with the API server and the web client. Pub
 
 `PDA_CONFIG_FILE` defaults to `/app/deploy/config.yaml`. Pass `--config <path>` or set `PDA_CONFIG_FILE` to use another file. The service reads no other environment variables for configuration. The container runs as UID/GID `10001`, so `/app/deploy` must be writable by that user.
 
-The server binds to the port in `server.origin` and uses `0.0.0.0` for non-localhost origins. The image exposes `9444`, the default origin port. With a non-localhost origin such as `https://pda.example.test:9444` in `/app/deploy/config.yaml`, publish the same port:
+The server listens on the port in `server.origin` and binds to `127.0.0.1` for localhost origins and `0.0.0.0` otherwise. The image starts the server with `--host 0.0.0.0`, so the published port reaches the server, including the first-boot setup page, for the default origin (`https://localhost:9444`) and any other origin. The image exposes `9444`, the default origin port. With a non-localhost origin such as `https://pda.example.test:9444` in `/app/deploy/config.yaml`, publish the same port:
 
 ```bash
 docker run -d --name pda \
@@ -111,8 +111,6 @@ docker run -d --name pda \
   -v pda-deploy:/app/deploy \
   ghcr.io/cultrcamp/pda:latest
 ```
-
-With the default origin (`https://localhost:9444`), the server binds to `127.0.0.1` inside the container, including the first-boot setup page, so published ports do not reach it. For first-boot setup in a container, mount an install YAML with a non-localhost origin, or run with `--network host` on Linux and open `https://localhost:9444/setup`.
 
 PostgreSQL and Redis are not included in the image. Set their connection fields in the install YAML to hosts reachable from the container.
 
