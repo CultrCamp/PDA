@@ -59,9 +59,7 @@ def test_two_data_source_mcps_are_isolated_and_audited() -> None:
             ),
         }
         manager = _manager(transports)
-        monitoring = await manager.register(
-            owner, _body("monitoring", widget_enabled=True)
-        )
+        monitoring = await manager.register(owner, _body("monitoring"))
         knowledge = await manager.register(owner, _body("knowledge"))
 
         # Each integration exposes only its own tools.
@@ -71,7 +69,7 @@ def test_two_data_source_mcps_are_isolated_and_audited() -> None:
         assert [t.name for t in await manager.list_tools(owner, knowledge.id)] == [
             "search"
         ]
-        # Widgets only for the capability-enabled one.
+        # Widgets are discovered automatically from the MCP that provides them.
         assert [
             w.widget_id for w in await manager.list_widgets(owner, monitoring.id)
         ] == ["card"]
@@ -116,11 +114,11 @@ def test_two_data_source_mcps_are_isolated_and_audited() -> None:
         assert receipt.result == {"state": "ok"}
         assert store.audit
 
-        # Toggling widget capability OFF removes widgets but keeps tools.
-        await manager.update(
-            owner, monitoring.id, IntegrationUpdate(widget_enabled=False)
-        )
-        assert await manager.list_widgets(owner, monitoring.id) == []
+        # Updating an enabled integration refreshes widgets and keeps tools.
+        await manager.update(owner, monitoring.id, IntegrationUpdate(enabled=True))
+        assert [
+            w.widget_id for w in await manager.list_widgets(owner, monitoring.id)
+        ] == ["card"]
         assert [t.name for t in await manager.list_tools(owner, monitoring.id)] == [
             "status"
         ]

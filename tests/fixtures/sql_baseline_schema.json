@@ -1385,10 +1385,6 @@
    "integration"
   ],
   [
-   "integration_widget_enabled_not_null",
-   "integration"
-  ],
-  [
    "job_attempt_attempt_no_check",
    "job_attempt"
   ],
@@ -4809,11 +4805,27 @@
    "widget_registry"
   ],
   [
+   "widget_registry_integration_tool_key",
+   "widget_registry"
+  ],
+  [
    "widget_registry_mode_check",
    "widget_registry"
   ],
   [
    "widget_registry_mode_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_origin_check",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_origin_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_origin_tool_check",
    "widget_registry"
   ],
   [
@@ -4825,11 +4837,19 @@
    "widget_registry"
   ],
   [
+   "widget_registry_schema_fingerprint_not_null",
+   "widget_registry"
+  ],
+  [
    "widget_registry_template_hash_not_null",
    "widget_registry"
   ],
   [
    "widget_registry_template_or_guideline_not_null",
+   "widget_registry"
+  ],
+  [
+   "widget_registry_tool_name_check",
    "widget_registry"
   ],
   [
@@ -5821,6 +5841,10 @@
   [
    "widget_instance_pkey",
    "widget_instance"
+  ],
+  [
+   "widget_registry_integration_tool_key",
+   "widget_registry"
   ],
   [
    "widget_registry_pkey",
@@ -7189,12 +7213,6 @@
    "NO"
   ],
   [
-   "integration",
-   "widget_enabled",
-   "boolean",
-   "NO"
-  ],
-  [
    "integration_tool",
    "description",
    "text",
@@ -7214,6 +7232,12 @@
   ],
   [
    "integration_tool",
+   "input_schema",
+   "jsonb",
+   "YES"
+  ],
+  [
+   "integration_tool",
    "integration_id",
    "uuid",
    "NO"
@@ -7223,6 +7247,12 @@
    "name",
    "text",
    "NO"
+  ],
+  [
+   "integration_tool",
+   "output_schema",
+   "jsonb",
+   "YES"
   ],
   [
    "integration_tool",
@@ -10916,8 +10946,20 @@
   ],
   [
    "widget_registry",
+   "origin",
+   "text",
+   "NO"
+  ],
+  [
+   "widget_registry",
    "params_schema",
    "jsonb",
+   "NO"
+  ],
+  [
+   "widget_registry",
+   "schema_fingerprint",
+   "text",
    "NO"
   ],
   [
@@ -10931,6 +10973,12 @@
    "template_or_guideline",
    "text",
    "NO"
+  ],
+  [
+   "widget_registry",
+   "tool_name",
+   "text",
+   "YES"
   ],
   [
    "widget_registry",
@@ -10975,5 +11023,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "daf4e99a09dfbabd1bc821a1d00a09756bc3cfdfb87dcf4a5b06f159277e5325"
+ "definitions_digest": "a6e1079cee78166d3a40bb1541aa8532ec200de3a1a4edaf5ef4bea923c0cbe8"
 }

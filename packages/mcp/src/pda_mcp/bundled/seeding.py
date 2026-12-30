@@ -61,7 +61,8 @@ async def ensure_bundled_integrations(
 ) -> list[Integration]:
     """Create missing bundled integrations and reconcile server-owned arguments.
 
-    Existing user toggles (``enabled`` and ``widget_enabled``) are preserved.
+    Existing user ``enabled`` toggles are preserved. Widget support is
+    determined automatically on registration and refresh.
     A user integration that already uses a bundled label is never overwritten.
     """
     executable = command or resolve_bundled_command()
@@ -106,7 +107,6 @@ async def ensure_bundled_integrations(
                         command=executable,
                         args=desired,
                         enabled=True,
-                        widget_enabled=False,
                     ),
                     source=IntegrationSource.BUNDLED,
                 )

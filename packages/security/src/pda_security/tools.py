@@ -85,6 +85,8 @@ class ToolDefinition(Model):
     audit_namespace: Literal["tool", "widget"] = "tool"
     # MCP tool schema fingerprint; omitted for definitions without external schema.
     schema_hash: str | None = None
+    # Validated MCP inputSchema used for model-facing parameters and argument validation.
+    input_schema: dict[str, object] | None = None
 
     def fingerprint(self) -> str:
         material: dict[str, object] = {
@@ -101,6 +103,8 @@ class ToolDefinition(Model):
         }
         if self.schema_hash is not None:
             material["schema_hash"] = self.schema_hash
+        if self.input_schema is not None:
+            material["input_schema"] = self.input_schema
         return content_hash(material)
 
 
@@ -147,6 +151,13 @@ class ToolUnavailable(ToolError):
         super().__init__("tool_storage_unavailable", 503)
 
 
+class ToolOutputInvalid(ToolError):
+    """The tool returned a result that failed its outputSchema validation."""
+
+    def __init__(self) -> None:
+        super().__init__("tool_output_invalid", 502)
+
+
 def unavailable_tool_error(exc: Exception) -> ToolError:
     """Classify an unavailable-store failure as an actionable tool error."""
     if type(exc).__name__ == "IntegrationUnavailable":
@@ -184,6 +195,8 @@ TOOL_ERROR_MESSAGES: dict[str, str] = {
     "cwd_not_allowed": "허용되지 않은 작업 디렉터리입니다. MCP 작업 디렉터리 설정을 확인해 주세요.",
     "command_not_allowed": "허용되지 않은 MCP 명령입니다. 명령 허용 목록을 확인해 주세요.",
     "invalid_arguments": "도구 인수 형식이 올바르지 않습니다. 인수 스키마를 확인해 주세요.",
+    "tool_schema_invalid": "MCP 도구 스키마가 올바르지 않아 사용할 수 없습니다.",
+    "tool_output_invalid": "도구 출력이 MCP outputSchema와 맞지 않아 결과를 사용할 수 없습니다. 자동으로 다시 실행하지 않습니다.",
     "unknown_tool": "등록되지 않은 도구입니다. 도구 ID를 확인해 주세요.",
     "tool_storage_unavailable": "도구 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
     "tool_call_missing": "요청한 도구 호출을 찾을 수 없습니다.",
@@ -383,6 +396,8 @@ class ToolAudit(Model):
     # Backward-compatible principal attribution; legacy records default to owner/user.
     role: str = "owner"
     source: Literal["user", "agent"] = "user"
+    # Optional sanitized audit details (hashes, usage, outcome codes; no raw data).
+    metadata: dict[str, JsonValue] | None = None
 
     @model_validator(mode="after")
     def _approved_only_in_legacy(self) -> ToolAudit:

@@ -214,6 +214,7 @@ def test_schema_rediscovery_invalidates_in_flight_request() -> None:
                     binding.integration_id,
                     [
                         IntegrationTool(
+                            input_schema={"type": "object"},
                             integration_id=binding.integration_id,
                             name=binding.name,
                             schema_hash="new",

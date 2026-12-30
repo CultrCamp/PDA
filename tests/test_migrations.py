@@ -78,6 +78,7 @@ EXPECTED_ORDER = [
     "0040_memory_encryption.sql",
     "0041_integration_tool_effect_default.sql",
     "0042_chat_submission_backfill.sql",
+    "0043_mcp_tool_schema_widget_match.sql",
 ]
 
 
@@ -2050,6 +2051,315 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                 "card",
                 "guide",
             ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_mcp_schema_widget_migration_round_trips_and_drops_widget_flag(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        integration_id = uuid4()
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "e5b1d7f3a9c2")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("INSERT INTO owner (id) VALUES (:owner)"),
+                    {"owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration "
+                        "(id, owner_id, label, kind, endpoint, widget_enabled, "
+                        "created_at, updated_at) "
+                        "VALUES (:integration, :owner, 'monitoring', 'mcp_http', "
+                        "'https://mcp.example.test/mcp', true, now(), now())"
+                    ),
+                    {"integration": integration_id, "owner": owner_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO integration_tool "
+                        "(integration_id, name, description, schema_hash, "
+                        "effect, enabled) "
+                        "VALUES (:integration, 'status', 'Read status', "
+                        "'legacy-hash', 'server_read', true)"
+                    ),
+                    {"integration": integration_id},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO widget_registry "
+                        "(integration_id, widget_id, version, mode, "
+                        "template_or_guideline, template_hash, params_schema, "
+                        "enabled) "
+                        "VALUES (:integration, 'card', 1, 'template', "
+                        "'<p>{{ state }}</p>', :hash, '{}'::jsonb, true)"
+                    ),
+                    {"integration": integration_id, "hash": "a" * 64},
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                integration_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'integration'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                tool_columns = {
+                    row[0]: row[1]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name, is_nullable "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'integration_tool'"
+                            )
+                        )
+                    ).all()
+                }
+                widget_columns = {
+                    row[0]: row[1]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name, is_nullable "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'widget_registry'"
+                            )
+                        )
+                    ).all()
+                }
+                constraints = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT conname FROM pg_constraint "
+                                "WHERE conrelid = 'widget_registry'::regclass"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                tool_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT description, schema_hash, input_schema, "
+                            "output_schema FROM integration_tool "
+                            "WHERE integration_id = :integration "
+                            "AND name = 'status'"
+                        ),
+                        {"integration": integration_id},
+                    )
+                ).one()
+                widget_row = (
+                    await connection.execute(
+                        text(
+                            "SELECT widget_id, origin, tool_name, "
+                            "schema_fingerprint FROM widget_registry "
+                            "WHERE integration_id = :integration "
+                            "AND widget_id = 'card'"
+                        ),
+                        {"integration": integration_id},
+                    )
+                ).one()
+            assert "widget_enabled" not in integration_columns
+            assert tool_columns["input_schema"] == "YES"
+            assert tool_columns["output_schema"] == "YES"
+            assert widget_columns["tool_name"] == "YES"
+            assert widget_columns["origin"] == "NO"
+            assert widget_columns["schema_fingerprint"] == "NO"
+            assert {
+                "widget_registry_origin_check",
+                "widget_registry_tool_name_check",
+                "widget_registry_origin_tool_check",
+                "widget_registry_integration_tool_key",
+            } <= constraints
+            assert tool_row[0] == "Read status"
+            assert tool_row[1] == "legacy-hash"
+            assert tool_row[2] is None
+            assert tool_row[3] is None
+            assert widget_row[0] == "card"
+            assert widget_row[1] == "mcp"
+            assert widget_row[2] is None
+            assert widget_row[3] == ""
+
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "INSERT INTO widget_registry "
+                        "(integration_id, widget_id, version, mode, "
+                        "template_or_guideline, template_hash, params_schema, "
+                        "enabled, tool_name, origin, schema_fingerprint) "
+                        "VALUES (:integration, 'tool.1', 1, 'template', "
+                        "'<p>{{ state }}</p>', :hash, '{}'::jsonb, true, "
+                        "'status', 'neutral', 'fp')"
+                    ),
+                    {"integration": integration_id, "hash": "b" * 64},
+                )
+            async with engine.begin() as connection:
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(
+                            text(
+                                "INSERT INTO widget_registry "
+                                "(integration_id, widget_id, version, mode, "
+                                "template_or_guideline, template_hash, "
+                                "params_schema, enabled, tool_name, origin, "
+                                "schema_fingerprint) "
+                                "VALUES (:integration, 'tool.2', 1, 'template', "
+                                "'<p>{{ state }}</p>', :hash, '{}'::jsonb, true, "
+                                "'status', 'neutral', 'fp')"
+                            ),
+                            {"integration": integration_id, "hash": "c" * 64},
+                        )
+                finally:
+                    await savepoint.rollback()
+            async with engine.begin() as connection:
+                savepoint = await connection.begin_nested()
+                try:
+                    with pytest.raises(IntegrityError):
+                        await connection.execute(
+                            text(
+                                "INSERT INTO widget_registry "
+                                "(integration_id, widget_id, version, mode, "
+                                "template_or_guideline, template_hash, "
+                                "params_schema, enabled, tool_name, origin, "
+                                "schema_fingerprint) "
+                                "VALUES (:integration, 'bad.1', 1, 'template', "
+                                "'<p>x</p>', :hash, '{}'::jsonb, true, NULL, "
+                                "'neutral', 'fp')"
+                            ),
+                            {"integration": integration_id, "hash": "d" * 64},
+                        )
+                finally:
+                    await savepoint.rollback()
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "e5b1d7f3a9c2")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                downgraded_integration_columns = {
+                    row[0]: row[1]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name, is_nullable "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'integration' "
+                                "AND column_name = 'widget_enabled'"
+                            )
+                        )
+                    ).all()
+                }
+                downgraded_tool_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'integration_tool'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                downgraded_widget_columns = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'widget_registry'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                downgraded_constraints = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT conname FROM pg_constraint "
+                                "WHERE conrelid = 'widget_registry'::regclass"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                flag = (
+                    await connection.execute(
+                        text(
+                            "SELECT widget_enabled FROM integration "
+                            "WHERE id = :integration"
+                        ),
+                        {"integration": integration_id},
+                    )
+                ).scalar_one()
+                tool_count = (
+                    await connection.execute(
+                        text(
+                            "SELECT count(*) FROM integration_tool "
+                            "WHERE integration_id = :integration"
+                        ),
+                        {"integration": integration_id},
+                    )
+                ).scalar_one()
+                widget_count = (
+                    await connection.execute(
+                        text(
+                            "SELECT count(*) FROM widget_registry "
+                            "WHERE integration_id = :integration"
+                        ),
+                        {"integration": integration_id},
+                    )
+                ).scalar_one()
+            assert downgraded_integration_columns == {"widget_enabled": "NO"}
+            assert "input_schema" not in downgraded_tool_columns
+            assert "output_schema" not in downgraded_tool_columns
+            assert not {"tool_name", "origin", "schema_fingerprint"} & (
+                downgraded_widget_columns
+            )
+            assert not {
+                "widget_registry_origin_check",
+                "widget_registry_tool_name_check",
+                "widget_registry_origin_tool_check",
+                "widget_registry_integration_tool_key",
+            } & downgraded_constraints
+            assert flag is False
+            assert tool_count == 1
+            assert widget_count == 2
         finally:
             await engine.dispose()
 

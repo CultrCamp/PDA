@@ -166,7 +166,12 @@ class MockMCPTransport:
         self._results = dict(results or {})
 
     async def list_tools(self) -> list[dict[str, object]]:
-        return list(self._tools)
+        tools: list[dict[str, object]] = []
+        for item in self._tools:
+            tool = dict(item)
+            tool.setdefault("inputSchema", {"type": "object"})
+            tools.append(tool)
+        return tools
 
     async def list_widgets(self) -> list[dict[str, object]]:
         return list(self._widgets)

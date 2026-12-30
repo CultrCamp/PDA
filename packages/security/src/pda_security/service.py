@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from pydantic import JsonValue, ValidationError
 
+from pda_security.schema import validate_instance
 from pda_security.tools import (
     ExecutionReceipt,
     MailSendPolicy,
@@ -17,6 +18,7 @@ from pda_security.tools import (
     ToolAudit,
     ToolCall,
     ToolError,
+    ToolOutputInvalid,
     ToolRegistry,
     ToolStore,
     ToolUnavailable,
@@ -63,6 +65,13 @@ class ToolService:
             if len(encoded) > 16384:
                 raise ValueError("Arguments too large")
             validated = tool.definition.argument_type.model_validate_json(encoded)
+            if tool.definition.input_schema is not None:
+                payload = {
+                    key: value
+                    for key, value in validated.model_dump(mode="json").items()
+                    if key != "resource_id"
+                }
+                validate_instance(payload, tool.definition.input_schema)
         except ValidationError, ValueError:
             raise ToolError("invalid_arguments", 422) from None
         return tool, validated
@@ -323,6 +332,14 @@ class ToolService:
                 status="unknown",
                 result=None,
                 error_code="tool_timeout",
+            )
+        except ToolOutputInvalid as exc:
+            await self.finish(call, "unknown", code=exc.code)
+            return ExecutionReceipt(
+                call_id=call.id,
+                status="unknown",
+                result=None,
+                error_code=exc.code,
             )
         except ToolError as exc:
             await self.finish(call, "blocked", code=exc.code)

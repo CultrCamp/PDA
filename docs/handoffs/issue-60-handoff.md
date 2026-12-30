@@ -40,7 +40,7 @@
 ```
 
 3. 인증이 필요하면 같은 디렉터리의 별도 `token` 파일에 값만 둔다. SSH는 프로필 안의 `identity_file`과 `known_hosts` 경로를 `options`에 넣는다. 비밀을 명령행이나 저장소에 넣지 않는다. HTTP는 설정한 IP에만 연결하고 원래 호스트 이름으로 TLS를 검증한다. 리디렉션을 거부하며 응답은 256 KiB, 소스 제한 시간은 최대 8초다.
-4. 인증한 세션으로 `POST /api/v1/integrations`에 `{"kind":"mcp_stdio","label":"office","command":"<실행 파일 절대 경로>","args":["office"],"widget_enabled":true}`를 보낸다. 변경 요청에는 Origin과 CSRF 토큰이 필요하다.
+4. 인증한 세션으로 `POST /api/v1/integrations`에 `{"kind":"mcp_stdio","label":"office","command":"<실행 파일 절대 경로>","args":["office"]}`를 보낸다. 위젯 지원은 등록·업데이트 시 서버가 자동 판단한다. 변경 요청에는 Origin과 CSRF 토큰이 필요하다.
 5. `POST /api/v1/tools/calls`에 `Idempotency-Key` 헤더(UUID)와 `{"tool_id":"<연동 UUID>.http.read","arguments":{"resource_id":"site","fields":{}}}`를 보낸다. 반환된 호출 ID로 `POST /api/v1/tools/calls/{call_id}/execution`을 호출한다. 같은 도구 ID와 정규화한 인수를 쓴다.
 
 로컬 지식 검색은 `source`를 `knowledge`로 설정하고 `target`에 `{"endpoint":"knowledge://shared","options":{"collection":"knowledge"}}`를 넣는다. IP와 토큰은 받지 않는다. 서버가 소유자의 공유 범위에서 검색한 결과만 전용 STDIO로 전달한다. `knowledge.search`의 `fields`에는 `query`를 넣는다.

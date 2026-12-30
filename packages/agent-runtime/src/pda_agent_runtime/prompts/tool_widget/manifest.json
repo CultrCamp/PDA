@@ -1,0 +1,10 @@
+{
+  "role": "tool_widget",
+  "prompt_version": 1,
+  "prompt_file": "prompt.md",
+  "prompt_sha256": "6327f3db3408adb1daed4d4b1a07e73ac91e05bc5e151d0f6777a5bbdf58bc77",
+  "input_schema": "ToolWidgetInput",
+  "output_schema": "ToolWidgetTemplate",
+  "allowed_tool_classes": [],
+  "execution_mode": "llm"
+}

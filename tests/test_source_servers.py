@@ -41,9 +41,7 @@ def test_only_the_configured_source_and_resource_are_reachable() -> None:
         owner = uuid4()
         integration = await manager.register(
             owner,
-            IntegrationCreate(
-                label="kb", endpoint="https://kb.test", widget_enabled=True
-            ),
+            IntegrationCreate(label="kb", endpoint="https://kb.test"),
         )
         assert [
             tool.name for tool in await manager.list_tools(owner, integration.id)

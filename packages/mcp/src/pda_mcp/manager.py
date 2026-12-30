@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import inspect
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
 import httpx2
+from pydantic import JsonValue, ValidationError
 
 from pda_mcp.model import (
     MAX_TOOL_DESCRIPTION_CHARS,
-    MAX_TOOL_SCHEMA_HASH_CHARS,
     Integration,
     IntegrationCreate,
     IntegrationKind,
@@ -29,8 +31,10 @@ from pda_mcp.model import (
     MCPServerAuthType,
     MCPServerUnavailable,
     OAuth2Flow,
+    WidgetMode,
+    WidgetOrigin,
     WidgetSpec,
-    _validate_schema_hash,
+    canonical_hash,
     validate_mcp_auth,
 )
 from pda_mcp.oauth import (
@@ -46,7 +50,7 @@ from pda_mcp.oauth import (
     refresh_token_from_blob,
     serialize_secret_blob,
 )
-from pda_mcp.templates import validate_widget_spec
+from pda_mcp.templates import TemplateValidationError, validate_widget_spec
 from pda_mcp.transports import (
     MCPTransport,
     TransportUnavailable,
@@ -55,7 +59,14 @@ from pda_mcp.transports import (
     validate_cwd_runtime,
 )
 from pda_security.safe_destination import SafeDestinationValidator
-from pda_security.tools import Effect, ToolError, unavailable_tool_error
+from pda_security.schema import SchemaError, validate_tool_schema
+from pda_security.tools import (
+    Effect,
+    ToolAudit,
+    ToolError,
+    Trace,
+    unavailable_tool_error,
+)
 
 type ToolDiscovery = Callable[[Integration, object], Awaitable[list[dict[str, object]]]]
 type WidgetDiscovery = Callable[
@@ -66,6 +77,47 @@ type TransportFactory = (
     Callable[[Integration, str | None], Awaitable[MCPTransport]]
     | Callable[[Integration, str | None], MCPTransport]
 )
+type WidgetTemplateGenerator = Callable[
+    [Integration, IntegrationTool],
+    Awaitable[object] | object,
+]
+type WidgetAuditRecorder = Callable[[ToolAudit], Awaitable[None] | None]
+
+
+def _widget_template_result(
+    raw: object,
+) -> tuple[str | None, dict[str, JsonValue] | None]:
+    """Extract a generated template and optional token usage from a generator result."""
+    if isinstance(raw, str):
+        return raw, None
+    template = getattr(raw, "template", None)
+    if not isinstance(template, str):
+        return None, None
+    usage_obj = getattr(raw, "usage", None)
+    if usage_obj is None:
+        return template, None
+    usage: dict[str, JsonValue] = {
+        "prompt_tokens": getattr(usage_obj, "prompt_tokens", None),
+        "completion_tokens": getattr(usage_obj, "completion_tokens", None),
+        "total_tokens": getattr(usage_obj, "total_tokens", None),
+        "measured": getattr(usage_obj, "measured", None),
+    }
+    return template, usage
+
+
+def _tool_widget_id(tool_name: str) -> str:
+    digest = hashlib.sha256(tool_name.encode("utf-8")).hexdigest()[:24]
+    return f"tool.{digest}"
+
+
+def _tool_widget_fingerprint(tool: IntegrationTool) -> str:
+    return canonical_hash(
+        {
+            "description": tool.description,
+            "input": tool.input_schema,
+            "output": tool.output_schema,
+        }
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -73,17 +125,6 @@ logger = logging.getLogger(__name__)
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def _parse_schema_hash(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    if len(value) > MAX_TOOL_SCHEMA_HASH_CHARS:
-        return None
-    try:
-        return _validate_schema_hash(value)
-    except ValueError:
-        return None
 
 
 def _build_default_transport(
@@ -234,10 +275,15 @@ class MCPManager:
         oauth_timeout_seconds: float = 10.0,
         validator: SafeDestinationValidator | None = None,
         allow_private_network: bool = False,
+        widget_generator: WidgetTemplateGenerator | None = None,
+        widget_audit: WidgetAuditRecorder | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be positive")
         self._max_concurrency = max_concurrency
+        self.widget_generator = widget_generator
+        self.widget_audit = widget_audit
+        self._schema_invalid: dict[UUID, frozenset[str]] = {}
         self._slots: WeakValueDictionary[UUID, asyncio.Semaphore] = (
             WeakValueDictionary()
         )
@@ -375,6 +421,8 @@ class MCPManager:
             raise unavailable_tool_error(exc) from None
         if not integration.enabled:
             raise MCPServerUnavailable("integration_disabled")
+        if name in self._schema_invalid.get(integration_id, frozenset()):
+            raise ToolError("tool_schema_invalid", 422)
         if expected_integration is not None and integration_definition_changed(
             expected_integration, integration
         ):
@@ -478,6 +526,8 @@ class MCPManager:
             if expected_tool is not None or expected_effect is not None or tools:
                 raise ToolDisabled()
             return
+        if current.input_schema is None:
+            raise ToolError("tool_schema_invalid", 422)
         if not current.enabled:
             raise ToolDisabled()
         if expected_tool is not None and tool_definition_changed(
@@ -586,7 +636,6 @@ class MCPManager:
             oauth2_client_id=data.oauth2_client_id,
             oauth2_scope=data.oauth2_scope,
             enabled=data.enabled,
-            widget_enabled=data.widget_enabled,
             config_schema=dict(data.config_schema),
             created_at=now,
             updated_at=now,
@@ -765,6 +814,7 @@ class MCPManager:
         await self.repository.get_integration(owner_id, integration_id)
         await self.repository.delete_integration(owner_id, integration_id)
         await self.repository.delete_secret(owner_id, integration_id)
+        self._schema_invalid.pop(integration_id, None)
 
     async def start_oauth(
         self, owner_id: UUID, integration_id: UUID, redirect_uri: str
@@ -876,25 +926,46 @@ class MCPManager:
         self, owner_id: UUID, integration_id: UUID
     ) -> list[WidgetSpec]:
         integration = await self.repository.get_integration(owner_id, integration_id)
-        if not integration.enabled or not integration.widget_enabled:
+        if not integration.enabled:
             return []
         return await self.repository.list_widgets(owner_id, integration_id)
 
     async def _refresh(self, integration: Integration) -> None:
-        """Discover tools and (when capability is ON) widgets, auto-applying changes."""
+        """Discover tools and widgets, then refresh neutral matched widgets."""
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
             raise MCPServerUnavailable("discovery_failed") from exc
         tools: list[IntegrationTool] = []
+        rejected_schemas: set[str] = set()
         for item in raw_tools:
-            name = str(item["name"])
-            schema_hash = _parse_schema_hash(item.get("schema_hash", ""))
-            if schema_hash is None:
+            raw_name = item.get("name")
+            name = raw_name if isinstance(raw_name, str) else ""
+            if not name:
                 logger.warning(
-                    "mcp_tool_schema_hash_rejected integration_id=%s tool=%r",
+                    "mcp_tool_rejected integration_id=%s tool=%r code=invalid_name",
+                    integration.id,
+                    str(raw_name)[:128],
+                )
+                continue
+            try:
+                input_schema = validate_tool_schema(item.get("inputSchema"))
+                properties = input_schema.get("properties")
+                if isinstance(properties, Mapping) and "resource_id" in properties:
+                    raise SchemaError("schema_invalid")
+                raw_output = item.get("outputSchema")
+                output_schema = (
+                    validate_tool_schema(raw_output)
+                    if raw_output is not None
+                    else None
+                )
+            except SchemaError as exc:
+                rejected_schemas.add(name)
+                logger.warning(
+                    "mcp_tool_schema_rejected integration_id=%s tool=%r code=%s",
                     integration.id,
                     name[:128],
+                    exc.code,
                 )
                 continue
             raw_description = item.get("description", "")
@@ -903,28 +974,264 @@ class MCPManager:
                 if isinstance(raw_description, str)
                 else ""
             )
-            tools.append(
-                IntegrationTool(
+            try:
+                tool = IntegrationTool(
                     integration_id=integration.id,
                     name=name,
                     description=description,
-                    schema_hash=schema_hash,
+                    schema_hash=canonical_hash(
+                        {"input": input_schema, "output": output_schema}
+                    ),
+                    input_schema=input_schema,
+                    output_schema=output_schema,
                     effect=classify_tool_effect(integration, name, item.get("effect")),
                 )
-            )
+            except ValidationError:
+                logger.warning(
+                    "mcp_tool_rejected integration_id=%s tool=%r code=invalid_tool",
+                    integration.id,
+                    name[:128],
+                )
+                continue
+            tools.append(tool)
+        self._schema_invalid[integration.id] = frozenset(rejected_schemas)
         await self.repository.replace_tools(integration.owner_id, integration.id, tools)
-        if not integration.widget_enabled:
-            await self.repository.replace_widgets(
-                integration.owner_id, integration.id, []
-            )
-            return
+        existing = await self.repository.list_widgets(
+            integration.owner_id, integration.id
+        )
+        # Widget support is determined automatically: an MCP that does not
+        # implement widgets/list (or whose discovery fails) simply contributes
+        # no MCP-declared widgets and does not fail registration or update.
+        mcp_widgets: list[WidgetSpec] = []
         try:
             raw_widgets = await self.discover_widgets(
                 integration, integration.config_schema
             )
-        except Exception as exc:
-            raise MCPServerUnavailable("widget_discovery_failed") from exc
-        widgets = [validate_widget_spec(item) for item in raw_widgets]
+        except Exception as exc:  # noqa: BLE001 - optional MCP capability.
+            logger.info(
+                "mcp_widget_discovery_unavailable integration_id=%s code=%s",
+                integration.id,
+                type(exc).__name__,
+            )
+        else:
+            for item in raw_widgets:
+                try:
+                    mcp_widgets.append(validate_widget_spec(item))
+                except ValueError as exc:
+                    logger.warning(
+                        "mcp_widget_definition_rejected integration_id=%s code=%s",
+                        integration.id,
+                        str(exc)[:64],
+                    )
+        neutral_widgets = await self._neutral_widgets(integration, tools, existing)
+        mcp_ids = {widget.widget_id for widget in mcp_widgets}
         await self.repository.replace_widgets(
-            integration.owner_id, integration.id, widgets
+            integration.owner_id,
+            integration.id,
+            mcp_widgets
+            + [widget for widget in neutral_widgets if widget.widget_id not in mcp_ids],
         )
+
+    async def _neutral_widgets(
+        self,
+        integration: Integration,
+        tools: list[IntegrationTool],
+        existing: list[WidgetSpec],
+    ) -> list[WidgetSpec]:
+        """Keep or regenerate one neutral widget per outputSchema tool."""
+        previous_by_tool = {
+            widget.tool_name: widget
+            for widget in existing
+            if widget.origin is WidgetOrigin.NEUTRAL and widget.tool_name is not None
+        }
+        result: list[WidgetSpec] = []
+        for tool in tools:
+            if (
+                not tool.enabled
+                or tool.input_schema is None
+                or tool.output_schema is None
+            ):
+                continue
+            fingerprint = _tool_widget_fingerprint(tool)
+            previous = previous_by_tool.get(tool.name)
+            if (
+                previous is not None
+                and previous.enabled
+                and previous.schema_fingerprint == fingerprint
+                and previous.mode is WidgetMode.TEMPLATE
+                and previous.template
+            ):
+                result.append(previous)
+                continue
+            if self.widget_generator is None:
+                await self._record_widget_audit(
+                    integration,
+                    tool,
+                    outcome="failed",
+                    code="generator_unavailable",
+                    schema_fingerprint=fingerprint,
+                )
+                continue
+            widget_id = _tool_widget_id(tool.name)
+            version = previous.version + 1 if previous is not None else 1
+            try:
+                raw = self.widget_generator(integration, tool)
+                if inspect.isawaitable(raw):
+                    raw = await raw
+            except Exception as exc:  # noqa: BLE001 - generation is best effort.
+                code = type(exc).__name__[:64]
+                logger.warning(
+                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
+                    "code=%s",
+                    integration.id,
+                    tool.name[:128],
+                    code,
+                )
+                await self._record_widget_audit(
+                    integration,
+                    tool,
+                    outcome="failed",
+                    code=code,
+                    schema_fingerprint=fingerprint,
+                )
+                continue
+            template, usage = _widget_template_result(raw)
+            if template is None or not template.strip():
+                code = (
+                    "generator_unavailable"
+                    if raw is None
+                    else "empty"
+                    if isinstance(raw, str)
+                    else "invalid_result"
+                )
+                logger.warning(
+                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
+                    "code=%s",
+                    integration.id,
+                    tool.name[:128],
+                    code,
+                )
+                await self._record_widget_audit(
+                    integration,
+                    tool,
+                    outcome="failed",
+                    code=code,
+                    schema_fingerprint=fingerprint,
+                    usage=usage,
+                )
+                continue
+            try:
+                validated = validate_widget_spec(
+                    {
+                        "widget_id": widget_id,
+                        "mode": "template",
+                        "template": template,
+                        "params_schema": dict(tool.output_schema),
+                        "version": version,
+                    }
+                )
+                spec = WidgetSpec(
+                    widget_id=validated.widget_id,
+                    mode=validated.mode,
+                    template=validated.template,
+                    params_schema=validated.params_schema,
+                    version=validated.version,
+                    template_hash=validated.template_hash,
+                    enabled=validated.enabled,
+                    origin=WidgetOrigin.NEUTRAL,
+                    tool_name=tool.name,
+                    schema_fingerprint=fingerprint,
+                )
+            except (TemplateValidationError, ValueError) as exc:
+                code = str(exc)[:64]
+                logger.warning(
+                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
+                    "code=%s",
+                    integration.id,
+                    tool.name[:128],
+                    code,
+                )
+                await self._record_widget_audit(
+                    integration,
+                    tool,
+                    outcome="failed",
+                    code=code,
+                    schema_fingerprint=fingerprint,
+                    usage=usage,
+                )
+                continue
+            result.append(spec)
+            await self._record_widget_audit(
+                integration,
+                tool,
+                outcome="succeeded",
+                code="widget_generated",
+                schema_fingerprint=fingerprint,
+                template_hash=spec.template_hash,
+                usage=usage,
+            )
+            logger.info(
+                "mcp_tool_widget_generated integration_id=%s tool=%r widget_id=%s "
+                "template_hash=%s",
+                integration.id,
+                tool.name[:128],
+                spec.widget_id,
+                spec.template_hash,
+            )
+        return result
+
+    async def _record_widget_audit(
+        self,
+        integration: Integration,
+        tool: IntegrationTool,
+        *,
+        outcome: str,
+        code: str,
+        schema_fingerprint: str,
+        template_hash: str | None = None,
+        usage: dict[str, JsonValue] | None = None,
+    ) -> None:
+        if self.widget_audit is None:
+            return
+        metadata: dict[str, JsonValue] = {
+            "outcome": outcome,
+            "schema_fingerprint": schema_fingerprint,
+            "template_hash": template_hash,
+        }
+        if usage is not None:
+            metadata["usage"] = usage
+        audit = ToolAudit(
+            schema_version=2,
+            event_id=uuid4(),
+            call_id=None,
+            trace=Trace(
+                correlation_id=integration.id,
+                request_id=integration.id,
+                job_id=integration.id,
+            ),
+            owner_id=integration.owner_id,
+            actor_id=None,
+            session_id=None,
+            mode="enforce",
+            tool_id=f"widget.tool_generation.{tool.name}"[:128],
+            resource_hash=None,
+            arguments_hash=schema_fingerprint or None,
+            policy_version=1,
+            event="succeeded" if outcome == "succeeded" else "unknown",
+            code=code[:128],
+            at=time.time(),
+            namespace="widget",
+            role="owner",
+            source="agent",
+            metadata=metadata,
+        )
+        try:
+            recorded = self.widget_audit(audit)
+            if inspect.isawaitable(recorded):
+                await recorded
+        except Exception:  # noqa: BLE001 - audit failure must not fail refresh.
+            logger.warning(
+                "mcp_tool_widget_audit_failed integration_id=%s tool=%r",
+                integration.id,
+                tool.name[:128],
+            )

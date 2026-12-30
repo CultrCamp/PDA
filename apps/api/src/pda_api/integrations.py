@@ -66,7 +66,6 @@ _STATUS = {
     ),
     "integration_disabled": (409, "비활성화된 MCP 통합입니다."),
     "discovery_failed": (503, "MCP 서버에서 도구 목록을 가져오지 못했습니다."),
-    "widget_discovery_failed": (503, "MCP 서버에서 위젯을 가져오지 못했습니다."),
     "template_invalid": (422, "위젯 템플릿 형식이 올바르지 않습니다."),
     "template_too_large": (422, "위젯 템플릿이 허용 크기를 초과했습니다."),
     "template_required": (422, "위젯 템플릿이 필요합니다."),
