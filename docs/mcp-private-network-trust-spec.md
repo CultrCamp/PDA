@@ -1,7 +1,7 @@
 # MCP HTTP 사설·루프백 주소 허용 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — 소유자가 직접 입력한 MCP HTTP endpoint와 OAuth2 토큰 URL은 사설·루프백 주소를 포함해 `server.allow_private_network` 설정 없이 사용한다. HTTPS·TLS 인증서 검증, 리다이렉트 금지, DNS pinning, metadata·link-local 차단은 유지한다. 코드·테스트 변경과 SRS/ADR/SECURITY/IA 문서 갱신을 포함한다.
-- **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-017](adrs/ADR-017.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-041](adrs/ADR-041.md), [ADR-043](adrs/ADR-043.md), [US-17](user_story/US-17.md), [US-21](user_story/US-21.md)
+- **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-017](adrs/ADR-017.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-041](adrs/ADR-041.md), [ADR-043](adrs/ADR-043.md), [US-17](user_story/US-17.md), [US-23](user_story/US-23.md)
 - **상태**: 구현 반영. 검증 명령·결과와 미검증 항목은 [작업 기록](work-orders/mcp-private-network-trust/README.md)을 따른다. 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -26,7 +26,7 @@
 
 ## User Stories
 
-사용자 스토리는 [US-21 — MCP HTTP 사설·루프백 주소 허용과 즉시 사용](user_story/US-21.md)에 있다.
+사용자 스토리는 [US-23 — MCP HTTP 사설·루프백 주소 허용과 즉시 사용](user_story/US-23.md)에 있다.
 
 ## Implementation Decisions
 
@@ -37,7 +37,7 @@
 - **설정 스키마 유지**: `server.allow_private_network` 필드는 서버 설정 스키마에 유지한다. 이 필드는 Decision Provider 등 다른 서버 발 요청의 사설 네트워크 허용 여부에 계속 사용한다. 기존 YAML에 값이 있거나 없어도 로드되며, MCP 동작은 이 값과 무관하다. DB 스키마·마이그레이션 변경은 없다.
 - **오류·로그·화면**: HTTPS가 아닌 endpoint·토큰 URL, metadata·link-local 등 차단된 목적지, TLS 인증서 오류는 계속 `endpoint_not_allowed`(또는 기존 오류 코드)로 실패한다. 재발견 실패는 기존처럼 503 `discovery_failed`로 응답하고 서버 로그에 하위 전송 오류 코드와 원인 코드를 남긴다. 연동 화면의 기존 오류 안내와 저장 유지 동작은 그대로 둔다.
 - **유지되는 샌드박스·정책**: STDIO의 `server.mcp_command_allowlist`·`server.mcp_cwd_allowlist`, write-only 비밀값 저장, OAuth2 인증 흐름, 응답 크기·timeout·동시성 제한, 도구 스키마·정책 검증, 불신 데이터 처리는 이 변경으로 완화하지 않는다.
-- **문서 정합화**: [FR-11](srs/FR-11.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [SECURITY](SECURITY.md), [IA](IA.md), [DEPLOYMENT](DEPLOYMENT.md), [README](../README.md), [MCP HTTP endpoint allowlist 제거 스펙](mcp-http-endpoint-allowlist-spec.md), [US-17](user_story/US-17.md)을 갱신하고 새 결정을 [ADR-043](adrs/ADR-043.md), 사용자 스토리를 [US-21](user_story/US-21.md)에 기록한다. 파일 저장소(S3)의 주소 신뢰 정책([ADR-041](adrs/ADR-041.md))과 알림 채널·Web Push의 채널별 `allow_private_network` 정책은 바꾸지 않는다.
+- **문서 정합화**: [FR-11](srs/FR-11.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [SECURITY](SECURITY.md), [IA](IA.md), [DEPLOYMENT](DEPLOYMENT.md), [README](../README.md), [MCP HTTP endpoint allowlist 제거 스펙](mcp-http-endpoint-allowlist-spec.md), [US-17](user_story/US-17.md)을 갱신하고 새 결정을 [ADR-043](adrs/ADR-043.md), 사용자 스토리를 [US-23](user_story/US-23.md)에 기록한다. 파일 저장소(S3)의 주소 신뢰 정책([ADR-041](adrs/ADR-041.md))과 알림 채널·Web Push의 채널별 `allow_private_network` 정책은 바꾸지 않는다.
 
 ## Testing Decisions
 
@@ -74,8 +74,8 @@
 | 원문 및 승인 근거 | 보존할 동작·제약 | 변경 후 위치 또는 담당 이슈 | 처리 상태와 변경 승인 근거 | 검증 기준·증거 |
 | --- | --- | --- | --- | --- |
 | FR-11 MUST "OAuth2 토큰 URL과 endpoint는 HTTPS여야 하며 서버의 SSRF 목적지 검증(사설·내부 주소 차단, `server.allow_private_network` 명시 허용 시 예외)을 통과해야 한다" | MCP HTTP endpoint·OAuth2 토큰 URL의 HTTPS·SSRF 목적지 검증 | FR-11, ADR-030, ADR-039, ADR-043 | 변경: 사설·루프백 허용, `server.allow_private_network` 의존 제거, metadata·link-local 차단과 HTTPS/TLS/redirect/pinning 유지 (2026-12-30 사용자 지시) | `tests/test_mcp_transports.py`, `tests/test_mcp_manager.py`, `tests/test_mcp_api.py` |
-| US-17.6·US-17.7 "loopback·사설 주소 기본 차단, `server.allow_private_network: true`로 허용" | 사설 MCP 사용 통제 | US-17(원문 보존 + 후속 표기), US-21, ADR-043 | 변경: 사설·루프백 무설정 허용으로 대체, 원문은 US-17에 보존 | US-21, `tests/test_mcp_transports.py`, `tests/test_mcp_manager.py` |
+| US-17.6·US-17.7 "loopback·사설 주소 기본 차단, `server.allow_private_network: true`로 허용" | 사설 MCP 사용 통제 | US-17(원문 보존 + 후속 표기), US-23, ADR-043 | 변경: 사설·루프백 무설정 허용으로 대체, 원문은 US-17에 보존 | US-23, `tests/test_mcp_transports.py`, `tests/test_mcp_manager.py` |
 | ADR-039 "SSRF 경계 유지: loopback·사설·링크 로컬·메타데이터 주소는 계속 차단, `server.allow_private_network: true` 명시 시 허용" | MCP HTTP 사설 주소 차단·opt-in | ADR-039(추가 승인 섹션), ADR-043, mcp-http-endpoint-allowlist-spec 후속 표기 | 변경: MCP HTTP·OAuth2 토큰 URL에 한해 사설·루프백 허용, metadata·link-local 차단은 유지 | `tests/test_mcp_transports.py`, `tests/test_mcp_manager.py` |
 | SECURITY SSRF "metadata/loopback/link-local/internal 차단 … `allow_private_network`에서만 접근" | metadata·link-local 등 위험 목적지 차단, 명시 설정 접근 | SECURITY, DEPLOYMENT, README | 변경: MCP HTTP·OAuth2 토큰 URL은 사설·루프백 무설정 허용, metadata·link-local·기타 위험 주소 차단 유지 | `tests/test_mcp_transports.py`, `tests/test_mcp_manager.py` |
 | FR-11 "STDIO는 실행 명령·작업 디렉터리 allowlist로 제한" | STDIO command/cwd 샌드박스 | FR-11, ADR-030, ADR-039 | 유지 | `tests/test_mcp_api.py`, `tests/test_mcp_manager.py` |
-| ADR-017/FR-16 "등록·설정·활성화 후 즉시 사용·테스트" | 사용자 직접 입력 MCP의 즉시 사용 | ADR-017, ADR-043, US-21 | 유지·강화 (사설·루프백 주소에도 적용) | `tests/test_mcp_api.py`, `apps/web/e2e/integrations.spec.ts` |
+| ADR-017/FR-16 "등록·설정·활성화 후 즉시 사용·테스트" | 사용자 직접 입력 MCP의 즉시 사용 | ADR-017, ADR-043, US-23 | 유지·강화 (사설·루프백 주소에도 적용) | `tests/test_mcp_api.py`, `apps/web/e2e/integrations.spec.ts` |

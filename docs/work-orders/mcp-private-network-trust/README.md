@@ -12,7 +12,7 @@
 | T1 | S | MCP HTTP transport·OAuth2 토큰 요청의 목적지 검증을 `validate_mcp_destination`으로 통합하고 `allow_private_network` 옵션 제거 | — | VERIFIED |
 | T2 | S | `MCPManager`·`build_transport`·API 서버 배선에서 `allow_private_network` 의존 제거(Decision Provider·Provider 설정은 유지) | T1 | VERIFIED |
 | T3 | S | 기존 transport·manager·API·서버 배선 seam 테스트를 새 정책으로 갱신하고 사설·루프백 허용·metadata/link-local 차단·HTTPS 유지 회귀 추가 | T1, T2 | VERIFIED |
-| T4 | S | README-KR·ADR-043·스펙·US-21·ROADMAP 정합화와 검증 기록 | T3 | VERIFIED |
+| T4 | S | README-KR·ADR-043·스펙·US-23·ROADMAP 정합화와 검증 기록 | T3 | VERIFIED |
 | T5 | S | 코드리뷰 후속: TLS `verify` 회귀 단언, YAML 로더·manager 수정/도구 호출·API 수정 테스트, E2E 허용 포트 loopback 시나리오, 테스트 중복 정리, 문서 윤문·검증 기록 보강 | T1–T4 | VERIFIED |
 
 ## 이슈 크기 판단 (SIZE-01~18)
