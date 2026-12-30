@@ -298,7 +298,7 @@ async def _run(
 def main(argv: list[str] | None = None) -> int:
     from pda_persistence.install_config import (
         InstallConfigError,
-        load_install_config,
+        load_install_config_for_boot,
         resolve_config_path,
     )
 
@@ -306,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     resolved = resolve_config_path(args.config)
     try:
-        install = load_install_config(resolved)
+        install = load_install_config_for_boot(resolved)
     except InstallConfigError as exc:
         logger.error("notify_worker_config_error code=%s", exc.code)
         return 2

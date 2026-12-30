@@ -102,6 +102,7 @@ from pda_persistence.env_config import (
     DEFAULT_LOG_MAX_BYTES,
     DEFAULT_ORIGIN,
     ServerEnvConfig,
+    ServerLoggingConfig,
     build_redis_client,
     ensure_key_ring,
     ensure_vapid_keys,
@@ -112,7 +113,7 @@ from pda_persistence.install_config import (
     InstallConfig,
     InstallConfigError,
     InstallProviderConfig,
-    load_install_config,
+    load_install_config_for_boot,
     resolve_config_path,
 )
 from pda_persistence.integrations import PostgresIntegrationStore
@@ -974,7 +975,7 @@ def create_server_app(
                 slot_root=config.provider_slot_root,
                 connect_timeout_seconds=config.llm_connect_timeout_seconds,
                 include_stream_usage=config.llm_include_stream_usage,
-                chat_logging=config.chat_logging,
+                chat_logging=_resolved_logging_config(config).chat_logging,
                 capture_writer=context_capture_store,
                 emotion=emotion_engine,
                 memory=memory_engine,
@@ -1295,6 +1296,24 @@ def _prepare_log_path(target: Path) -> None:
         _restrict_log_permissions(target, 0o600)
 
 
+def _resolved_logging_config(config: ServerEnvConfig) -> ServerLoggingConfig:
+    """Return nested logging config, falling back to legacy top-level fields."""
+    if config.logging is not None:
+        return config.resolved_logging
+    return ServerLoggingConfig(
+        level="debug" if config.debug else "info",
+        file=str(config.log_file) if config.log_file is not None else None,
+        max_bytes=config.log_max_bytes,
+        backup_count=config.log_backup_count,
+        chat_logging=config.chat_logging,
+    )
+
+
+def _resolved_log_file(config: ServerEnvConfig) -> Path | None:
+    file = _resolved_logging_config(config).file
+    return Path(file) if file is not None else None
+
+
 def _configure_logging(
     *,
     debug: bool,
@@ -1366,7 +1385,7 @@ def _listen_address(origin: str, bind_host: str | None = None) -> tuple[str, int
 def load_boot_install_config(path: Path) -> InstallConfig | None:
     """Load the install YAML; a missing file starts the first-boot setup app."""
     try:
-        return load_install_config(path)
+        return load_install_config_for_boot(path)
     except InstallConfigError as exc:
         if exc.code == "config_missing":
             logger.warning("install_config_missing file=%s setup=required", path.name)
@@ -1386,11 +1405,12 @@ def create_server_app_from_config() -> FastAPI:
     install = load_boot_install_config(yaml_path)
     if install is None:
         return create_bootstrap_setup_app(config_path=yaml_path)
+    logging_config = _resolved_logging_config(install.server)
     _configure_logging(
         debug=install.server.debug,
-        log_file=install.server.log_file,
-        log_max_bytes=install.server.log_max_bytes,
-        log_backup_count=install.server.log_backup_count,
+        log_file=_resolved_log_file(install.server),
+        log_max_bytes=logging_config.max_bytes,
+        log_backup_count=logging_config.backup_count,
     )
     return create_server_app(
         install.server,
@@ -1498,11 +1518,12 @@ def main(argv: list[str] | None = None) -> None:
                 ],
             )
             return
+        logging_config = _resolved_logging_config(config)
         _configure_logging(
             debug=debug,
-            log_file=config.log_file,
-            log_max_bytes=config.log_max_bytes,
-            log_backup_count=config.log_backup_count,
+            log_file=_resolved_log_file(config),
+            log_max_bytes=logging_config.max_bytes,
+            log_backup_count=logging_config.backup_count,
         )
         app = create_server_app(
             config,
