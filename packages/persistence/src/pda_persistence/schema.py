@@ -926,15 +926,6 @@ worker_heartbeat = Table(
 # 0006_auth
 # ---------------------------------------------------------------------------
 
-auth_state = Table(
-    "auth_state",
-    metadata,
-    Column("singleton", Boolean, primary_key=True, server_default=text("true")),
-    Column("state", JSONB, nullable=False),
-    CheckConstraint("singleton", name="auth_state_singleton_check"),
-    CheckConstraint("state->>'schema_version' = '1'", name="auth_state_state_check"),
-)
-
 auth_audit = Table(
     "auth_audit",
     metadata,

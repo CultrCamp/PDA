@@ -81,7 +81,12 @@ EXPECTED_ORDER = [
     "0043_mcp_tool_schema_widget_match.sql",
     "0044_normalized_auth_schema.sql",
     "0045_auth_proof_jti.sql",
+    "0046_migrate_auth_state.sql",
 ]
+
+# Revision 0046 irreversibly drops auth_state, so round-trip migration tests
+# downgrade no further than the last reversible revision (0045).
+REVERSIBLE_HEAD = "9f3b7c2e5a81"
 
 
 def _revision_chain() -> list[str]:
@@ -151,7 +156,9 @@ def test_chat_outbox_stream_seq_migration_creates_and_drops_index(
                 assert before is None
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.connect() as connection:
                 definition = (
@@ -330,6 +337,20 @@ def _downgrade_to(
     command.downgrade(cfg, revision)
 
 
+async def _upgrade_database(
+    dsn: str, revision: str, *, cipher: ChatCipher | None = None
+) -> None:
+    engine = create_engine(dsn)
+    try:
+        async with engine.connect() as connection:
+            await connection.run_sync(
+                lambda sync: _upgrade_to(sync, revision, cipher=cipher)
+            )
+            await connection.commit()
+    finally:
+        await engine.dispose()
+
+
 def test_auth_proof_jti_migration_round_trip_and_constraints(
     postgres_dsn: str,
 ) -> None:
@@ -347,7 +368,9 @@ def test_auth_proof_jti_migration_round_trip_and_constraints(
                 )
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.connect() as connection:
                 columns = {
@@ -437,6 +460,10 @@ def test_auth_proof_jti_migration_round_trip_and_constraints(
                     lambda sync: _downgrade_to(sync, "c4a9e2f7b1d6")
                 )
                 await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(text("DELETE FROM device"))
+                await connection.execute(text("DELETE FROM owner"))
+
             async with engine.connect() as connection:
                 assert not await connection.run_sync(
                     lambda sync: inspect(sync).has_table("auth_proof_jti")
@@ -448,6 +475,9 @@ def test_auth_proof_jti_migration_round_trip_and_constraints(
             async with engine.connect() as connection:
                 assert await connection.run_sync(
                     lambda sync: inspect(sync).has_table("auth_proof_jti")
+                )
+                assert not await connection.run_sync(
+                    lambda sync: inspect(sync).has_table("auth_state")
                 )
         finally:
             await engine.dispose()
@@ -515,7 +545,9 @@ def test_active_character_migration_backfills_and_guards_invariants(
                     },
                 )
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.connect() as connection:
                 row = (
@@ -581,7 +613,7 @@ def test_active_character_migration_downgrade_restores_realtime_types(
     postgres_dsn: str,
 ) -> None:
     async def exercise() -> None:
-        await apply_migrations(postgres_dsn)
+        await _upgrade_database(postgres_dsn, REVERSIBLE_HEAD)
         engine = create_engine(postgres_dsn)
         try:
             async with engine.begin() as connection:
@@ -729,7 +761,9 @@ def test_context_capture_tombstone_migration_accepts_and_removes_entity_type(
                 finally:
                     await savepoint.rollback()
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.begin() as connection:
                 await connection.execute(insert_capture_tombstone)
@@ -755,7 +789,9 @@ def test_context_capture_tombstone_migration_accepts_and_removes_entity_type(
                 finally:
                     await savepoint.rollback()
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.begin() as connection:
                 await connection.execute(insert_capture_tombstone)
@@ -1200,7 +1236,9 @@ def test_context_capture_limits_migration_backfills_and_enforces_checks(
                     )
                 ).scalar_one()
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.begin() as connection:
                 row = (
@@ -1315,7 +1353,7 @@ def test_context_capture_limits_migration_downgrade_removes_missing_rows(
     postgres_dsn: str,
 ) -> None:
     async def exercise() -> None:
-        await apply_migrations(postgres_dsn)
+        await _upgrade_database(postgres_dsn, REVERSIBLE_HEAD)
         engine = create_engine(postgres_dsn)
         try:
             async with engine.begin() as connection:
@@ -1616,7 +1654,9 @@ def test_chat_submission_tombstone_migration_scrubs_orphans_and_restores_not_nul
             assert nullable == {"conversation_id": "NO", "turn_id": "NO"}
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
 
             async with engine.begin() as connection:
@@ -1866,7 +1906,9 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                 )
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
 
             async with engine.connect() as connection:
@@ -2142,7 +2184,9 @@ def test_drop_widget_placement_migration_preserves_widgets_and_restores_on_downg
                         await savepoint.rollback()
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
 
             async with engine.connect() as connection:
@@ -2235,7 +2279,9 @@ def test_mcp_schema_widget_migration_round_trips_and_drops_widget_flag(
                 )
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
 
             async with engine.connect() as connection:
@@ -2638,9 +2684,9 @@ def test_memory_encryption_migration_encrypts_legacy_rows_and_rolls_back(
                         "deleted_content": deleted_content,
                     },
                 )
-            assert await apply_migrations(postgres_dsn, cipher=cipher) == [
-                head_revision()
-            ]
+            await _upgrade_database(
+                postgres_dsn, REVERSIBLE_HEAD, cipher=cipher
+            )
 
             async with engine.connect() as connection:
                 memory_columns = set(
@@ -2941,7 +2987,9 @@ def test_chat_submission_backfill_migration_backfills_legacy_chat_jobs(
             assert rows[second_key].turn_id == second_turn
             assert bytes(rows[second_key].request_hash) == b""
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.connect() as connection:
                 count = (
@@ -3047,7 +3095,9 @@ def test_chat_submission_backfill_migration_preserves_receipts_and_downgrades(
                     },
                 )
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.connect() as connection:
                 rows = {
@@ -3150,7 +3200,9 @@ def test_integration_tool_effect_default_matches_model_and_migrates(
                     {"integration": integration_id},
                 )
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, REVERSIBLE_HEAD)
+                )
                 await connection.commit()
             async with engine.begin() as connection:
                 column_default = (

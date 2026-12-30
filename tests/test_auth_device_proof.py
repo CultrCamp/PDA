@@ -1014,7 +1014,9 @@ def test_auth_proof_jti_migration_up_down_round_trip(
                 )
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "9f3b7c2e5a81")
+                )
                 await connection.commit()
             async with engine.connect() as connection:
                 columns = {

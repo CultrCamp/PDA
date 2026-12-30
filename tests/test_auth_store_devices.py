@@ -69,7 +69,13 @@ async def _load_audits(
     assert sessions is not None
     async with sessions() as session:
         rows = (
-            (await session.execute(select(auth_audit).order_by(auth_audit.c.id)))
+            (
+                await session.execute(
+                    select(auth_audit)
+                    .where(auth_audit.c.event != "auth.migrated")
+                    .order_by(auth_audit.c.id)
+                )
+            )
             .mappings()
             .all()
         )

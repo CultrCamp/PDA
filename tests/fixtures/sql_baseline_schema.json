@@ -11,7 +11,6 @@
   "auth_proof_jti",
   "auth_revocation",
   "auth_session",
-  "auth_state",
   "character_activation",
   "character_bundle",
   "character_registration",
@@ -535,26 +534,6 @@
   [
    "auth_session_version_not_null",
    "auth_session"
-  ],
-  [
-   "auth_state_pkey",
-   "auth_state"
-  ],
-  [
-   "auth_state_singleton_check",
-   "auth_state"
-  ],
-  [
-   "auth_state_singleton_not_null",
-   "auth_state"
-  ],
-  [
-   "auth_state_state_check",
-   "auth_state"
-  ],
-  [
-   "auth_state_state_not_null",
-   "auth_state"
   ],
   [
    "character_activation_active_version_check",
@@ -5567,10 +5546,6 @@
    "auth_session"
   ],
   [
-   "auth_state_pkey",
-   "auth_state"
-  ],
-  [
    "character_activation_pkey",
    "character_activation"
   ],
@@ -7076,18 +7051,6 @@
    "auth_session",
    "version",
    "integer",
-   "NO"
-  ],
-  [
-   "auth_state",
-   "singleton",
-   "boolean",
-   "NO"
-  ],
-  [
-   "auth_state",
-   "state",
-   "jsonb",
    "NO"
   ],
   [
@@ -12425,5 +12388,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "69692e86cd353aa21c17a5d39ed554350f082b2e63c1ae61978b0db74806337a"
+ "definitions_digest": "dd1545aade8e312279b7e330adee34a4c238cfaadf59b667bf50be7ce2449fad"
 }

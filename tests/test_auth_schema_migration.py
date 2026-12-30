@@ -54,8 +54,8 @@ def _downgrade_to(sync_connection, revision: str) -> None:
 
 def test_schema_metadata_declares_normalized_auth_tables() -> None:
     assert "auth_identity" not in metadata.tables
+    assert "auth_state" not in metadata.tables
     assert NEW_AUTH_TABLES <= set(metadata.tables)
-    assert set(metadata.tables["auth_state"].c.keys()) == {"singleton", "state"}
     assert {"display_name", "updated_at"} <= set(metadata.tables["owner"].c.keys())
     assert {
         "device_id",
@@ -580,7 +580,9 @@ def test_auth_schema_migration_downgrade_preserves_existing_data(
                 assert audit.occurred_at == audit_occurred_at
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "c4a9e2f7b1d6")
+                )
                 await connection.commit()
             async with engine.begin() as connection:
                 await assert_preserved(connection)
@@ -668,7 +670,9 @@ def test_auth_schema_migration_downgrade_preserves_existing_data(
             assert owner.event_sequence == 0
 
             async with engine.connect() as connection:
-                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "c4a9e2f7b1d6")
+                )
                 await connection.commit()
             async with engine.connect() as connection:
                 restored_tables = await connection.run_sync(

@@ -18,7 +18,6 @@ from sqlalchemy.exc import IntegrityError
 
 from pda_persistence.alembic_runner import (
     apply_migrations,
-    head_revision,
     migration_config,
 )
 from pda_persistence.db import (
@@ -141,7 +140,15 @@ async def _migration_exercise(dsn: str) -> None:
                     schema_version=1,
                 )
             )
-        assert await apply_migrations(dsn, Path("migrations")) == [head_revision()]
+        async with engine.connect() as connection:
+
+            def upgrade_to_reversible_head(sync_connection) -> None:
+                cfg = migration_config()
+                cfg.attributes["connection"] = sync_connection
+                command.upgrade(cfg, "9f3b7c2e5a81")
+
+            await connection.run_sync(upgrade_to_reversible_head)
+            await connection.commit()
         async with sessions() as session:
             row = (
                 (

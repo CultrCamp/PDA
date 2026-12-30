@@ -54,7 +54,7 @@ _NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
 
 @asynccontextmanager
 async def _env(
-    dsn: str, *, seed_owner: bool = True
+    dsn: str, *, seed_owner: bool = True, revision: str = "head"
 ) -> AsyncGenerator[
     tuple[
         PostgresNotificationStore,
@@ -63,7 +63,10 @@ async def _env(
         datetime,
     ]
 ]:
-    assert await apply_migrations(dsn, Path("migrations")) != []
+    if revision == "head":
+        assert await apply_migrations(dsn, Path("migrations")) != []
+    else:
+        await _upgrade_to(dsn, revision)
     owner_id = uuid4()
     cipher = ChatCipher({1: bytes(range(32))}, 1)
     engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=10.0)
@@ -1086,7 +1089,7 @@ def test_migration_updates_delivery_status_and_heartbeat_role(
 
 
 async def _exercise_migration_constraints(dsn: str) -> None:
-    async with _env(dsn) as (store, sessions, owner_id, now):
+    async with _env(dsn, revision="9f3b7c2e5a81") as (store, sessions, owner_id, now):
         notification, _ = await store.create(owner_id, _notification(), now)
         await store.record_delivery(
             owner_id,
@@ -1167,6 +1170,22 @@ async def _exercise_migration_constraints(dsn: str) -> None:
                     await savepoint.rollback()
         finally:
             await engine.dispose()
+
+
+async def _upgrade_to(dsn: str, revision: str) -> None:
+    engine = create_engine(dsn)
+    try:
+        async with engine.connect() as connection:
+
+            def upgrade(sync_connection) -> None:
+                cfg = migration_config()
+                cfg.attributes["connection"] = sync_connection
+                command.upgrade(cfg, revision)
+
+            await connection.run_sync(upgrade)
+            await connection.commit()
+    finally:
+        await engine.dispose()
 
 
 def _downgrade_to(sync_connection, revision: str) -> None:

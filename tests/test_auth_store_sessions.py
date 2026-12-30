@@ -863,7 +863,11 @@ async def _exercise_contract(backend: Backend) -> None:
             revocations = (
                 (await connection.execute(select(auth_revocation.c.id))).scalars().all()
             )
-            audits = (await connection.execute(select(auth_audit.c.id))).scalars().all()
+            audits = (
+                await connection.execute(
+                    select(auth_audit.c.id).where(auth_audit.c.event != "auth.migrated")
+                )
+            ).scalars().all()
         assert len(revocations) == 1
         assert len(audits) == 1
 
