@@ -36,7 +36,15 @@ def _package_sources() -> list[Path]:
 
 def test_logging_package_imports_and_ships_py_typed() -> None:
     module = importlib.import_module("pda_logging")
-    assert module.__all__ == []
+    assert module.__all__ == [
+        "ENVELOPE_FIELD_ORDER",
+        "SCHEMA_VERSION",
+        "EventEnvelope",
+        "LogLevel",
+        "format_utc_timestamp",
+        "normalize_level",
+        "parse_level",
+    ]
     assert (PACKAGE_SRC / "py.typed").is_file()
 
 
