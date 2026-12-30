@@ -21,7 +21,8 @@ HTTP_HOST = "mcp.example.test"
 
 def _app_with_store(
     widget_definitions: list[dict[str, object]] | None = None,
-) -> tuple[TestClient, UUID, InMemoryIntegrationStore]:
+    tool_definitions: list[dict[str, object]] | None = None,
+) -> tuple[TestClient, UUID, InMemoryIntegrationStore, MCPManager]:
     owner_id = uuid4()
 
     async def authorize(request: Request):
@@ -36,11 +37,16 @@ def _app_with_store(
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
     )
-
-    async def discover(integration, config):
-        return [
+    tools = (
+        tool_definitions
+        if tool_definitions is not None
+        else [
             {"inputSchema": {"type": "object"}, "name": "status", "description": "read"}
         ]
+    )
+
+    async def discover(integration, config):
+        return list(tools)
 
     definitions = (
         widget_definitions
@@ -60,11 +66,11 @@ def _app_with_store(
     manager.discover = discover
     manager.discover_widgets = widgets
     install_integrations(app, authorize, manager=manager)
-    return TestClient(app, base_url=ORIGIN), owner_id, store
+    return TestClient(app, base_url=ORIGIN), owner_id, store, manager
 
 
 def _app() -> tuple[TestClient, UUID]:
-    client, owner_id, _store = _app_with_store()
+    client, owner_id, _store, _manager = _app_with_store()
     return client, owner_id
 
 
@@ -139,7 +145,7 @@ def test_integration_crud_auto_discovers_widgets_without_capability_option() -> 
 
 
 def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() -> None:
-    client, owner_id, store = _app_with_store(
+    client, owner_id, store, _manager = _app_with_store(
         [
             {
                 "widget_id": "plain-card",
@@ -367,16 +373,6 @@ def test_stdio_cwd_must_be_allowlisted() -> None:
 
 
 def test_integration_manifest_refresh_rediscovers_tools_and_widgets() -> None:
-    owner_id = uuid4()
-
-    async def authorize(request: Request):
-        if request.method != "GET" and request.headers.get("origin") != ORIGIN:
-            raise HTTPException(403)
-        return owner_id
-
-    app = create_app(authorize=authorize, origin=ORIGIN)
-    store = InMemoryIntegrationStore()
-    manager = MCPManager(store)
     discovered_tools: list[dict[str, object]] = [
         {"inputSchema": {"type": "object"}, "name": "status", "description": "read"}
     ]
@@ -387,18 +383,11 @@ def test_integration_manifest_refresh_rediscovers_tools_and_widgets() -> None:
             "template": "<p>{{ state }}</p>",
         }
     ]
+    client, _owner, _store, manager = _app_with_store(
+        discovered_widgets, discovered_tools
+    )
 
-    async def discover(integration, config):
-        return list(discovered_tools)
-
-    async def widgets(integration, config):
-        return list(discovered_widgets)
-
-    manager.discover = discover
-    manager.discover_widgets = widgets
-    install_integrations(app, authorize, manager=manager)
-
-    with TestClient(app, base_url=ORIGIN) as client:
+    with client:
         created = client.post(
             "/api/v1/integrations", json=_http_body(), headers=_headers(client)
         )

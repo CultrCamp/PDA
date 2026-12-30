@@ -241,7 +241,7 @@ def install_integrations(
     async def refresh_integration(
         request: Request, integration_id: UUID, owner_id: UUID = Owner
     ) -> Integration:
-        return await _manager(request).connect(owner_id, integration_id)
+        return await _manager(request).refresh(owner_id, integration_id)
 
     @app.patch("/api/v1/integrations/{integration_id}")
     async def update_integration(

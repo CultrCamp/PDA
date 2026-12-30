@@ -40,10 +40,20 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
       timeout: 20_000,
     });
     await expect(bundled.getByText("clock.convert", { exact: true })).toBeVisible();
-    await bundled.getByRole("button", { name: "매니페스트 다시 읽기" }).click();
+    const refreshManifest = bundled.getByRole("button", {
+      name: "매니페스트 다시 읽기",
+    });
+    const toolsReload = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        /\/api\/v1\/integrations\/[^/]+\/tools$/.test(response.url()),
+    );
+    await refreshManifest.click();
     await expect(
       page.getByRole("status").filter({ hasText: "매니페스트를 다시 읽었습니다" }),
     ).toBeVisible({ timeout: 20_000 });
+    expect((await toolsReload).ok()).toBe(true);
+    await expect(refreshManifest).toBeEnabled({ timeout: 20_000 });
     await expect(bundled.getByText("clock.now", { exact: true })).toBeVisible({
       timeout: 20_000,
     });

@@ -893,13 +893,18 @@ class MCPManager:
             await self._refresh(stored)
         return stored
 
-    async def connect(self, owner_id: UUID, integration_id: UUID) -> Integration:
+    async def refresh(self, owner_id: UUID, integration_id: UUID) -> Integration:
+        """Re-read an enabled integration's manifest (tools and widgets)."""
         integration = await self.repository.get_integration(owner_id, integration_id)
         if not integration.enabled:
             raise MCPServerUnavailable("integration_disabled")
         await self.connector(integration)
         await self._refresh(integration)
         return integration
+
+    async def connect(self, owner_id: UUID, integration_id: UUID) -> Integration:
+        """Connect and refresh an integration (compatibility alias)."""
+        return await self.refresh(owner_id, integration_id)
 
     async def snapshot(
         self, owner_id: UUID, integration_id: UUID
@@ -955,9 +960,7 @@ class MCPManager:
                     raise SchemaError("schema_invalid")
                 raw_output = item.get("outputSchema")
                 output_schema = (
-                    validate_tool_schema(raw_output)
-                    if raw_output is not None
-                    else None
+                    validate_tool_schema(raw_output) if raw_output is not None else None
                 )
             except SchemaError as exc:
                 rejected_schemas.add(name)
