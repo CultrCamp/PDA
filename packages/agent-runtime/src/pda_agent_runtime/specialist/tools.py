@@ -754,9 +754,13 @@ class RoleToolBridge:
                 and result.get("isError") is True
                 and isinstance(result.get("content"), list)
             ):
+                visible_error: dict[str, JsonValue] = {
+                    "isError": True,
+                    "content": result["content"],
+                }
                 redacted = strip_sensitive_keys(
                     redact_allowlisted(
-                        result,
+                        visible_error,
                         {"isError", "content", "type", "text"},
                     )
                 )

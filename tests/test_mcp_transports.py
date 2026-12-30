@@ -3350,7 +3350,10 @@ def test_http_tools_list_cache_respects_ttl_bypass_and_auth_context() -> None:
             timeout=5.0,
         )
         assert [t["name"] for t in await other.list_tools()] == ["cached"]
-        assert len(calls) == 4
+        assert len(calls) == 5
+        assert len(
+            [r for r in calls if _request_body(r).get("method") == "tools/list"]
+        ) == 3
 
     asyncio.run(exercise())
 
@@ -3535,7 +3538,7 @@ def test_http_widgets_list_returns_widgets_and_maps_other_errors() -> None:
     asyncio.run(exercise())
 
 
-def test_http_era_cache_is_keyed_by_origin_and_reset_clears_caches() -> None:
+def test_http_era_cache_is_keyed_by_endpoint_and_auth_and_reset_clears_caches() -> None:
     async def exercise() -> None:
         calls: list[httpx2.Request] = []
 
@@ -3569,6 +3572,14 @@ def test_http_era_cache_is_keyed_by_origin_and_reset_clears_caches() -> None:
         )
         await first.list_tools()
         assert discover_count() == 1
+        same_key = StreamableHttpTransport(
+            _integration(),
+            transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+            timeout=5.0,
+        )
+        await same_key.list_tools()
+        assert discover_count() == 1
         same_origin = StreamableHttpTransport(
             _integration(endpoint="https://mcp.example.test/other"),
             transport=httpx2.MockTransport(handler),
@@ -3576,7 +3587,16 @@ def test_http_era_cache_is_keyed_by_origin_and_reset_clears_caches() -> None:
             timeout=5.0,
         )
         await same_origin.list_tools()
-        assert discover_count() == 1
+        assert discover_count() == 2
+        other_auth = StreamableHttpTransport(
+            _integration(auth_type="bearer"),
+            secret="other-secret",
+            transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+            timeout=5.0,
+        )
+        await other_auth.list_tools()
+        assert discover_count() == 3
         different_origin = StreamableHttpTransport(
             _integration(endpoint="https://mcp2.example.test/mcp"),
             transport=httpx2.MockTransport(handler),
@@ -3584,10 +3604,10 @@ def test_http_era_cache_is_keyed_by_origin_and_reset_clears_caches() -> None:
             timeout=5.0,
         )
         await different_origin.list_tools()
-        assert discover_count() == 2
+        assert discover_count() == 4
         reset_transport_caches()
         await first.list_tools()
-        assert discover_count() == 3
+        assert discover_count() == 5
 
     asyncio.run(exercise())
 
@@ -3954,6 +3974,128 @@ def test_http_cached_latest_32022_rediscovery_falls_back_to_legacy() -> None:
     asyncio.run(exercise())
 
 
+def test_http_legacy_session_id_isolated_per_endpoint_and_auth() -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        def expected_session(request: httpx2.Request) -> str:
+            authorization = request.headers.get("authorization") or ""
+            return f"session:{request.url.path}:{authorization}"
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            body = _request_body(request)
+            method = body.get("method")
+            session = expected_session(request)
+            if method == "server/discover":
+                return httpx2.Response(404, content=b"")
+            if method == "initialize":
+                return _jsonrpc_result(
+                    request,
+                    dict(_LEGACY_INITIALIZE),
+                    headers={MCP_SESSION_ID_HEADER: session},
+                )
+            if method == "notifications/initialized":
+                assert (
+                    request.headers.get(MCP_SESSION_ID_HEADER.lower())
+                    == session
+                )
+                return httpx2.Response(202, content=b"")
+            if method == "tools/list":
+                assert (
+                    request.headers.get(MCP_SESSION_ID_HEADER.lower())
+                    == session
+                )
+                return _jsonrpc_result(
+                    request,
+                    {
+                        "tools": [
+                            {
+                                "name": session,
+                                "inputSchema": {"type": "object"},
+                            }
+                        ]
+                    },
+                )
+            raise AssertionError(method)
+
+        def build(
+            endpoint: str, secret: str
+        ) -> tuple[Integration, StreamableHttpTransport]:
+            integration = _integration(
+                endpoint=endpoint, auth_type="bearer"
+            )
+            return integration, StreamableHttpTransport(
+                integration,
+                secret=secret,
+                transport=httpx2.MockTransport(handler),
+                validator=_public_validator(),
+                timeout=5.0,
+            )
+
+        first_integration, first = build(
+            "https://mcp.example.test/mcp", "token-a"
+        )
+        _second_integration, second = build(
+            "https://mcp.example.test/mcp", "token-b"
+        )
+        _third_integration, third = build(
+            "https://mcp.example.test/other", "token-a"
+        )
+        expected = [
+            "session:/mcp:Bearer token-a",
+            "session:/mcp:Bearer token-b",
+            "session:/other:Bearer token-a",
+        ]
+        for transport, session in zip(
+            (first, second, third), expected, strict=True
+        ):
+            tools = await transport.list_tools()
+            assert [tool["name"] for tool in tools] == [session]
+        init_requests = [
+            request
+            for request in calls
+            if _request_body(request).get("method") == "initialize"
+        ]
+        assert len(init_requests) == 3
+        tools_requests = [
+            request
+            for request in calls
+            if _request_body(request).get("method") == "tools/list"
+        ]
+        assert [
+            request.headers.get(MCP_SESSION_ID_HEADER.lower())
+            for request in tools_requests
+        ] == expected
+
+        from pda_mcp import transports as transports_module
+
+        transports_module.close_integration_transport(first_integration)
+        first_again = StreamableHttpTransport(
+            first_integration,
+            secret="token-a",
+            transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+            timeout=5.0,
+        )
+        assert [
+            tool["name"] for tool in await first_again.list_tools()
+        ] == [expected[0]]
+        assert (
+            len(
+                [
+                    request
+                    for request in calls
+                    if _request_body(request).get("method")
+                    == "initialize"
+                ]
+            )
+            == 4
+        )
+
+    asyncio.run(exercise())
+
+
 def test_transports_reexports_protocol_and_stdio_contracts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3970,10 +4112,7 @@ def test_transports_reexports_protocol_and_stdio_contracts(
         is stdio.validate_cwd_registration
     )
     assert transports.validate_cwd_runtime is stdio.validate_cwd_runtime
-    assert (
-        transports.close_integration_transport
-        is stdio.close_integration_transport
-    )
+    assert callable(transports.close_integration_transport)
     assert transports.reset_stdio_processes is stdio.reset_stdio_processes
     assert StreamableHttpTransport.supports_tool_schema is True
     assert StreamableHttpTransport.supports_list_tools_bypass is True

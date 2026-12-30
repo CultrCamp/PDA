@@ -73,10 +73,12 @@ from pda_mcp.protocol import (
 )
 from pda_mcp.stdio import (
     StdioTransport,
-    close_integration_transport,
     reset_stdio_processes,
     validate_cwd_registration,
     validate_cwd_runtime,
+)
+from pda_mcp.stdio import (
+    close_integration_transport as _close_stdio_integration_transport,
 )
 from pda_security.safe_destination import (
     PinnedTransport,
@@ -100,7 +102,7 @@ _BARE_ERA_RECOVERY_STATUSES = frozenset({400, 404, 405})
 
 _OAUTH2_TOKEN_CACHE: dict[tuple[str, str, str, str, str], tuple[str, float]] = {}
 _HTTP_RESPONSE_CACHE = ResponseCache()
-_ERA_CACHE: dict[tuple[str, str, int], _EraState] = {}
+_ERA_CACHE: dict[tuple[tuple[str, str, int], str, str], _EraState] = {}
 _ID_COUNTER = itertools.count(1)
 
 
@@ -421,6 +423,13 @@ class StreamableHttpTransport:
             ensure_ascii=False,
         )
         return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _era_cache_key(self) -> tuple[tuple[str, str, int], str, str]:
+        return (
+            _origin_key(self.endpoint),
+            self.endpoint,
+            self._auth_context_key(),
+        )
 
     def _oauth_retry_eligible(self) -> bool:
         return (
@@ -920,7 +929,7 @@ class StreamableHttpTransport:
         return state
 
     async def _discover_era(self) -> _EraState:
-        origin = _origin_key(self.endpoint)
+        cache_key = self._era_cache_key()
         latest_state = _EraState(
             era="latest",
             version=PROTOCOL_VERSION_LATEST,
@@ -958,7 +967,7 @@ class StreamableHttpTransport:
                         jsonrpc_code=code,
                     )
                 if code in RECOGNIZED_LATEST_ERRORS:
-                    _ERA_CACHE[origin] = latest_state
+                    _ERA_CACHE[cache_key] = latest_state
                     raise TransportUnavailable(
                         jsonrpc_error_code_to_transport_code(code),
                         http_status=outcome.status,
@@ -983,15 +992,15 @@ class StreamableHttpTransport:
     async def _ensure_era(
         self, *, force: bool = False
     ) -> tuple[_EraState, bool]:
-        origin = _origin_key(self.endpoint)
+        cache_key = self._era_cache_key()
         if force:
-            _ERA_CACHE.pop(origin, None)
+            _ERA_CACHE.pop(cache_key, None)
         else:
-            cached = _ERA_CACHE.get(origin)
+            cached = _ERA_CACHE.get(cache_key)
             if cached is not None:
                 return cached, True
         state = await self._discover_era()
-        _ERA_CACHE[origin] = state
+        _ERA_CACHE[cache_key] = state
         return state, False
 
     async def _request_method(
@@ -1004,7 +1013,7 @@ class StreamableHttpTransport:
         initial_state: _EraState | None = None,
         initial_cached: bool | None = None,
     ) -> tuple[_HttpOutcome, _EraState, bool]:
-        origin = _origin_key(self.endpoint)
+        cache_key = self._era_cache_key()
         if initial_state is not None and initial_cached is not None:
             state = initial_state
             cached = initial_cached
@@ -1057,7 +1066,7 @@ class StreamableHttpTransport:
                     for version in supported
                 ):
                     retried = True
-                    _ERA_CACHE.pop(origin, None)
+                    _ERA_CACHE.pop(cache_key, None)
                     state, cached = await self._ensure_era(force=True)
                     continue
                 return outcome, state, cached
@@ -1331,6 +1340,16 @@ class StreamableHttpTransport:
                     )
             result = self._raise_for_outcome(outcome, method="tools/call")
             return parse_call_tool_result(result)
+
+
+def close_integration_transport(integration: Integration) -> None:
+    """Close STDIO processes and evict cached HTTP era/session state."""
+    endpoint = integration.endpoint
+    if endpoint:
+        stale_keys = [key for key in _ERA_CACHE if key[1] == endpoint]
+        for key in stale_keys:
+            _ERA_CACHE.pop(key, None)
+    _close_stdio_integration_transport(integration)
 
 
 def build_transport(

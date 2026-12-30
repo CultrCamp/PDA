@@ -433,6 +433,7 @@ def test_specialist_bridge_preserves_non_object_and_visible_tool_error() -> None
             "error": {
                 "isError": True,
                 "content": [{"type": "text", "text": "bounded failure"}],
+                "debug": "must-not-leak",
             },
         }
         for name, value in results.items():
@@ -491,7 +492,13 @@ def test_specialist_bridge_preserves_non_object_and_visible_tool_error() -> None
             if name == "list":
                 assert payload["result"] == ["a", {"keep": 1}]
             else:
-                assert payload["result"] == results["error"]
+                assert payload["result"] == {
+                    "isError": True,
+                    "content": [
+                        {"type": "text", "text": "bounded failure"}
+                    ],
+                }
                 assert "bounded failure" in content
+                assert "must-not-leak" not in content
 
     asyncio.run(exercise())
