@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -25,7 +25,11 @@ from pda_mcp.model import (
     WidgetOrigin,
     WidgetSpec,
 )
-from pda_mcp.registry import MCPToolArguments, mcp_payload, validate_tool_output
+from pda_mcp.registry import (
+    MCPToolArguments,
+    mcp_arguments,
+    validated_tool_output,
+)
 from pda_security.tools import (
     Effect,
     RegisteredTool,
@@ -66,13 +70,13 @@ def _invoke(
 ) -> _Invoke:
     async def call(arguments: ToolArguments, trace: Trace) -> dict[str, Any]:
         del trace
-        payload = mcp_payload(arguments)
+        tool_arguments = mcp_arguments(arguments)
         try:
             result = await manager.call_tool(
                 owner_id,
                 integration.id,
                 item.name,
-                payload,
+                tool_arguments,
                 expected_integration=integration,
                 expected_tool=item,
                 expected_effect=effective_effect,
@@ -91,8 +95,7 @@ def _invoke(
             # Post-dispatch transport failures must keep unknown-outcome
             # semantics; ToolService records them as tool_adapter_failed.
             raise
-        validate_tool_output(item, result)
-        return dict(result)
+        return cast(dict[str, Any], validated_tool_output(item, result))
 
     return call
 

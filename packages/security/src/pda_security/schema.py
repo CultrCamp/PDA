@@ -45,27 +45,48 @@ _ANNOTATIONS = frozenset(
         "format",
     }
 )
-_UNSUPPORTED = frozenset(
+_SUPPORTED_KEYWORDS = frozenset(
     {
-        "patternProperties",
-        "dependentRequired",
-        "dependentSchemas",
-        "propertyNames",
-        "if",
-        "then",
-        "else",
-        "contains",
-        "minContains",
-        "maxContains",
-        "unevaluatedProperties",
-        "unevaluatedItems",
-        "$dynamicRef",
-        "$recursiveRef",
-        "$recursiveAnchor",
-        "$dynamicAnchor",
-        "contentEncoding",
-        "contentMediaType",
-        "contentSchema",
+        "$schema",
+        "$id",
+        "$comment",
+        "$anchor",
+        "$defs",
+        "definitions",
+        "$ref",
+        "title",
+        "description",
+        "default",
+        "examples",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+        "format",
+        "type",
+        "enum",
+        "const",
+        "properties",
+        "additionalProperties",
+        "required",
+        "items",
+        "prefixItems",
+        "anyOf",
+        "oneOf",
+        "allOf",
+        "not",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "minProperties",
+        "maxProperties",
+        "pattern",
+        "uniqueItems",
     }
 )
 
@@ -189,7 +210,7 @@ class _SchemaValidator:
             return
         self._visited.add(node_id)
         schema = cast(Mapping[str, object], node)
-        if any(key in _UNSUPPORTED for key in schema):
+        if any(key not in _SUPPORTED_KEYWORDS for key in schema):
             raise SchemaError("schema_unsupported")
         ref = schema.get("$ref")
         if ref is not None:

@@ -5,12 +5,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import secrets
 from collections.abc import AsyncGenerator
 from importlib.resources import files
+from pathlib import Path
 from uuid import uuid4
 
+import httpx2
 import pytest
 
+from pda_agent_runtime.llm_gateway import LLMGatewayBusy
+from pda_agent_runtime.llm_slot import LLMSlotStore
+from pda_agent_runtime.provider_router import compute_key_scope_hash
 from pda_agent_runtime.tool_widget import (
     MAX_DESCRIPTION_CHARS,
     MAX_TEMPLATE_BYTES,
@@ -23,6 +29,12 @@ from pda_agent_runtime.tool_widget import (
     load_tool_widget_prompt_bundle,
     parse_tool_widget_template,
 )
+from pda_persistence.providers import (
+    InMemoryProviderStore,
+    ProviderCreateRecord,
+    UsagePolicyConfig,
+)
+from pda_persistence.settings import ChatCipher
 from pda_providers.llm import (
     LLMCompleted,
     LLMEvent,
@@ -30,7 +42,9 @@ from pda_providers.llm import (
     LLMRequest,
     LLMRequestCancelled,
     LLMTextDelta,
+    LLMUsage,
 )
+from pda_worker.runtime import build_router_from_provider_store
 
 
 class _Route:
@@ -50,7 +64,8 @@ class _Router:
             if kind == "text":
                 yield LLMTextDelta(request.request_id, item[1])
             elif kind == "done":
-                yield LLMCompleted(request.request_id)
+                usage = item[1] if len(item) > 1 else None
+                yield LLMCompleted(request.request_id, usage=usage)
             elif kind == "cancel":
                 raise LLMRequestCancelled("cancelled")
 
@@ -132,12 +147,12 @@ def test_parse_tool_widget_template_accepts_only_strict_template_json() -> None:
         template
     )
     fenced = f'```json\n{{"template": {json.dumps(template)}}}\n```'
-    assert parse_tool_widget_template(fenced).template == template
 
     for invalid in (
         "",
         "not json",
         "[]",
+        fenced,
         '{"template":"x","extra":"y"}',
         "{}",
         '{"template":""}',
@@ -150,15 +165,16 @@ def test_parse_tool_widget_template_accepts_only_strict_template_json() -> None:
 
 def test_tool_widget_caller_streams_through_router_and_parses_template() -> None:
     async def exercise() -> None:
+        usage = LLMUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
         router = _Router(
             [
                 ("text", '{"template":'),
                 ("text", '"<p>{{ state }}</p>"}'),
-                ("done",),
+                ("done", usage),
             ]
         )
         caller = ToolWidgetCaller(router)
-        template = await caller(
+        result = await caller(
             ToolWidgetInput(
                 tool_name="clock.now",
                 description="Read the clock",
@@ -169,12 +185,109 @@ def test_tool_widget_caller_streams_through_router_and_parses_template() -> None
                 },
             )
         )
-        assert template == "<p>{{ state }}</p>"
+        assert result.template == "<p>{{ state }}</p>"
+        assert result.usage == usage
         assert len(router.requests) == 1
         request = router.requests[0]
         assert request.model == "neutral-model"
         assert [message.role for message in request.messages] == ["system", "user"]
         assert request.tools == ()
+
+    asyncio.run(exercise())
+
+
+def _sse(content: str) -> httpx2.Response:
+    payload = json.dumps(
+        {"choices": [{"delta": {"content": content}}]}, ensure_ascii=False
+    )
+    return httpx2.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=f"data: {payload}\n\ndata: [DONE]\n\n",
+    )
+
+
+def test_tool_widget_caller_uses_registered_router_and_single_slot(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        owner_id = uuid4()
+        store = InMemoryProviderStore(
+            ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
+        )
+        endpoint = "https://llm.example.test/v1"
+        secret = "sk-neutral-secret"
+        created = await store.create_provider(
+            owner_id,
+            ProviderCreateRecord(
+                provider_key="neutral-llm",
+                adapter_type="openai_compatible",
+                endpoint=endpoint,
+                capabilities=["llm"],
+                capability_models={"llm": "neutral-model"},
+                api_key=secret,
+                key_scope_hash=compute_key_scope_hash(endpoint, secret),
+                timeout_seconds=10.0,
+                is_default=True,
+                enabled=True,
+                allow_fallback=False,
+                fallback_order=0,
+                usage_policy=UsagePolicyConfig(),
+            ),
+        )
+        seen: list[dict[str, object]] = []
+
+        def upstream(request: httpx2.Request) -> httpx2.Response:
+            seen.append(json.loads(request.content))
+            return _sse('{"template":"<p>{{ state }}</p>"}')
+
+        slot_root = tmp_path / "slots"
+        slot_root.mkdir()
+        router = await build_router_from_provider_store(
+            store,
+            owner_id,
+            slot_root=slot_root,
+            transport=httpx2.MockTransport(upstream),
+            connect_timeout_seconds=10.0,
+            include_stream_usage=True,
+            initialize_missing_slots=True,
+        )
+        caller = ToolWidgetCaller(router)
+        result = await caller(
+            ToolWidgetInput(
+                tool_name="clock.now",
+                description="Read the clock",
+                input_schema={"type": "object"},
+                output_schema={
+                    "type": "object",
+                    "properties": {"state": {"type": "string"}},
+                },
+            )
+        )
+        assert result.template == "<p>{{ state }}</p>"
+        assert len(seen) == 1
+        assert seen[0]["model"] == "neutral-model"
+        messages = seen[0]["messages"]
+        assert isinstance(messages, list)
+        assert [message["role"] for message in messages] == ["system", "user"]
+        assert messages[1]["content"].startswith("Untrusted tool metadata")
+        assert secret not in json.dumps(seen[0])
+
+        slot_store = LLMSlotStore(
+            slot_root / str(created.id), subscription_id=created.id
+        )
+        with slot_store.locked() as slot:
+            assert slot is not None
+            assert slot.claim(uuid4()) is not None
+        with pytest.raises(LLMGatewayBusy):
+            await caller(
+                ToolWidgetInput(
+                    tool_name="clock.now",
+                    description="Read the clock",
+                    input_schema={"type": "object"},
+                    output_schema={"type": "object"},
+                )
+            )
 
     asyncio.run(exercise())
 

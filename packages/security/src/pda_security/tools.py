@@ -396,6 +396,8 @@ class ToolAudit(Model):
     # Backward-compatible principal attribution; legacy records default to owner/user.
     role: str = "owner"
     source: Literal["user", "agent"] = "user"
+    # Optional sanitized audit details (hashes, usage, outcome codes; no raw data).
+    metadata: dict[str, JsonValue] | None = None
 
     @model_validator(mode="after")
     def _approved_only_in_legacy(self) -> ToolAudit:

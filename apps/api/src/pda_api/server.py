@@ -163,6 +163,7 @@ from pda_security.tools import (
     IMMUTABLE_DENY,
     Effect,
     Principal,
+    ToolAudit,
     ToolDefinition,
     ToolError,
     ToolRegistry,
@@ -621,9 +622,12 @@ def create_server_app(
             integration_store = PostgresIntegrationStore(sessions, chat_cipher)
             mcp_cwd_allowlist = frozenset(config.mcp_cwd_allowlist)
 
+            async def record_widget_audit(audit: ToolAudit) -> None:
+                await tool_store.record(audit)
+
             async def generate_tool_widget(
                 integration: Integration, tool: IntegrationTool
-            ) -> str | None:
+            ) -> object:
                 if tool.input_schema is None or tool.output_schema is None:
                     return None
                 try:
@@ -672,6 +676,7 @@ def create_server_app(
                     allow_private_network=config.allow_private_network,
                 ),
                 widget_generator=generate_tool_widget,
+                widget_audit=record_widget_audit,
             )
             widget_engine = WidgetEngine(integration_store)
             app.state.widget_engine = widget_engine

@@ -27,6 +27,7 @@ from pda_providers.llm import (
     LLMRequest,
     LLMRequestCancelled,
     LLMTextDelta,
+    LLMUsage,
 )
 
 MAX_TOOL_WIDGET_RESPONSE_CHARS = 70000
@@ -50,6 +51,7 @@ class ToolWidgetInput:
 @dataclass(frozen=True, slots=True)
 class ToolWidgetTemplate:
     template: str
+    usage: LLMUsage | None = None
 
 
 def load_tool_widget_prompt_bundle(
@@ -128,10 +130,6 @@ def build_tool_widget_request(
 
 def parse_tool_widget_template(text: str) -> ToolWidgetTemplate:
     raw = text.strip()
-    if raw.startswith("```") and raw.endswith("```"):
-        lines = raw.splitlines()
-        if len(lines) >= 2 and lines[-1].strip() == "```":
-            raw = "\n".join(lines[1:-1]).strip()
     try:
         payload = json.loads(raw)
     except ValueError as exc:
@@ -170,7 +168,7 @@ class ToolWidgetCaller:
         self._router = router
         self._max_chars = max_chars
 
-    async def __call__(self, item: ToolWidgetInput) -> str:
+    async def __call__(self, item: ToolWidgetInput) -> ToolWidgetTemplate:
         request = build_tool_widget_request(
             uuid4(),
             self._router.primary.model,
@@ -192,7 +190,11 @@ class ToolWidgetCaller:
                             )
                         parts.append(event.text)
                     elif isinstance(event, LLMCompleted):
-                        return parse_tool_widget_template("".join(parts)).template
+                        parsed = parse_tool_widget_template("".join(parts))
+                        return ToolWidgetTemplate(
+                            template=parsed.template,
+                            usage=event.usage,
+                        )
         except LLMRequestCancelled as exc:
             raise LLMProviderError("Tool widget generation was cancelled") from exc
         raise LLMProviderError("Tool widget generation ended before completion")

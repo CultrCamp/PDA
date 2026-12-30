@@ -21,28 +21,32 @@ from pda_security.tools import (
 
 
 class MCPToolArguments(ToolArguments):
-    """MCP arguments: server-injected resource scope plus the tool payload."""
+    """MCP arguments: server-injected resource scope plus direct tool arguments."""
 
     model_config = ConfigDict(extra="allow", frozen=True, strict=True)
 
 
-def mcp_payload(arguments: ToolArguments) -> dict[str, object]:
-    """Return the model-provided MCP payload without the server resource scope."""
+def mcp_arguments(arguments: ToolArguments) -> dict[str, object]:
+    """Return model-provided MCP arguments without the server resource scope."""
     dumped = arguments.model_dump(mode="json")
     dumped.pop("resource_id", None)
     return cast(dict[str, object], dumped)
 
 
-def validate_tool_output(item: IntegrationTool, result: object) -> None:
-    """Validate a structured tool result against outputSchema when present."""
-    if item.output_schema is None:
-        return
+def validated_tool_output(
+    item: IntegrationTool, result: object
+) -> dict[str, JsonValue]:
+    """Validate outputSchema when present and return the result as a JSON object."""
+    if item.output_schema is not None:
+        if not isinstance(result, dict):
+            raise ToolOutputInvalid
+        try:
+            validate_instance(result, item.output_schema)
+        except ValueError:
+            raise ToolOutputInvalid from None
     if not isinstance(result, dict):
         raise ToolOutputInvalid
-    try:
-        validate_instance(result, item.output_schema)
-    except ValueError:
-        raise ToolOutputInvalid from None
+    return dict(result)
 
 
 def _invoke(
@@ -50,9 +54,8 @@ def _invoke(
 ) -> Callable[[ToolArguments, Trace], Awaitable[dict[str, JsonValue]]]:
     async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, JsonValue]:
         del trace
-        result = await transport.call_tool(item.name, mcp_payload(arguments))
-        validate_tool_output(item, result)
-        return cast(dict[str, JsonValue], dict(result))
+        result = await transport.call_tool(item.name, mcp_arguments(arguments))
+        return validated_tool_output(item, result)
 
     return invoke
 
@@ -104,6 +107,6 @@ def build_registered_tools(
 __all__ = [
     "MCPToolArguments",
     "build_registered_tools",
-    "mcp_payload",
-    "validate_tool_output",
+    "mcp_arguments",
+    "validated_tool_output",
 ]

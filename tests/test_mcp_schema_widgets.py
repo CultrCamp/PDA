@@ -14,6 +14,7 @@ import pytest
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.tool_widget import ToolWidgetTemplate
 from pda_mcp.catalog import build_owner_tools, owner_tool_widgets
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
@@ -25,6 +26,7 @@ from pda_mcp.model import (
     IntegrationUpdate,
     WidgetOrigin,
     canonical_hash,
+    template_hash,
 )
 from pda_mcp.registry import build_registered_tools
 from pda_mcp.store import InMemoryIntegrationStore
@@ -33,9 +35,16 @@ from pda_mcp.widgets import WidgetEngine
 from pda_persistence.parts import TextPart, WidgetRecord
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.tools import MemoryToolStore
-from pda_providers.llm import LLMToolCall
+from pda_providers.llm import LLMToolCall, LLMUsage
 from pda_security.service import ToolService
-from pda_security.tools import Effect, Principal, ToolError, ToolRegistry, Trace
+from pda_security.tools import (
+    Effect,
+    Principal,
+    ToolAudit,
+    ToolError,
+    ToolRegistry,
+    Trace,
+)
 from pda_worker.chat import ChatWorker
 from pda_worker.chat_tools import (
     UNTRUSTED_RESULT_PREFIX,
@@ -298,6 +307,179 @@ def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
             "status",
             "plain",
         ]
+
+    asyncio.run(exercise())
+
+
+def test_manager_records_sanitized_widget_generation_audit() -> None:
+    async def exercise() -> None:
+        audits: list[ToolAudit] = []
+        store = InMemoryIntegrationStore()
+        output_schema: dict[str, object] = {
+            "type": "object",
+            "properties": {"state": {"type": "string"}},
+            "required": ["state"],
+        }
+
+        async def discover(integration, config):
+            del integration, config
+            return [
+                {
+                    "name": "status",
+                    "description": "SENSITIVE_DESCRIPTION_SENTINEL",
+                    "inputSchema": {"type": "object"},
+                    "outputSchema": output_schema,
+                }
+            ]
+
+        async def widgets(integration, config):
+            del integration, config
+            return []
+
+        usage = LLMUsage(prompt_tokens=3, completion_tokens=4, total_tokens=7)
+        manager = MCPManager(
+            store,
+            http_allowlist=frozenset({HTTP_HOST}),
+            widget_generator=lambda integration, tool: ToolWidgetTemplate(
+                template="<p>{{ state }}</p>", usage=usage
+            ),
+            widget_audit=audits.append,
+        )
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint=f"https://{HTTP_HOST}/mcp",
+            ),
+        )
+        fingerprint = canonical_hash(
+            {
+                "description": "SENSITIVE_DESCRIPTION_SENTINEL",
+                "input": {"type": "object"},
+                "output": output_schema,
+            }
+        )
+        assert len(audits) == 1
+        audit = audits[0]
+        assert audit.namespace == "widget"
+        assert audit.event == "succeeded"
+        assert audit.code == "widget_generated"
+        assert audit.owner_id == owner
+        assert audit.arguments_hash == fingerprint
+        assert audit.metadata == {
+            "outcome": "succeeded",
+            "schema_fingerprint": fingerprint,
+            "template_hash": template_hash("<p>{{ state }}</p>"),
+            "usage": {
+                "prompt_tokens": 3,
+                "completion_tokens": 4,
+                "total_tokens": 7,
+                "measured": True,
+            },
+        }
+        dumped = audit.model_dump_json()
+        assert "SENSITIVE_DESCRIPTION_SENTINEL" not in dumped
+        assert "<p>{{ state }}</p>" not in dumped
+
+        changed_schema = {
+            "type": "object",
+            "properties": {"state": {"type": "string"}, "extra": {"type": "integer"}},
+        }
+
+        async def discover_changed(integration, config):
+            del integration, config
+            return [
+                {
+                    "name": "status",
+                    "description": "SENSITIVE_DESCRIPTION_SENTINEL",
+                    "inputSchema": {"type": "object"},
+                    "outputSchema": changed_schema,
+                }
+            ]
+
+        def failing(integration, tool):
+            del integration, tool
+            raise RuntimeError("provider busy")
+
+        manager.discover = discover_changed
+        manager.widget_generator = failing
+        await manager.update(owner, created.id, IntegrationUpdate(enabled=True))
+        assert len(audits) == 2
+        failed = audits[1]
+        assert failed.event == "unknown"
+        assert failed.code == "RuntimeError"
+        assert failed.metadata is not None
+        assert failed.metadata["outcome"] == "failed"
+        assert failed.metadata["template_hash"] is None
+        assert failed.metadata["schema_fingerprint"] != fingerprint
+
+        manager.widget_generator = None
+        await manager.update(owner, created.id, IntegrationUpdate(enabled=True))
+        assert len(audits) == 3
+        assert audits[2].code == "generator_unavailable"
+
+    asyncio.run(exercise())
+
+
+def test_schema_invalid_tool_is_rejected_with_tool_schema_invalid_code() -> None:
+    async def exercise() -> None:
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            http_allowlist=frozenset({HTTP_HOST}),
+            transport_factory=lambda _, _secret: MockMCPTransport(),
+        )
+
+        async def discover(integration, config):
+            del integration, config
+            return [
+                {"name": "ok", "inputSchema": {"type": "object"}},
+                {
+                    "name": "bad",
+                    "inputSchema": {
+                        "type": "object",
+                        "$ref": "https://evil.example/schema.json",
+                    },
+                },
+            ]
+
+        async def widgets(integration, config):
+            del integration, config
+            return []
+
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        owner = uuid4()
+        created = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint=f"https://{HTTP_HOST}/mcp",
+            ),
+        )
+        with pytest.raises(ToolError) as excinfo:
+            await manager.call_tool(owner, created.id, "bad", {})
+        assert excinfo.value.code == "tool_schema_invalid"
+
+        # Legacy stored tools without input_schema are rejected before dispatch too.
+        await manager.repository.replace_tools(
+            owner,
+            created.id,
+            [
+                IntegrationTool(
+                    integration_id=created.id,
+                    name="legacy",
+                    input_schema=None,
+                )
+            ],
+        )
+        with pytest.raises(ToolError) as legacy_error:
+            await manager.call_tool(owner, created.id, "legacy", {})
+        assert legacy_error.value.code == "tool_schema_invalid"
 
     asyncio.run(exercise())
 
