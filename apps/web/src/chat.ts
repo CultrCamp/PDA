@@ -1,4 +1,5 @@
 import { csrfToken } from "./authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 import type { OpsDiagnostics } from "./slotDiagnostics";
 import type { CharacterBundle } from "./characters";
 import { isChatEvent, isOwnerEvent } from "./events.ts";
@@ -146,6 +147,7 @@ export async function chatRequest<T>(path: string, options?: RequestInit, timeou
   const headers = new Headers(options?.headers);
   headers.set("X-CSRF-Token", csrfToken());
   const response = await fetch(`/api/v1${path}`, { cache: "no-store", ...options, headers, signal });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as {
       code?: string;

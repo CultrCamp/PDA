@@ -1,3 +1,5 @@
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
+
 export type JobBudgetView = {
   max_tokens: number | null;
   max_time_ms: number | null;
@@ -82,6 +84,7 @@ async function jobRequest<T>(path: string, signal: AbortSignal, timeoutMs = 7000
     headers,
     signal: combined,
   });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { code?: string; message?: string };
     throw new JobRequestError(

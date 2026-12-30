@@ -131,7 +131,7 @@ test("agentic task and infra deep links render their screens and support back na
   }
 });
 
-test("jobs view renders list, empty, error with retry, and denied states", async ({ page }) => {
+test("jobs view renders list, empty, error with retry, and 401 redirects to login", async ({ page }) => {
   let child: ChildProcess | undefined;
   let meta: RealServerMeta | undefined;
   try {
@@ -201,10 +201,10 @@ test("jobs view renders list, empty, error with retry, and denied states", async
     await expect(page.locator(".job-item")).toHaveCount(1);
 
     mode = "denied";
+    await page.context().clearCookies();
     await page.getByRole("button", { name: "새로고침", exact: true }).click();
-    await expect(jobsView).toHaveAttribute("data-async-state", "denied", { timeout: 15000 });
-    await expect(page.getByRole("alert")).toContainText("로그인이 필요합니다.");
-    await expect(page.getByRole("button", { name: "로그인", exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/login$/, { timeout: 15000 });
+    await expect(page.getByRole("button", { name: "Passkey로 로그인", exact: true })).toBeVisible();
   } finally {
     if (child !== undefined && meta !== undefined) {
       stopRealServerHarness(child, meta.workdir);

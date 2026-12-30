@@ -1,5 +1,6 @@
 import { csrfToken } from "./authApi.ts";
 import { ChatRequestError, chatRequest } from "./chat.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type CaptureStreamKind = "conversation" | "agentic_task_run";
 export type CaptureOutcome = "succeeded" | "failed" | "cancelled";
@@ -357,6 +358,7 @@ export async function downloadCaptureExport(
       headers: { "X-CSRF-Token": csrfToken() },
     },
   );
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as {
       code?: string;

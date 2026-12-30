@@ -1,3 +1,5 @@
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
+
 export type RuntimeInfo = {
   readonly debug: boolean;
   readonly git_hash: string | null;
@@ -23,6 +25,7 @@ export async function readRuntimeInfo(
       cache: "no-store",
       signal,
     });
+    if (isSessionExpiredStatus(response.status)) expireSession();
     if (!response.ok) return null;
     const data: unknown = await response.json();
     if (!data || typeof data !== "object") return null;

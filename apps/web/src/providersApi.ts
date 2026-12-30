@@ -1,4 +1,5 @@
 import { csrfToken } from "./authApi";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
 export type DecisionProviderCapability = "decision";
@@ -277,6 +278,7 @@ export async function providerApiFetch<T>(path: string, init: RequestInit = {}):
     cache: "no-store",
     headers,
   });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     let message = "Provider 요청을 처리할 수 없습니다.";
     let code = "provider_request_failed";

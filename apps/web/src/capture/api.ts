@@ -1,3 +1,5 @@
+import { expireSession, isSessionExpiredStatus } from "../sessionExpiry.ts";
+
 export const VISION_FRAME_TIMEOUT_MS = 12_000;
 export const VISION_UNAVAILABLE_MESSAGE = "Vision 미설정 · 텍스트만 전송";
 export const VISION_FAILURE_MESSAGE = "프레임 분석 실패 · 텍스트만 전송";
@@ -75,6 +77,7 @@ export async function readVisionCapabilities(
       headers: csrfHeaders(),
       signal,
     });
+    if (isSessionExpiredStatus(response.status)) expireSession();
     if (!response.ok) return { available: false };
     const data = (await response.json()) as Partial<VisionCapabilities> | null;
     if (!data || typeof data !== "object" || data.available !== true) {
@@ -122,6 +125,7 @@ export async function analyzeFrame(
     throw new VisionRequestError(0, visionFailureMessage(code), code);
   }
 
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
       code?: unknown;
@@ -143,12 +147,13 @@ export async function cancelCaptureSession(
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
   try {
-    await fetchImpl(`/api/v1/vision/frames/sessions/${encodeURIComponent(sessionId)}`, {
+    const response = await fetchImpl(`/api/v1/vision/frames/sessions/${encodeURIComponent(sessionId)}`, {
       method: "DELETE",
       cache: "no-store",
       keepalive: true,
       headers: csrfHeaders(),
     });
+    if (isSessionExpiredStatus(response.status)) expireSession();
   } catch {
     // Best-effort cleanup: never retried.
   }

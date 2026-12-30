@@ -16,6 +16,7 @@ import { SetupWizard } from "./SetupWizard";
 import type { SetupStatus } from "./setupApi";
 import { command, passkey } from "./authApi";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry";
 import {
   isSettingsPath,
   linkClickHandler,
@@ -79,6 +80,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       if (signedIn) {
         try {
           const setupResponse = await fetch("/api/v1/setup/status", { cache: "no-store" });
+          if (isSessionExpiredStatus(setupResponse.status)) {
+            expireSession();
+            return;
+          }
           setSetupStatus(setupResponse.ok ? await setupResponse.json() as SetupStatus : null);
         } catch {
           setSetupStatus(null);
@@ -103,13 +108,23 @@ export function AuthGate({ children }: { children: ReactNode }) {
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     const syncPath = () => setPage(location.pathname);
-    window.addEventListener("popstate", syncPath);
-    window.addEventListener("pda:navigate", syncPath);
-    return () => {
-      window.removeEventListener("popstate", syncPath);
-      window.removeEventListener("pda:navigate", syncPath);
+    const syncHistory = () => {
+      syncPath();
+      void refresh();
     };
-  }, []);
+    const onPageShow = (event: PageTransitionEvent) => {
+      // A bfcache restore must not show the expired app view.
+      if (event.persisted) void refresh();
+    };
+    window.addEventListener("popstate", syncHistory);
+    window.addEventListener("pda:navigate", syncPath);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("popstate", syncHistory);
+      window.removeEventListener("pda:navigate", syncPath);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [refresh]);
 
   function navigate(path: string) {
     navigateTo(path, { replace: true });

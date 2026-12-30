@@ -1,5 +1,6 @@
 import { csrfToken } from "./authApi";
 import { IntegrationRequestError, integrationErrorMessage } from "./integrations";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export async function integrationApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -14,6 +15,7 @@ export async function integrationApiFetch<T>(path: string, init: RequestInit = {
     cache: "no-store",
     headers,
   });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     let payload: unknown = null;
     try {

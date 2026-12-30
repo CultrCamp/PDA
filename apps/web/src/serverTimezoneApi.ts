@@ -1,4 +1,5 @@
 import { csrfToken } from "./authApi";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type ServerTimezoneView = {
   timezone: string;
@@ -111,6 +112,7 @@ async function request(
     );
   }
 
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     let code = "server_timezone_request_failed";
     let message = "서버 시간대 요청을 처리할 수 없습니다.";
