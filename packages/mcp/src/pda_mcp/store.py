@@ -9,6 +9,9 @@ from pda_mcp.model import (
     Integration,
     IntegrationLabelConflict,
     IntegrationMissing,
+    IntegrationPrompt,
+    IntegrationResource,
+    IntegrationResourceTemplate,
     IntegrationTool,
     WidgetSpec,
 )
@@ -20,6 +23,9 @@ class InMemoryIntegrationStore:
     def __init__(self) -> None:
         self._integrations: dict[UUID, dict[UUID, Integration]] = {}
         self._tools: dict[UUID, list[IntegrationTool]] = {}
+        self._prompts: dict[UUID, list[IntegrationPrompt]] = {}
+        self._resources: dict[UUID, list[IntegrationResource]] = {}
+        self._resource_templates: dict[UUID, list[IntegrationResourceTemplate]] = {}
         self._widgets: dict[UUID, list[WidgetSpec]] = {}
         self._secrets: dict[UUID, dict[UUID, str]] = {}
         self._lock = asyncio.Lock()
@@ -65,6 +71,9 @@ class InMemoryIntegrationStore:
                 raise IntegrationMissing("integration_missing")
             del bucket[integration_id]
             self._tools.pop(integration_id, None)
+            self._prompts.pop(integration_id, None)
+            self._resources.pop(integration_id, None)
+            self._resource_templates.pop(integration_id, None)
             self._widgets.pop(integration_id, None)
             self._secrets.get(owner_id, {}).pop(integration_id, None)
 
@@ -79,6 +88,45 @@ class InMemoryIntegrationStore:
     ) -> None:
         await self.get_integration(owner_id, integration_id)
         self._tools[integration_id] = list(tools)
+
+    async def list_prompts(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationPrompt]:
+        await self.get_integration(owner_id, integration_id)
+        return list(self._prompts.get(integration_id, []))
+
+    async def replace_prompts(
+        self, owner_id: UUID, integration_id: UUID, prompts: list[IntegrationPrompt]
+    ) -> None:
+        await self.get_integration(owner_id, integration_id)
+        self._prompts[integration_id] = list(prompts)
+
+    async def list_resources(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResource]:
+        await self.get_integration(owner_id, integration_id)
+        return list(self._resources.get(integration_id, []))
+
+    async def replace_resources(
+        self, owner_id: UUID, integration_id: UUID, resources: list[IntegrationResource]
+    ) -> None:
+        await self.get_integration(owner_id, integration_id)
+        self._resources[integration_id] = list(resources)
+
+    async def list_resource_templates(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResourceTemplate]:
+        await self.get_integration(owner_id, integration_id)
+        return list(self._resource_templates.get(integration_id, []))
+
+    async def replace_resource_templates(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        templates: list[IntegrationResourceTemplate],
+    ) -> None:
+        await self.get_integration(owner_id, integration_id)
+        self._resource_templates[integration_id] = list(templates)
 
     async def list_widgets(
         self, owner_id: UUID, integration_id: UUID

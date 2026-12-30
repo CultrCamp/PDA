@@ -24,6 +24,15 @@ MAX_CONTENT_BLOCKS = 16
 MAX_CONTENT_BYTES = 16_384
 MAX_TOOLS_LIST_PAGES = 100
 MAX_TOOLS_COUNT = 1_000
+MAX_PROMPTS_LIST_PAGES = 100
+MAX_PROMPTS_COUNT = 200
+MAX_RESOURCES_COUNT = 500
+MAX_RESOURCE_TEMPLATES_COUNT = 200
+MAX_PROMPT_MESSAGES = 16
+MAX_RESOURCE_CONTENTS = 16
+MAX_PROMPT_DESCRIPTION_CHARS = 2048
+MAX_PRIMITIVE_RESULT_BYTES = 12_000
+MAX_RESOURCE_URI_CHARS = 2048
 
 PROTOCOL_VERSION_LATEST = "2026-07-28"
 PROTOCOL_VERSION_LEGACY = "2025-06-18"
@@ -925,6 +934,280 @@ def coerce_tool_outcome(raw: object) -> MCPToolCallOutcome:
             has_structured_content=True,
         )
     raise TransportUnavailable("transport_invalid_response")
+
+
+@dataclass(frozen=True)
+class MCPPromptResult:
+    description: str | None
+    messages: tuple[dict[str, object], ...]
+    truncated: bool = False
+
+    def as_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "messages": [dict(message) for message in self.messages],
+            "truncated": self.truncated,
+        }
+        if self.description is not None:
+            payload["description"] = self.description
+        return payload
+
+
+@dataclass(frozen=True)
+class MCPResourceResult:
+    contents: tuple[dict[str, object], ...]
+    truncated: bool = False
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "contents": [dict(item) for item in self.contents],
+            "truncated": self.truncated,
+        }
+
+
+def _truncate_text_bytes(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    if len(text.encode("utf-8")) <= max_bytes:
+        return text
+    low = 0
+    high = len(text)
+    best = 0
+    while low <= high:
+        middle = (low + high) // 2
+        if len(text[:middle].encode("utf-8")) <= max_bytes:
+            best = middle
+            low = middle + 1
+        else:
+            high = middle - 1
+    return text[:best]
+
+
+def _bounded_text(value: object, max_chars: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value[:max_chars]
+
+
+def _sanitize_prompt_content(content: object) -> dict[str, object]:
+    if not isinstance(content, dict):
+        raise TransportUnavailable("transport_invalid_response")
+    kind = content.get("type")
+    if kind == "text":
+        text = content.get("text")
+        if not isinstance(text, str):
+            raise TransportUnavailable("transport_invalid_response")
+        return {"type": "text", "text": text}
+    if kind in {"image", "audio"}:
+        result: dict[str, object] = {"type": kind, "omitted": True}
+        mime = _bounded_text(content.get("mimeType"), 128)
+        if mime:
+            result["mime_type"] = mime
+        return result
+    if kind == "resource":
+        resource = content.get("resource")
+        if not isinstance(resource, dict):
+            raise TransportUnavailable("transport_invalid_response")
+        uri = resource.get("uri")
+        if not isinstance(uri, str) or not uri:
+            raise TransportUnavailable("transport_invalid_response")
+        nested: dict[str, object] = {"uri": uri[:MAX_RESOURCE_URI_CHARS]}
+        result: dict[str, object] = {"type": "resource", "resource": nested}
+        mime = _bounded_text(resource.get("mimeType"), 128)
+        if mime:
+            nested["mime_type"] = mime
+        text = resource.get("text")
+        if isinstance(text, str):
+            nested["text"] = text
+        elif isinstance(resource.get("blob"), str):
+            nested["omitted"] = True
+        else:
+            raise TransportUnavailable("transport_invalid_response")
+        return result
+    if kind == "resource_link":
+        uri = content.get("uri")
+        if not isinstance(uri, str) or not uri:
+            raise TransportUnavailable("transport_invalid_response")
+        result = {"type": "resource_link", "uri": uri[:MAX_RESOURCE_URI_CHARS]}
+        for key, target, limit in (
+            ("name", "name", 256),
+            ("title", "title", 256),
+            ("description", "description", 2048),
+            ("mimeType", "mime_type", 128),
+        ):
+            value = _bounded_text(content.get(key), limit)
+            if value:
+                result[target] = value
+        return result
+    raise TransportUnavailable("transport_invalid_response")
+
+
+def _fit_prompt_result(
+    description: str | None, messages: list[dict[str, object]]
+) -> MCPPromptResult:
+    def envelope(items: list[dict[str, object]], truncated: bool) -> dict[str, object]:
+        payload: dict[str, object] = {"messages": items, "truncated": truncated}
+        if description is not None:
+            payload["description"] = description
+        return payload
+
+    kept: list[dict[str, object]] = []
+    truncated = False
+    for message in messages:
+        candidate = envelope([*kept, message], True)
+        if _serialized_size(candidate) <= MAX_PRIMITIVE_RESULT_BYTES:
+            kept.append(message)
+            continue
+        content = message.get("content")
+        if (
+            isinstance(content, dict)
+            and content.get("type") == "text"
+            and isinstance(content.get("text"), str)
+        ):
+            overflow = _serialized_size(candidate) - MAX_PRIMITIVE_RESULT_BYTES
+            allowed = len(content["text"].encode("utf-8")) - overflow - 16
+            trimmed = dict(message)
+            trimmed["content"] = {
+                **content,
+                "text": _truncate_text_bytes(content["text"], allowed),
+            }
+            if (
+                _serialized_size(envelope([*kept, trimmed], True))
+                <= MAX_PRIMITIVE_RESULT_BYTES
+            ):
+                kept.append(trimmed)
+        truncated = True
+        break
+    if len(messages) > len(kept):
+        truncated = True
+    return MCPPromptResult(
+        description=description,
+        messages=tuple(kept),
+        truncated=truncated,
+    )
+
+
+def parse_get_prompt_result(result: Mapping[str, object]) -> MCPPromptResult:
+    """Parse a ``prompts/get`` result into a bounded prompt payload."""
+    result_type = validate_result_type(result, method="prompts/get")
+    if result_type == "input_required":
+        has_input_requests = (
+            "inputRequests" in result and result["inputRequests"] is not None
+        )
+        has_request_state = (
+            "requestState" in result and result["requestState"] is not None
+        )
+        if not has_input_requests and not has_request_state:
+            raise TransportUnavailable("transport_invalid_response")
+        raise MCPInputRequired(
+            has_input_requests=has_input_requests,
+            has_request_state=has_request_state,
+        )
+    description = None
+    if "description" in result:
+        raw_description = result["description"]
+        if raw_description is not None:
+            if not isinstance(raw_description, str):
+                raise TransportUnavailable("transport_invalid_response")
+            description = raw_description[:MAX_PROMPT_DESCRIPTION_CHARS]
+    raw_messages = result.get("messages")
+    if not isinstance(raw_messages, list):
+        raise TransportUnavailable("transport_invalid_response")
+    messages: list[dict[str, object]] = []
+    for item in raw_messages[:MAX_PROMPT_MESSAGES]:
+        if not isinstance(item, dict):
+            raise TransportUnavailable("transport_invalid_response")
+        role = item.get("role")
+        if role not in {"user", "assistant"}:
+            raise TransportUnavailable("transport_invalid_response")
+        content = _sanitize_prompt_content(item.get("content"))
+        messages.append({"role": role, "content": content})
+    truncated_messages = len(raw_messages) > MAX_PROMPT_MESSAGES
+    fitted = _fit_prompt_result(description, messages)
+    if truncated_messages and not fitted.truncated:
+        return MCPPromptResult(
+            description=fitted.description,
+            messages=fitted.messages,
+            truncated=True,
+        )
+    return fitted
+
+
+def _fit_resource_contents(
+    contents: list[dict[str, object]],
+) -> MCPResourceResult:
+    kept: list[dict[str, object]] = []
+    truncated = False
+    for item in contents:
+        candidate = {"contents": [*kept, item], "truncated": True}
+        if _serialized_size(candidate) <= MAX_PRIMITIVE_RESULT_BYTES:
+            kept.append(item)
+            continue
+        text = item.get("text")
+        if isinstance(text, str):
+            overflow = _serialized_size(candidate) - MAX_PRIMITIVE_RESULT_BYTES
+            allowed = len(text.encode("utf-8")) - overflow - 16
+            trimmed = dict(item)
+            trimmed["text"] = _truncate_text_bytes(text, allowed)
+            if (
+                _serialized_size({"contents": [*kept, trimmed], "truncated": True})
+                <= MAX_PRIMITIVE_RESULT_BYTES
+            ):
+                kept.append(trimmed)
+        truncated = True
+        break
+    if len(contents) > len(kept):
+        truncated = True
+    return MCPResourceResult(contents=tuple(kept), truncated=truncated)
+
+
+def parse_read_resource_result(result: Mapping[str, object]) -> MCPResourceResult:
+    """Parse a ``resources/read`` result into bounded resource contents."""
+    result_type = validate_result_type(result, method="resources/read")
+    if result_type == "input_required":
+        has_input_requests = (
+            "inputRequests" in result and result["inputRequests"] is not None
+        )
+        has_request_state = (
+            "requestState" in result and result["requestState"] is not None
+        )
+        if not has_input_requests and not has_request_state:
+            raise TransportUnavailable("transport_invalid_response")
+        raise MCPInputRequired(
+            has_input_requests=has_input_requests,
+            has_request_state=has_request_state,
+        )
+    raw_contents = result.get("contents")
+    if not isinstance(raw_contents, list):
+        raise TransportUnavailable("transport_invalid_response")
+    contents: list[dict[str, object]] = []
+    for item in raw_contents[:MAX_RESOURCE_CONTENTS]:
+        if not isinstance(item, dict):
+            raise TransportUnavailable("transport_invalid_response")
+        uri = item.get("uri")
+        if not isinstance(uri, str) or not uri:
+            raise TransportUnavailable("transport_invalid_response")
+        mime = item.get("mimeType")
+        if mime is not None and not isinstance(mime, str):
+            raise TransportUnavailable("transport_invalid_response")
+        text = item.get("text")
+        blob = item.get("blob")
+        if text is None and blob is None:
+            raise TransportUnavailable("transport_invalid_response")
+        entry: dict[str, object] = {"uri": uri[:MAX_RESOURCE_URI_CHARS]}
+        if isinstance(mime, str) and mime:
+            entry["mime_type"] = mime[:128]
+        if isinstance(text, str):
+            entry["text"] = text
+        elif isinstance(blob, str):
+            entry["omitted"] = True
+        else:
+            raise TransportUnavailable("transport_invalid_response")
+        contents.append(entry)
+    truncated_contents = len(raw_contents) > MAX_RESOURCE_CONTENTS
+    fitted = _fit_resource_contents(contents)
+    if truncated_contents and not fitted.truncated:
+        return MCPResourceResult(contents=fitted.contents, truncated=True)
+    return fitted
 
 
 @dataclass(frozen=True)

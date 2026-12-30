@@ -4,7 +4,13 @@ import test, { after } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import type { IntegrationItem, WidgetSpecItem } from "../src/integrations.ts";
+import type {
+  IntegrationItem,
+  IntegrationPromptItem,
+  IntegrationResourceItem,
+  IntegrationResourceTemplateItem,
+  WidgetSpecItem,
+} from "../src/integrations.ts";
 
 const vite = await createServer({
   configFile: false,
@@ -19,18 +25,26 @@ after(async () => {
 });
 
 const cardModule = await vite.ssrLoadModule("/src/IntegrationCard.tsx");
-const { IntegrationCard, IntegrationWidgetList } = cardModule as {
-  IntegrationCard: React.ComponentType<{
-    item: IntegrationItem;
-    busy: boolean;
-    onUpdate: (id: string, patch: Record<string, unknown>) => Promise<IntegrationItem>;
-    onDelete: (item: IntegrationItem) => Promise<void>;
-    onRefreshManifest: (item: IntegrationItem) => Promise<void>;
-  }>;
-  IntegrationWidgetList: React.ComponentType<{
-    widgets: readonly WidgetSpecItem[];
-  }>;
-};
+const { IntegrationCard, IntegrationPromptList, IntegrationResourceLists, IntegrationWidgetList } =
+  cardModule as {
+    IntegrationCard: React.ComponentType<{
+      item: IntegrationItem;
+      busy: boolean;
+      onUpdate: (id: string, patch: Record<string, unknown>) => Promise<IntegrationItem>;
+      onDelete: (item: IntegrationItem) => Promise<void>;
+      onRefreshManifest: (item: IntegrationItem) => Promise<void>;
+    }>;
+    IntegrationPromptList: React.ComponentType<{
+      prompts: readonly IntegrationPromptItem[];
+    }>;
+    IntegrationResourceLists: React.ComponentType<{
+      resources: readonly IntegrationResourceItem[];
+      templates: readonly IntegrationResourceTemplateItem[];
+    }>;
+    IntegrationWidgetList: React.ComponentType<{
+      widgets: readonly WidgetSpecItem[];
+    }>;
+  };
 
 function integrationItem(overrides: Partial<IntegrationItem> = {}): IntegrationItem {
   return {
@@ -153,4 +167,71 @@ test("IntegrationCard disables the manifest refresh button when the integration 
     }),
   );
   assert.match(manifestButton(html), /disabled=""/);
+});
+
+test("IntegrationPromptList renders prompt name, arguments and disabled badge", () => {
+  const prompts: IntegrationPromptItem[] = [
+    {
+      integration_id: "00000000-0000-0000-0000-000000000001",
+      name: "review",
+      title: "Code review",
+      description: "Review the code",
+      arguments: [
+        { name: "code", description: "Code", required: true },
+        { name: "language", description: "Language", required: false },
+      ],
+      enabled: true,
+    },
+    {
+      integration_id: "00000000-0000-0000-0000-000000000001",
+      name: "draft",
+      title: "",
+      description: "",
+      arguments: [],
+      enabled: false,
+    },
+  ];
+  const html = renderToStaticMarkup(
+    React.createElement(IntegrationPromptList, { prompts }),
+  );
+  assert.match(html, /<strong>review<\/strong>/);
+  assert.match(html, /Code review/);
+  assert.match(html, /Review the code/);
+  assert.match(html, /code\*, language/);
+  assert.match(html, /<span class="badge">비활성<\/span>/);
+});
+
+test("IntegrationResourceLists renders resources and resource templates", () => {
+  const resources: IntegrationResourceItem[] = [
+    {
+      integration_id: "00000000-0000-0000-0000-000000000001",
+      uri: "contained://servers",
+      name: "Managed servers",
+      title: "",
+      description: "Server list",
+      mime_type: "application/json",
+      enabled: true,
+    },
+  ];
+  const templates: IntegrationResourceTemplateItem[] = [
+    {
+      integration_id: "00000000-0000-0000-0000-000000000001",
+      uri_template: "contained://servers/{name}",
+      name: "Server detail",
+      title: "",
+      description: "",
+      mime_type: "application/json",
+      enabled: false,
+    },
+  ];
+  const html = renderToStaticMarkup(
+    React.createElement(IntegrationResourceLists, { resources, templates }),
+  );
+  assert.match(html, /Managed servers/);
+  assert.match(html, /contained:\/\/servers/);
+  assert.match(html, /application\/json/);
+  assert.match(html, /리소스 템플릿/);
+  assert.match(html, /Server detail/);
+  assert.match(html, /contained:\/\/servers\/\{name\}/);
+  assert.match(html, /<span class="badge">비활성<\/span>/);
 });

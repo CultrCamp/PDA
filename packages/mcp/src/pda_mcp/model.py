@@ -42,6 +42,93 @@ _MAX_SCHEMA_BYTES = 32768
 
 MAX_TOOL_DESCRIPTION_CHARS = 2048
 MAX_TOOL_SCHEMA_HASH_CHARS = 128
+MAX_PROMPTS_COUNT = 200
+MAX_RESOURCES_COUNT = 500
+MAX_RESOURCE_TEMPLATES_COUNT = 200
+MAX_PROMPT_ARGUMENTS = 32
+MAX_PROMPT_ARGUMENT_DESCRIPTION_CHARS = 1024
+MAX_RESOURCE_URI_CHARS = 2048
+MAX_RESOURCE_NAME_CHARS = 256
+
+type McpName = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[^\x00-\x1f\x7f]+$",
+    ),
+]
+type DisplayName = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=MAX_RESOURCE_NAME_CHARS,
+        pattern=r"^[^\x00-\x1f\x7f]+$",
+    ),
+]
+type ResourceUri = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=MAX_RESOURCE_URI_CHARS,
+        pattern=r"^[^\x00-\x1f\x7f]+$",
+    ),
+]
+
+_URI_TEMPLATE_EXPR = re.compile(r"\{([^{}]*)\}")
+_URI_TEMPLATE_VAR = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+_URI_TEMPLATE_OPERATORS = frozenset("+#./;?&")
+
+
+def validate_uri_template(template: str) -> None:
+    """Validate the bounded RFC 6570 subset accepted for MCP resource templates."""
+    if (
+        not isinstance(template, str)
+        or not template
+        or len(template) > MAX_RESOURCE_URI_CHARS
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in template)
+    ):
+        raise ValueError("uri_template_invalid")
+    position = 0
+    for match in _URI_TEMPLATE_EXPR.finditer(template):
+        literal = template[position : match.start()]
+        if "{" in literal or "}" in literal:
+            raise ValueError("uri_template_invalid")
+        expression = match.group(1)
+        if not expression:
+            raise ValueError("uri_template_invalid")
+        operator = expression[0] if expression[0] in _URI_TEMPLATE_OPERATORS else ""
+        variable_text = expression[1:] if operator else expression
+        for variable in variable_text.split(","):
+            name = variable.split("*", 1)[0]
+            if not _URI_TEMPLATE_VAR.match(name):
+                raise ValueError("uri_template_invalid")
+        position = match.end()
+    tail = template[position:]
+    if "{" in tail or "}" in tail:
+        raise ValueError("uri_template_invalid")
+
+
+def resource_template_matches(template: str, uri: str) -> bool:
+    """Return whether a concrete URI matches a stored resource URI template."""
+    if not isinstance(template, str) or not isinstance(uri, str):
+        return False
+    parts: list[str] = []
+    position = 0
+    for match in _URI_TEMPLATE_EXPR.finditer(template):
+        parts.append(re.escape(template[position : match.start()]))
+        expression = match.group(1)
+        operator = expression[0] if expression and expression[0] in _URI_TEMPLATE_OPERATORS else ""
+        parts.append(".+" if operator in {"+", "#"} else "[^/?#]+")
+        position = match.end()
+    parts.append(re.escape(template[position:]))
+    try:
+        return re.fullmatch("".join(parts), uri) is not None
+    except re.error:
+        return False
 
 
 def _validate_schema_hash(value: str) -> str:
@@ -298,6 +385,57 @@ class IntegrationTool(Model):
         return _validate_schema_hash(value)
 
 
+class PromptArgument(Model):
+    name: McpName
+    description: str = Field(
+        default="", max_length=MAX_PROMPT_ARGUMENT_DESCRIPTION_CHARS
+    )
+    required: bool = False
+
+
+class IntegrationPrompt(Model):
+    integration_id: UUID
+    name: McpName
+    title: str = Field(default="", max_length=MAX_RESOURCE_NAME_CHARS)
+    description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_CHARS)
+    arguments: tuple[PromptArgument, ...] = ()
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def _check_arguments(self) -> IntegrationPrompt:
+        if len(self.arguments) > MAX_PROMPT_ARGUMENTS:
+            raise ValueError("too_many_prompt_arguments")
+        names = [argument.name for argument in self.arguments]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate_prompt_argument")
+        return self
+
+
+class IntegrationResource(Model):
+    integration_id: UUID
+    uri: ResourceUri
+    name: DisplayName
+    title: str = Field(default="", max_length=MAX_RESOURCE_NAME_CHARS)
+    description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_CHARS)
+    mime_type: str | None = Field(default=None, max_length=128)
+    enabled: bool = True
+
+
+class IntegrationResourceTemplate(Model):
+    integration_id: UUID
+    uri_template: ResourceUri
+    name: DisplayName
+    title: str = Field(default="", max_length=MAX_RESOURCE_NAME_CHARS)
+    description: str = Field(default="", max_length=MAX_TOOL_DESCRIPTION_CHARS)
+    mime_type: str | None = Field(default=None, max_length=128)
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def _check_template(self) -> IntegrationResourceTemplate:
+        validate_uri_template(self.uri_template)
+        return self
+
+
 class WidgetSpec(Model):
     """Validated widget definition from an MCP server or neutral generator."""
 
@@ -398,6 +536,33 @@ class IntegrationRepository(Protocol):
         self, owner_id: UUID, integration_id: UUID, tools: list[IntegrationTool]
     ) -> None: ...
 
+    async def list_prompts(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationPrompt]: ...
+
+    async def replace_prompts(
+        self, owner_id: UUID, integration_id: UUID, prompts: list[IntegrationPrompt]
+    ) -> None: ...
+
+    async def list_resources(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResource]: ...
+
+    async def replace_resources(
+        self, owner_id: UUID, integration_id: UUID, resources: list[IntegrationResource]
+    ) -> None: ...
+
+    async def list_resource_templates(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResourceTemplate]: ...
+
+    async def replace_resource_templates(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        templates: list[IntegrationResourceTemplate],
+    ) -> None: ...
+
     async def list_widgets(
         self, owner_id: UUID, integration_id: UUID
     ) -> list[WidgetSpec]: ...
@@ -435,20 +600,34 @@ def _utc_now() -> datetime:
 
 
 __all__ = [
+    "MAX_PROMPTS_COUNT",
+    "MAX_PROMPT_ARGUMENTS",
+    "MAX_PROMPT_ARGUMENT_DESCRIPTION_CHARS",
+    "MAX_RESOURCES_COUNT",
+    "MAX_RESOURCE_NAME_CHARS",
+    "MAX_RESOURCE_TEMPLATES_COUNT",
+    "MAX_RESOURCE_URI_CHARS",
     "MAX_TOOL_DESCRIPTION_CHARS",
     "MAX_TOOL_SCHEMA_HASH_CHARS",
+    "DisplayName",
     "Identifier",
     "Integration",
     "IntegrationCreate",
     "IntegrationKind",
     "IntegrationLabelConflict",
+    "IntegrationPrompt",
     "IntegrationRepository",
+    "IntegrationResource",
+    "IntegrationResourceTemplate",
     "IntegrationSource",
     "IntegrationTool",
     "IntegrationUpdate",
     "MCPServerAuthType",
     "MCPServerUnavailable",
+    "McpName",
     "OAuth2Flow",
+    "PromptArgument",
+    "ResourceUri",
     "ToolSpec",
     "TransportKind",
     "WidgetId",
@@ -457,6 +636,8 @@ __all__ = [
     "WidgetSpec",
     "canonical_hash",
     "canonical_resource_uri",
+    "resource_template_matches",
     "template_hash",
     "validate_mcp_auth",
+    "validate_uri_template",
 ]

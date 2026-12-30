@@ -36,6 +36,10 @@ from pda_mcp.protocol import (
     JSONRPC_METHOD_NOT_FOUND,
     LEGACY_PROTOCOL_VERSIONS,
     MAX_MCP_RESPONSE_BYTES,
+    MAX_PROMPTS_COUNT,
+    MAX_PROMPTS_LIST_PAGES,
+    MAX_RESOURCE_TEMPLATES_COUNT,
+    MAX_RESOURCES_COUNT,
     MAX_TOOLS_COUNT,
     MAX_TOOLS_LIST_PAGES,
     MCP_HEADER_MISMATCH,
@@ -52,6 +56,8 @@ from pda_mcp.protocol import (
     JsonRpcFailure,
     JsonRpcResponse,
     MCPInputRequired,
+    MCPPromptResult,
+    MCPResourceResult,
     MCPToolCallOutcome,
     ResponseCache,
     SSEParser,
@@ -65,7 +71,9 @@ from pda_mcp.protocol import (
     mirror_param_headers,
     notification_envelope,
     parse_call_tool_result,
+    parse_get_prompt_result,
     parse_jsonrpc_response,
+    parse_read_resource_result,
     request_envelope,
     strict_json_loads,
     try_parse_jsonrpc_error_any_id,
@@ -174,6 +182,18 @@ class MCPTransport(Protocol):
 
     async def list_widgets(self) -> list[dict[str, object]]: ...
 
+    async def list_prompts(self) -> list[dict[str, object]]: ...
+
+    async def list_resources(self) -> list[dict[str, object]]: ...
+
+    async def list_resource_templates(self) -> list[dict[str, object]]: ...
+
+    async def get_prompt(
+        self, name: str, arguments: Mapping[str, str]
+    ) -> MCPPromptResult: ...
+
+    async def read_resource(self, uri: str) -> MCPResourceResult: ...
+
     async def call_tool(
         self, name: str, arguments: Mapping[str, Any]
     ) -> dict[str, Any] | MCPToolCallOutcome: ...
@@ -187,10 +207,20 @@ class MockMCPTransport:
         *,
         tools: list[dict[str, object]] | None = None,
         widgets: list[dict[str, object]] | None = None,
+        prompts: list[dict[str, object]] | None = None,
+        resources: list[dict[str, object]] | None = None,
+        resource_templates: list[dict[str, object]] | None = None,
+        prompt_results: dict[str, dict[str, object]] | None = None,
+        resource_results: dict[str, dict[str, object]] | None = None,
         results: dict[str, dict[str, object]] | None = None,
     ) -> None:
         self._tools = list(tools or [])
         self._widgets = list(widgets or [])
+        self._prompts = list(prompts or [])
+        self._resources = list(resources or [])
+        self._resource_templates = list(resource_templates or [])
+        self._prompt_results = dict(prompt_results or {})
+        self._resource_results = dict(resource_results or {})
         self._results = dict(results or {})
 
     async def list_tools(self) -> list[dict[str, object]]:
@@ -203,6 +233,28 @@ class MockMCPTransport:
 
     async def list_widgets(self) -> list[dict[str, object]]:
         return list(self._widgets)
+
+    async def list_prompts(self) -> list[dict[str, object]]:
+        return list(self._prompts)
+
+    async def list_resources(self) -> list[dict[str, object]]:
+        return list(self._resources)
+
+    async def list_resource_templates(self) -> list[dict[str, object]]:
+        return list(self._resource_templates)
+
+    async def get_prompt(
+        self, name: str, arguments: Mapping[str, str]
+    ) -> MCPPromptResult:
+        del arguments
+        if name not in self._prompt_results:
+            raise TransportUnavailable("prompt_unavailable")
+        return parse_get_prompt_result(self._prompt_results[name])
+
+    async def read_resource(self, uri: str) -> MCPResourceResult:
+        if uri not in self._resource_results:
+            raise TransportUnavailable("resource_unavailable")
+        return parse_read_resource_result(self._resource_results[uri])
 
     async def call_tool(
         self, name: str, arguments: Mapping[str, Any]
@@ -1236,6 +1288,155 @@ class StreamableHttpTransport:
                     )
                 widgets.append(dict(item))
             return widgets
+
+    async def _list_collection_inner(
+        self,
+        method: str,
+        key: str,
+        *,
+        max_count: int,
+        max_pages: int,
+        bypass_cache: bool,
+        initial_state: _EraState | None = None,
+        initial_cached: bool | None = None,
+    ) -> list[dict[str, object]]:
+        collected: list[dict[str, object]] = []
+        total_size = 0
+        cursor: str | None = None
+        pages = 0
+        if initial_state is not None and initial_cached is not None:
+            state = initial_state
+            cached = initial_cached
+        else:
+            state, cached = await self._ensure_era()
+        while True:
+            if pages >= max_pages:
+                raise TransportUnavailable("list_limit_exceeded")
+            pages += 1
+            page_params: dict[str, object] = (
+                {"cursor": cursor} if cursor is not None else {}
+            )
+            cache_key = ResponseCache.key(
+                endpoint=self.endpoint,
+                protocol_version=state.version,
+                method=method,
+                params=page_params,
+                auth_context_key=self._auth_context_key(),
+            )
+            result: Mapping[str, object] | None = None
+            if not bypass_cache:
+                cached_value = _HTTP_RESPONSE_CACHE.get(cache_key)
+                if isinstance(cached_value, Mapping):
+                    result = cast("Mapping[str, object]", cached_value)
+            if result is None:
+                outcome, final_state, final_cached = await self._request_method(
+                    method,
+                    page_params,
+                    allow_cached_recovery=True,
+                    initial_state=state,
+                    initial_cached=cached,
+                )
+                previous_version = state.version
+                state = final_state
+                cached = final_cached
+                if final_state.version != previous_version:
+                    cache_key = ResponseCache.key(
+                        endpoint=self.endpoint,
+                        protocol_version=final_state.version,
+                        method=method,
+                        params=page_params,
+                        auth_context_key=self._auth_context_key(),
+                    )
+                result = self._raise_for_outcome(outcome, method=method)
+                ttl_ms, _scope = ResponseCache.parse_hints(result)
+                _HTTP_RESPONSE_CACHE.put(
+                    cache_key,
+                    dict(result),
+                    ttl_ms=ttl_ms,
+                )
+            validate_result_type(result, method=method)
+            total_size += _serialized_size(result)
+            if total_size > 4 * self._max_response_bytes:
+                raise TransportUnavailable("response_too_large")
+            raw_items = result.get(key)
+            if not isinstance(raw_items, list):
+                raise TransportUnavailable("transport_invalid_response")
+            if len(collected) + len(raw_items) > max_count:
+                raise TransportUnavailable("list_limit_exceeded")
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    raise TransportUnavailable("transport_invalid_response")
+                collected.append(dict(item))
+            if "nextCursor" not in result:
+                break
+            next_cursor = result["nextCursor"]
+            if not isinstance(next_cursor, str):
+                raise TransportUnavailable("transport_invalid_response")
+            cursor = next_cursor
+        return collected
+
+    async def list_prompts(self, *, bypass_cache: bool = False) -> list[dict[str, object]]:
+        async with self._semaphore:
+            state, cached = await self._ensure_era()
+            return await self._list_collection_inner(
+                "prompts/list",
+                "prompts",
+                max_count=MAX_PROMPTS_COUNT,
+                max_pages=MAX_PROMPTS_LIST_PAGES,
+                bypass_cache=bypass_cache,
+                initial_state=state,
+                initial_cached=cached,
+            )
+
+    async def list_resources(self, *, bypass_cache: bool = False) -> list[dict[str, object]]:
+        async with self._semaphore:
+            state, cached = await self._ensure_era()
+            return await self._list_collection_inner(
+                "resources/list",
+                "resources",
+                max_count=MAX_RESOURCES_COUNT,
+                max_pages=MAX_PROMPTS_LIST_PAGES,
+                bypass_cache=bypass_cache,
+                initial_state=state,
+                initial_cached=cached,
+            )
+
+    async def list_resource_templates(
+        self, *, bypass_cache: bool = False
+    ) -> list[dict[str, object]]:
+        async with self._semaphore:
+            state, cached = await self._ensure_era()
+            return await self._list_collection_inner(
+                "resources/templates/list",
+                "resourceTemplates",
+                max_count=MAX_RESOURCE_TEMPLATES_COUNT,
+                max_pages=MAX_PROMPTS_LIST_PAGES,
+                bypass_cache=bypass_cache,
+                initial_state=state,
+                initial_cached=cached,
+            )
+
+    async def get_prompt(
+        self, name: str, arguments: Mapping[str, str]
+    ) -> MCPPromptResult:
+        async with self._semaphore:
+            outcome, _state, _cached = await self._request_method(
+                "prompts/get",
+                {"name": name, "arguments": dict(arguments)},
+                allow_cached_recovery=True,
+            )
+            result = self._raise_for_outcome(outcome, method="prompts/get")
+            return parse_get_prompt_result(result)
+
+    async def read_resource(self, uri: str) -> MCPResourceResult:
+        async with self._semaphore:
+            outcome, _state, _cached = await self._request_method(
+                "resources/read",
+                {"uri": uri},
+                allow_cached_recovery=True,
+            )
+            result = self._raise_for_outcome(outcome, method="resources/read")
+            return parse_read_resource_result(result)
 
     async def call_tool(
         self,

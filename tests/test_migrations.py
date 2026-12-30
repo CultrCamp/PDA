@@ -79,6 +79,7 @@ EXPECTED_ORDER = [
     "0041_integration_tool_effect_default.sql",
     "0042_chat_submission_backfill.sql",
     "0043_mcp_tool_schema_widget_match.sql",
+    "0044_mcp_prompts_resources.sql",
 ]
 
 
@@ -2360,6 +2361,64 @@ def test_mcp_schema_widget_migration_round_trips_and_drops_widget_flag(
             assert flag is False
             assert tool_count == 1
             assert widget_count == 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_mcp_prompts_resources_migration_creates_and_drops_tables(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "head")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                tables = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT tablename FROM pg_tables "
+                                "WHERE schemaname = 'public'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert {
+                "integration_prompt",
+                "integration_resource",
+                "integration_resource_template",
+            } <= tables
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "f2c8b6a4d9e1")
+                )
+                await connection.commit()
+            async with engine.connect() as connection:
+                downgraded = set(
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT tablename FROM pg_tables "
+                                "WHERE schemaname = 'public'"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert not {
+                "integration_prompt",
+                "integration_resource",
+                "integration_resource_template",
+            } & downgraded
         finally:
             await engine.dispose()
 

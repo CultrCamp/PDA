@@ -28,6 +28,7 @@
 | [US-22](US-22.md) | MCP OAuth2 자동 설정과 CIMD | [MCP OAuth2 자동 설정과 CIMD 스펙](../mcp-oauth-auto-discovery-spec.md) · 2026-12-30 사용자 지시 | [FR-11](../srs/FR-11.md), [ADR-030](../adrs/ADR-030.md), [ADR-031](../adrs/ADR-031.md), [ADR-039](../adrs/ADR-039.md) |
 | [US-23](US-23.md) | MCP HTTP 사설·루프백 주소 허용과 즉시 사용 | [MCP HTTP 사설·루프백 주소 허용 스펙](../mcp-private-network-trust-spec.md) · 2026-12-30 사용자 지시 | [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-006](../adrs/ADR-006.md), [ADR-017](../adrs/ADR-017.md), [ADR-030](../adrs/ADR-030.md), [ADR-039](../adrs/ADR-039.md), [ADR-041](../adrs/ADR-041.md), [ADR-043](../adrs/ADR-043.md) |
 | [US-24](US-24.md) | MCP 2026-07-28 표준 프로토콜 구현과 레거시 호환 | [MCP 2026-07-28 표준 프로토콜 구현 스펙](../mcp-protocol-standard-spec.md) · 2026-12-30 사용자 지시 | [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-006](../adrs/ADR-006.md), [ADR-016](../adrs/ADR-016.md), [ADR-017](../adrs/ADR-017.md), [ADR-025](../adrs/ADR-025.md), [ADR-030](../adrs/ADR-030.md), [ADR-039](../adrs/ADR-039.md), [ADR-042](../adrs/ADR-042.md), [ADR-043](../adrs/ADR-043.md), [ADR-044](../adrs/ADR-044.md) |
+| [US-25](US-25.md) | MCP 프롬프트·리소스 관리와 모델 활용 | [MCP 프롬프트·리소스 관리와 모델 활용 스펙](../mcp-prompts-resources-spec.md) · 2026-12-31 사용자 지시 | [FR-06](../srs/FR-06.md), [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-006](../adrs/ADR-006.md), [ADR-016](../adrs/ADR-016.md), [ADR-017](../adrs/ADR-017.md), [ADR-042](../adrs/ADR-042.md), [ADR-043](../adrs/ADR-043.md), [ADR-044](../adrs/ADR-044.md), [ADR-045](../adrs/ADR-045.md) |
 
 ## 작성 규칙
 

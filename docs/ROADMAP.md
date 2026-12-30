@@ -158,3 +158,10 @@ Phase 2/3의 감정·기억 구현과 독립적으로 캐릭터 구성 등록을
 - Migration/rollback: DB 스키마·마이그레이션·설정 파일 변경 없음. 코드·문서 diff를 되돌려 롤백할 수 있다. 기존 통합의 저장된 OAuth2 값은 유지된다.
 - 미검증: 실제 외부 MCP 서버·IdP 대상 OAuth2 검색·CIMD·토큰 발급 검증과 ARM64·컨테이너 검증은 실행하지 않았다. 테스트는 합성 HTTP 전송·로컬 API·웹 단위 기준이다.
 - 다음 과제: 실제 공개 MCP 서버와 CIMD 지원 Authorization Server 대상 통합 검증.
+
+## 2026-12-31 MCP 프롬프트·리소스 관리와 모델 활용
+
+- 범위(2026-12-31, `@to-spec` 및 구현 지시): [ADR-045](adrs/ADR-045.md), [MCP 프롬프트·리소스 관리와 모델 활용 스펙](mcp-prompts-resources-spec.md), [US-25](user_story/US-25.md). MCP `prompts/list`·`prompts/get`·`resources/list`·`resources/templates/list`·`resources/read`를 발견·저장·관리하고, 활성 연동별 읽기 전용 `<scope>.prompt.get`·`<scope>.resource.read` 모델 도구로 활용한다. 프롬프트·리소스 결과는 크기 제한된 불신 데이터로 전달하고 이미지·오디오·blob은 생략한다. FR-11/FR-06, DATA_MODEL, IA, SECURITY, AGENT_SPEC, ADR-044/프로토콜 스펙의 범위 밖 문구를 동기화했다. `to-spec` 규칙에 따라 GitHub 이슈는 만들지 않았다.
+- 구현: `pda_mcp` 모델·프로토콜·HTTP/STDIO 전송·관리자·카탈로그, `pda_persistence` 스키마·저장소, `0044_mcp_prompts_resources` 마이그레이션, 연동 API, 연동 카드 프롬프트·리소스 패널과 웹 타입/훅, 관련 테스트 seam 확장. 상세 검증 결과와 미검증 항목은 [작업 기록](work-orders/mcp-prompts-resources/README.md)을 따른다.
+- Migration/rollback: `0044_mcp_prompts_resources`가 `integration_prompt`·`integration_resource`·`integration_resource_template`을 생성하고 downgrade가 삭제한다. 기존 연동·도구·위젯 데이터는 유지된다. 코드 되돌리기와 Alembic downgrade로 롤백할 수 있다.
+- 미검증: 실제 외부 MCP 서버 대상 프롬프트·리소스 조회, ARM64·컨테이너 콜드 설치, 브라우저 E2E는 실행하지 않았다. 실제 서버 기반 검증은 사용자 허용 범위에서만 수행한다.
