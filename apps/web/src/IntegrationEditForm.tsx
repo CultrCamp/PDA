@@ -30,14 +30,12 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
   const [secret, setSecret] = useState("");
   const [clearSecret, setClearSecret] = useState(false);
   const [enabled, setEnabled] = useState(item.enabled);
-  const [widgetEnabled, setWidgetEnabled] = useState(item.widget_enabled);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const patch: IntegrationUpdatePatch = {
       label: label.trim(),
       enabled,
-      widget_enabled: widgetEnabled,
     };
     if (item.kind === "mcp_http") {
       patch.endpoint = endpoint.trim();
@@ -142,14 +140,6 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
             onChange={(event) => setEnabled(event.target.checked)}
           />
           활성
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={widgetEnabled}
-            onChange={(event) => setWidgetEnabled(event.target.checked)}
-          />
-          위젯 사용
         </label>
       </div>
       <div className="provider-actions">

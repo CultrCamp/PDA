@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -22,8 +22,14 @@ from pda_mcp.model import (
     IntegrationTool,
     IntegrationTransportDenied,
     MCPServerUnavailable,
+    WidgetOrigin,
+    WidgetSpec,
 )
-from pda_mcp.registry import MCPToolArguments
+from pda_mcp.registry import (
+    MCPToolArguments,
+    mcp_arguments,
+    validated_tool_output,
+)
 from pda_security.tools import (
     Effect,
     RegisteredTool,
@@ -64,13 +70,13 @@ def _invoke(
 ) -> _Invoke:
     async def call(arguments: ToolArguments, trace: Trace) -> dict[str, Any]:
         del trace
-        payload = getattr(arguments, "payload", None) or {}
+        tool_arguments = mcp_arguments(arguments)
         try:
             result = await manager.call_tool(
                 owner_id,
                 integration.id,
                 item.name,
-                payload,
+                tool_arguments,
                 expected_integration=integration,
                 expected_tool=item,
                 expected_effect=effective_effect,
@@ -89,7 +95,7 @@ def _invoke(
             # Post-dispatch transport failures must keep unknown-outcome
             # semantics; ToolService records them as tool_adapter_failed.
             raise
-        return dict(result)
+        return cast(dict[str, Any], validated_tool_output(item, result))
 
     return call
 
@@ -151,7 +157,7 @@ async def build_owner_tools(
             continue
         tools = await manager.tools_for(integration)
         for item in tools:
-            if not item.enabled:
+            if not item.enabled or item.input_schema is None:
                 continue
             tool_id, resource_id = _tool_ids(integration, item)
             effective_effect = (
@@ -169,6 +175,7 @@ async def build_owner_tools(
                     enabled=True,
                     transport="mcp",
                     schema_hash=item.schema_hash,
+                    input_schema=item.input_schema,
                 )
             except ValidationError:
                 # Never expose an ID that cannot be represented as a server tool.
@@ -188,4 +195,37 @@ async def build_owner_tools(
     return registered
 
 
-__all__ = ["build_owner_tools"]
+async def owner_tool_widgets(
+    manager: MCPManager, owner_id: UUID
+) -> dict[str, WidgetSpec]:
+    """Map owner tool IDs to their enabled neutral matched widget."""
+    matched: dict[str, WidgetSpec] = {}
+    for integration in await manager.list_integrations(owner_id):
+        if not integration.enabled or _is_source_profile(integration):
+            continue
+        tools = await manager.tools_for(integration)
+        if not tools:
+            continue
+        widgets = {
+            widget.tool_name: widget
+            for widget in await manager.repository.list_widgets(
+                owner_id, integration.id
+            )
+            if widget.enabled
+            and widget.origin is WidgetOrigin.NEUTRAL
+            and widget.tool_name is not None
+        }
+        if not widgets:
+            continue
+        for item in tools:
+            if not item.enabled or item.input_schema is None:
+                continue
+            widget = widgets.get(item.name)
+            if widget is None:
+                continue
+            tool_id, _resource_id = _tool_ids(integration, item)
+            matched[tool_id] = widget
+    return matched
+
+
+__all__ = ["build_owner_tools", "owner_tool_widgets"]

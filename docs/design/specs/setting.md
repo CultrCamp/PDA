@@ -67,7 +67,7 @@
 | **컴패니언 & 화면** | 캐릭터 · 음성 (`/settings/character`, `/:id`, `/:id/speech`) | `아리아 v3` | **서버 전역 (모든 기기 동기화)** | `ADR-013`, `ADR-014`, `ADR-020`, `FR-03`, `FR-21` |
 | | 화면 설정 (`/settings/appearance`) | `전역 동기화` | **서버 전역 (레이아웃 팩 · 컬러 스킴)** | `ADR-018`, `ADR-027`, `ADR-028`, `COLOR_SCHEME.md`, `FR-13` |
 | **AI & 연동** | AI Provider (`/settings/providers`) | `1/1 정상` | 서버 전역 (Write-only 비밀 참조) | `ADR-003`, `ADR-012`, `ADR-024`, `FR-23` |
-| | 연동 · MCP (`/settings/integrations`) | `번들 3` / `번들 3 · 위젯` | 서버 전역 (개별 `enabled` / `widget_enabled`) | `ADR-016`, `ADR-025`, `ADR-030`, `FR-10`, `FR-16` |
+| | 연동 · MCP (`/settings/integrations`) | `번들 3` / `번들 3 · 위젯` | 서버 전역 (개별 `enabled`, 위젯 지원 자동 판단) | `ADR-016`, `ADR-025`, `ADR-030`, `ADR-042`, `FR-10`, `FR-16` |
 | | 권한 · 정책 (`/settings/permissions`) | `DENY 잠금` | 서버 전역 (AI 도구 퍼미션 필터 · `ALLOW`/`CONFIRM`/상위 `DENY` 잠금) | `ADR-006`, `SECURITY.md`, `FR-18` |
 | **자동화 & 데이터** | 모니터링 (`/settings/monitoring`) | `L2 읽기` | 서버 전역 (읽기 전용 / 수동 액션 분리) | `FR-07`, `FR-16` |
 | | 자동화 (`/settings/automation`) | `하트비트` | 서버 전역 | `FR-11` |

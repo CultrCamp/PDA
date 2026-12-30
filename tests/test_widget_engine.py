@@ -74,7 +74,7 @@ def _manager(store: InMemoryIntegrationStore) -> MCPManager:
     manager = MCPManager(store)
 
     async def discover(integration, config):
-        return [{"name": "status"}]
+        return [{"inputSchema": {"type": "object"}, "name": "status"}]
 
     async def widgets(integration, config):
         return [
@@ -101,7 +101,6 @@ def _integration() -> IntegrationCreate:
         label="monitoring",
         kind=IntegrationKind.MCP_HTTP,
         endpoint=f"https://{HTTP_HOST}/mcp",
-        widget_enabled=True,
     )
 
 

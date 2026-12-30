@@ -2577,7 +2577,6 @@ integration = Table(
     Column("oauth2_client_id", Text, nullable=True),
     Column("oauth2_scope", Text, nullable=True),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
-    Column("widget_enabled", Boolean, nullable=False, server_default=text("false")),
     Column("config_schema", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     Column("server_fingerprint", Text, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
@@ -2626,6 +2625,8 @@ integration_tool = Table(
     Column("name", Text, primary_key=True),
     Column("description", Text, nullable=False, server_default=text("''")),
     Column("schema_hash", Text, nullable=False, server_default=text("''")),
+    Column("input_schema", JSONB, nullable=True),
+    Column("output_schema", JSONB, nullable=True),
     Column("effect", Text, nullable=False, server_default=text("'server_write'")),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
     CheckConstraint("length(name) > 0", name="integration_tool_name_check"),
@@ -2648,10 +2649,28 @@ widget_registry = Table(
     Column("template_hash", Text, nullable=False),
     Column("params_schema", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    Column("tool_name", Text, nullable=True),
+    Column("origin", Text, nullable=False, server_default=text("'mcp'")),
+    Column("schema_fingerprint", Text, nullable=False, server_default=text("''")),
     CheckConstraint("length(widget_id) > 0", name="widget_registry_widget_id_check"),
     CheckConstraint("version > 0", name="widget_registry_version_check"),
     CheckConstraint(
         "mode IN ('template', 'guideline')", name="widget_registry_mode_check"
+    ),
+    CheckConstraint(
+        "origin IN ('mcp', 'neutral')", name="widget_registry_origin_check"
+    ),
+    CheckConstraint(
+        "tool_name IS NULL OR length(tool_name) > 0",
+        name="widget_registry_tool_name_check",
+    ),
+    CheckConstraint(
+        "(origin = 'neutral' AND tool_name IS NOT NULL AND mode = 'template') "
+        "OR (origin = 'mcp' AND tool_name IS NULL)",
+        name="widget_registry_origin_tool_check",
+    ),
+    UniqueConstraint(
+        "integration_id", "tool_name", name="widget_registry_integration_tool_key"
     ),
 )
 

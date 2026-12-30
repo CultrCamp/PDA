@@ -1,7 +1,8 @@
 import type { SVGProps } from "react";
 
 // Icon geometry is exported from the Penpot `PDA` Components page (18×18 icon set).
-// Each icon keeps the original Penpot viewBox so path data stays unchanged.
+// Each Penpot icon keeps its original viewBox so path data stays unchanged.
+// Icons marked as hand-authored follow the same 18×18 stroke grid.
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, "viewBox"> {
   readonly size?: number;
 }
@@ -237,6 +238,18 @@ export function ZoomOutIcon(props: IconProps) {
       "M11.5,7.5A4,4 0 1,1 3.5,7.5A4,4 0 1,1 11.5,7.5Z",
       "M10.5,10.5L14.5,14.5",
       "M5.5,7.5L9.5,7.5",
+    ],
+    props,
+  );
+}
+
+// Hand-authored on the 18×18 grid; not exported from Penpot.
+export function RefreshIcon(props: IconProps) {
+  return strokeIcon(
+    "0 0 18 18",
+    [
+      "M14.25,9A5.25,5.25 0 1,1 9,3.75",
+      "M6.75,1.5L9,3.75L6.75,6",
     ],
     props,
   );

@@ -44,6 +44,8 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-038](adrs/ADR-038.md) | WidgetRail 전용 위젯 표시와 placement 제거 | FR-06/11/13 |
 | [ADR-039](adrs/ADR-039.md) | MCP HTTP endpoint allowlist 제거와 즉시 사용 | FR-11/16 |
 | [ADR-040](adrs/ADR-040.md) | 범용 Preflight Request 및 모델별 Reasoning Effort 제어 (제안) | FR-06/10/11/13/14/23, NFR-03/10 |
+| [ADR-041](adrs/ADR-041.md) | FileStorageProvider와 영속 파일 저장소 설정 | FR-17/24~26 |
+| [ADR-042](adrs/ADR-042.md) | MCP 스키마 검증과 자동 위젯 매칭 | FR-06/11/13, NFR-05/10/13 |
 
 ## 상태와 번호
 

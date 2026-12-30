@@ -28,7 +28,9 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     const bundled = page.locator(".integration-card").filter({ hasText: "시계" });
     await expect(bundled).toBeVisible();
     await expect(bundled.getByText("번들", { exact: true })).toBeVisible();
-    await expect(bundled.getByText("위젯 OFF", { exact: true })).toBeVisible();
+    await expect(bundled.getByText("위젯 1", { exact: true })).toBeVisible({
+      timeout: 20_000,
+    });
     await expect(bundled.getByText("비밀값: 미설정", { exact: true })).toBeVisible();
     await expect(bundled.getByLabel("활성", { exact: true })).toBeChecked();
     await expect(bundled.getByRole("button", { name: "삭제", exact: true })).toHaveCount(0);
@@ -38,6 +40,23 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
       timeout: 20_000,
     });
     await expect(bundled.getByText("clock.convert", { exact: true })).toBeVisible();
+    const refreshManifest = bundled.getByRole("button", {
+      name: "매니페스트 다시 읽기",
+    });
+    const toolsReload = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        /\/api\/v1\/integrations\/[^/]+\/tools$/.test(response.url()),
+    );
+    await refreshManifest.click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "매니페스트를 다시 읽었습니다" }),
+    ).toBeVisible({ timeout: 20_000 });
+    expect((await toolsReload).ok()).toBe(true);
+    await expect(refreshManifest).toBeEnabled({ timeout: 20_000 });
+    await expect(bundled.getByText("clock.now", { exact: true })).toBeVisible({
+      timeout: 20_000,
+    });
 
     const bundledList = await apiRequest<{
       items: Array<{
@@ -62,7 +81,6 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     await dialog.getByLabel("종류").selectOption("mcp_stdio");
     await dialog.getByLabel("실행 명령").fill(bundledCommand);
     await dialog.getByLabel("인수 (한 줄에 하나)").fill("clock\n--timezone\nAsia/Seoul");
-    await dialog.getByLabel("위젯 사용", { exact: true }).check();
     await dialog.getByRole("button", { name: "MCP 등록", exact: true }).click();
 
     await expect(dialog).toBeHidden({ timeout: 20_000 });
@@ -71,7 +89,9 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     await expect(card).toBeVisible();
     await expect(card.getByText("사용자", { exact: true })).toBeVisible();
     await expect(card.getByText("MCP · STDIO", { exact: true })).toBeVisible();
-    await expect(card.getByText("위젯 ON", { exact: true })).toBeVisible();
+    await expect(card.getByText("위젯 1", { exact: true })).toBeVisible({
+      timeout: 20_000,
+    });
     await expect(card.getByText("비밀값: 미설정", { exact: true })).toBeVisible();
 
     await card.getByRole("button", { name: "도구 보기" }).click();
@@ -80,26 +100,34 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     await expect(card.getByText("clock.convert", { exact: true })).toBeVisible();
     await expect(card.getByText("서버 쓰기", { exact: true }).first()).toBeVisible();
 
-    // Widget use ON: widgets are listed without raw template or schema dumps.
+    // Widgets are discovered automatically and listed without raw template or schema dumps.
     await card.getByRole("button", { name: "위젯 보기" }).click();
     await expect(card.getByText("clock.time", { exact: true })).toBeVisible();
     await expect(card.getByText("템플릿", { exact: true })).toBeVisible();
     await expect(card.getByText("pda-clock", { exact: false })).toHaveCount(0);
     await expect(card.locator("pre.integration-code")).toHaveCount(0);
 
-    // Reload keeps the integration and widget use setting.
+    // Reload keeps the integration and automatically determined widgets.
     await page.reload();
     await expect(page.getByRole("heading", { name: "연동 · MCP" })).toBeVisible();
     const reloaded = page.locator(".integration-card").filter({ hasText: "clock-copy" });
-    await expect(reloaded.getByText("위젯 ON", { exact: true })).toBeVisible();
+    await expect(reloaded.getByText("위젯 1", { exact: true })).toBeVisible({
+      timeout: 20_000,
+    });
 
-    // Disable and re-enable; widget use is locked while disabled.
+    // Disable and re-enable; there is no manual widget capability toggle.
     await reloaded.getByLabel("활성", { exact: true }).uncheck();
     await expect(reloaded.getByText("비활성", { exact: true })).toBeVisible();
-    await expect(reloaded.getByLabel("위젯 사용", { exact: true })).toBeDisabled();
+    await expect(reloaded.getByLabel("위젯 사용", { exact: true })).toHaveCount(0);
+    await expect(
+      reloaded.getByRole("button", { name: "매니페스트 다시 읽기" }),
+    ).toBeDisabled();
     await expect(page.getByRole("status").filter({ hasText: "비활성화했습니다" })).toBeVisible();
     await reloaded.getByLabel("활성", { exact: true }).check();
     await expect(reloaded.getByText("활성", { exact: true })).toBeVisible();
+    await expect(
+      reloaded.getByRole("button", { name: "매니페스트 다시 읽기" }),
+    ).toBeEnabled();
     await expect(page.getByRole("status").filter({ hasText: "활성화했습니다" })).toBeVisible();
 
     // Edit label, then delete the user integration.

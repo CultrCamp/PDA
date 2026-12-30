@@ -184,7 +184,6 @@ def test_clock_widget_capability_renders_registered_template() -> None:
                 label="clock",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
-                widget_enabled=True,
             ),
             source=IntegrationSource.BUNDLED,
         )
@@ -237,7 +236,7 @@ def test_clock_tools_run_through_policy_audit_and_idempotency_wrapper() -> None:
         principal = _principal(owner)
         reader = _reader(principal)
         trace = Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4())
-        arguments: dict[str, Any] = {"resource_id": "clock", "payload": {}}
+        arguments: dict[str, Any] = {"resource_id": "clock"}
         key = uuid4()
         call = await service.prepare(reader, trace, "clock.clock.now", arguments, key)
         assert call.status == "ready"
@@ -282,7 +281,6 @@ def test_clock_stdio_transport_exposes_schemas_and_blocks_disabled_tools() -> No
                 kind=IntegrationKind.MCP_STDIO,
                 command=command,
                 args=("clock", "--timezone", "Asia/Seoul"),
-                widget_enabled=True,
             ),
             source=IntegrationSource.BUNDLED,
         )
@@ -329,7 +327,6 @@ def test_clock_http_transport_exposes_schemas_and_blocks_disabled_tools() -> Non
                 label="clock",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint=f"https://{HTTP_HOST}/mcp",
-                widget_enabled=True,
             ),
             source=IntegrationSource.BUNDLED,
         )

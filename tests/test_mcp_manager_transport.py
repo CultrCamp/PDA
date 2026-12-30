@@ -93,7 +93,6 @@ def test_manager_uses_transport_factory_for_discovery_and_calls() -> None:
                     "label": "monitoring",
                     "kind": IntegrationKind.MCP_HTTP,
                     "endpoint": f"https://{HTTP_HOST}/mcp",
-                    "widget_enabled": True,
                 }
             ),
         )

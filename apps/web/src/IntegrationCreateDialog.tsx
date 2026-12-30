@@ -34,7 +34,6 @@ export function IntegrationCreateDialog({
   const [auth, setAuth] = useState<MCPServerAuthForm>(() => emptyAuthForm());
   const [secret, setSecret] = useState("");
   const [enabled, setEnabled] = useState(true);
-  const [widgetEnabled, setWidgetEnabled] = useState(false);
 
   useModalFocusTrap(true, dialogRef, closeButtonRef, onClose);
 
@@ -50,7 +49,6 @@ export function IntegrationCreateDialog({
           ? secret.trim() || null
           : null,
       enabled,
-      widget_enabled: widgetEnabled,
     };
     if (kind === "mcp_http") payload.endpoint = endpoint.trim();
     if (kind === "mcp_stdio") {
@@ -188,17 +186,9 @@ export function IntegrationCreateDialog({
               />
               활성
             </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={widgetEnabled}
-                onChange={(event) => setWidgetEnabled(event.target.checked)}
-              />
-              위젯 사용
-            </label>
           </div>
           <p className="provider-meta">
-            등록 후 바로 사용할 수 있습니다. 위젯 사용을 켜면 위젯도 함께 표시됩니다.
+            등록 후 바로 사용할 수 있습니다. 위젯 지원은 자동으로 판단됩니다.
           </p>
           <Button type="submit" variant="primary" size="sm" hug disabled={busy}>
             {busy ? "저장 중" : "MCP 등록"}

@@ -357,11 +357,18 @@ test("integration and speech settings render user-facing labels without internal
   );
   assertNoTerms(
     createMarkup,
-    ["Endpoint URL", "allowlist", "위젯 capability", "검증 후 자동", "도구를 발견"],
+    [
+      "Endpoint URL",
+      "allowlist",
+      "위젯 capability",
+      "위젯 사용",
+      "검증 후 자동",
+      "도구를 발견",
+    ],
     "IntegrationCreateDialog",
   );
   assert.match(createMarkup, /서버 주소/);
-  assert.match(createMarkup, /위젯 사용/);
+  assert.match(createMarkup, /위젯 지원은 자동으로 판단됩니다/);
 
   const authMarkup = renderToStaticMarkup(
     React.createElement(MCPServerAuthFields, {
@@ -416,7 +423,6 @@ test("integration and speech settings render user-facing labels without internal
         oauth2_client_id: "client",
         oauth2_scope: null,
         enabled: true,
-        widget_enabled: true,
         config_schema: {},
         server_fingerprint: null,
         created_at: "2026-12-27T00:00:00Z",
@@ -427,6 +433,7 @@ test("integration and speech settings render user-facing labels without internal
         throw new Error("unused");
       },
       onDelete: async () => {},
+      onRefreshManifest: async () => {},
     }),
   );
   assertNoTerms(
@@ -435,6 +442,7 @@ test("integration and speech settings render user-facing labels without internal
       "write-only",
       "allowlist",
       "위젯 capability",
+      "위젯 사용",
       "OAuth2 토큰 URL",
       "OAuth2 인증 URL",
       "integration-code",
@@ -444,7 +452,7 @@ test("integration and speech settings render user-facing labels without internal
     "IntegrationCard",
   );
   assert.match(cardMarkup, /비밀값: 저장됨/);
-  assert.match(cardMarkup, /위젯 사용/);
+  assert.match(cardMarkup, /매니페스트 다시 읽기/);
 
   const previewMarkup = renderToStaticMarkup(
     React.createElement(SpeechPreviewPanel, { characterId: "char-1" }),

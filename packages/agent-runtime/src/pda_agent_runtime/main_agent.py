@@ -34,6 +34,7 @@ from pda_providers.llm import (
     LLMRequest,
     LLMRequestCancelled,
     LLMTextDelta,
+    LLMToolCall,
     LLMToolCallDelta,
 )
 
@@ -242,6 +243,7 @@ class MainAgent:
         check_cancelled: Callable[[], Awaitable[bool]] | None = None,
         capture: LLMCaptureContext | None = None,
         on_raw_text: Callable[[str], None] | None = None,
+        on_raw_attempt: Callable[[str, tuple[LLMToolCall, ...]], None] | None = None,
     ) -> MainTurnResult | None:
         """Run one Main turn, including a bounded tool-calling loop.
 
@@ -315,6 +317,8 @@ class MainAgent:
             raw = attempt.raw
 
             if calls:
+                if on_raw_attempt is not None:
+                    on_raw_attempt(raw, calls)
                 finish = parser.finish()
                 if not await publish_parser_deltas(finish.deltas):
                     return None

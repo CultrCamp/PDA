@@ -135,17 +135,7 @@ export function IntegrationsSettings() {
         body: JSON.stringify(patch),
       });
       const keys = Object.keys(patch);
-      if (keys.length === 1 && keys[0] === "widget_enabled") {
-        if (updated.widget_enabled) {
-          setNotice(
-            updated.enabled
-              ? `${updated.label} 위젯 사용을 켰습니다.`
-              : `${updated.label} 위젯 사용을 켰습니다. MCP를 활성화하면 위젯을 사용할 수 있습니다.`,
-          );
-        } else {
-          setNotice(`${updated.label} 위젯 사용을 껐습니다. 일반 도구는 계속 사용할 수 있습니다.`);
-        }
-      } else if (keys.length === 1 && keys[0] === "enabled") {
+      if (keys.length === 1 && keys[0] === "enabled") {
         setNotice(
           updated.enabled
             ? `${updated.label} MCP를 활성화했습니다. 지금 바로 사용할 수 있습니다.`
@@ -174,6 +164,22 @@ export function IntegrationsSettings() {
       await refresh();
     } catch (failure) {
       setError(failureMessage(failure, "MCP 삭제에 실패했습니다."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleRefreshManifest(item: IntegrationItem) {
+    setBusyId(item.id);
+    setError("");
+    setNotice("");
+    try {
+      await integrationApiFetch<IntegrationItem>(`/${item.id}/refresh`, { method: "POST" });
+      setNotice(`${item.label} MCP의 매니페스트를 다시 읽었습니다.`);
+      await refresh();
+    } catch (failure) {
+      setError(failureMessage(failure, "MCP 매니페스트를 다시 읽지 못했습니다."));
+      throw failure;
     } finally {
       setBusyId(null);
     }
@@ -259,6 +265,7 @@ export function IntegrationsSettings() {
                 busy={busyId !== null}
                 onUpdate={handleUpdate}
                 onDelete={handleDelete}
+                onRefreshManifest={handleRefreshManifest}
               />
             ))}
           </ul>

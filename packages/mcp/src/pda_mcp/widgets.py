@@ -1526,7 +1526,7 @@ class WidgetEngine:
         if self.repository is None:
             return None
         for integration in await self.repository.list_integrations(owner_id):
-            if not integration.enabled or not integration.widget_enabled:
+            if not integration.enabled:
                 continue
             for spec in await self.repository.list_widgets(owner_id, integration.id):
                 if spec.enabled and spec.widget_id == widget_id:

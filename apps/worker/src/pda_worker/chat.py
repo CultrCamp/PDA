@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import math
 from collections.abc import Awaitable, Callable
@@ -53,6 +54,7 @@ from pda_providers.llm import (
     LLMCaptureContext,
     LLMProviderError,
     LLMStreamRef,
+    LLMToolCall,
     classify_llm_error,
 )
 from pda_providers.vision import VisionProvider, VisionRequest
@@ -425,6 +427,29 @@ class ChatWorker:
                 if log_chat:
                     raw_received.append(text)
 
+            def on_raw_attempt(raw_text: str, calls: tuple[LLMToolCall, ...]) -> None:
+                if not log_chat:
+                    return
+                serialized_calls = json.dumps(
+                    [
+                        {
+                            "id": call.id,
+                            "name": call.name,
+                            "arguments": call.arguments,
+                        }
+                        for call in calls
+                    ],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                logger.info(
+                    "chat_attempt trace_id=%s job_id=%s text=%s tool_calls=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    raw_text,
+                    serialized_calls,
+                )
+
             if log_chat:
                 request_text = next(
                     (text for role, text in reversed(history) if role == "user"),
@@ -451,6 +476,7 @@ class ChatWorker:
                     check_cancelled=check_cancelled,
                     capture=capture,
                     on_raw_text=on_raw_text,
+                    on_raw_attempt=on_raw_attempt,
                 )
             except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
                 if log_chat:
@@ -486,6 +512,22 @@ class ChatWorker:
                     tuple(tools.rendered_widgets) if tools is not None else ()
                 ),
             )
+            if log_chat:
+                logger.info(
+                    "chat_voice trace_id=%s job_id=%s text=%s",
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    result.content.voice,
+                )
+                for position, part in enumerate(parts):
+                    if isinstance(part, WidgetRecord):
+                        logger.info(
+                            "chat_part trace_id=%s job_id=%s position=%d part=%s",
+                            claim.turn.trace_id,
+                            claim.turn.id,
+                            position,
+                            part.part.model_dump_json(),
+                        )
             return result.intermediate_chat + result.content.chat, parts
 
         async def renew() -> None:
@@ -528,6 +570,7 @@ class ChatWorker:
     ) -> tuple[StoredPart, ...]:
         """Validate structured parts and render widgets; failures fall back to text."""
         stored: list[StoredPart] = []
+        seen_widgets: set[str] = set()
         if content.parts_error or content.parts is None:
             stored.append(TextPart.model_construct(text=content.chat))
         else:
@@ -576,9 +619,16 @@ class ChatWorker:
                         part.mode,
                     )
                     continue
-                stored.append(_widget_record(rendered))
+                record = _widget_record(rendered)
+                stored.append(record)
+                seen_widgets.add(record.part.model_dump_json())
         for rendered in extra_widgets:
-            stored.append(_widget_record(rendered))
+            record = _widget_record(rendered)
+            key = record.part.model_dump_json()
+            if key in seen_widgets:
+                continue
+            seen_widgets.add(key)
+            stored.append(record)
         if not any(isinstance(item, TextPart) for item in stored):
             stored.insert(0, TextPart(text=content.chat))
         if prefix_text:

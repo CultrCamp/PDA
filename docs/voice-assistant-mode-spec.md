@@ -1,7 +1,7 @@
 # 음성 어시스턴트 모드 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — "음성 어시스턴트 모드 만들어. 이때는 텍스트/이미지/화면 입력이 없고, PTT 버튼만 남아있다."
-- **관련**: [FR-13](srs/FR-13.md), [FR-06](srs/FR-06.md), [FR-17](srs/FR-17.md), [ADR-019](adrs/ADR-019.md), [IA](IA.md), [채팅 화면 디자인 스펙](design/specs/chat.md), [US-19](user_story/US-19.md)
+- **관련**: [FR-13](srs/FR-13.md), [FR-06](srs/FR-06.md), [FR-17](srs/FR-17.md), [ADR-019](adrs/ADR-019.md), [IA](IA.md), [채팅 화면 디자인 스펙](design/specs/chat.md), [US-21](user_story/US-21.md)
 - **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -16,7 +16,7 @@
 
 ## User Stories
 
-사용자 스토리는 [US-19 — 음성 어시스턴트 모드](user_story/US-19.md)에 있다.
+사용자 스토리는 [US-21 — 음성 어시스턴트 모드](user_story/US-21.md)에 있다.
 
 ## Implementation Decisions
 

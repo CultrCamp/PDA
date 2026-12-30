@@ -60,6 +60,7 @@ from pda_mail.service import MailAccountService
 from pda_mail.sidechannel import SidechannelMailDispatcher
 from pda_mcp.bundled.seeding import resolve_bundled_command
 from pda_mcp.manager import MCPManager
+from pda_mcp.model import Integration, IntegrationTool
 from pda_mcp.transports import build_transport
 from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
 from pda_memory import MemoryEngine, PersonalityEngine
@@ -162,6 +163,7 @@ from pda_security.tools import (
     IMMUTABLE_DENY,
     Effect,
     Principal,
+    ToolAudit,
     ToolDefinition,
     ToolError,
     ToolRegistry,
@@ -174,7 +176,7 @@ from pda_worker.proactive import (
     ProactiveJobPayload,
     ProactiveRuntime,
 )
-from pda_worker.runtime import DynamicAgentWorker
+from pda_worker.runtime import DynamicAgentWorker, build_router_from_provider_store
 from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedule
 
 logger = logging.getLogger(__name__)
@@ -619,6 +621,44 @@ def create_server_app(
             app.state.bundled_mcp_command = bundled_command
             integration_store = PostgresIntegrationStore(sessions, chat_cipher)
             mcp_cwd_allowlist = frozenset(config.mcp_cwd_allowlist)
+
+            async def record_widget_audit(audit: ToolAudit) -> None:
+                await tool_store.record(audit)
+
+            async def generate_tool_widget(
+                integration: Integration, tool: IntegrationTool
+            ) -> object:
+                if tool.input_schema is None or tool.output_schema is None:
+                    return None
+                try:
+                    router = await build_router_from_provider_store(
+                        provider_store,
+                        integration.owner_id,
+                        slot_root=config.provider_slot_root,
+                        connect_timeout_seconds=config.llm_connect_timeout_seconds,
+                        include_stream_usage=config.llm_include_stream_usage,
+                        initialize_missing_slots=True,
+                    )
+                except Exception:  # noqa: BLE001 - widget generation is optional.
+                    logger.info(
+                        "tool_widget_generator_unavailable integration_id=%s",
+                        integration.id,
+                    )
+                    return None
+                from pda_agent_runtime.tool_widget import (
+                    ToolWidgetCaller,
+                    ToolWidgetInput,
+                )
+
+                return await ToolWidgetCaller(router)(
+                    ToolWidgetInput(
+                        tool_name=tool.name,
+                        description=tool.description,
+                        input_schema=tool.input_schema,
+                        output_schema=tool.output_schema,
+                    )
+                )
+
             app.state.mcp_manager = MCPManager(
                 integration_store,
                 command_allowlist=command_allowlist,
@@ -634,6 +674,8 @@ def create_server_app(
                     max_concurrency=config.mcp_max_concurrency,
                     allow_private_network=config.allow_private_network,
                 ),
+                widget_generator=generate_tool_widget,
+                widget_audit=record_widget_audit,
             )
             widget_engine = WidgetEngine(integration_store)
             app.state.widget_engine = widget_engine

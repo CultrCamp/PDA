@@ -161,7 +161,20 @@ def test_invalid_arguments_and_unknown_tool_are_bounded_error_results_with_audit
 ) -> None:
     async def exercise() -> None:
         owner = uuid4()
-        manager, transport = await _monitoring_manager(owner)
+        manager, transport = await _monitoring_manager(
+            owner,
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"value": {"type": "string"}},
+                        "additionalProperties": False,
+                    },
+                }
+            ],
+        )
         service, tool_store = _service(owner)
         alias = tool_alias("monitoring.status")
         provider = _ScriptedProvider(
@@ -830,9 +843,7 @@ def test_temporary_conversation_keeps_tool_policy_audit_and_nonpersistent_chat(
             [
                 {
                     "tool_calls": (
-                        LLMToolCall(
-                            id="call-1", name=alias, arguments='{"payload":{}}'
-                        ),
+                        LLMToolCall(id="call-1", name=alias, arguments="{}"),
                     )
                 },
                 {"deltas": ("확인 결과입니다.",)},

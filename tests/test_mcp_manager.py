@@ -30,6 +30,7 @@ from pda_mcp.model import (
     MCPServerUnavailable,
     ToolSpec,
     TransportKind,
+    canonical_hash,
 )
 from pda_mcp.oauth import pkce_challenge
 from pda_mcp.store import InMemoryIntegrationStore
@@ -111,6 +112,7 @@ def test_tool_models_reject_oversized_and_malformed_metadata() -> None:
 
     with pytest.raises(ValidationError):
         IntegrationTool(
+            input_schema={"type": "object"},
             integration_id=integration_id,
             name="status",
             description=oversized_description,
@@ -119,6 +121,7 @@ def test_tool_models_reject_oversized_and_malformed_metadata() -> None:
         ToolSpec(name="status", description=oversized_description)
     with pytest.raises(ValidationError):
         IntegrationTool(
+            input_schema={"type": "object"},
             integration_id=integration_id,
             name="status",
             schema_hash=oversized_hash,
@@ -128,6 +131,7 @@ def test_tool_models_reject_oversized_and_malformed_metadata() -> None:
     for bad_hash in ("hash 1", "hash\t1", "hash\n1", "hash\x001", "해시"):
         with pytest.raises(ValidationError):
             IntegrationTool(
+                input_schema={"type": "object"},
                 integration_id=integration_id,
                 name="status",
                 schema_hash=bad_hash,
@@ -136,6 +140,7 @@ def test_tool_models_reject_oversized_and_malformed_metadata() -> None:
             ToolSpec(name="status", schema_hash=bad_hash)
 
     boundary = IntegrationTool(
+        input_schema={"type": "object"},
         integration_id=integration_id,
         name="status",
         description="x" * MAX_TOOL_DESCRIPTION_CHARS,
@@ -145,7 +150,7 @@ def test_tool_models_reject_oversized_and_malformed_metadata() -> None:
     assert len(boundary.schema_hash) == MAX_TOOL_SCHEMA_HASH_CHARS
 
 
-def test_refresh_clamps_tool_description_and_skips_invalid_schema_hash(
+def test_refresh_validates_input_schema_ignores_mcp_schema_hash_and_bounds_warnings(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def exercise() -> None:
@@ -155,26 +160,45 @@ def test_refresh_clamps_tool_description_and_skips_invalid_schema_hash(
         async def discover(integration, config):
             return [
                 {
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                    },
                     "name": "ok",
                     "description": "d" * 20000,
-                    "schema_hash": "a" * 64,
+                    "schema_hash": "forged-hash",
                 },
                 {
-                    "name": "oversized_hash",
-                    "description": "x",
-                    "schema_hash": "a" * 500,
+                    "inputSchema": {"type": "object"},
+                    "name": "missing_output_ok",
+                    "description": 42,
                 },
                 {
-                    "name": "bad_chars_hash\nforged",
+                    "name": "no_schema",
                     "description": "x",
-                    "schema_hash": "hash 1",
                 },
                 {
-                    "name": "nonstr_hash",
-                    "description": "x",
-                    "schema_hash": 314159265358979,
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"resource_id": {"type": "string"}},
+                    },
+                    "name": "reserved_property",
                 },
-                {"name": "missing_hash", "description": 42},
+                {
+                    "inputSchema": {
+                        "type": "object",
+                        "$ref": "https://evil.example/schema.json",
+                    },
+                    "name": "remote_ref",
+                },
+                {
+                    "inputSchema": {"type": "object"},
+                    "name": "bad\nname",
+                },
+                {
+                    "inputSchema": {"type": "object"},
+                    "name": "x" * 500,
+                },
             ]
 
         manager.discover = discover
@@ -183,22 +207,38 @@ def test_refresh_clamps_tool_description_and_skips_invalid_schema_hash(
         stored = {
             tool.name: tool for tool in await manager.list_tools(owner, created.id)
         }
-        assert set(stored) == {"ok", "missing_hash"}
+        assert set(stored) == {"ok", "missing_output_ok"}
         assert len(stored["ok"].description) == MAX_TOOL_DESCRIPTION_CHARS
-        assert stored["ok"].schema_hash == "a" * 64
-        assert stored["missing_hash"].description == ""
-        assert stored["missing_hash"].schema_hash == ""
+        assert stored["ok"].schema_hash == canonical_hash(
+            {
+                "input": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+                "output": None,
+            }
+        )
+        assert stored["ok"].schema_hash != "forged-hash"
+        assert stored["ok"].input_schema == {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+        }
+        assert stored["ok"].output_schema is None
+        assert stored["missing_output_ok"].description == ""
+        assert stored["missing_output_ok"].schema_hash == canonical_hash(
+            {"input": {"type": "object"}, "output": None}
+        )
         warnings = [
             record.getMessage()
             for record in caplog.records
-            if "schema_hash" in record.getMessage()
+            if record.levelno == logging.WARNING
         ]
-        assert len(warnings) == 3
-        assert all(len(message) < 200 for message in warnings)
+        assert len(warnings) == 5
+        assert all(len(message) < 256 for message in warnings)
         assert all("\n" not in message for message in warnings)
-        assert all("a" * 500 not in message for message in warnings)
-        assert all("hash 1" not in message for message in warnings)
-        assert all("314159265358979" not in message for message in warnings)
+        assert all("forged-hash" not in message for message in warnings)
+        assert all("evil.example" not in message for message in warnings)
+        assert all("x" * 500 not in message for message in warnings)
 
     asyncio.run(exercise())
 
@@ -209,13 +249,19 @@ def test_register_discovers_tools_and_separates_data_sources_by_owner() -> None:
         owner, other = uuid4(), uuid4()
 
         async def discover(integration, config):
-            return [{"name": f"{integration.label}.read", "description": "read"}]
+            return [
+                {
+                    "inputSchema": {"type": "object"},
+                    "name": f"{integration.label}.read",
+                    "description": "read",
+                }
+            ]
 
         manager.discover = discover
         created = await manager.register(owner, _http())
         assert created.source is IntegrationSource.USER
         assert created.enabled is True
-        assert created.widget_enabled is False
+        assert not hasattr(created, "widget_enabled")
         assert [tool.name for tool in await manager.list_tools(owner, created.id)] == [
             "monitoring.read"
         ]
@@ -226,13 +272,19 @@ def test_register_discovers_tools_and_separates_data_sources_by_owner() -> None:
     asyncio.run(exercise())
 
 
-def test_widget_enabled_exposes_tools_and_widgets_while_off_hides_widgets() -> None:
+def test_widgets_are_discovered_automatically_without_capability_option() -> None:
     async def exercise() -> None:
         manager = _manager()
         owner = uuid4()
 
         async def discover(integration, config):
-            return [{"name": "status", "description": "read"}]
+            return [
+                {
+                    "inputSchema": {"type": "object"},
+                    "name": "status",
+                    "description": "read",
+                }
+            ]
 
         async def widgets(integration, config):
             return [
@@ -246,12 +298,8 @@ def test_widget_enabled_exposes_tools_and_widgets_while_off_hides_widgets() -> N
         manager.discover = discover
         manager.discover_widgets = widgets
         created = await manager.register(owner, _http())
-        assert await manager.list_widgets(owner, created.id) == []
-        enabled = await manager.update(
-            owner, created.id, IntegrationUpdate(widget_enabled=True)
-        )
-        assert enabled.widget_enabled is True
-        # Widget capability ON keeps the regular tool list too (ADR-016).
+        assert not hasattr(created, "widget_enabled")
+        # Widgets are discovered automatically on registration; tools stay listed.
         assert [tool.name for tool in await manager.list_tools(owner, created.id)] == [
             "status"
         ]
@@ -259,6 +307,60 @@ def test_widget_enabled_exposes_tools_and_widgets_while_off_hides_widgets() -> N
         assert [item.widget_id for item in widgets_after] == ["server-card"]
         assert not hasattr(widgets_after[0], "placement")
         assert "placement" not in widgets_after[0].model_dump(mode="json")
+        with pytest.raises(ValidationError):
+            IntegrationUpdate(widget_enabled=True)
+        with pytest.raises(ValidationError):
+            _http(widget_enabled=True)
+
+    asyncio.run(exercise())
+
+
+def test_widget_discovery_failure_or_unsupported_does_not_block_registration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        manager = _manager()
+        owner = uuid4()
+
+        async def discover(integration, config):
+            return [{"inputSchema": {"type": "object"}, "name": "status"}]
+
+        async def failing_widgets(integration, config):
+            raise RuntimeError("widgets/list unsupported")
+
+        manager.discover = discover
+        manager.discover_widgets = failing_widgets
+        with caplog.at_level(logging.INFO):
+            created = await manager.register(owner, _http("failing"))
+        assert [tool.name for tool in await manager.list_tools(owner, created.id)] == [
+            "status"
+        ]
+        assert await manager.list_widgets(owner, created.id) == []
+        assert any(
+            "mcp_widget_discovery_unavailable" in record.getMessage()
+            for record in caplog.records
+        )
+
+        async def mixed_widgets(integration, config):
+            return [
+                {"widget_id": "good-card", "mode": "template", "template": "<p>ok</p>"},
+                {"widget_id": "bad-card", "mode": "template"},
+                {"widget_id": "bad id!", "mode": "template", "template": "<p>x</p>"},
+            ]
+
+        manager.discover_widgets = mixed_widgets
+        with caplog.at_level(logging.WARNING):
+            second = await manager.register(owner, _http("mixed"))
+        assert [item.widget_id for item in await manager.list_widgets(owner, second.id)] == [
+            "good-card"
+        ]
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if "mcp_widget_definition_rejected" in record.getMessage()
+        ]
+        assert len(warnings) == 2
+        assert all(len(message) < 256 for message in warnings)
 
     asyncio.run(exercise())
 
@@ -269,7 +371,7 @@ def test_widget_discovery_accepts_plain_and_legacy_placement_definitions() -> No
         owner = uuid4()
 
         async def discover(integration, config):
-            return [{"name": "status"}]
+            return [{"inputSchema": {"type": "object"}, "name": "status"}]
 
         async def widgets(integration, config):
             return [
@@ -300,7 +402,7 @@ def test_widget_discovery_accepts_plain_and_legacy_placement_definitions() -> No
 
         manager.discover = discover
         manager.discover_widgets = widgets
-        created = await manager.register(owner, _http(widget_enabled=True))
+        created = await manager.register(owner, _http())
         stored = await manager.list_widgets(owner, created.id)
         assert [item.widget_id for item in stored] == [
             "plain-card",
@@ -354,7 +456,13 @@ def test_disabled_integration_is_not_connected_and_fails_closed() -> None:
 
         async def discover(integration, config):
             connected.append(integration.label)
-            return [{"name": "status", "description": "read"}]
+            return [
+                {
+                    "inputSchema": {"type": "object"},
+                    "name": "status",
+                    "description": "read",
+                }
+            ]
 
         manager.discover = discover
         created = await manager.register(owner, _http(enabled=False))
@@ -656,7 +764,9 @@ def _reader(principal: Principal):
 
 
 def test_integration_tool_default_effect_is_fail_closed() -> None:
-    tool = IntegrationTool(integration_id=uuid4(), name="status")
+    tool = IntegrationTool(
+        input_schema={"type": "object"}, integration_id=uuid4(), name="status"
+    )
     assert tool.effect is Effect.SERVER_WRITE
 
 
@@ -774,6 +884,7 @@ def test_stale_stored_server_read_is_recomputed_for_user_integration() -> None:
             integration.id,
             [
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=integration.id,
                     name="stale",
                     effect=Effect.SERVER_READ,
@@ -852,21 +963,25 @@ def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
             integration.id,
             [
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=integration.id,
                     name="status",
                     effect=Effect.SERVER_WRITE,
                 ),
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=integration.id,
                     name="bad",
                     effect=Effect.SERVER_READ,
                 ),
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=integration.id,
                     name="nonstr",
                     effect=Effect.SERVER_READ,
                 ),
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=integration.id,
                     name="missing",
                     effect=Effect.SERVER_READ,
@@ -953,11 +1068,16 @@ def test_bundled_source_preserves_effects_and_defaults_missing_to_deny() -> None
             integration.id,
             [
                 IntegrationTool(
+                    input_schema={"type": "object"},
                     integration_id=integration.id,
                     name="read",
                     effect=Effect.CALENDAR_WRITE,
                 ),
-                IntegrationTool(integration_id=integration.id, name="default"),
+                IntegrationTool(
+                    input_schema={"type": "object"},
+                    integration_id=integration.id,
+                    name="default",
+                ),
             ],
         )
         registered = await build_owner_tools(manager, owner)
@@ -1255,6 +1375,7 @@ def test_call_tool_rechecks_tool_snapshot_after_transport_preparation() -> None:
         async def discover(integration, config):
             return [
                 {
+                    "inputSchema": {"type": "object"},
                     "name": "status",
                     "description": "Read status",
                     "schema_hash": "hash-1",
@@ -1319,6 +1440,7 @@ def test_call_tool_rejects_integration_mutation_after_catalog_snapshot(
         async def discover(integration, config):
             return [
                 {
+                    "inputSchema": {"type": "object"},
                     "name": "status",
                     "description": "Read status",
                     "schema_hash": "hash-1",
@@ -1384,10 +1506,12 @@ def test_call_tool_rechecks_integration_after_transport_preparation(
             results={"status": {"ok": True}},
         )
         store = InMemoryIntegrationStore()
+        armed = False
 
         async def discover(integration, config):
             return [
                 {
+                    "inputSchema": {"type": "object"},
                     "name": "status",
                     "description": "Read status",
                     "schema_hash": "hash-1",
@@ -1397,11 +1521,11 @@ def test_call_tool_rechecks_integration_after_transport_preparation(
 
         async def transport_factory(integration, secret):
             del secret
-            if mutation == "disable":
+            if armed and mutation == "disable":
                 await store.update_integration(
                     integration.model_copy(update={"enabled": False})
                 )
-            else:
+            elif armed:
                 await store.delete_integration(owner, integration.id)
             return transport
 
@@ -1413,6 +1537,7 @@ def test_call_tool_rechecks_integration_after_transport_preparation(
         integration = await manager.register(
             owner, _http("monitoring"), source=IntegrationSource.BUNDLED
         )
+        armed = True
         original = (await store.list_tools(owner, integration.id))[0]
         with pytest.raises(MCPServerUnavailable, match="integration_disabled"):
             await manager.call_tool(
@@ -1444,10 +1569,12 @@ def test_tool_service_marks_call_blocked_when_tool_disabled_before_dispatch() ->
             results={"status": {"ok": True}},
         )
         store = InMemoryIntegrationStore()
+        armed = False
 
         async def discover(integration, config):
             return [
                 {
+                    "inputSchema": {"type": "object"},
                     "name": "status",
                     "description": "Read status",
                     "schema_hash": "hash-1",
@@ -1457,12 +1584,13 @@ def test_tool_service_marks_call_blocked_when_tool_disabled_before_dispatch() ->
 
         async def transport_factory(integration, secret):
             del secret
-            tools = await store.list_tools(owner, integration.id)
-            await store.replace_tools(
-                owner,
-                integration.id,
-                [tools[0].model_copy(update={"enabled": False})],
-            )
+            if armed:
+                tools = await store.list_tools(owner, integration.id)
+                await store.replace_tools(
+                    owner,
+                    integration.id,
+                    [tools[0].model_copy(update={"enabled": False})],
+                )
             return transport
 
         manager = MCPManager(
@@ -1473,6 +1601,7 @@ def test_tool_service_marks_call_blocked_when_tool_disabled_before_dispatch() ->
         await manager.register(
             owner, _http("monitoring"), source=IntegrationSource.BUNDLED
         )
+        armed = True
         registered = await build_owner_tools(manager, owner)
         assert [tool.definition.tool_id for tool in registered] == ["monitoring.status"]
         tool_store = MemoryToolStore()
@@ -1706,7 +1835,6 @@ def test_revalidation_and_dispatch_ignore_non_definition_metadata_changes() -> N
                 "label": "renamed",
                 "updated_at": integration.updated_at + timedelta(seconds=5),
                 "server_fingerprint": "fingerprint-2",
-                "widget_enabled": True,
             }
         )
         await store.update_integration(relabeled)
@@ -1846,6 +1974,7 @@ def test_invalid_cwd_is_mapped_to_tool_error_at_precheck(tmp_path) -> None:
             del integration, config
             return [
                 {
+                    "inputSchema": {"type": "object"},
                     "name": "status",
                     "description": "Read status",
                     "schema_hash": "hash-1",

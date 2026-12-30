@@ -49,7 +49,9 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         )
         assert [item.label for item in created] == ["시계", "달력", "일정"]
         assert all(item.source is IntegrationSource.BUNDLED for item in created)
-        assert all(item.enabled and not item.widget_enabled for item in created)
+        assert all(
+            item.enabled and not hasattr(item, "widget_enabled") for item in created
+        )
         by_label = {item.label: item for item in await manager.list_integrations(owner)}
         assert by_label["시계"].args == ("clock", "--timezone", "Asia/Seoul")
         assert by_label["달력"].args == ("calendar", "--timezone", "Asia/Seoul")
@@ -82,17 +84,20 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
             "schedule.update",
             "schedule.delete",
         ]
-        assert await manager.list_widgets(owner, by_label["시계"].id) == []
+        assert [
+            widget.widget_id
+            for widget in await manager.list_widgets(owner, by_label["시계"].id)
+        ] == ["clock.time"]
 
         await manager.update(
             owner,
             by_label["시계"].id,
-            IntegrationUpdate(enabled=False, widget_enabled=True),
+            IntegrationUpdate(enabled=False),
         )
         await manager.update(
             owner,
             by_label["일정"].id,
-            IntegrationUpdate(enabled=False, widget_enabled=True),
+            IntegrationUpdate(enabled=False),
         )
         again = await ensure_bundled_integrations(
             manager,
@@ -105,7 +110,7 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         current = await manager.get(owner, by_label["시계"].id)
         assert current.source is IntegrationSource.BUNDLED
         assert current.enabled is False
-        assert current.widget_enabled is True
+        assert not hasattr(current, "widget_enabled")
         assert current.args == ("clock", "--timezone", "UTC")
         calendar = await manager.get(owner, by_label["달력"].id)
         assert calendar.source is IntegrationSource.BUNDLED
@@ -113,7 +118,7 @@ def test_bundled_servers_are_seeded_once_and_reconciled(tmp_path: Path) -> None:
         schedule = await manager.get(owner, by_label["일정"].id)
         assert schedule.source is IntegrationSource.BUNDLED
         assert schedule.enabled is False
-        assert schedule.widget_enabled is True
+        assert not hasattr(schedule, "widget_enabled")
         assert schedule.args == (
             "schedule",
             "--data-dir",
@@ -219,7 +224,7 @@ def test_reconciliation_updates_clock_and_calendar_and_preserves_user_state(
         await manager.update(
             owner,
             clock.id,
-            IntegrationUpdate(enabled=False, widget_enabled=True),
+            IntegrationUpdate(enabled=False),
         )
         user = await manager.register(
             owner,
@@ -243,11 +248,11 @@ def test_reconciliation_updates_clock_and_calendar_and_preserves_user_state(
         assert current["시계"].args == ("clock", "--timezone", "Europe/Berlin")
         assert current["시계"].source is IntegrationSource.BUNDLED
         assert current["시계"].enabled is False
-        assert current["시계"].widget_enabled is True
+        assert not hasattr(current["시계"], "widget_enabled")
         assert current["달력"].args == ("calendar", "--timezone", "Europe/Berlin")
         assert current["달력"].source is IntegrationSource.BUNDLED
         assert current["달력"].enabled is True
-        assert current["달력"].widget_enabled is False
+        assert not hasattr(current["달력"], "widget_enabled")
         assert current["일정"].args == (
             "schedule",
             "--data-dir",

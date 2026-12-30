@@ -45,7 +45,6 @@ function integration(overrides: Partial<IntegrationItem> = {}): IntegrationItem 
     oauth2_client_id: null,
     oauth2_scope: null,
     enabled: true,
-    widget_enabled: false,
     config_schema: {},
     server_fingerprint: null,
     created_at: "2026-12-25T00:00:00Z",
@@ -241,8 +240,7 @@ test("integrationErrorMessage prefers mapped Korean messages and falls back safe
 
 test("post-create discovery failures are classified so the UI can keep the saved integration", () => {
   assert.equal(POST_CREATE_FAILURE_CODES.has("discovery_failed"), true);
-  assert.equal(POST_CREATE_FAILURE_CODES.has("widget_discovery_failed"), true);
-  assert.equal(POST_CREATE_FAILURE_CODES.has("template_invalid"), true);
+  assert.equal(POST_CREATE_FAILURE_CODES.has("widget_discovery_failed"), false);
   assert.equal(POST_CREATE_FAILURE_CODES.has("integration_label_conflict"), false);
   assert.equal(POST_CREATE_FAILURE_CODES.has("endpoint_not_allowed"), false);
 });

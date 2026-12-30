@@ -21,7 +21,8 @@ HTTP_HOST = "mcp.example.test"
 
 def _app_with_store(
     widget_definitions: list[dict[str, object]] | None = None,
-) -> tuple[TestClient, UUID, InMemoryIntegrationStore]:
+    tool_definitions: list[dict[str, object]] | None = None,
+) -> tuple[TestClient, UUID, InMemoryIntegrationStore, MCPManager]:
     owner_id = uuid4()
 
     async def authorize(request: Request):
@@ -36,9 +37,16 @@ def _app_with_store(
         command_allowlist=frozenset({"python"}),
         cwd_allowlist=frozenset({"/srv/mcp"}),
     )
+    tools = (
+        tool_definitions
+        if tool_definitions is not None
+        else [
+            {"inputSchema": {"type": "object"}, "name": "status", "description": "read"}
+        ]
+    )
 
     async def discover(integration, config):
-        return [{"name": "status", "description": "read"}]
+        return list(tools)
 
     definitions = (
         widget_definitions
@@ -58,11 +66,11 @@ def _app_with_store(
     manager.discover = discover
     manager.discover_widgets = widgets
     install_integrations(app, authorize, manager=manager)
-    return TestClient(app, base_url=ORIGIN), owner_id, store
+    return TestClient(app, base_url=ORIGIN), owner_id, store, manager
 
 
 def _app() -> tuple[TestClient, UUID]:
-    client, owner_id, _store = _app_with_store()
+    client, owner_id, _store, _manager = _app_with_store()
     return client, owner_id
 
 
@@ -86,7 +94,7 @@ def test_integrations_require_authentication() -> None:
         assert anonymous.post("/api/v1/integrations", json={}).status_code == 401
 
 
-def test_integration_crud_and_widget_toggle() -> None:
+def test_integration_crud_auto_discovers_widgets_without_capability_option() -> None:
     client, _owner = _app()
     with client:
         created = client.post(
@@ -96,31 +104,38 @@ def test_integration_crud_and_widget_toggle() -> None:
         body = created.json()
         assert body["label"] == "monitoring"
         assert body["enabled"] is True
-        assert body["widget_enabled"] is False
+        assert "widget_enabled" not in body
         integration_id = body["id"]
-        # OFF: tools visible, no widgets.
+        # Widgets are discovered automatically on registration; tools stay listed.
         tools = client.get(f"/api/v1/integrations/{integration_id}/tools")
-        assert [t["name"] for t in tools.json()["items"]] == ["status"]
-        assert (
-            client.get(f"/api/v1/integrations/{integration_id}/widgets").json()["items"]
-            == []
-        )
-        # ON: widgets appear and tools remain.
-        patched = client.patch(
-            f"/api/v1/integrations/{integration_id}",
-            json={"widget_enabled": True},
-            headers=_headers(client),
-        )
-        assert patched.status_code == 200
-        assert patched.json()["widget_enabled"] is True
+        tool_items = tools.json()["items"]
+        assert [t["name"] for t in tool_items] == ["status"]
+        assert tool_items[0]["input_schema"] == {"type": "object"}
+        assert tool_items[0]["output_schema"] is None
         widgets = client.get(f"/api/v1/integrations/{integration_id}/widgets").json()
         assert [w["widget_id"] for w in widgets["items"]] == ["server-card"]
+        assert widgets["items"][0]["origin"] == "mcp"
+        assert widgets["items"][0]["tool_name"] is None
+        assert widgets["items"][0]["schema_fingerprint"] == ""
         assert (
             client.get(f"/api/v1/integrations/{integration_id}/tools").json()["items"][
                 0
             ]["name"]
             == "status"
         )
+        # The removed widget_enabled option is rejected instead of silently ignored.
+        rejected_create = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="other", widget_enabled=True),
+            headers=_headers(client),
+        )
+        assert rejected_create.status_code == 422
+        rejected_patch = client.patch(
+            f"/api/v1/integrations/{integration_id}",
+            json={"widget_enabled": True},
+            headers=_headers(client),
+        )
+        assert rejected_patch.status_code == 422
         # Remove.
         removed = client.delete(
             f"/api/v1/integrations/{integration_id}", headers=_headers(client)
@@ -130,7 +145,7 @@ def test_integration_crud_and_widget_toggle() -> None:
 
 
 def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() -> None:
-    client, owner_id, store = _app_with_store(
+    client, owner_id, store, _manager = _app_with_store(
         [
             {
                 "widget_id": "plain-card",
@@ -157,12 +172,6 @@ def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() ->
         )
         assert created.status_code == 201
         integration_id = created.json()["id"]
-        patched = client.patch(
-            f"/api/v1/integrations/{integration_id}",
-            json={"widget_enabled": True},
-            headers=_headers(client),
-        )
-        assert patched.status_code == 200
         items = client.get(f"/api/v1/integrations/{integration_id}/widgets").json()[
             "items"
         ]
@@ -176,6 +185,9 @@ def test_widget_api_omits_placement_for_plain_and_legacy_widget_definitions() ->
             assert item["mode"] in {"template", "guideline"}
             assert item["version"] == 1
             assert item["enabled"] is True
+            assert item["origin"] == "mcp"
+            assert item["tool_name"] is None
+            assert item["schema_fingerprint"] == ""
 
     async def render_plain_and_legacy() -> None:
         engine = WidgetEngine(store)
@@ -358,6 +370,103 @@ def test_stdio_cwd_must_be_allowlisted() -> None:
         )
         assert accepted.status_code == 201
         assert accepted.json()["cwd"] == "/srv/mcp"
+
+
+def test_integration_manifest_refresh_rediscovers_tools_and_widgets() -> None:
+    discovered_tools: list[dict[str, object]] = [
+        {"inputSchema": {"type": "object"}, "name": "status", "description": "read"}
+    ]
+    discovered_widgets: list[dict[str, object]] = [
+        {
+            "widget_id": "server-card",
+            "mode": "template",
+            "template": "<p>{{ state }}</p>",
+        }
+    ]
+    client, _owner, _store, manager = _app_with_store(
+        discovered_widgets, discovered_tools
+    )
+
+    with client:
+        created = client.post(
+            "/api/v1/integrations", json=_http_body(), headers=_headers(client)
+        )
+        assert created.status_code == 201
+        integration_id = created.json()["id"]
+
+        discovered_tools[:] = [
+            {
+                "inputSchema": {"type": "object"},
+                "name": "metrics",
+                "description": "read",
+            }
+        ]
+        discovered_widgets[:] = [
+            {
+                "widget_id": "server-card-2",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+            }
+        ]
+        assert (
+            client.post(f"/api/v1/integrations/{integration_id}/refresh").status_code
+            == 403
+        )
+        refreshed = client.post(
+            f"/api/v1/integrations/{integration_id}/refresh",
+            headers=_headers(client),
+        )
+        assert refreshed.status_code == 200
+        assert refreshed.json()["id"] == integration_id
+        assert [
+            tool["name"]
+            for tool in client.get(
+                f"/api/v1/integrations/{integration_id}/tools"
+            ).json()["items"]
+        ] == ["metrics"]
+        assert [
+            widget["widget_id"]
+            for widget in client.get(
+                f"/api/v1/integrations/{integration_id}/widgets"
+            ).json()["items"]
+        ] == ["server-card-2"]
+
+        async def failing_discover(integration, config):
+            raise RuntimeError("unreachable")
+
+        manager.discover = failing_discover
+        failed = client.post(
+            f"/api/v1/integrations/{integration_id}/refresh",
+            headers=_headers(client),
+        )
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "discovery_failed"
+        assert [
+            tool["name"]
+            for tool in client.get(
+                f"/api/v1/integrations/{integration_id}/tools"
+            ).json()["items"]
+        ] == ["metrics"]
+
+        disabled = client.post(
+            "/api/v1/integrations",
+            json=_http_body(label="disabled", enabled=False),
+            headers=_headers(client),
+        )
+        assert disabled.status_code == 201
+        disabled_refresh = client.post(
+            f"/api/v1/integrations/{disabled.json()['id']}/refresh",
+            headers=_headers(client),
+        )
+        assert disabled_refresh.status_code == 409
+        assert disabled_refresh.json()["code"] == "integration_disabled"
+
+        missing = client.post(
+            f"/api/v1/integrations/{uuid4()}/refresh",
+            headers=_headers(client),
+        )
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "integration_missing"
 
 
 def test_integration_writes_require_origin() -> None:
