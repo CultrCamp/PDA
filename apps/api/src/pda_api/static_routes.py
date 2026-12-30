@@ -28,6 +28,15 @@ class _CacheControlledStaticFiles(StaticFiles):
         return response
 
 
+def _resolve_static_dir(
+    dist_path: Path, name: str, public_fallback_dir: Path | None
+) -> Path:
+    directory = dist_path / name
+    if not directory.is_dir() and public_fallback_dir is not None:
+        return public_fallback_dir / name
+    return directory
+
+
 def _mount_static(
     app: FastAPI,
     prefix: str,
@@ -59,14 +68,18 @@ def install_pwa_static_routes(
         dist_path / "assets",
         cache_control=_IMMUTABLE_CACHE_CONTROL,
     )
-    icons_dir = dist_path / "icons"
-    if not icons_dir.is_dir() and public_fallback_dir is not None:
-        icons_dir = public_fallback_dir / "icons"
-    _mount_static(app, "/icons", icons_dir, cache_control=_STATIC_CACHE_CONTROL)
-    fonts_dir = dist_path / "fonts"
-    if not fonts_dir.is_dir() and public_fallback_dir is not None:
-        fonts_dir = public_fallback_dir / "fonts"
-    _mount_static(app, "/fonts", fonts_dir, cache_control=_STATIC_CACHE_CONTROL)
+    _mount_static(
+        app,
+        "/icons",
+        _resolve_static_dir(dist_path, "icons", public_fallback_dir),
+        cache_control=_STATIC_CACHE_CONTROL,
+    )
+    _mount_static(
+        app,
+        "/fonts",
+        _resolve_static_dir(dist_path, "fonts", public_fallback_dir),
+        cache_control=_STATIC_CACHE_CONTROL,
+    )
     _mount_static(app, "/models", models_path, cache_control=_STATIC_CACHE_CONTROL)
 
     def resolve_static(filename: str) -> Path:
