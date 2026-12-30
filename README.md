@@ -86,7 +86,7 @@ Vite proxies `/api` to `https://localhost:9444`.
 
 ### Run the container image
 
-The `Containerfile` builds one image with the API server and the web client. Published images support `linux/amd64`, `linux/arm64`, `linux/arm/v7`, and `linux/386`.
+The `Containerfile` builds one image with the API server and the web client. Published images support `linux/amd64` and `linux/arm64`.
 
 | Tag | Created on | Description |
 | --- | --- | --- |
