@@ -49,6 +49,7 @@ const REPLY_FAILURE_MESSAGES: Record<string, string> = {
   unsupported_model: "현재 모델로는 응답을 만들 수 없습니다. Provider 설정을 확인해 주세요.",
   auth_failed: "Provider 인증에 실패했습니다. Provider 설정을 확인해 주세요.",
   endpoint_blocked: "Provider 주소가 허용되지 않았습니다. Provider 설정을 확인해 주세요.",
+  endpoint_unresolved: "Provider 호스트를 찾을 수 없습니다. Provider 설정을 확인해 주세요.",
   provider_busy: "다른 응답을 처리하고 있습니다. 잠시 후 다시 시도해 주세요.",
   REQUEST_QUEUE_FULL: "요청이 많아 대기 중입니다. 잠시 후 다시 시도해 주세요.",
 };

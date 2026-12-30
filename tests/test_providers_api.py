@@ -1363,6 +1363,49 @@ def test_decision_provider_test_rejects_persisted_private_endpoint(
     asyncio.run(run())
 
 
+def test_provider_test_reports_unresolved_host_code(tmp_path: Path) -> None:
+    from pda_providers.llm import LLMEndpointBlocked
+
+    async def run() -> None:
+        owner = uuid4()
+
+        def upstream(_: httpx2.Request) -> httpx2.Response:
+            raise LLMEndpointBlocked(
+                "Provider host could not be resolved",
+                code="endpoint_unresolved",
+            )
+
+        app, _store, _ = _make_app(
+            tmp_path, owner_id=owner, transport=httpx2.MockTransport(upstream)
+        )
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "unresolved-host",
+                    "endpoint": "https://api.example.invalid/v1",
+                    "capabilities": ["llm"],
+                    "capability_models": {"llm": "model"},
+                    "api_key": "secret",
+                },
+            )
+            assert created.status_code == 201, created.text
+            tested = await client.post(
+                f"/api/v1/providers/{created.json()['id']}/test",
+                headers=headers,
+            )
+            assert tested.status_code == 200, tested.text
+            result = tested.json()
+            assert result["status"] == "error"
+            assert result["error_code"] == "endpoint_unresolved"
+
+    asyncio.run(run())
+
+
 def test_server_config_and_provider_settings_default_to_private_network_blocked() -> (
     None
 ):

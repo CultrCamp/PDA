@@ -285,8 +285,15 @@ def install_providers(
 
     @app.exception_handler(LLMEndpointBlocked)
     async def handle_endpoint_blocked(
-        request: Request, _exc: LLMEndpointBlocked
+        request: Request, exc: LLMEndpointBlocked
     ) -> JSONResponse:
+        if exc.code == "endpoint_unresolved":
+            return _error_response(
+                request,
+                422,
+                "endpoint_unresolved",
+                "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
+            )
         return _error_response(
             request,
             422,

@@ -1295,12 +1295,14 @@ class MCPManager:
             cause_code = (
                 _safe_exception_code(cause) if cause is not None else ""
             )
+            http_status = getattr(exc, "http_status", None)
             logger.warning(
-                "%s refresh failed integration_id=%s code=%s cause=%s",
+                "%s refresh failed integration_id=%s code=%s cause=%s http_status=%s",
                 integration.label,
                 integration.id,
                 _safe_exception_code(exc),
                 cause_code,
+                http_status if isinstance(http_status, int) else "",
             )
             raise MCPServerUnavailable("discovery_failed") from exc
         tools: list[IntegrationTool] = []

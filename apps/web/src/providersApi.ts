@@ -246,6 +246,7 @@ export const ERROR_LABELS: Record<string, string> = {
   rate_limited: "속도 제한(429)에 도달했습니다.",
   timeout: "엔드포인트 응답 시간이 초과되었습니다.",
   endpoint_blocked: "보안 정책상 허용되지 않는 엔드포인트입니다.",
+  endpoint_unresolved: "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
   provider_error: "엔드포인트에 연결할 수 없습니다.",
   duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
   provider_disabled:

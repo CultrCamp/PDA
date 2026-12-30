@@ -2763,8 +2763,8 @@ def test_http_discover_auth_errors_are_not_era_evidence(status: int) -> None:
     ("init_kind", "expected_code"),
     [
         ("version_2024", "legacy_http_sse_unsupported"),
-        ("http_404", "legacy_http_sse_unsupported"),
-        ("http_405", "legacy_http_sse_unsupported"),
+        ("http_404", "http_not_found"),
+        ("http_405", "http_method_not_allowed"),
         ("text_html", "legacy_http_sse_unsupported"),
         ("invalid_json", "legacy_http_sse_unsupported"),
         ("version_unknown", "unsupported_protocol_version"),

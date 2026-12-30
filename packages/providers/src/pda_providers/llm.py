@@ -249,6 +249,10 @@ class LLMAuthenticationError(LLMProviderError):
 class LLMEndpointBlocked(LLMProviderError):
     """The configured endpoint violated network or SSRF policy."""
 
+    def __init__(self, message: str, *, code: str = "endpoint_blocked") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class LLMRequestActive(LLMProviderError):
     """There is already an active stream for this request ID."""
@@ -292,7 +296,7 @@ def classify_llm_error(exc: Exception) -> tuple[LLMErrorOutcome, str]:
     if isinstance(exc, LLMAuthenticationError):
         return "auth_failed", "auth_failed"
     if isinstance(exc, LLMEndpointBlocked):
-        return "endpoint_blocked", "endpoint_blocked"
+        return "endpoint_blocked", exc.code
     if isinstance(exc, LLMTimeout):
         return "timeout", "timeout"
     if isinstance(exc, LLMRequestCancelled):

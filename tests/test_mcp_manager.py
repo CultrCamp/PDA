@@ -2752,7 +2752,7 @@ def test_discovery_failure_raises_discovery_failed_and_logs_safe_codes_only(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def exercise() -> None:
-        exc = TransportUnavailable("server_error")
+        exc = TransportUnavailable("server_error", http_status=502)
         exc.__cause__ = ValueError("RAW_SECRET_CAUSE")
         transport = _FailingDiscoveryTransport(exc)
         manager = MCPManager(
@@ -2768,7 +2768,9 @@ def test_discovery_failure_raises_discovery_failed_and_logs_safe_codes_only(
         assert excinfo.value.code == "discovery_failed"
         messages = [record.getMessage() for record in caplog.records]
         assert any(
-            "code=server_error" in message and "cause=ValueError" in message
+            "code=server_error" in message
+            and "cause=ValueError" in message
+            and "http_status=502" in message
             for message in messages
         )
         assert all("RAW_SECRET_CAUSE" not in message for message in messages)

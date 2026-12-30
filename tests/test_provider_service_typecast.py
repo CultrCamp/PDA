@@ -261,3 +261,35 @@ def test_typecast_test_maps_provider_errors(
             assert item["capability"]["last_test_error_code"] == error_code
 
     asyncio.run(run())
+
+
+def test_typecast_test_reports_unresolved_host_separately_from_blocked_endpoint(
+    tmp_path: Path,
+):
+    from pda_providers.llm import LLMEndpointBlocked
+
+    async def run():
+        owner = uuid4()
+
+        def upstream(_: httpx2.Request) -> httpx2.Response:
+            raise LLMEndpointBlocked(
+                "Provider host could not be resolved",
+                code="endpoint_unresolved",
+            )
+
+        app, _store, _ = _make_app(
+            tmp_path, owner_id=owner, transport=httpx2.MockTransport(upstream)
+        )
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=ORIGIN
+        ) as client:
+            created = await _register_typecast(client, key="typecast-unresolved")
+            tested = await client.post(
+                f"/api/v1/providers/{created['id']}/test", headers=HEADERS
+            )
+            assert tested.status_code == 200, tested.text
+            result = tested.json()
+            assert result["status"] == "error"
+            assert result["error_code"] == "endpoint_unresolved"
+
+    asyncio.run(run())
