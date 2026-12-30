@@ -164,7 +164,6 @@ def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
 
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             widget_generator=generator,
         )
         manager.discover = discover
@@ -339,7 +338,6 @@ def test_manager_records_sanitized_widget_generation_audit() -> None:
         usage = LLMUsage(prompt_tokens=3, completion_tokens=4, total_tokens=7)
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             widget_generator=lambda integration, tool: ToolWidgetTemplate(
                 template="<p>{{ state }}</p>", usage=usage
             ),
@@ -429,7 +427,6 @@ def test_schema_invalid_tool_is_rejected_with_tool_schema_invalid_code() -> None
     async def exercise() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MockMCPTransport(),
         )
 
@@ -490,7 +487,6 @@ def test_manager_skips_invalid_output_schema_and_resource_id_property(
     async def exercise() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
         )
 
         async def discover(integration, config):
@@ -550,7 +546,6 @@ def test_catalog_skips_schemaless_tools_and_owner_widgets_require_offered_tool()
         store = InMemoryIntegrationStore()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             widget_generator=lambda integration, tool: "<p>{{ state }}</p>",
         )
 
@@ -714,7 +709,6 @@ async def _chat_manager(
     )
     manager = MCPManager(
         integrations,
-        http_allowlist=frozenset({HTTP_HOST}),
         transport_factory=lambda _, _secret: transport,
         widget_generator=generator,
     )

@@ -118,12 +118,12 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
     await expect(renamed).toHaveCount(0);
     await expect(page.getByRole("status").filter({ hasText: "삭제했습니다" })).toBeVisible();
 
-    // HTTP MCP dialog supports OAuth fields, but the real server allowlist rejects the endpoint.
+    // HTTP MCP dialog supports OAuth fields; non-HTTPS endpoints are rejected.
     const secretValue = "sk-mcp-e2e-write-only-secret-never-echo";
     await page.getByRole("button", { name: "새 MCP 등록", exact: true }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("이름", { exact: true }).fill("monitoring");
-    await dialog.getByLabel("서버 주소").fill("https://mcp.example.test/mcp");
+    await dialog.getByLabel("서버 주소").fill("http://mcp.example.test/mcp");
     await dialog.getByLabel("인증 방식").selectOption("oauth2");
     await dialog.getByLabel("인증 흐름").selectOption("authorization_code");
     await expect(dialog.getByLabel("인증 URL")).toBeVisible();
@@ -135,8 +135,25 @@ test("owner manages MCP integrations with secrets, auth modes, tool loading and 
       dialog.getByRole("alert").filter({ hasText: "MCP 서버 주소를 사용할 수 없습니다" }),
     ).toBeVisible();
     await expect(page.locator("body")).not.toContainText(secretValue);
-    await dialog.getByRole("button", { name: "새 MCP 등록 닫기" }).click();
-    await expect(dialog).toBeHidden();
+
+    // A public HTTPS endpoint needs no hostname allowlist: it is saved even when
+    // SSRF validation blocks discovery to a loopback destination.
+    await dialog.getByLabel("서버 주소").fill("https://127.0.0.1:9/mcp");
+    await dialog.getByRole("button", { name: "MCP 등록", exact: true }).click();
+    await expect(dialog).toBeHidden({ timeout: 20_000 });
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "통합은 저장되었지만 설정을 확인하지 못했습니다" }),
+    ).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(secretValue);
+    const savedHttp = page.locator(".integration-card").filter({ hasText: "monitoring" });
+    await expect(savedHttp).toBeVisible();
+    await savedHttp.getByRole("button", { name: "삭제", exact: true }).click();
+    await expect(savedHttp).toHaveCount(0);
+    await expect(
+      page.getByRole("status").filter({ hasText: "삭제했습니다" }),
+    ).toBeVisible();
 
     // Unsupported STDIO command and working directory are rejected by server settings.
     await page.getByRole("button", { name: "새 MCP 등록", exact: true }).click();

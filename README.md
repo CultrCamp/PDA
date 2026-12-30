@@ -116,7 +116,7 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `log_file` | — | No | Log file path; when set, logs are appended to this file with size-based rotation |
 | `log_max_bytes` | `10485760` (10 MiB) | No | Maximum log file size in bytes before rotation (1024–1073741824) |
 | `log_backup_count` | `5` | No | Number of rotated files kept as `<log_file>.1` … `<log_file>.N` (0–100) |
-| `chat_logging` | `false` | No | Log raw chat request/response text |
+| `chat_logging` | `false` | No | Log raw chat request/response data (including tool-call attempts, voice, and widget parts) |
 | `llm_timeout_seconds` | `60` | No | LLM request timeout |
 | `llm_connect_timeout_seconds` | `10` | No | LLM connection timeout |
 | `tool_call_ttl` | `300` | No | Tool call authorization lifetime |
@@ -124,13 +124,15 @@ The server reads a versioned install YAML (`schema_version: 1`) validated by `pa
 | `ephemeral_ttl_seconds` | `1800` | No | Ephemeral conversation TTL |
 | `allow_private_network` | `false` | No | Allow private/LAN/loopback endpoints for MCP HTTP and decision-provider requests (weakens SSRF protection) |
 
-Additional `server` fields: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+Additional `server` fields: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
 
 `mcp_schedule_data_dir` is the local directory where the bundled schedule MCP stores events, VTODOs, and reminders as one JSON file per resource (`<resource>.json`). Relative paths resolve from the server working directory, and the directory must be a writable persistent volume. Schedule contents are stored without application encryption, so restrict directory permissions and include the directory in backups.
 
 `log_file` resolves relative to the server working directory. On POSIX, the server sets parent directories it newly creates to `0700`, leaves pre-existing parent directories' permissions unchanged, and creates or tightens the log file to `0600`, including rotated files (`<log_file>.1` … `<log_file>.N`). Logs are appended across restarts and rotate when a file reaches `log_max_bytes`; `log_backup_count` older files are kept before the oldest is discarded, bounding retained log storage to roughly `(log_backup_count + 1) × log_max_bytes`. On Windows, POSIX mode bits are not applied and access follows the inherited NTFS ACLs of the target directory. Use a dedicated log directory owned by the service user rather than a shared location such as `/tmp`; pre-existing parent directories are never chmodded, so restrict their permissions separately. If the path cannot be opened, the server emits a `log_file_unavailable` warning on the standard log stream and continues without the file handler.
 
 `allow_private_network` defaults to `false`: MCP HTTP transports and decision-provider endpoints (including decision providers applied from the install YAML) reject loopback, private, link-local, and other non-public destinations. Set it to `true` only when the owner explicitly trusts private/LAN endpoints such as a home MCP server. Enabling it disables private-address blocking for those server-side requests and weakens SSRF protection, so register only trusted endpoints. Web Push and notification channel destination validation keep their own per-channel settings.
+
+MCP HTTP endpoints and OAuth2 token URLs must use HTTPS and pass SSRF destination validation. Public HTTPS hosts can be registered without a separate hostname allowlist; the former `mcp_http_allowlist` server field was removed (ADR-039) and any remaining key in an existing install YAML is ignored on load and dropped on the next save. STDIO `mcp_command_allowlist` and `mcp_cwd_allowlist` remain as sandbox allowlists.
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 

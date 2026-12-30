@@ -581,7 +581,6 @@ def test_schedule_widget_capability_renders_escaped_items() -> None:
         server = _server()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MemoryBundledClient(server),
         )
         owner = uuid4()
@@ -737,7 +736,6 @@ def test_schedule_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
         app = StreamableHttpApp(_server())
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda item, secret: build_transport(
                 item,
                 command_allowlist=frozenset(),
@@ -797,7 +795,6 @@ def test_schedule_tools_run_through_policy_audit_and_idempotency_wrapper() -> No
         server = _server()
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MemoryBundledClient(server),
         )
         await manager.register(
@@ -877,7 +874,6 @@ def test_schedule_transport_timeout_is_enforced_by_the_manager() -> None:
         await store.create_integration(integration)
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda item, secret: StreamableHttpTransport(
                 item,
                 transport=httpx2.MockTransport(slow),

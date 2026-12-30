@@ -36,7 +36,6 @@ def test_only_the_configured_source_and_resource_are_reachable() -> None:
         store = InMemoryIntegrationStore()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({"kb.test"}),
             transport_factory=lambda _, _secret: server,
         )
         owner = uuid4()

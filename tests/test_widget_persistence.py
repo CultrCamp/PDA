@@ -261,7 +261,6 @@ async def _widget_turn_manager(owner: UUID):
     )
     manager = MCPManager(
         integrations,
-        http_allowlist=frozenset({"mcp.example.test"}),
         transport_factory=lambda _, _secret: transport,
     )
     await manager.register(

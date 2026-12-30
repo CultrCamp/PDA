@@ -112,14 +112,16 @@ Vite는 `/api` 요청을 `https://localhost:9444`로 프록시합니다.
 | `vapid_subject` | `mailto:owner@example.invalid` | 아니오 | VAPID 연락처 subject |
 | `debug` | `false` | 아니오 | 리로드와 디버그 로깅 |
 | `log_file` | — | 아니오 | 로그 파일 경로. 지정하면 로그를 해당 파일에 추가 기록한다 |
-| `chat_logging` | `false` | 아니오 | 채팅 요청·응답 원문 로그 |
+| `chat_logging` | `false` | 아니오 | 채팅 요청·응답 원문 로그(도구 호출 시도, 음성, 위젯 part 포함) |
 | `llm_timeout_seconds` | `60` | 아니오 | LLM 요청 타임아웃 |
 | `llm_connect_timeout_seconds` | `10` | 아니오 | LLM 연결 타임아웃 |
 | `tool_call_ttl` | `300` | 아니오 | 도구 호출 승인 유효 시간 |
 | `tool_timeout_seconds` | `10` | 아니오 | 도구 실행 타임아웃 |
 | `ephemeral_ttl_seconds` | `1800` | 아니오 | 임시 대화 TTL |
 
-그 밖의 `server` 필드: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_http_allowlist`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+그 밖의 `server` 필드: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+
+MCP HTTP endpoint와 OAuth2 토큰 URL은 HTTPS여야 하며 SSRF 목적지 검증을 통과해야 합니다. 공인 HTTPS 호스트는 별도 hostname allowlist 없이 등록할 수 있으며, 기존의 `server.mcp_http_allowlist` 필드는 제거되었습니다(ADR-039). 기존 설치 YAML에 남은 키는 읽을 때 무시되고 다음 저장 시 제거됩니다. STDIO `mcp_command_allowlist`와 `mcp_cwd_allowlist`는 샌드박스 allowlist로 유지됩니다. loopback·사설 주소는 `server.allow_private_network: true`를 명시한 경우에만 허용됩니다.
 
 `mcp_schedule_data_dir`는 번들 일정 MCP가 일정·할 일(VTODO)·리마인더를 리소스별 JSON 파일(`<resource>.json`)로 저장하는 로컬 디렉터리입니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되며, 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 일정 내용은 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다.
 

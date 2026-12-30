@@ -91,7 +91,6 @@ async def _monitoring_manager(
     )
     manager = MCPManager(
         InMemoryIntegrationStore(),
-        http_allowlist=frozenset({"mcp.example.test"}),
         transport_factory=lambda _, _secret: transport,
     )
     await manager.register(
@@ -1203,7 +1202,6 @@ def test_mcp_discovery_effect_uses_server_config_override() -> None:
         owner = uuid4()
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: MockMCPTransport(
                 tools=[{"name": "status", "annotations": {"readOnlyHint": True}}]
             ),
@@ -1265,7 +1263,6 @@ def test_chat_turn_returns_bounded_tool_error_when_store_unavailable(
         store = _UnavailableStore()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: transport,
         )
         await manager.register(

@@ -36,7 +36,7 @@ _STATUS = {
     "integration_label_conflict": (409, "같은 이름의 MCP 통합이 이미 있습니다."),
     "command_not_allowed": (422, "허용되지 않은 STDIO 실행 명령입니다."),
     "cwd_not_allowed": (422, "허용되지 않은 STDIO 작업 디렉터리입니다."),
-    "endpoint_not_allowed": (422, "허용되지 않은 MCP endpoint입니다."),
+    "endpoint_not_allowed": (422, "MCP endpoint는 HTTPS 주소여야 합니다."),
     "auth_not_allowed": (422, "MCP HTTP 통합에만 인증을 설정할 수 있습니다."),
     "secret_required": (422, "인증 방식에 필요한 비밀값을 입력해 주세요."),
     "auth_header_required": (422, "인증 헤더 이름을 확인해 주세요."),

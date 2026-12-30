@@ -27,7 +27,6 @@ HTTP_HOST = "mcp.example.test"
 def _manager(transports: dict[str, MockMCPTransport]) -> MCPManager:
     return MCPManager(
         InMemoryIntegrationStore(),
-        http_allowlist=frozenset({HTTP_HOST}),
         command_allowlist=frozenset({"python"}),
         transport_factory=lambda integration, _secret: transports[integration.label],
     )

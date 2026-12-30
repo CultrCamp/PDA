@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
+from dataclasses import replace
 from typing import cast
 from uuid import uuid4
 
@@ -48,7 +50,6 @@ async def _widget_manager(
     )
     manager = MCPManager(
         integrations,
-        http_allowlist=frozenset({"mcp.example.test"}),
         transport_factory=lambda _, _secret: transport,
     )
     await manager.register(
@@ -73,6 +74,7 @@ def _chat_worker(
     engine: WidgetEngine,
     manager: MCPManager,
     tool_store: MemoryToolStore | None = None,
+    chat_logging: bool = False,
 ) -> tuple[ChatWorker, MemoryToolStore]:
     tool_store = tool_store or MemoryToolStore()
     gateway = LLMGateway(
@@ -90,6 +92,7 @@ def _chat_worker(
             widget_engine=engine,
             tool_service=ToolService(tool_store, ToolRegistry()),
             mcp_manager=manager,
+            chat_logging=chat_logging,
         ),
         tool_store,
     )
@@ -378,5 +381,297 @@ def test_widget_render_failure_or_timeout_omits_widget_and_keeps_text(
             "unknown",
         ]
         assert widget_audits[-1].code == expected_audit
+
+    asyncio.run(exercise())
+
+
+def test_duplicate_widget_render_tool_calls_attach_one_widget(tmp_path) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, integrations = await _widget_manager(owner, widgets=[], results={})
+        engine = WidgetEngine(integrations)
+        widget_alias = tool_alias("widget.render")
+        template = '<div class="empty-card"></div>'
+        arguments = json.dumps(
+            {"mode": "generated", "template": template, "data": {}},
+            separators=(",", ":"),
+        )
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-widget-1",
+                            name=widget_alias,
+                            arguments=arguments,
+                        ),
+                    )
+                },
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-widget-2",
+                            name=widget_alias,
+                            arguments=arguments,
+                        ),
+                    )
+                },
+                {"deltas": ("빈 카드 하나 보내드렸습니다.",)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "빈 카드 하나 만들어 줘")])
+        worker, _ = _chat_worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            engine=engine,
+            manager=manager,
+        )
+
+        assert await worker.tick() is True
+        stored = store.parts[-1]
+        assert stored[0] == TextPart(text="빈 카드 하나 보내드렸습니다.")
+        widgets = [part for part in stored if isinstance(part, WidgetRecord)]
+        assert len(widgets) == 1
+        assert widgets[0].part.mode == "generated"
+        assert widgets[0].part.html == template
+        assert store.finished == [
+            ("chat.completed", "빈 카드 하나 보내드렸습니다.", None)
+        ]
+
+    asyncio.run(exercise())
+
+
+def test_direct_widget_part_and_tool_render_attach_one_widget(tmp_path) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, integrations = await _widget_manager(owner, widgets=[], results={})
+        engine = WidgetEngine(integrations)
+        widget_alias = tool_alias("widget.render")
+        template = '<div class="empty-card"></div>'
+        arguments = json.dumps(
+            {"mode": "generated", "template": template, "data": {}},
+            separators=(",", ":"),
+        )
+        final = json.dumps(
+            {
+                "version": 1,
+                "chat": "빈 카드",
+                "voice": "빈 카드",
+                "parts": [
+                    {"type": "text", "text": "빈 카드"},
+                    {
+                        "type": "widget",
+                        "mode": "generated",
+                        "template": template,
+                        "data": {},
+                    },
+                ],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-widget",
+                            name=widget_alias,
+                            arguments=arguments,
+                        ),
+                    )
+                },
+                {"deltas": (final,)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "빈 카드 하나 만들어 줘")])
+        worker, _ = _chat_worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            engine=engine,
+            manager=manager,
+        )
+
+        assert await worker.tick() is True
+        stored = store.parts[-1]
+        assert stored[0] == TextPart(text="빈 카드")
+        widgets = [part for part in stored if isinstance(part, WidgetRecord)]
+        assert len(widgets) == 1
+        assert widgets[0].part.html == template
+
+    asyncio.run(exercise())
+
+
+def test_chat_logging_includes_tool_attempt_voice_and_widget_part(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, integrations = await _widget_manager(owner, widgets=[], results={})
+        engine = WidgetEngine(integrations)
+        widget_alias = tool_alias("widget.render")
+        template = "<p>{{ x }}</p>"
+        arguments = json.dumps(
+            {"mode": "generated", "template": template, "data": {"x": "ok"}},
+            separators=(",", ":"),
+        )
+        final = json.dumps(
+            {
+                "version": 1,
+                "chat": "카드입니다.",
+                "voice": "카드입니다.",
+                "parts": [
+                    {"type": "text", "text": "카드입니다."},
+                    {
+                        "type": "widget",
+                        "mode": "generated",
+                        "template": template,
+                        "data": {"x": "ok"},
+                    },
+                ],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        provider = _ScriptedProvider(
+            [
+                {
+                    "deltas": ("확인할게요. ",),
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-widget",
+                            name=widget_alias,
+                            arguments=arguments,
+                        ),
+                    ),
+                },
+                {"deltas": (final,)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+        worker, _ = _chat_worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            engine=engine,
+            manager=manager,
+            chat_logging=True,
+        )
+
+        with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+            assert await worker.tick() is True
+
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "pda_worker.chat"
+        ]
+        attempts = [
+            message for message in messages if message.startswith("chat_attempt")
+        ]
+        assert len(attempts) == 1
+        assert "확인할게요." in attempts[0]
+        assert widget_alias in attempts[0]
+        assert "template" in attempts[0]
+        assert "<p>{{ x }}</p>" in attempts[0]
+        voices = [message for message in messages if message.startswith("chat_voice")]
+        assert any("text=카드입니다." in message for message in voices)
+        parts = [message for message in messages if message.startswith("chat_part")]
+        assert len(parts) == 1
+        assert '"mode":"generated"' in parts[0]
+        assert '"widget_version":1' in parts[0]
+        responses = [
+            message for message in messages if message.startswith("chat_response")
+        ]
+        assert len(responses) == 1
+        assert '"version":1' in responses[0]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("flag", ["ephemeral", "temporary"])
+def test_chat_logging_omits_widget_response_logs_for_nonpersistent_turns(
+    tmp_path, caplog: pytest.LogCaptureFixture, flag: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, integrations = await _widget_manager(owner, widgets=[], results={})
+        engine = WidgetEngine(integrations)
+        widget_alias = tool_alias("widget.render")
+        arguments = json.dumps(
+            {
+                "mode": "generated",
+                "template": "<p>{{ x }}</p>",
+                "data": {"x": "secret"},
+            },
+            separators=(",", ":"),
+        )
+        final = json.dumps(
+            {
+                "version": 1,
+                "chat": "카드입니다.",
+                "voice": "카드입니다.",
+                "parts": [
+                    {"type": "text", "text": "카드입니다."},
+                    {
+                        "type": "widget",
+                        "mode": "generated",
+                        "template": "<p>{{ x }}</p>",
+                        "data": {"x": "secret"},
+                    },
+                ],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-widget",
+                            name=widget_alias,
+                            arguments=arguments,
+                        ),
+                    )
+                },
+                {"deltas": (final,)},
+            ]
+        )
+        claim = replace(_claim(owner), **{flag: True})
+        store = _FakeStore(claim=claim, history=[("user", "비밀 요청")])
+        worker, _ = _chat_worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            engine=engine,
+            manager=manager,
+            chat_logging=True,
+        )
+
+        with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
+            assert await worker.tick() is True
+
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "pda_worker.chat"
+        ]
+        for prefix in ("chat_attempt", "chat_voice", "chat_part", "chat_response"):
+            assert not any(message.startswith(prefix) for message in messages)
+        assert "secret" not in caplog.text
 
     asyncio.run(exercise())

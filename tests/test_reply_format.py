@@ -1,3 +1,5 @@
+import json
+
 from pda_agent_runtime.reply_format import ReplyDelta, ReplyStreamParser
 
 
@@ -146,3 +148,50 @@ def test_invalid_parts_jsonc_marks_parts_error_and_falls_back_to_chat() -> None:
     assert finish.content.parts_error is True
     assert finish.content.parts is None
     assert joined(deltas, "chat") == "본문"
+
+
+def test_parts_template_comment_markers_inside_strings_are_preserved() -> None:
+    payload = {
+        "version": 1,
+        "chat": "카드",
+        "voice": "카드",
+        "parts": [
+            {
+                "type": "widget",
+                "mode": "generated",
+                "template": '<a href="https://example.com">x</a>/* note */',
+                "data": {},
+            }
+        ],
+    }
+    text = json.dumps(payload, ensure_ascii=False)
+    for chunks in ([text], list(text)):
+        parser = ReplyStreamParser()
+        deltas: list[ReplyDelta] = []
+        for chunk in chunks:
+            deltas.extend(parser.feed(chunk))
+        finish = parser.finish()
+        deltas.extend(finish.deltas)
+        assert finish.content.parts_error is False
+        assert finish.content.parts == payload["parts"]
+        assert joined(deltas, "chat") == "카드"
+
+
+def test_skipped_container_comment_markers_inside_strings_do_not_hide_parts() -> None:
+    payload = {
+        "version": 1,
+        "chat": "카드",
+        "voice": "카드",
+        "extra": {"url": "https://example.com/a/*b*/"},
+        "parts": [{"type": "text", "text": "카드"}],
+    }
+    text = json.dumps(payload, ensure_ascii=False)
+    parser = ReplyStreamParser()
+    deltas: list[ReplyDelta] = []
+    for chunk in list(text):
+        deltas.extend(parser.feed(chunk))
+    finish = parser.finish()
+    deltas.extend(finish.deltas)
+    assert finish.content.parts_error is False
+    assert finish.content.parts == payload["parts"]
+    assert joined(deltas, "chat") == "카드"

@@ -90,7 +90,7 @@
 - 메일 MCP 통합은 일반 MCP 통합 저장소를 그대로 사용한다. 단일 메일 MCP만 허용하는 제약은 두지 않는다.
 - 메일 MCP 통합 등록·수정은 `/api/v1/mail/mcp`(`POST`)와 `/api/v1/mail/mcp/{integration_id}`(`PATCH`)를 사용한다. 목록·조회·활성/비활성·삭제·도구/위젯 조회는 기존 `/api/v1/integrations` 계약을 공유한다.
 - 등록 요청 본문은 `{label, account_ids, enabled}`이고 `account_ids`가 빈 배열이면 소유자의 모든 메일 계정을 뜻한다. 수정 요청은 보낸 필드만 바꾸며, `account_ids`를 보내면 빈 배열도 모든 계정으로 반영한다.
-- 등록·수정 요청은 이름, 계정 범위, 활성 여부만 받는다. 서버가 STDIO 종류, 실행 파일, 인수, 도구 효과 분류를 채운다. 메일 MCP 통합의 명령·인수·실행 설정은 서버가 소유하며, 일반 `/api/v1/integrations/{id}` PATCH로 이 필드를 바꾸려는 요청은 안전한 오류 코드로 거부한다. `widget_enabled` 옵션은 제거되었고 위젯 지원은 서버가 자동 판단한다(ADR-039).
+- 등록·수정 요청은 이름, 계정 범위, 활성 여부만 받는다. 서버가 STDIO 종류, 실행 파일, 인수, 도구 효과 분류를 채운다. 메일 MCP 통합의 명령·인수·실행 설정은 서버가 소유하며, 일반 `/api/v1/integrations/{id}` PATCH로 이 필드를 바꾸려는 요청은 안전한 오류 코드로 거부한다. `widget_enabled` 옵션은 제거되었고 위젯 지원은 서버가 자동 판단한다(ADR-042).
 - 통합의 설정 메타데이터에 `mail_mcp` 표시, 계정 범위, 도구 효과 매핑을 저장한다. `mail_list_accounts`·`mail_search`·`mail_get`·`mail_mark_read`는 `email_read`, `mail_send`는 `email_write`로 분류한다.
 - 등록 후 즉시 도구 발견을 실행한다. 이름 중복은 기존 MCP 이름 충돌 오류(409)로 거부한다.
 - 메일 MCP 통합의 이름·계정 범위·활성 수정 시 서버가 인수를 다시 계산하고, 활성 상태이면 도구를 다시 발견한다.

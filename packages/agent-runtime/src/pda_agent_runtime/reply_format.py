@@ -427,9 +427,10 @@ class ReplyStreamParser:
                 completed = False
                 blocked = False
                 while i < n:
-                    i, blocked = _skip_ws_comments(buf, i, final)
-                    if blocked or i >= n:
-                        break
+                    if not self._capture_in_string:
+                        i, blocked = _skip_ws_comments(buf, i, final)
+                        if blocked or i >= n:
+                            break
                     char = buf[i]
                     if self._capture_in_string:
                         if self._capture_escape:
@@ -543,9 +544,10 @@ class ReplyStreamParser:
             if state == "skip_container":
                 blocked = False
                 while i < n:
-                    i, blocked = _skip_ws_comments(buf, i, final)
-                    if blocked or i >= n:
-                        break
+                    if not self._skip_in_string:
+                        i, blocked = _skip_ws_comments(buf, i, final)
+                        if blocked or i >= n:
+                            break
                     char = buf[i]
                     if self._skip_in_string:
                         if self._skip_escape:

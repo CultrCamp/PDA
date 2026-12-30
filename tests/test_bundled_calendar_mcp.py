@@ -312,7 +312,6 @@ def test_calendar_widget_capability_renders_registered_template() -> None:
         server = _calendar()
         manager = MCPManager(
             store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MemoryBundledClient(server),
         )
         owner = uuid4()
@@ -403,7 +402,6 @@ def test_calendar_http_transport_exposes_schemas_and_blocks_disabled_tools() -> 
         app = StreamableHttpApp(_calendar())
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda item, secret: build_transport(
                 item,
                 command_allowlist=frozenset(),
@@ -458,7 +456,6 @@ def test_calendar_tools_run_through_policy_audit_and_timeout_wrapper() -> None:
         owner = uuid4()
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda _, _secret: MemoryBundledClient(_calendar()),
         )
         await manager.register(
@@ -531,7 +528,6 @@ def test_calendar_tools_run_through_policy_audit_and_timeout_wrapper() -> None:
         await timeout_store.create_integration(integration)
         timeout_manager = MCPManager(
             timeout_store,
-            http_allowlist=frozenset({HTTP_HOST}),
             transport_factory=lambda item, secret: StreamableHttpTransport(
                 item,
                 transport=httpx2.MockTransport(slow),

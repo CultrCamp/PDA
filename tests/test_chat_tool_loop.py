@@ -215,7 +215,6 @@ def test_main_chat_turn_executes_enabled_mcp_tool_and_returns_final_answer(
         )
         manager = MCPManager(
             integrations,
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: transport,
         )
         await manager.register(
@@ -405,7 +404,6 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
         )
         manager = MCPManager(
             integrations,
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: transport,
         )
         await manager.register(
@@ -480,7 +478,6 @@ def test_mcp_discovery_classifies_non_read_only_tools_as_deny() -> None:
         owner = uuid4()
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: MockMCPTransport(
                 tools=[
                     {"name": "status", "annotations": {"readOnlyHint": True}},
@@ -701,7 +698,6 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
         transport = MockMCPTransport(tools=[{"name": "status"}])
         manager = MCPManager(
             integrations,
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: transport,
         )
         enabled = await manager.register(
@@ -984,7 +980,6 @@ def test_main_chat_default_tool_result_redacts_secret_keys_before_model(
         )
         manager = MCPManager(
             integrations,
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: transport,
         )
         await manager.register(
@@ -1202,7 +1197,6 @@ def test_mcp_tool_mutation_after_catalog_returns_bounded_error_to_model(
         )
         manager = MCPManager(
             integrations,
-            http_allowlist=frozenset({"mcp.example.test"}),
             transport_factory=lambda _, _secret: transport,
         )
         integration = await manager.register(

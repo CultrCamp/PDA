@@ -1,7 +1,7 @@
 # MCP 스키마 검증과 중립 모델 위젯 매칭 스펙
 
 - **출처**: 2026-12-29 사용자 지시(`@to-spec`) — MCP 도구의 `inputSchema` 호출·검증, `inputSchema`/`outputSchema` 저장·출력 검증, `outputSchema` 기반 중립 모델 위젯 템플릿 생성과 도구 1:1 매칭, 위젯 없는 출력의 불신 데이터 처리. 2026-12-30 추가 지시 — 위젯 지원 옵션(`widget_enabled`) 제거, 등록·업데이트 시 위젯 지원 자동 판단.
-- **관련**: [ADR-015](adrs/ADR-015.md), [ADR-016](adrs/ADR-016.md), [ADR-019](adrs/ADR-019.md), [ADR-038](adrs/ADR-038.md), [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [US-17](user_story/US-17.md), [대화 응답 포맷 스펙](reply-format-spec.md), [WidgetRail 전용 위젯 표시 스펙](widget-rail-spec.md)
+- **관련**: [ADR-015](adrs/ADR-015.md), [ADR-016](adrs/ADR-016.md), [ADR-019](adrs/ADR-019.md), [ADR-038](adrs/ADR-038.md), [ADR-042](adrs/ADR-042.md), [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [US-20](user_story/US-20.md), [대화 응답 포맷 스펙](reply-format-spec.md), [WidgetRail 전용 위젯 표시 스펙](widget-rail-spec.md)
 - **상태**: 구현 반영. 검증 명령·결과와 미검증 항목은 [작업 기록](work-orders/mcp-schema-widget/README.md)을 따른다. 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -30,7 +30,7 @@ MCP 등록·업데이트·재발견(refresh) 때 도구별 `inputSchema`(필수)
 
 ## User Stories
 
-사용자 스토리는 [US-17 — MCP 스키마 검증과 중립 모델 위젯 매칭](user_story/US-17.md)에 있다.
+사용자 스토리는 [US-20 — MCP 스키마 검증과 중립 모델 위젯 매칭](user_story/US-20.md)에 있다.
 
 ## Implementation Decisions
 

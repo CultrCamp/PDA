@@ -1719,9 +1719,7 @@ def test_worker_renders_registered_mcp_template_widget(tmp_path: Path) -> None:
         from pda_persistence.parts import WidgetRecord
 
         integrations = InMemoryIntegrationStore()
-        manager = MCPManager(
-            integrations, http_allowlist=frozenset({"mcp.example.test"})
-        )
+        manager = MCPManager(integrations)
 
         async def discover(integration, config):
             return [{"inputSchema": {"type": "object"}, "name": "status"}]

@@ -269,7 +269,6 @@ class MCPManager:
         *,
         command_allowlist: frozenset[str] = frozenset(),
         cwd_allowlist: frozenset[str] = frozenset(),
-        http_allowlist: frozenset[str] = frozenset(),
         transport_factory: TransportFactory | None = None,
         max_concurrency: int = 4,
         oauth_http_transport: httpx2.AsyncBaseTransport | None = None,
@@ -291,7 +290,6 @@ class MCPManager:
         self.repository = repository
         self.command_allowlist = command_allowlist
         self.cwd_allowlist = cwd_allowlist
-        self.http_allowlist = http_allowlist
         self._oauth_http_transport = oauth_http_transport
         self._oauth_timeout_seconds = oauth_timeout_seconds
         self._validator = validator or SafeDestinationValidator()
@@ -576,17 +574,13 @@ class MCPManager:
             if auth_type is not MCPServerAuthType.NONE:
                 raise IntegrationTransportDenied("auth_not_allowed")
         elif kind is IntegrationKind.MCP_HTTP:
-            allowed = {host.lower() for host in self.http_allowlist}
-            if endpoint is None or _host(endpoint) not in allowed:
+            if endpoint is None:
                 raise IntegrationTransportDenied("endpoint_not_allowed")
+            _host(endpoint)
             if cwd is not None:
                 raise IntegrationTransportDenied("cwd_not_allowed")
-            if (
-                auth_type is MCPServerAuthType.OAUTH2
-                and oauth2_token_url is not None
-                and _host(oauth2_token_url) not in allowed
-            ):
-                raise IntegrationTransportDenied("endpoint_not_allowed")
+            if auth_type is MCPServerAuthType.OAUTH2 and oauth2_token_url is not None:
+                _host(oauth2_token_url)
         else:
             if cwd is not None:
                 raise IntegrationTransportDenied("cwd_not_allowed")
