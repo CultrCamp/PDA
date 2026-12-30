@@ -18,10 +18,14 @@ from pda_mcp.model import (
     Integration,
     IntegrationLabelConflict,
     IntegrationMissing,
+    IntegrationPrompt,
+    IntegrationResource,
+    IntegrationResourceTemplate,
     IntegrationSource,
     IntegrationTool,
     MCPServerAuthType,
     OAuth2Flow,
+    PromptArgument,
     WidgetMode,
     WidgetOrigin,
     WidgetSpec,
@@ -33,6 +37,15 @@ from pda_persistence.db import (
 )
 from pda_persistence.schema import (
     integration as integration_table,
+)
+from pda_persistence.schema import (
+    integration_prompt as integration_prompt_table,
+)
+from pda_persistence.schema import (
+    integration_resource as integration_resource_table,
+)
+from pda_persistence.schema import (
+    integration_resource_template as integration_resource_template_table,
 )
 from pda_persistence.schema import (
     integration_tool as integration_tool_table,
@@ -103,6 +116,50 @@ def _row_to_tool(row) -> IntegrationTool:
         input_schema=dict(input_schema) if isinstance(input_schema, dict) else None,
         output_schema=dict(output_schema) if isinstance(output_schema, dict) else None,
         effect=Effect(row["effect"]),
+        enabled=row["enabled"],
+    )
+
+
+def _row_to_prompt(row) -> IntegrationPrompt:
+    raw_arguments = row["arguments"]
+    arguments: list[PromptArgument] = []
+    if isinstance(raw_arguments, list):
+        for item in raw_arguments:
+            if not isinstance(item, dict):
+                raise TypeError("invalid_prompt_argument")
+            arguments.append(PromptArgument.model_validate(item))
+    else:
+        raise TypeError("invalid_prompt_arguments")
+    return IntegrationPrompt(
+        integration_id=row["integration_id"],
+        name=row["name"],
+        title=row["title"],
+        description=row["description"],
+        arguments=tuple(arguments),
+        enabled=row["enabled"],
+    )
+
+
+def _row_to_resource(row) -> IntegrationResource:
+    return IntegrationResource(
+        integration_id=row["integration_id"],
+        uri=row["uri"],
+        name=row["name"],
+        title=row["title"],
+        description=row["description"],
+        mime_type=row["mime_type"],
+        enabled=row["enabled"],
+    )
+
+
+def _row_to_resource_template(row) -> IntegrationResourceTemplate:
+    return IntegrationResourceTemplate(
+        integration_id=row["integration_id"],
+        uri_template=row["uri_template"],
+        name=row["name"],
+        title=row["title"],
+        description=row["description"],
+        mime_type=row["mime_type"],
         enabled=row["enabled"],
     )
 
@@ -403,6 +460,186 @@ class PostgresIntegrationStore:
                             "enabled": tool.enabled,
                         }
                         for tool in tools
+                    ],
+                )
+
+    async def list_prompts(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationPrompt]:
+        async with self._connection() as session:
+            await self._require_integration(session, owner_id, integration_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(integration_prompt_table)
+                        .where(
+                            integration_prompt_table.c.integration_id
+                            == integration_id
+                        )
+                        .order_by(integration_prompt_table.c.name)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        prompts: list[IntegrationPrompt] = []
+        for row in rows:
+            try:
+                prompts.append(_row_to_prompt(row))
+            except (TypeError, ValueError):
+                logger.warning(
+                    "mcp_prompt_row_rejected integration_id=%s prompt=%r",
+                    integration_id,
+                    str(row["name"])[:128],
+                )
+        return prompts
+
+    async def replace_prompts(
+        self, owner_id: UUID, integration_id: UUID, prompts: list[IntegrationPrompt]
+    ) -> None:
+        async with self._connection() as session, session.begin():
+            await self._require_integration(session, owner_id, integration_id)
+            await session.execute(
+                delete(integration_prompt_table).where(
+                    integration_prompt_table.c.integration_id == integration_id
+                )
+            )
+            if prompts:
+                await session.execute(
+                    insert(integration_prompt_table),
+                    [
+                        {
+                            "integration_id": integration_id,
+                            "name": prompt.name,
+                            "title": prompt.title,
+                            "description": prompt.description,
+                            "arguments": [
+                                argument.model_dump(mode="json")
+                                for argument in prompt.arguments
+                            ],
+                            "enabled": prompt.enabled,
+                        }
+                        for prompt in prompts
+                    ],
+                )
+
+    async def list_resources(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResource]:
+        async with self._connection() as session:
+            await self._require_integration(session, owner_id, integration_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(integration_resource_table)
+                        .where(
+                            integration_resource_table.c.integration_id
+                            == integration_id
+                        )
+                        .order_by(integration_resource_table.c.uri)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        resources: list[IntegrationResource] = []
+        for row in rows:
+            try:
+                resources.append(_row_to_resource(row))
+            except ValueError:
+                logger.warning(
+                    "mcp_resource_row_rejected integration_id=%s uri=%r",
+                    integration_id,
+                    str(row["uri"])[:256],
+                )
+        return resources
+
+    async def replace_resources(
+        self, owner_id: UUID, integration_id: UUID, resources: list[IntegrationResource]
+    ) -> None:
+        async with self._connection() as session, session.begin():
+            await self._require_integration(session, owner_id, integration_id)
+            await session.execute(
+                delete(integration_resource_table).where(
+                    integration_resource_table.c.integration_id == integration_id
+                )
+            )
+            if resources:
+                await session.execute(
+                    insert(integration_resource_table),
+                    [
+                        {
+                            "integration_id": integration_id,
+                            "uri": resource.uri,
+                            "name": resource.name,
+                            "title": resource.title,
+                            "description": resource.description,
+                            "mime_type": resource.mime_type,
+                            "enabled": resource.enabled,
+                        }
+                        for resource in resources
+                    ],
+                )
+
+    async def list_resource_templates(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResourceTemplate]:
+        async with self._connection() as session:
+            await self._require_integration(session, owner_id, integration_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(integration_resource_template_table)
+                        .where(
+                            integration_resource_template_table.c.integration_id
+                            == integration_id
+                        )
+                        .order_by(integration_resource_template_table.c.uri_template)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        templates: list[IntegrationResourceTemplate] = []
+        for row in rows:
+            try:
+                templates.append(_row_to_resource_template(row))
+            except ValueError:
+                logger.warning(
+                    "mcp_resource_template_row_rejected integration_id=%s template=%r",
+                    integration_id,
+                    str(row["uri_template"])[:256],
+                )
+        return templates
+
+    async def replace_resource_templates(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        templates: list[IntegrationResourceTemplate],
+    ) -> None:
+        async with self._connection() as session, session.begin():
+            await self._require_integration(session, owner_id, integration_id)
+            await session.execute(
+                delete(integration_resource_template_table).where(
+                    integration_resource_template_table.c.integration_id
+                    == integration_id
+                )
+            )
+            if templates:
+                await session.execute(
+                    insert(integration_resource_template_table),
+                    [
+                        {
+                            "integration_id": integration_id,
+                            "uri_template": template.uri_template,
+                            "name": template.name,
+                            "title": template.title,
+                            "description": template.description,
+                            "mime_type": template.mime_type,
+                            "enabled": template.enabled,
+                        }
+                        for template in templates
                     ],
                 )
 

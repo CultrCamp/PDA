@@ -75,8 +75,41 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
                     }
                 ]
 
+            async def prompts(integration, config):
+                return [
+                    {
+                        "name": "review",
+                        "description": "Review code",
+                        "arguments": [
+                            {"name": "code", "description": "Code", "required": True}
+                        ],
+                    }
+                ]
+
+            async def resources(integration, config):
+                return [
+                    {
+                        "uri": "contained://servers",
+                        "name": "Managed servers",
+                        "description": "Server list",
+                        "mimeType": "application/json",
+                    }
+                ]
+
+            async def resource_templates(integration, config):
+                return [
+                    {
+                        "uriTemplate": "contained://servers/{name}",
+                        "name": "Server detail",
+                        "mimeType": "application/json",
+                    }
+                ]
+
             manager.discover = discover
             manager.discover_widgets = widgets
+            manager.discover_prompts = prompts
+            manager.discover_resources = resources
+            manager.discover_resource_templates = resource_templates
             created = await manager.register(
                 owner_a,
                 IntegrationCreate(
@@ -138,6 +171,19 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             assert cached[0].template_hash == template_hash("<p>{{ state }}</p>")
             assert not hasattr(cached[0], "placement")
             assert "placement" not in cached[0].model_dump(mode="json")
+            stored_prompts = await manager.list_prompts(owner_a, created.id)
+            assert [prompt.name for prompt in stored_prompts] == ["review"]
+            assert stored_prompts[0].arguments[0].required is True
+            stored_resources = await manager.list_resources(owner_a, created.id)
+            assert [resource.uri for resource in stored_resources] == [
+                "contained://servers"
+            ]
+            stored_templates = await manager.list_resource_templates(
+                owner_a, created.id
+            )
+            assert [template.uri_template for template in stored_templates] == [
+                "contained://servers/{name}"
+            ]
             # Another owner cannot see it.
             assert await manager.list_integrations(owner_b) == []
             # Refresh on update keeps automatically discovered widgets and tools.

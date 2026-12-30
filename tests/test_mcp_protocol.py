@@ -20,6 +20,7 @@ from pda_mcp.protocol import (
     MAX_CONTENT_BLOCKS,
     MAX_CONTENT_BYTES,
     MAX_MCP_RESPONSE_BYTES,
+    MAX_PRIMITIVE_RESULT_BYTES,
     MCP_HEADER_MISMATCH,
     MCP_METHOD_HEADER,
     MCP_MISSING_REQUIRED_CLIENT_CAPABILITY,
@@ -42,6 +43,8 @@ from pda_mcp.protocol import (
     HeaderSchemaError,
     JsonRpcFailure,
     MCPInputRequired,
+    MCPPromptResult,
+    MCPResourceResult,
     MCPToolCallOutcome,
     MCPToolErrorResult,
     ParsedJsonRpcMessage,
@@ -71,8 +74,10 @@ from pda_mcp.protocol import (
     mirror_param_headers,
     notification_envelope,
     parse_call_tool_result,
+    parse_get_prompt_result,
     parse_jsonrpc_message,
     parse_jsonrpc_response,
+    parse_read_resource_result,
     request_envelope,
     request_is_latest,
     result_envelope,
@@ -1130,3 +1135,128 @@ def test_response_cache_thread_safety() -> None:
     for thread in threads:
         thread.join()
     assert errors == []
+
+
+def test_parse_get_prompt_result_bounds_messages_and_omits_binary_data() -> None:
+    result = parse_get_prompt_result(
+        {
+            "resultType": "complete",
+            "description": "review prompt",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": {"type": "text", "text": "hello"},
+                },
+                {
+                    "role": "assistant",
+                    "content": {
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": "A" * 1000,
+                    },
+                },
+                {
+                    "role": "user",
+                    "content": {
+                        "type": "resource",
+                        "resource": {
+                            "uri": "file:///a.txt",
+                            "mimeType": "text/plain",
+                            "text": "content",
+                        },
+                    },
+                },
+            ],
+        }
+    )
+    assert isinstance(result, MCPPromptResult)
+    payload = result.as_dict()
+    assert payload["description"] == "review prompt"
+    assert len(payload["messages"]) == 3
+    assert payload["messages"][0]["content"] == {"type": "text", "text": "hello"}
+    assert payload["messages"][1]["content"] == {
+        "type": "image",
+        "omitted": True,
+        "mime_type": "image/png",
+    }
+    assert "data" not in payload["messages"][1]["content"]
+    assert payload["messages"][2]["content"]["resource"]["text"] == "content"
+    assert payload["truncated"] is False
+
+
+def test_parse_get_prompt_result_truncates_to_primitive_budget() -> None:
+    result = parse_get_prompt_result(
+        {
+            "resultType": "complete",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": {"type": "text", "text": "x" * 20_000},
+                }
+            ],
+        }
+    )
+    assert result.truncated is True
+    assert len(json.dumps(result.as_dict()).encode("utf-8")) <= MAX_PRIMITIVE_RESULT_BYTES
+
+
+def test_parse_get_prompt_and_resource_results_reject_input_required() -> None:
+    with pytest.raises(MCPInputRequired):
+        parse_get_prompt_result(
+            {"resultType": "input_required", "requestState": "opaque"}
+        )
+    with pytest.raises(MCPInputRequired):
+        parse_read_resource_result(
+            {"resultType": "input_required", "requestState": "opaque"}
+        )
+
+
+def test_parse_read_resource_result_bounds_and_omits_blob() -> None:
+    result = parse_read_resource_result(
+        {
+            "resultType": "complete",
+            "contents": [
+                {
+                    "uri": "file:///a.txt",
+                    "mimeType": "text/plain",
+                    "text": "hello",
+                },
+                {
+                    "uri": "file:///b.png",
+                    "mimeType": "image/png",
+                    "blob": "A" * 1000,
+                },
+            ],
+        }
+    )
+    assert isinstance(result, MCPResourceResult)
+    payload = result.as_dict()
+    assert payload["contents"][0] == {
+        "uri": "file:///a.txt",
+        "mime_type": "text/plain",
+        "text": "hello",
+    }
+    assert payload["contents"][1] == {
+        "uri": "file:///b.png",
+        "mime_type": "image/png",
+        "omitted": True,
+    }
+    assert "blob" not in payload["contents"][1]
+
+    huge = parse_read_resource_result(
+        {
+            "resultType": "complete",
+            "contents": [
+                {
+                    "uri": "file:///huge.txt",
+                    "mimeType": "text/plain",
+                    "text": "x" * 20_000,
+                }
+            ],
+        }
+    )
+    assert huge.truncated is True
+    assert (
+        len(json.dumps(huge.as_dict()).encode("utf-8"))
+        <= MAX_PRIMITIVE_RESULT_BYTES
+    )

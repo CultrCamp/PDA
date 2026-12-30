@@ -6,10 +6,12 @@ import asyncio
 import functools
 import hashlib
 import inspect
+import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -27,12 +29,21 @@ from pda_mcp.discovery import (
     register_oauth_client,
 )
 from pda_mcp.model import (
+    MAX_PROMPT_ARGUMENT_DESCRIPTION_CHARS,
+    MAX_PROMPT_ARGUMENTS,
+    MAX_PROMPTS_COUNT,
+    MAX_RESOURCE_NAME_CHARS,
+    MAX_RESOURCE_TEMPLATES_COUNT,
+    MAX_RESOURCES_COUNT,
     MAX_TOOL_DESCRIPTION_CHARS,
     Integration,
     IntegrationCreate,
     IntegrationKind,
     IntegrationMissing,
+    IntegrationPrompt,
     IntegrationRepository,
+    IntegrationResource,
+    IntegrationResourceTemplate,
     IntegrationSource,
     IntegrationTool,
     IntegrationTransportDenied,
@@ -40,10 +51,12 @@ from pda_mcp.model import (
     MCPServerAuthType,
     MCPServerUnavailable,
     OAuth2Flow,
+    PromptArgument,
     WidgetMode,
     WidgetOrigin,
     WidgetSpec,
     canonical_hash,
+    resource_template_matches,
     validate_mcp_auth,
 )
 from pda_mcp.oauth import (
@@ -304,6 +317,72 @@ def tool_definition_changed(
         or current.description != expected.description
         or current.effect != expected.effect
     )
+
+
+def prompt_definition_changed(
+    expected: IntegrationPrompt, current: IntegrationPrompt
+) -> bool:
+    return (
+        current.integration_id != expected.integration_id
+        or current.name != expected.name
+        or current.title != expected.title
+        or current.description != expected.description
+        or current.arguments != expected.arguments
+    )
+
+
+def resource_definition_changed(
+    expected: IntegrationResource, current: IntegrationResource
+) -> bool:
+    return (
+        current.integration_id != expected.integration_id
+        or current.uri != expected.uri
+        or current.name != expected.name
+        or current.title != expected.title
+        or current.description != expected.description
+        or current.mime_type != expected.mime_type
+    )
+
+
+def resource_template_definition_changed(
+    expected: IntegrationResourceTemplate, current: IntegrationResourceTemplate
+) -> bool:
+    return (
+        current.integration_id != expected.integration_id
+        or current.uri_template != expected.uri_template
+        or current.name != expected.name
+        or current.title != expected.title
+        or current.description != expected.description
+        or current.mime_type != expected.mime_type
+    )
+
+
+def validate_prompt_arguments(
+    prompt: IntegrationPrompt, arguments: object
+) -> dict[str, str]:
+    """Validate model-provided prompt arguments against the stored prompt."""
+    if not isinstance(arguments, Mapping):
+        raise ToolError("invalid_arguments", 422)
+    if len(arguments) > MAX_PROMPT_ARGUMENTS:
+        raise ToolError("invalid_arguments", 422)
+    allowed = {argument.name: argument for argument in prompt.arguments}
+    validated: dict[str, str] = {}
+    for key, value in arguments.items():
+        if not isinstance(key, str) or key not in allowed or not isinstance(value, str):
+            raise ToolError("invalid_arguments", 422)
+        if len(value) > 4096:
+            raise ToolError("invalid_arguments", 422)
+        validated[key] = value
+    for argument in prompt.arguments:
+        if argument.required and argument.name not in validated:
+            raise ToolError("invalid_arguments", 422)
+    try:
+        encoded = json.dumps(validated, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        raise ToolError("invalid_arguments", 422) from None
+    if len(encoded.encode("utf-8")) > 4096:
+        raise ToolError("invalid_arguments", 422)
+    return validated
 
 
 class MCPManager:
@@ -626,6 +705,66 @@ class MCPManager:
         except Exception as exc:  # noqa: BLE001 - optional MCP capability.
             logger.info(
                 "mcp_widget_discovery_unavailable integration_id=%s code=%s",
+                integration.id,
+                _safe_exception_code(exc),
+            )
+            return []
+
+    async def discover_prompts(
+        self, integration: Integration, config: object
+    ) -> list[dict[str, object]]:
+        del config
+        try:
+            transport = await self._transport(integration)
+            if transport is None:
+                return []
+            method = getattr(transport, "list_prompts", None)
+            if method is None:
+                return []
+            return await method()
+        except Exception as exc:  # noqa: BLE001 - optional MCP capability.
+            logger.info(
+                "mcp_prompt_discovery_unavailable integration_id=%s code=%s",
+                integration.id,
+                _safe_exception_code(exc),
+            )
+            return []
+
+    async def discover_resources(
+        self, integration: Integration, config: object
+    ) -> list[dict[str, object]]:
+        del config
+        try:
+            transport = await self._transport(integration)
+            if transport is None:
+                return []
+            method = getattr(transport, "list_resources", None)
+            if method is None:
+                return []
+            return await method()
+        except Exception as exc:  # noqa: BLE001 - optional MCP capability.
+            logger.info(
+                "mcp_resource_discovery_unavailable integration_id=%s code=%s",
+                integration.id,
+                _safe_exception_code(exc),
+            )
+            return []
+
+    async def discover_resource_templates(
+        self, integration: Integration, config: object
+    ) -> list[dict[str, object]]:
+        del config
+        try:
+            transport = await self._transport(integration)
+            if transport is None:
+                return []
+            method = getattr(transport, "list_resource_templates", None)
+            if method is None:
+                return []
+            return await method()
+        except Exception as exc:  # noqa: BLE001 - optional MCP capability.
+            logger.info(
+                "mcp_resource_template_discovery_unavailable integration_id=%s code=%s",
                 integration.id,
                 _safe_exception_code(exc),
             )
@@ -1284,6 +1423,305 @@ class MCPManager:
             return []
         return await self.repository.list_widgets(owner_id, integration_id)
 
+    async def snapshot_prompts(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> tuple[Integration, list[IntegrationPrompt]]:
+        integration = await self.repository.get_integration(owner_id, integration_id)
+        if not integration.enabled:
+            return integration, []
+        return integration, await self.repository.list_prompts(
+            owner_id, integration_id
+        )
+
+    async def snapshot_resources(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> tuple[
+        Integration,
+        list[IntegrationResource],
+        list[IntegrationResourceTemplate],
+    ]:
+        integration = await self.repository.get_integration(owner_id, integration_id)
+        if not integration.enabled:
+            return integration, [], []
+        return (
+            integration,
+            await self.repository.list_resources(owner_id, integration_id),
+            await self.repository.list_resource_templates(owner_id, integration_id),
+        )
+
+    async def prompts_for(self, integration: Integration) -> list[IntegrationPrompt]:
+        if not integration.enabled:
+            return []
+        return await self.repository.list_prompts(integration.owner_id, integration.id)
+
+    async def resources_for(
+        self, integration: Integration
+    ) -> tuple[list[IntegrationResource], list[IntegrationResourceTemplate]]:
+        if not integration.enabled:
+            return [], []
+        return (
+            await self.repository.list_resources(integration.owner_id, integration.id),
+            await self.repository.list_resource_templates(
+                integration.owner_id, integration.id
+            ),
+        )
+
+    async def list_prompts(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationPrompt]:
+        _, prompts = await self.snapshot_prompts(owner_id, integration_id)
+        return prompts
+
+    async def list_resources(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResource]:
+        _, resources, _ = await self.snapshot_resources(owner_id, integration_id)
+        return resources
+
+    async def list_resource_templates(
+        self, owner_id: UUID, integration_id: UUID
+    ) -> list[IntegrationResourceTemplate]:
+        _, _, templates = await self.snapshot_resources(owner_id, integration_id)
+        return templates
+
+    @asynccontextmanager
+    async def _primitive_transport(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        integration: Integration,
+    ) -> AsyncGenerator[tuple[Integration, MCPTransport]]:
+        slots = self._slots.get(integration_id)
+        if slots is None:
+            stdio = integration.kind is IntegrationKind.MCP_STDIO
+            slots = asyncio.Semaphore(1 if stdio else self._max_concurrency)
+            self._slots[integration_id] = slots
+        queued = slots.locked()
+        async with slots:
+            if queued:
+                integration = await self._recheck_integration(
+                    owner_id, integration_id, integration
+                )
+            try:
+                transport = await self._transport(integration)
+            except IntegrationTransportDenied as exc:
+                raise ToolError(exc.code, 403) from None
+            except TransportUnavailable as exc:
+                raise ToolError(str(exc) or "tool_unavailable", 503) from None
+            if transport is None:
+                raise ToolError("tool_unavailable", 503)
+            yield integration, transport
+
+    async def _recheck_prompt_snapshot(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        previous: Integration,
+    ) -> tuple[Integration, list[IntegrationPrompt]]:
+        try:
+            current = await self.repository.get_integration(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        if not current.enabled:
+            raise MCPServerUnavailable("integration_disabled")
+        if integration_definition_changed(previous, current):
+            raise MCPServerUnavailable("integration_changed")
+        try:
+            prompts = await self.repository.list_prompts(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        return current, prompts
+
+    async def _recheck_resource_snapshot(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        previous: Integration,
+    ) -> tuple[
+        Integration,
+        list[IntegrationResource],
+        list[IntegrationResourceTemplate],
+    ]:
+        try:
+            current = await self.repository.get_integration(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        if not current.enabled:
+            raise MCPServerUnavailable("integration_disabled")
+        if integration_definition_changed(previous, current):
+            raise MCPServerUnavailable("integration_changed")
+        try:
+            resources = await self.repository.list_resources(
+                owner_id, integration_id
+            )
+            templates = await self.repository.list_resource_templates(
+                owner_id, integration_id
+            )
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        return current, resources, templates
+
+    @staticmethod
+    def _match_resource(
+        uri: str,
+        resources: list[IntegrationResource],
+        templates: list[IntegrationResourceTemplate],
+    ) -> tuple[str, IntegrationResource | IntegrationResourceTemplate] | None:
+        for resource in resources:
+            if resource.uri == uri:
+                return "resource", resource
+        for template in templates:
+            if resource_template_matches(template.uri_template, uri):
+                return "template", template
+        return None
+
+    async def get_prompt(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        name: str,
+        arguments: Mapping[str, object],
+        *,
+        expected_integration: Integration | None = None,
+        expected_prompt: IntegrationPrompt | None = None,
+    ) -> dict[str, object]:
+        try:
+            integration = await self.repository.get_integration(
+                owner_id, integration_id
+            )
+        except IntegrationMissing:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+            raise unavailable_tool_error(exc) from None
+        if not integration.enabled:
+            raise MCPServerUnavailable("integration_disabled")
+        if expected_integration is not None and integration_definition_changed(
+            expected_integration, integration
+        ):
+            raise MCPServerUnavailable("integration_changed")
+        try:
+            prompts = await self.repository.list_prompts(owner_id, integration_id)
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+            raise unavailable_tool_error(exc) from None
+        current_prompt = next((item for item in prompts if item.name == name), None)
+        if current_prompt is None:
+            if expected_prompt is None:
+                raise ToolError("invalid_arguments", 422)
+            raise ToolDisabled()
+        if not current_prompt.enabled:
+            raise ToolDisabled()
+        if expected_prompt is not None and prompt_definition_changed(
+            expected_prompt, current_prompt
+        ):
+            raise ToolDefinitionChanged()
+        validated = validate_prompt_arguments(current_prompt, arguments)
+        async with self._primitive_transport(
+            owner_id, integration_id, integration
+        ) as (current, transport):
+            try:
+                current, prompts = await self._recheck_prompt_snapshot(
+                    owner_id, integration_id, current
+                )
+            except ToolError, MCPServerUnavailable, IntegrationMissing:
+                raise
+            except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+                raise unavailable_tool_error(exc) from None
+            current_prompt = next(
+                (item for item in prompts if item.name == name), None
+            )
+            if current_prompt is None or not current_prompt.enabled:
+                raise ToolDisabled()
+            if expected_prompt is not None and prompt_definition_changed(
+                expected_prompt, current_prompt
+            ):
+                raise ToolDefinitionChanged()
+            validated = validate_prompt_arguments(current_prompt, arguments)
+            try:
+                result = await transport.get_prompt(name, validated)
+            except MCPInputRequired:
+                raise ToolInputRequired() from None
+            except TransportUnavailable as exc:
+                raise MCPServerUnavailable(
+                    exc.code or "tool_unavailable"
+                ) from exc
+            return result.as_dict()
+
+    async def read_resource(
+        self,
+        owner_id: UUID,
+        integration_id: UUID,
+        uri: str,
+        *,
+        expected_integration: Integration | None = None,
+        expected_resources: tuple[IntegrationResource, ...] | None = None,
+        expected_templates: tuple[IntegrationResourceTemplate, ...] | None = None,
+    ) -> dict[str, object]:
+        try:
+            integration = await self.repository.get_integration(
+                owner_id, integration_id
+            )
+        except IntegrationMissing:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+            raise unavailable_tool_error(exc) from None
+        if not integration.enabled:
+            raise MCPServerUnavailable("integration_disabled")
+        if expected_integration is not None and integration_definition_changed(
+            expected_integration, integration
+        ):
+            raise MCPServerUnavailable("integration_changed")
+        try:
+            resources = await self.repository.list_resources(owner_id, integration_id)
+            templates = await self.repository.list_resource_templates(
+                owner_id, integration_id
+            )
+        except IntegrationMissing:
+            raise MCPServerUnavailable("integration_disabled") from None
+        except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+            raise unavailable_tool_error(exc) from None
+        match = self._match_resource(uri, resources, templates)
+        if match is None:
+            raise ToolError("resource_scope_denied", 403)
+        kind, target = match
+        if not target.enabled:
+            raise ToolDisabled()
+        if expected_resources is not None or expected_templates is not None:
+            if kind == "resource":
+                if expected_resources is None or target not in expected_resources:
+                    raise ToolDefinitionChanged()
+            elif expected_templates is None or target not in expected_templates:
+                raise ToolDefinitionChanged()
+        async with self._primitive_transport(
+            owner_id, integration_id, integration
+        ) as (current, transport):
+            try:
+                current, resources, templates = await self._recheck_resource_snapshot(
+                    owner_id, integration_id, current
+                )
+            except ToolError, MCPServerUnavailable, IntegrationMissing:
+                raise
+            except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
+                raise unavailable_tool_error(exc) from None
+            current_match = self._match_resource(uri, resources, templates)
+            if current_match is None:
+                raise ToolError("resource_scope_denied", 403)
+            current_kind, current_target = current_match
+            if not current_target.enabled:
+                raise ToolDisabled()
+            if current_kind != kind or current_target != target:
+                raise ToolDefinitionChanged()
+            try:
+                result = await transport.read_resource(uri)
+            except MCPInputRequired:
+                raise ToolInputRequired() from None
+            except TransportUnavailable as exc:
+                raise MCPServerUnavailable(
+                    exc.code or "tool_unavailable"
+                ) from exc
+            return result.as_dict()
+
     async def _refresh(self, integration: Integration) -> Integration:
         """Discover tools and widgets, then refresh neutral matched widgets."""
         integration, _ = await self._ensure_oauth_configuration(integration)
@@ -1412,9 +1850,233 @@ class MCPManager:
             mcp_widgets
             + [widget for widget in neutral_widgets if widget.widget_id not in mcp_ids],
         )
+        raw_prompts = await self.discover_prompts(
+            integration, integration.config_schema
+        )
+        prompts = self._parse_prompts(integration, raw_prompts)
+        await self.repository.replace_prompts(
+            integration.owner_id, integration.id, prompts
+        )
+        raw_resources = await self.discover_resources(
+            integration, integration.config_schema
+        )
+        resources = self._parse_resources(integration, raw_resources)
+        await self.repository.replace_resources(
+            integration.owner_id, integration.id, resources
+        )
+        raw_templates = await self.discover_resource_templates(
+            integration, integration.config_schema
+        )
+        templates = self._parse_resource_templates(integration, raw_templates)
+        await self.repository.replace_resource_templates(
+            integration.owner_id, integration.id, templates
+        )
         logger.info("%s save complete", integration.label)
         logger.info("%s refresh complete", integration.label)
         return integration
+
+    @staticmethod
+    def _parse_prompts(
+        integration: Integration, raw_prompts: list[dict[str, object]]
+    ) -> list[IntegrationPrompt]:
+        prompts: list[IntegrationPrompt] = []
+        seen: set[str] = set()
+        for item in raw_prompts[:MAX_PROMPTS_COUNT]:
+            if not isinstance(item, Mapping):
+                continue
+            raw_name = item.get("name")
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                continue
+            raw_arguments = item.get("arguments")
+            if raw_arguments is not None and not isinstance(raw_arguments, list):
+                logger.warning(
+                    "mcp_prompt_rejected integration_id=%s prompt=%r code=invalid_arguments",
+                    integration.id,
+                    raw_name[:128],
+                )
+                continue
+            if isinstance(raw_arguments, list) and len(raw_arguments) > MAX_PROMPT_ARGUMENTS:
+                logger.warning(
+                    "mcp_prompt_rejected integration_id=%s prompt=%r code=too_many_arguments",
+                    integration.id,
+                    raw_name[:128],
+                )
+                continue
+            arguments: list[PromptArgument] = []
+            invalid = False
+            for raw_argument in raw_arguments or []:
+                if not isinstance(raw_argument, Mapping):
+                    invalid = True
+                    break
+                argument_name = raw_argument.get("name")
+                argument_description = raw_argument.get("description", "")
+                required = raw_argument.get("required", False)
+                if (
+                    not isinstance(argument_name, str)
+                    or not isinstance(argument_description, str)
+                    or not isinstance(required, bool)
+                ):
+                    invalid = True
+                    break
+                try:
+                    arguments.append(
+                        PromptArgument(
+                            name=argument_name,
+                            description=argument_description[
+                                :MAX_PROMPT_ARGUMENT_DESCRIPTION_CHARS
+                            ],
+                            required=required,
+                        )
+                    )
+                except ValidationError:
+                    invalid = True
+                    break
+            if invalid:
+                logger.warning(
+                    "mcp_prompt_rejected integration_id=%s prompt=%r code=invalid_arguments",
+                    integration.id,
+                    raw_name[:128],
+                )
+                continue
+            raw_title = item.get("title", "")
+            raw_description = item.get("description", "")
+            try:
+                prompt = IntegrationPrompt(
+                    integration_id=integration.id,
+                    name=raw_name,
+                    title=(
+                        raw_title[:MAX_RESOURCE_NAME_CHARS]
+                        if isinstance(raw_title, str)
+                        else ""
+                    ),
+                    description=(
+                        raw_description[:MAX_TOOL_DESCRIPTION_CHARS]
+                        if isinstance(raw_description, str)
+                        else ""
+                    ),
+                    arguments=tuple(arguments),
+                )
+            except ValidationError:
+                logger.warning(
+                    "mcp_prompt_rejected integration_id=%s prompt=%r code=invalid_prompt",
+                    integration.id,
+                    raw_name[:128],
+                )
+                continue
+            if prompt.name in seen:
+                continue
+            seen.add(prompt.name)
+            prompts.append(prompt)
+        prompts.sort(key=lambda prompt: prompt.name)
+        return prompts
+
+    @staticmethod
+    def _parse_resources(
+        integration: Integration, raw_resources: list[dict[str, object]]
+    ) -> list[IntegrationResource]:
+        resources: list[IntegrationResource] = []
+        seen: set[str] = set()
+        for item in raw_resources[:MAX_RESOURCES_COUNT]:
+            if not isinstance(item, Mapping):
+                continue
+            raw_uri = item.get("uri")
+            raw_name = item.get("name")
+            if (
+                not isinstance(raw_uri, str)
+                or not raw_uri.strip()
+                or not isinstance(raw_name, str)
+                or not raw_name.strip()
+            ):
+                continue
+            raw_title = item.get("title", "")
+            raw_description = item.get("description", "")
+            raw_mime = item.get("mimeType")
+            try:
+                resource = IntegrationResource(
+                    integration_id=integration.id,
+                    uri=raw_uri,
+                    name=raw_name,
+                    title=(
+                        raw_title[:MAX_RESOURCE_NAME_CHARS]
+                        if isinstance(raw_title, str)
+                        else ""
+                    ),
+                    description=(
+                        raw_description[:MAX_TOOL_DESCRIPTION_CHARS]
+                        if isinstance(raw_description, str)
+                        else ""
+                    ),
+                    mime_type=(
+                        raw_mime[:128] if isinstance(raw_mime, str) else None
+                    ),
+                )
+            except ValidationError:
+                logger.warning(
+                    "mcp_resource_rejected integration_id=%s uri=%r code=invalid_resource",
+                    integration.id,
+                    raw_uri[:256],
+                )
+                continue
+            if resource.uri in seen:
+                continue
+            seen.add(resource.uri)
+            resources.append(resource)
+        resources.sort(key=lambda resource: resource.uri)
+        return resources
+
+    @staticmethod
+    def _parse_resource_templates(
+        integration: Integration, raw_templates: list[dict[str, object]]
+    ) -> list[IntegrationResourceTemplate]:
+        templates: list[IntegrationResourceTemplate] = []
+        seen: set[str] = set()
+        for item in raw_templates[:MAX_RESOURCE_TEMPLATES_COUNT]:
+            if not isinstance(item, Mapping):
+                continue
+            raw_uri_template = item.get("uriTemplate")
+            raw_name = item.get("name")
+            if (
+                not isinstance(raw_uri_template, str)
+                or not raw_uri_template.strip()
+                or not isinstance(raw_name, str)
+                or not raw_name.strip()
+            ):
+                continue
+            raw_title = item.get("title", "")
+            raw_description = item.get("description", "")
+            raw_mime = item.get("mimeType")
+            try:
+                template = IntegrationResourceTemplate(
+                    integration_id=integration.id,
+                    uri_template=raw_uri_template,
+                    name=raw_name,
+                    title=(
+                        raw_title[:MAX_RESOURCE_NAME_CHARS]
+                        if isinstance(raw_title, str)
+                        else ""
+                    ),
+                    description=(
+                        raw_description[:MAX_TOOL_DESCRIPTION_CHARS]
+                        if isinstance(raw_description, str)
+                        else ""
+                    ),
+                    mime_type=(
+                        raw_mime[:128] if isinstance(raw_mime, str) else None
+                    ),
+                )
+            except ValidationError:
+                logger.warning(
+                    "mcp_resource_template_rejected integration_id=%s template=%r code=invalid_template",
+                    integration.id,
+                    raw_uri_template[:256],
+                )
+                continue
+            if template.uri_template in seen:
+                continue
+            seen.add(template.uri_template)
+            templates.append(template)
+        templates.sort(key=lambda template: template.uri_template)
+        return templates
 
     async def _neutral_widgets(
         self,

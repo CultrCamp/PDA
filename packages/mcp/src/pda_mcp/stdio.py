@@ -28,6 +28,10 @@ from pda_mcp.protocol import (
     JSONRPC_VERSION,
     LEGACY_PROTOCOL_VERSIONS,
     MAX_MCP_RESPONSE_BYTES,
+    MAX_PROMPTS_COUNT,
+    MAX_PROMPTS_LIST_PAGES,
+    MAX_RESOURCE_TEMPLATES_COUNT,
+    MAX_RESOURCES_COUNT,
     MAX_STDIO_REQUEST_BYTES,
     MAX_TOOLS_COUNT,
     MAX_TOOLS_LIST_PAGES,
@@ -38,6 +42,8 @@ from pda_mcp.protocol import (
     PROTOCOL_VERSION_LEGACY,
     JsonRpcFailure,
     JsonRpcResponse,
+    MCPPromptResult,
+    MCPResourceResult,
     MCPToolCallOutcome,
     ResponseCache,
     TransportTimeout,
@@ -47,7 +53,9 @@ from pda_mcp.protocol import (
     legacy_initialize_params,
     notification_envelope,
     parse_call_tool_result,
+    parse_get_prompt_result,
     parse_jsonrpc_response,
+    parse_read_resource_result,
     request_envelope,
     strict_json_loads,
     validate_result_type,
@@ -979,6 +987,132 @@ class StdioTransport:
                     raise TransportUnavailable("transport_invalid_response")
                 widgets.append(dict(item))
             return widgets
+
+    async def _list_collection(
+        self,
+        method: str,
+        key: str,
+        *,
+        max_count: int,
+        max_pages: int,
+        bypass_cache: bool = False,
+    ) -> list[dict[str, object]]:
+        async with self._semaphore:
+            process = await self._get_process()
+            process = await self._ensure_era(process)
+            cache = _cache_for(str(self._integration_id))
+            endpoint = self._cache_endpoint()
+            collected: list[dict[str, object]] = []
+            total_size = 0
+            cursor: str | None = None
+            pages = 0
+            while True:
+                if pages >= max_pages:
+                    raise TransportUnavailable("response_too_large")
+                pages += 1
+                page_params: dict[str, object] | None = (
+                    {"cursor": cursor} if cursor is not None else None
+                )
+                cache_key = ResponseCache.key(
+                    endpoint=endpoint,
+                    protocol_version=process.version,
+                    method=method,
+                    params=page_params,
+                    auth_context_key=None,
+                )
+                result: Mapping[str, object] | None = None
+                if not bypass_cache:
+                    cached = cache.get(cache_key)
+                    if isinstance(cached, Mapping):
+                        result = cast("Mapping[str, object]", cached)
+                if result is None:
+                    response = await self._call_raw(process, method, page_params)
+                    if response.failure is not None:
+                        code = response.failure.code
+                        if code == MCP_UNSUPPORTED_PROTOCOL_VERSION:
+                            process.invalidate_era()
+                        raise TransportUnavailable(
+                            jsonrpc_error_code_to_transport_code(code),
+                            jsonrpc_code=code,
+                        )
+                    if response.result is None:
+                        raise TransportUnavailable("transport_invalid_response")
+                    result = response.result
+                    ttl_ms, _scope = ResponseCache.parse_hints(result)
+                    cache.put(cache_key, dict(result), ttl_ms=ttl_ms)
+                validate_result_type(result, method=method)
+                total_size += _serialized_size(result)
+                if total_size > 4 * self._max_response_bytes:
+                    raise TransportUnavailable("response_too_large")
+                raw_items = result.get(key)
+                if not isinstance(raw_items, list):
+                    raise TransportUnavailable("transport_invalid_response")
+                if len(collected) + len(raw_items) > max_count:
+                    raise TransportUnavailable("response_too_large")
+                for item in raw_items:
+                    if not isinstance(item, dict):
+                        raise TransportUnavailable("transport_invalid_response")
+                    collected.append(dict(item))
+                if "nextCursor" not in result:
+                    break
+                next_cursor = result["nextCursor"]
+                if not isinstance(next_cursor, str):
+                    raise TransportUnavailable("transport_invalid_response")
+                cursor = next_cursor
+            return collected
+
+    async def list_prompts(self, *, bypass_cache: bool = False) -> list[dict[str, object]]:
+        return await self._list_collection(
+            "prompts/list",
+            "prompts",
+            max_count=MAX_PROMPTS_COUNT,
+            max_pages=MAX_PROMPTS_LIST_PAGES,
+            bypass_cache=bypass_cache,
+        )
+
+    async def list_resources(self, *, bypass_cache: bool = False) -> list[dict[str, object]]:
+        return await self._list_collection(
+            "resources/list",
+            "resources",
+            max_count=MAX_RESOURCES_COUNT,
+            max_pages=MAX_PROMPTS_LIST_PAGES,
+            bypass_cache=bypass_cache,
+        )
+
+    async def list_resource_templates(
+        self, *, bypass_cache: bool = False
+    ) -> list[dict[str, object]]:
+        return await self._list_collection(
+            "resources/templates/list",
+            "resourceTemplates",
+            max_count=MAX_RESOURCE_TEMPLATES_COUNT,
+            max_pages=MAX_PROMPTS_LIST_PAGES,
+            bypass_cache=bypass_cache,
+        )
+
+    async def get_prompt(
+        self, name: str, arguments: Mapping[str, str]
+    ) -> MCPPromptResult:
+        async with self._semaphore:
+            process = await self._get_process()
+            process = await self._ensure_era(process)
+            result = await self._send_request(
+                process,
+                "prompts/get",
+                {"name": name, "arguments": dict(arguments)},
+            )
+            return parse_get_prompt_result(result)
+
+    async def read_resource(self, uri: str) -> MCPResourceResult:
+        async with self._semaphore:
+            process = await self._get_process()
+            process = await self._ensure_era(process)
+            result = await self._send_request(
+                process,
+                "resources/read",
+                {"uri": uri},
+            )
+            return parse_read_resource_result(result)
 
     async def call_tool(
         self,

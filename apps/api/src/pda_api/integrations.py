@@ -19,6 +19,9 @@ from pda_mcp.model import (
     IntegrationCreate,
     IntegrationLabelConflict,
     IntegrationMissing,
+    IntegrationPrompt,
+    IntegrationResource,
+    IntegrationResourceTemplate,
     IntegrationTool,
     IntegrationTransportDenied,
     IntegrationUpdate,
@@ -95,6 +98,17 @@ class IntegrationList(BaseModel):
 class IntegrationToolList(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[IntegrationTool]
+
+
+class IntegrationPromptList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[IntegrationPrompt]
+
+
+class IntegrationResourceList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[IntegrationResource]
+    templates: list[IntegrationResourceTemplate]
 
 
 class WidgetList(BaseModel):
@@ -329,6 +343,22 @@ def install_integrations(
     ) -> IntegrationToolList:
         items = await _manager(request).list_tools(owner_id, integration_id)
         return IntegrationToolList(items=items)
+
+    @app.get("/api/v1/integrations/{integration_id}/prompts")
+    async def list_integration_prompts(
+        request: Request, integration_id: UUID, owner_id: UUID = Owner
+    ) -> IntegrationPromptList:
+        items = await _manager(request).list_prompts(owner_id, integration_id)
+        return IntegrationPromptList(items=items)
+
+    @app.get("/api/v1/integrations/{integration_id}/resources")
+    async def list_integration_resources(
+        request: Request, integration_id: UUID, owner_id: UUID = Owner
+    ) -> IntegrationResourceList:
+        manager = _manager(request)
+        resources = await manager.list_resources(owner_id, integration_id)
+        templates = await manager.list_resource_templates(owner_id, integration_id)
+        return IntegrationResourceList(items=resources, templates=templates)
 
     @app.get("/api/v1/integrations/{integration_id}/widgets")
     async def list_integration_widgets(
