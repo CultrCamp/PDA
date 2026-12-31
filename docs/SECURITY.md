@@ -1,5 +1,5 @@
 # Security Model and Threat Model
-v1.3 / 2026-12-26 KST | FR-01/03/04/06/10/11/12/13/15/16/17/20/21/25/26/27
+v1.4 / 2026-12-31 KST | FR-01/03/04/06/10/11/12/13/15/16/17/20/21/25/26/27
 
 ## 1. 자산과 신뢰 경계
 사용자·페르소나·기억·대화/첨부, 인증 수단, 도구 자격 증명, 인프라 정보, 외부 서비스 계정, 구독 키, 모니터링 로그 및 백업. 신뢰 경계: 사용자 브라우저 ↔ 애플리케이션 API, 내부망 직접/외부 Access 경로, 서버 ↔ 외부 AI/IdP/MCP/연동, PG/Redis와 emergency store, 외부 Watchdog. LLM 출력/외부 문서/웹/메일/MCP 메타데이터·출력은 신뢰하지 않는다. 관리자만 연동·정책 설정 변경 가능.
@@ -55,6 +55,18 @@ authentication:
 만료된 Device-bound 세션은 `POST /api/v1/auth/device-proof-options`와 `POST /api/v1/auth/device-proof-complete`(동일 핸들러의 `POST /api/v1/auth/device-proof/complete`)로 Passkey 로그인 없이 재발급할 수 있다. 옵션 요청은 만료(유휴·절대) 또는 활성 Device-bound 세션 쿠키나, 쿠키가 없는 클라이언트 재시작 시 요청 본문의 `device_id`·`session_id`를 받아 `device_proof` Challenge(단일 사용, TTL `challenge_seconds`, device·session·`device-proof-complete` 동작 바인딩)를 발급하며 활성 Challenge 32개 상한과 rate limit을 적용한다. 완료 요청은 ES256 Device Proof의 `ch=challenge`, `did`, `sid`, `aud`, `htm="POST"`, `htu`와 `jti`를 검증하며 Challenge를 원자적으로 소비하고 디바이스 행을 잠근 뒤 신뢰 상태를 확인한다. 폐기 세션, `recovery` 세션, Level 0 세션, 폐기 디바이스(`device_revoked`), 만료된 디바이스 신뢰(`device_trust_expired`), 폐기·은퇴·누락 키, 재사용·만료 Challenge, 잘못된 origin·method·URI, 재전송 `jti`는 거부한다. 성공 시 이전 세션을 폐기하고 `auth_method="device_renewal"`, `binding_level=1`, `last_verified_at=None`인 새 세션을 발급한다. Device Proof는 WebAuthn UV를 대체하지 않으므로 재발급 세션은 Step-up이 필요하며, 새 절대 만료는 디바이스 신뢰 만료로 상한을 둔다. 성공 감사는 `event="device-proof-complete"`, `device_id`, `key_id`, `assurance_level=1`을 기록한다.
 장기 연결 인증 구현(#480, 2026-12-31): `POST /api/v1/auth/connection-ticket`는 인증된 비복구 현재 세션·CSRF·(Level 1) Device Proof를 요구하고 `purpose`(`events_ws`/`events_sse`/`voice_ws`)에 바인딩된 256bit 단일 사용 티켓(TTL `connection_ticket_seconds`=30초)을 발급한다. 서버에는 SHA-256 해시만 `auth_challenge`(`purpose=connection_ticket`)에 저장하고 원문은 로그·감사·저장소에 남기지 않는다. Level 1 Device-bound WS/SSE/음성 연결은 유효한 단일 사용 티켓 없이 시작할 수 없고, 소비 시 세션·디바이스·origin·용도를 원자적으로 검증해 연결에 `(session_id, device_id, owner_id)`를 묶는다. 연결 중에는 Challenge 기반 `auth.reproof` 재증명(기본 300초 주기, 실패·시간 초과 시 종료)과 폐기 이벤트 즉시 통지·DB 재검증(최대 2초 간격)을 수행해 단일 인스턴스는 즉시, 다중 인스턴스도 폐기 커밋 후 5초 이내에 연결을 종료하고 진행 중 스트리밍·음성 출력을 중단한다.
 디바이스 관리·신뢰 갱신·키 회전 구현(#481/#482, 2026-12-31): `GET /api/v1/auth/devices`는 인증된 비복구 세션과 (Level 1) Device Proof를 요구하고 이름·종류·신뢰 상태·보증 수준·신뢰/등록/최근 사용/마지막 증명/폐기 시각·키 상태(`active`/`retired`/`revoked`/`missing`)·현재 세션 여부만 반환하며 키·토큰 원문은 포함하지 않는다. `POST /api/v1/auth/device-rename`은 현재 세션·CSRF·(Level 1) Device Proof로 소유 디바이스 이름(공백 제거 1~120자)을 변경하고 감사한다. `POST /api/v1/auth/revoke-device`는 최근 UV Step-up을 요구하고 디바이스·키·세션·Challenge·연결 티켓을 폐기하며 `auth_revocation` 원장과 감사를 기록하고 해당 디바이스의 연결을 5초 이내에 종료하며 현재 디바이스면 세션 Cookie를 삭제한다. `POST /api/v1/auth/credentials`는 기존 `id`·`label`에 비밀값이 아닌 `sync_kind`(`synced`/`device_bound`/`unknown`)·`created_at`·`last_used_at`을 추가한다. 디바이스 신뢰 만료는 세션 절대 만료보다 먼저 요청을 거부하며 활동·재발급·키 회전으로 자동 연장하지 않는다. `POST /api/v1/auth/device-retrust`는 현재 Level 1 세션·CSRF·최근 UV·유효한 Device Proof(폐기되지 않은 디바이스와 활성 키, 서명·`aud`/`htm`/`htu`/`iat`/`jti` 검증)로 만료된 신뢰를 갱신하고 감사한다. `POST /api/v1/auth/device-key-rotate-options`와 `device-key-rotate`는 Level 1 세션·CSRF·단일 사용 `device_key_rotate` Challenge로 현재 활성 키의 `old_proof`와 새 키의 `new_proof`를 함께 검증해 새 키를 활성화하고 이전 키를 Grace 후 은퇴시키며, Grace 중 이전 키는 인증에만 쓰고 재회전은 거부한다. 키 손실 시 세션 요청은 `device_proof_required`/`device_proof_invalid`로 거부되고 Passkey+UV 재인증 후 새 디바이스·키를 등록할 수 있다. `POST /api/v1/auth/device-retrust`는 `device_id`가 없는 Level 0 세션에서도 요청 본문 `device_id`·유효한 Device Proof·최근 UV를 제시하면 기존 Level 0 세션을 폐기하고 Level 1 세션을 발급한다(#482).
+
+### 2.2.3 인증 성능 벤치마크 측정 기록 (NFR-15 / FR-12.109~110, #488)
+`tests/test_auth_performance_benchmark.py`가 실제 PostgreSQL 저장소(PGlite WASM PostgreSQL wire protocol)에서 Owner 1명과 서로 다른 Level 1 Device-bound 세션 10개(각 Device·Device Key·활성 세션 토큰)를 구성하고 `AuthService.authorize(...)` 서버 측 검증 지연을 측정했다. 2026-12-31 실행 조건: PGlite 단일 프로세스 인메모리 WASM PostgreSQL wire protocol, `activity_write_interval_seconds=60`, 유효한 `X-PDA-Device-Proof`를 포함한 100회 순차 요청과 10개 세션에 분산한 100회 동시 요청(네트워크·클라이언트 서명 시간 제외).
+
+| 측정 항목 | p50 | p95 | p99 | max |
+| --- | --- | --- | --- | --- |
+| 순차 100회 | 9.386ms | 12.651ms | 14.115ms | 21.428ms |
+| 동시 100회(세션 10개) | 803.232ms | 1230.170ms | 1269.652ms | 1278.211ms |
+
+- 동시성: 최대 활성 트랜잭션 100, 최대 활성 세션 10으로 서로 다른 세션 요청이 전역 잠금으로 직렬화되지 않았다. 세션 행 `FOR UPDATE` 잠금 획득 시간 상한(쿼리 대기 포함)은 최대 1.916ms로 100ms 미만이다.
+- 쓰기·감사 부피(V27): 일반 인증 요청 200회 동안 `auth_audit` 추가 0행(측정 전후 모두 1행, 마이그레이션 기록), `auth_state` 테이블 없음, `auth_proof_jti`는 요청당 1행인 200행 증가. `record_activity`·`record_proof`·`record_device_proof`·`record_device_key_use`는 각각 200회 호출에 성공 쓰기 10회(세션당 60초 간격 1회)로 제한됐다.
+- NFR-15 판정: 순차 p95 50ms·p99 100ms 이하와 잠금 대기 100ms 미만은 충족했다. 동시 100회의 p95·p99는 PGlite가 단일 프로세스에서 DB 쿼리를 직렬 처리해 기준을 초과했다. 이 환경은 독립 실행 PostgreSQL의 홈랩 하드웨어 성능을 대표하지 않으므로, 실제 기준 환경의 p95·p99 판정은 배포 환경 벤치마크로 확인해야 한다.
 
 ### 2.3 OIDC RP
 - HTTPS issuer allowlist(관리자가 등록), Discovery issuer exact match, JWKS fetch/cache/rotation 및 특정 issuer별 key binding. metadata URL 검증, SSRF 제한/redirect 정책; private IdP 주소는 관리자 전용 명시 allowlist.
