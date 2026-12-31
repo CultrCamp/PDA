@@ -67,6 +67,7 @@ async def exercise_stale_legacy_constraints(dsn: str) -> None:
     try:
         async with sessions() as session, session.begin():
             await session.execute(insert(owner).values(id=owner_id))
+            await _claim_legacy_owner(session, owner_id)
             await session.execute(
                 text(
                     "ALTER TABLE tool_call ADD CONSTRAINT tool_call_state_check "
@@ -299,6 +300,19 @@ async def exercise(dsn, mode):
         await second_engine.dispose()
 
 
+async def _claim_legacy_owner(session, owner_id) -> None:
+    # Migration 0046 aborts when an owner row exists while auth_state has no
+    # owner_id. Record the pre-created owner in the legacy aggregate so the
+    # test fixtures migrate like a database that initialized auth normally.
+    await session.execute(
+        text(
+            "UPDATE auth_state SET state = "
+            "state || jsonb_build_object('owner_id', CAST(:owner_id AS text))"
+        ),
+        {"owner_id": str(owner_id)},
+    )
+
+
 async def upgrade_to(url: str, revision: str) -> None:
     engine = create_engine(url, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
     try:
@@ -355,6 +369,7 @@ async def exercise_legacy_rows(dsn):
     try:
         async with sessions() as session, session.begin():
             await session.execute(insert(owner).values(id=owner_id))
+            await _claim_legacy_owner(session, owner_id)
             for identifier, key, status, approval in (
                 (call_id, idempotency_key, "waiting_approval", True),
                 (waiting_id, uuid4(), "succeeded", False),
