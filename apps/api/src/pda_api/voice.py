@@ -34,6 +34,7 @@ from pda_persistence.chat import (
 from pda_persistence.providers import ProviderUnavailable
 from pda_providers.speech import AudioSource, SpeechProviderError
 from pda_speech import STTRequestTracker, VoiceTurnOutcome, VoiceTurnTracker
+from pda_speech.instrumentation import ClientPlaybackFeedback
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,7 @@ class VoiceFrame(BaseModel):
         "voice.commit",
         "voice.cancel",
         "voice.output",
+        "voice.playback_feedback",
     ]
     generation_id: str = Field(min_length=36, max_length=36)
     seq: int = Field(ge=0, le=10000)
@@ -121,6 +123,12 @@ class VoiceSession:
         self.has_character_context = False
         self.turn_tracker: VoiceTurnTracker | None = None
         self._turn_audio_emitted = False
+        self._turn_chunks_sent = 0
+        self.generation_counter = 0
+        self.late_chunks_dropped = 0
+        self.playback_feedback: ClientPlaybackFeedback | None = None
+        self.playback_feedback_invalid = False
+        self._defer_stop_finish = False
         self.send_lock = asyncio.Lock()
 
     async def authorize(self) -> None:
@@ -133,16 +141,27 @@ class VoiceSession:
     def _begin_turn_tracker(self, generation: UUID) -> None:
         self.turn_tracker = VoiceTurnTracker(turn_id=str(generation))
         self._turn_audio_emitted = False
+        self._turn_chunks_sent = 0
 
     def _mark_synth_started(self) -> None:
         if self.turn_tracker is not None:
             self.turn_tracker.mark_synth_started()
+
+    def _begin_barge_in(self) -> None:
+        self._defer_stop_finish = True
+        if self.turn_tracker is not None:
+            self.turn_tracker.mark_barge_in()
 
     def _finish_turn_tracker(self, **kwargs: Any) -> None:
         tracker = self.turn_tracker
         if tracker is None:
             return
         self.turn_tracker = None
+        kwargs.setdefault("client_feedback", self.playback_feedback)
+        kwargs.setdefault("feedback_invalid", self.playback_feedback_invalid)
+        kwargs.setdefault("server_chunks_sent", self._turn_chunks_sent)
+        kwargs.setdefault("generation", self.generation_counter)
+        kwargs.setdefault("late_chunks_dropped", self.late_chunks_dropped)
         tracker.finish(**kwargs)
 
     def _observe_voice_event(self, kind: str, payload: dict[str, Any]) -> None:
@@ -150,6 +169,7 @@ class VoiceSession:
         if tracker is None:
             return
         if kind == "speech.chunk":
+            self._turn_chunks_sent += 1
             if not self._turn_audio_emitted:
                 self._turn_audio_emitted = True
                 tracker.mark_first_audio()
@@ -166,8 +186,9 @@ class VoiceSession:
             return
         if kind == "speech.stopped":
             tracker.mark_barge_in()
-            tracker.mark_stopped()
-            self._finish_turn_tracker(barge_in=True)
+            if not self._defer_stop_finish:
+                tracker.mark_stopped()
+                self._finish_turn_tracker(barge_in=True)
             return
         if kind == "voice.failed":
             stage = payload.get("stage")
@@ -181,6 +202,8 @@ class VoiceSession:
     async def emit(self, generation: UUID, kind: str, **payload: Any) -> None:
         async with self.send_lock:
             if self.generation != generation:
+                if kind == "speech.chunk":
+                    self.late_chunks_dropped += 1
                 return
             self._observe_voice_event(kind, payload)
             data = dict(payload)
@@ -213,18 +236,20 @@ class VoiceSession:
             )
 
     async def stop(self) -> None:
+        self._begin_barge_in()
         # Invalidate before awaiting: late provider chunks can no longer be emitted.
         self.generation = None
         self.audio.clear()
         self.stage = "idle"
-        if self.turn_tracker is not None:
-            self.turn_tracker.mark_stopped()
-            self._finish_turn_tracker(barge_in=True)
         if self.task:
             task, self.task = self.task, None
             await _settle_cancelled(task)
         self.runner = None
         self.guard = None
+        if self.turn_tracker is not None:
+            self.turn_tracker.mark_stopped()
+            self._finish_turn_tracker(barge_in=True)
+        self._defer_stop_finish = False
         if self.turn_id is not None:
             turn_id, self.turn_id = self.turn_id, None
             await self.app.state.chat.cancel(self.owner_id, turn_id)
@@ -278,6 +303,10 @@ class VoiceSession:
                 character is not None or character_generation is not None
             )
             self.generation = generation
+            self.generation_counter += 1
+            self.late_chunks_dropped = 0
+            self.playback_feedback = None
+            self.playback_feedback_invalid = False
             self.used.add(generation)
             self.input_seq = self.output_seq = 0
             self.mode = mode
@@ -285,11 +314,16 @@ class VoiceSession:
             self.speech_enabled = speech and mode == "normal"
             self.stage = "recording"
             await self.emit(
-                generation, "voice.ready", sample_rate=SAMPLE_RATE, format="pcm_s16le"
+                generation,
+                "voice.ready",
+                sample_rate=SAMPLE_RATE,
+                format="pcm_s16le",
             )
             return
         if generation != self.generation:
             # A delayed frame from an invalidated generation has no effect.
+            if frame.type == "voice.audio":
+                self.late_chunks_dropped += 1
             return
         if frame.seq != self.input_seq + 1:
             raise ValueError("invalid_sequence")
@@ -304,15 +338,25 @@ class VoiceSession:
                 else:
                     await self.emit(generation, "speech.stopped")
         elif frame.type == "voice.cancel":
+            self._begin_barge_in()
             if self.guard is not None:
                 await self.guard.terminate_stopped()
             else:
                 await self.emit(generation, "speech.stopped")
             await self.stop()
+        elif frame.type == "voice.playback_feedback":
+            try:
+                self.playback_feedback = ClientPlaybackFeedback.from_payload(data)
+            except (TypeError, ValueError):
+                self.playback_feedback = None
+                self.playback_feedback_invalid = True
+            else:
+                self.playback_feedback_invalid = False
         elif frame.type == "voice.audio":
             if self.stage != "recording":
                 # Audio delayed past commit/cancel is discarded without
                 # tearing down the still-live generation connection.
+                self.late_chunks_dropped += 1
                 return
             if set(data) != {"audio"} or not isinstance(data["audio"], str):
                 raise ValueError("invalid_audio")
