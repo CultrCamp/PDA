@@ -70,6 +70,7 @@ def _busy_jobs(character_id: UUID, owner_id: UUID):
 
 
 PERSONALITY_STATE_CHANGE_EVENT = "personality.state.changed"
+PERSONALITY_APPLY_SKIPPED_EVENT = "personality.apply.skipped"
 PERSONALITY_COMMIT_BOUNDARY = "transaction_commit"
 _TRIGGER_BY_EDITOR: dict[str, str] = {
     "user": "user_edit",
@@ -84,6 +85,18 @@ _SAFE_COMMIT_BOUNDARIES = frozenset(
 )
 _TRAIT_COLLECTION_FIELDS = ("tone_tags", "tastes", "habits")
 _RELATIONSHIP_FIELDS = ("warmth", "playfulness", "formality")
+_PERSONALITY_SKIP_REASONS = frozenset(
+    {
+        "not_owner",
+        "duplicate",
+        "temporary",
+        "clamped",
+        "character_missing",
+        "persona_missing",
+        "no_change",
+        "not_eligible",
+    }
+)
 _PERSONALITY_LOGGER = get_logger("personality")
 
 
@@ -231,6 +244,62 @@ def emit_personality_state_changed(
         return
 
 
+def emit_personality_apply_skipped(
+    *,
+    reason: str,
+    trigger: str = "experience",
+    state_version: int = 0,
+    clamped: bool = False,
+    temporary: bool = False,
+) -> None:
+    """Emit a bounded personality skip/denied outcome without raw text.
+
+    Raw prompts, trait labels, experience suggestions and conversation text
+    are never accepted by this function or written to log fields.
+    """
+
+    safe_reason = reason if reason in _PERSONALITY_SKIP_REASONS else "unknown"
+    safe_trigger = trigger if trigger in _SAFE_TRIGGERS else "unknown"
+    safe_version = (
+        max(0, state_version)
+        if isinstance(state_version, int) and not isinstance(state_version, bool)
+        else 0
+    )
+    if safe_reason == "not_owner":
+        outcome = "denied"
+    elif safe_reason in {"character_missing", "persona_missing"}:
+        outcome = "failed"
+    elif safe_reason == "clamped":
+        outcome = "clamped"
+    else:
+        outcome = "skipped"
+    if outcome in {"denied", "failed"}:
+        level = LogLevel.WARNING
+    elif safe_reason in {"temporary", "no_change"}:
+        level = LogLevel.TRACE
+    else:
+        level = LogLevel.INFO
+    fields: dict[str, object] = {
+        "reason": safe_reason,
+        "trigger": safe_trigger,
+        "state_version": safe_version,
+        "clamped": bool(clamped or safe_reason == "clamped"),
+        "commit_boundary": "temporary" if temporary else "turn_commit",
+    }
+    try:
+        _PERSONALITY_LOGGER.emit(
+            PERSONALITY_APPLY_SKIPPED_EVENT,
+            level=level,
+            message="personality apply skipped",
+            outcome=outcome,
+            reason=safe_reason,
+            fields=fields,
+            trace={} if temporary else None,
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break persistence
+        return
+
+
 class PostgresPersonalityStore:
     """Versioned mutable traits, user-owned base history and neutral calibration."""
 
@@ -269,6 +338,7 @@ class PostgresPersonalityStore:
         character_id: UUID,
         *,
         lock: bool = False,
+        emit_missing: bool = False,
     ) -> tuple[UUID, int]:
         statement = select(
             character_bundle.c.persona_id, character_bundle.c.version
@@ -280,6 +350,8 @@ class PostgresPersonalityStore:
             statement = statement.with_for_update()
         row = (await session.execute(statement)).mappings().first()
         if row is None:
+            if emit_missing:
+                emit_personality_apply_skipped(reason="character_missing")
             raise PersonalityConflict("character_missing")
         return row["persona_id"], int(row["version"])
 
@@ -313,7 +385,12 @@ class PostgresPersonalityStore:
         )
 
     async def _ensure_base(
-        self, session: AsyncSession, persona_id: UUID, now: datetime
+        self,
+        session: AsyncSession,
+        persona_id: UUID,
+        now: datetime,
+        *,
+        emit_missing: bool = False,
     ) -> None:
         traits = (
             (
@@ -330,6 +407,8 @@ class PostgresPersonalityStore:
             .first()
         )
         if traits is None:
+            if emit_missing:
+                emit_personality_apply_skipped(reason="persona_missing")
             raise PersonalityConflict("persona_missing")
         await session.execute(
             insert(personality_base_version)
@@ -454,7 +533,9 @@ class PostgresPersonalityStore:
         change: PersonalityStateChange | None = None
         result: PersonalityState | None = None
         async with self._connection() as session, session.begin():
-            persona_id, _ = await self._persona(session, owner_id, character_id)
+            persona_id, _ = await self._persona(
+                session, owner_id, character_id, emit_missing=True
+            )
             await self._ensure_state(session, persona_id, now)
             row = (
                 (
@@ -473,6 +554,11 @@ class PostgresPersonalityStore:
                 if current.version == expected_version + 1 and current.traits == traits:
                     # Idempotent replay of an already committed update: no new
                     # commit happened, so no state change event is emitted.
+                    emit_personality_apply_skipped(
+                        reason="duplicate",
+                        trigger=_personality_trigger(editor),
+                        state_version=current.version,
+                    )
                     return current
                 raise PersonalityConflict("personality_version_conflict")
             new_version = current.version + 1
@@ -555,7 +641,9 @@ class PostgresPersonalityStore:
         change: PersonalityStateChange | None = None
         result: PersonalityState | None = None
         async with self._connection() as session, session.begin():
-            persona_id, _ = await self._persona(session, owner_id, character_id)
+            persona_id, _ = await self._persona(
+                session, owner_id, character_id, emit_missing=True
+            )
             await self._ensure_state(session, persona_id, now)
             row = (
                 (
@@ -580,7 +668,8 @@ class PostgresPersonalityStore:
                 )
             )
             if duplicate:
-                # Duplicate replay does not commit a new state change.
+                # Duplicate replay does not commit a new state change. The
+                # engine layer emits the single ``duplicate`` skip event.
                 return current, False
             if current.version != expected_version:
                 raise PersonalityConflict("personality_version_conflict")
@@ -716,8 +805,11 @@ class PostgresPersonalityStore:
         trace_id: UUID,
         now: datetime,
         audit_event: str,
+        emit_missing: bool = False,
     ) -> tuple[BasePersonalityVersion, PersonalityStateChange]:
-        await self._ensure_base(session, persona_id, now)
+        await self._ensure_base(
+            session, persona_id, now, emit_missing=emit_missing
+        )
         traits = (
             (
                 await session.execute(
@@ -838,7 +930,7 @@ class PostgresPersonalityStore:
         change: PersonalityStateChange | None = None
         async with self._connection() as session, session.begin():
             persona_id, character_version = await self._persona(
-                session, owner_id, character_id, lock=True
+                session, owner_id, character_id, lock=True, emit_missing=True
             )
             await session.execute(
                 select(conversation.c.id)
@@ -866,6 +958,7 @@ class PostgresPersonalityStore:
                 audit_event="character.personality_calibrated"
                 if editor == "neutral_calibration"
                 else "character.personality_updated",
+                emit_missing=True,
             )
         assert result is not None and change is not None
         emit_personality_state_changed(
@@ -891,9 +984,9 @@ class PostgresPersonalityStore:
         change: PersonalityStateChange | None = None
         async with self._connection() as session, session.begin():
             persona_id, character_version = await self._persona(
-                session, owner_id, character_id, lock=True
+                session, owner_id, character_id, lock=True, emit_missing=True
             )
-            await self._ensure_base(session, persona_id, now)
+            await self._ensure_base(session, persona_id, now, emit_missing=True)
             target = (
                 (
                     await session.execute(
@@ -937,6 +1030,7 @@ class PostgresPersonalityStore:
                 trace_id=trace_id,
                 now=now,
                 audit_event="character.personality_restored",
+                emit_missing=True,
             )
         assert result is not None and change is not None
         emit_personality_state_changed(

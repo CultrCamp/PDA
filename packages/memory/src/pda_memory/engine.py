@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from pda_logging import LogLevel, get_logger
 from pda_logging.timing import MonotonicTimer
 from pda_memory.model import (
     FactKind,
@@ -37,6 +38,7 @@ from pda_memory.model import (
     RelationshipExpression,
 )
 from pda_memory.observability import (
+    emit_memory_apply_finished,
     emit_search_failed,
     emit_search_finished,
 )
@@ -46,6 +48,65 @@ from pda_memory.store import (
 )
 
 _CORE_TYPES = {"episodic", "relational", "self"}
+_PERSONALITY_LOGGER = get_logger("personality")
+_PERSONALITY_SKIP_REASONS = frozenset(
+    {
+        "not_owner",
+        "duplicate",
+        "temporary",
+        "clamped",
+        "character_missing",
+        "persona_missing",
+        "no_change",
+        "not_eligible",
+    }
+)
+
+
+def _emit_personality_apply_skipped(
+    *,
+    reason: str,
+    trigger: str = "experience",
+    state_version: int = 0,
+    clamped: bool = False,
+    temporary: bool = False,
+) -> None:
+    safe_reason = reason if reason in _PERSONALITY_SKIP_REASONS else "unknown"
+    safe_trigger = trigger if trigger in {"experience", "user_edit", "unknown"} else "unknown"
+    safe_version = max(0, int(state_version)) if isinstance(state_version, int) else 0
+    if safe_reason == "not_owner":
+        outcome = "denied"
+    elif safe_reason in {"character_missing", "persona_missing"}:
+        outcome = "failed"
+    elif safe_reason == "clamped":
+        outcome = "clamped"
+    else:
+        outcome = "skipped"
+    if outcome in {"denied", "failed"}:
+        level = LogLevel.WARNING
+    elif safe_reason in {"temporary", "no_change"}:
+        level = LogLevel.TRACE
+    else:
+        level = LogLevel.INFO
+    fields: dict[str, object] = {
+        "reason": safe_reason,
+        "trigger": safe_trigger,
+        "state_version": safe_version,
+        "clamped": bool(clamped or safe_reason == "clamped"),
+        "commit_boundary": "temporary" if temporary else "turn_commit",
+    }
+    try:
+        _PERSONALITY_LOGGER.emit(
+            "personality.apply.skipped",
+            level=level,
+            message="personality apply skipped",
+            outcome=outcome,
+            reason=safe_reason,
+            fields=fields,
+            trace={} if temporary else None,
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break memory paths
+        return
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -87,9 +148,52 @@ class MemoryEngine:
         """
         at = now or self._clock()
         if temporary:
-            return MemoryOutcome(
+            outcome = MemoryOutcome(
                 applied=False, kind="skipped", reason="temporary_conversation"
             )
+        else:
+            try:
+                outcome = await self._apply(
+                    owner_id,
+                    proposal,
+                    actor=actor,
+                    origin_character_id=origin_character_id,
+                    origin_conversation_id=origin_conversation_id,
+                    origin_turn_id=origin_turn_id,
+                    now=at,
+                )
+            except MemoryConflict:
+                emit_memory_apply_finished(
+                    action="skipped",
+                    applied=False,
+                    reason="version_conflict",
+                    conflict_count=1,
+                )
+                raise
+        memory = outcome.memory
+        version = memory.version if memory is not None else 0
+        emit_memory_apply_finished(
+            action=outcome.kind,
+            applied=outcome.applied,
+            reason=outcome.reason,
+            version=version,
+            revision=version,
+            conflict_count=len(outcome.conflicts),
+            temporary=temporary,
+        )
+        return outcome
+
+    async def _apply(
+        self,
+        owner_id: UUID,
+        proposal: MemoryProposal,
+        *,
+        actor: MemoryActor,
+        origin_character_id: UUID | None,
+        origin_conversation_id: UUID | None,
+        origin_turn_id: UUID | None,
+        now: datetime,
+    ) -> MemoryOutcome:
         invalid = self._scope_error(proposal, actor=actor)
         if invalid is not None:
             return MemoryOutcome(applied=False, kind="skipped", reason=invalid)
@@ -134,14 +238,14 @@ class MemoryEngine:
                     )
 
         if proposal.op == "create":
-            return await self._create(owner_id, proposal, actor=actor, now=at)
+            return await self._create(owner_id, proposal, actor=actor, now=now)
         if proposal.op in {"update", "merge"}:
-            return await self._update(owner_id, proposal, actor=actor, now=at)
+            return await self._update(owner_id, proposal, actor=actor, now=now)
         if proposal.op == "contradict":
-            return await self._contradict(owner_id, proposal, actor=actor, now=at)
+            return await self._contradict(owner_id, proposal, actor=actor, now=now)
         if proposal.op == "delete":
-            return await self._delete(owner_id, proposal, actor=actor, now=at)
-        return await self._pin(owner_id, proposal, actor=actor, now=at)
+            return await self._delete(owner_id, proposal, actor=actor, now=now)
+        return await self._pin(owner_id, proposal, actor=actor, now=now)
 
     def _scope_error(
         self, proposal: MemoryProposal, *, actor: MemoryActor
@@ -724,6 +828,12 @@ class PersonalityEngine:
         at = now or self._clock()
         state = await self._store.current(owner_id, character_id)
         if not self._eligible(context):
+            reason = "temporary" if context.temporary else "not_eligible"
+            _emit_personality_apply_skipped(
+                reason=reason,
+                state_version=state.version,
+                temporary=context.temporary,
+            )
             return PersonalityOutcome(applied=False, reason="not_eligible", state=state)
         window_started = state.window_started_at
         used = state.window_delta
@@ -746,6 +856,9 @@ class PersonalityEngine:
         )
         traits = traits.model_copy(update={"relationship": new_relationship})
         if not changed and delta == RelationshipDelta():
+            _emit_personality_apply_skipped(
+                reason="no_change", state_version=state.version
+            )
             return PersonalityOutcome(applied=False, reason="no_change", state=state)
         new_window = RelationshipDelta(
             warmth=used.warmth + delta.warmth,
@@ -764,7 +877,16 @@ class PersonalityEngine:
             now=at,
         )
         if not applied:
+            _emit_personality_apply_skipped(
+                reason="duplicate", state_version=updated.version
+            )
             return PersonalityOutcome(applied=False, reason="duplicate", state=updated)
+        if clamped:
+            _emit_personality_apply_skipped(
+                reason="clamped",
+                state_version=updated.version,
+                clamped=True,
+            )
         return PersonalityOutcome(
             applied=True,
             reason="clamped" if clamped else "applied",

@@ -23,6 +23,8 @@ from pda_logging import LogLevel, get_logger
 EmotionCommitBoundary = str
 
 STATE_CHANGE_EVENT = "emotion.state.changed"
+APPLY_SKIPPED_EVENT = "emotion.apply.skipped"
+APPLY_FINISHED_EVENT = "emotion.apply.finished"
 STATE_FIELDS: tuple[str, ...] = (
     "valence",
     "arousal",
@@ -31,6 +33,11 @@ STATE_FIELDS: tuple[str, ...] = (
     "affection",
     "familiarity",
 )
+_SAFE_TRIGGERS = frozenset({"emotion_role", "neutral_calibration", "unknown"})
+_SAFE_APPLY_REASONS = frozenset(
+    {"not_owner", "duplicate", "temporary", "no_change", "clamped", "unknown"}
+)
+_SAFE_COMMIT_BOUNDARIES = frozenset({"turn_commit", "temporary", "unknown"})
 _TRANSITION_LOGGER = get_logger("emotion")
 
 
@@ -39,7 +46,7 @@ class _TransitionCollector:
     trigger: EmotionSource
     commit_boundary: EmotionCommitBoundary
     enabled: bool
-    transitions: list[tuple[StoredEmotion, StoredEmotion]] = field(
+    transitions: list[tuple[StoredEmotion, StoredEmotion, bool]] = field(
         default_factory=list
     )
 
@@ -79,6 +86,7 @@ def _emit_state_transition(
     *,
     trigger: EmotionSource,
     commit_boundary: EmotionCommitBoundary,
+    clamped: bool = False,
 ) -> None:
     previous_values, new_values = state_delta(previous, current)
     changed_field_count = len(previous_values)
@@ -89,6 +97,7 @@ def _emit_state_transition(
         "trigger": trigger,
         "state_version": current.version,
         "commit_boundary": commit_boundary,
+        "clamped": bool(clamped),
     }
     if changed_field_count > 0:
         _TRANSITION_LOGGER.emit(
@@ -107,6 +116,85 @@ def _emit_state_transition(
         reason="no_state_change",
         fields=fields,
     )
+
+
+def emit_apply_skipped(
+    *,
+    reason: str,
+    trigger: EmotionSource,
+    state_version: int,
+    commit_boundary: EmotionCommitBoundary = "turn_commit",
+    temporary: bool = False,
+) -> None:
+    """Emit a bounded skip/denied apply outcome without raw proposal text."""
+
+    safe_reason = reason if reason in _SAFE_APPLY_REASONS else "unknown"
+    safe_trigger = trigger if trigger in _SAFE_TRIGGERS else "unknown"
+    safe_boundary = (
+        commit_boundary
+        if commit_boundary in _SAFE_COMMIT_BOUNDARIES
+        else "unknown"
+    )
+    outcome = "denied" if safe_reason == "not_owner" else "skipped"
+    if outcome == "denied":
+        level = LogLevel.WARNING
+    elif safe_reason in {"temporary", "no_change"}:
+        level = LogLevel.TRACE
+    else:
+        level = LogLevel.INFO
+    fields = {
+        "reason": safe_reason,
+        "trigger": safe_trigger,
+        "state_version": max(0, int(state_version)),
+        "commit_boundary": safe_boundary,
+        "clamped": safe_reason == "clamped",
+    }
+    try:
+        _TRANSITION_LOGGER.emit(
+            APPLY_SKIPPED_EVENT,
+            level=level,
+            message="emotion apply skipped",
+            outcome=outcome,
+            reason=safe_reason,
+            fields=fields,
+            trace={} if temporary else None,
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break emotion paths
+        return
+
+
+def emit_apply_finished(
+    *,
+    trigger: EmotionSource,
+    state_version: int,
+    commit_boundary: EmotionCommitBoundary = "turn_commit",
+    clamped: bool = False,
+) -> None:
+    """Emit a bounded applied outcome; records only the clamp flag."""
+
+    safe_trigger = trigger if trigger in _SAFE_TRIGGERS else "unknown"
+    safe_boundary = (
+        commit_boundary
+        if commit_boundary in _SAFE_COMMIT_BOUNDARIES
+        else "unknown"
+    )
+    fields = {
+        "trigger": safe_trigger,
+        "state_version": max(0, int(state_version)),
+        "commit_boundary": safe_boundary,
+        "clamped": bool(clamped),
+    }
+    try:
+        _TRANSITION_LOGGER.emit(
+            APPLY_FINISHED_EVENT,
+            level=LogLevel.INFO,
+            message="emotion apply finished",
+            outcome="ok",
+            reason="clamped" if clamped else "applied",
+            fields=fields,
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break emotion paths
+        return
 
 
 @contextmanager
@@ -133,18 +221,25 @@ def transition_logging(
         _TRANSITION_COLLECTOR.reset(token)
 
 
-def flush_transition_logging(collector: _TransitionCollector) -> None:
-    """Emit collected transitions for a successfully applied store call."""
+def flush_transition_logging(collector: _TransitionCollector) -> tuple[int, bool]:
+    """Emit collected transitions and return ``(changed_fields, clamped)``."""
+    changed_fields = 0
+    clamped_any = False
     try:
         if not collector.enabled:
-            return
-        for previous, current in collector.transitions:
+            return 0, False
+        for previous, current, clamped in collector.transitions:
+            previous_values, _ = state_delta(previous, current)
+            changed_fields += len(previous_values)
+            clamped_any = clamped_any or clamped
             _emit_state_transition(
                 previous,
                 current,
                 trigger=collector.trigger,
                 commit_boundary=collector.commit_boundary,
+                clamped=clamped,
             )
+        return changed_fields, clamped_any
     finally:
         collector.transitions.clear()
 
@@ -152,6 +247,8 @@ def flush_transition_logging(collector: _TransitionCollector) -> None:
 def record_state_transition(
     previous: StoredEmotion,
     current: StoredEmotion,
+    *,
+    clamped: bool = False,
 ) -> None:
     """Record one computed transition for the active apply boundary."""
     collector = _TRANSITION_COLLECTOR.get()
@@ -161,7 +258,8 @@ def record_state_transition(
             current,
             trigger="emotion_role",
             commit_boundary="turn_commit",
+            clamped=clamped,
         )
         return
     if collector.enabled:
-        collector.transitions.append((previous, current))
+        collector.transitions.append((previous, current, clamped))

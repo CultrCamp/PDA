@@ -1521,6 +1521,15 @@ class KnowledgeIndexingService:
                     if catch_up_passes == 2:
                         raise
                     catch_up_passes += 1
+                    emit_index_updated(
+                        stage="catch_up",
+                        item_count=space.indexed_chunks,
+                        outcome="ok",
+                        reason="pending_chunks",
+                        duration_ms=timer.elapsed_ms(),
+                        index_version=space.index_version,
+                        catch_up_passes=catch_up_passes,
+                    )
                     continue
                 self._switched_providers[owner_id] = (active.id, embedding_provider)
                 emit_index_updated(
