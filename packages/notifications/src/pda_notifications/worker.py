@@ -37,6 +37,11 @@ from pda_notifications.model import (
     Notification,
     NotificationCreate,
 )
+from pda_notifications.observability import (
+    emit_delivery_failed,
+    emit_delivery_finished,
+    emit_dnd_suppressed,
+)
 from pda_notifications.policy import NotificationPolicy, TimezoneSource, resolve_tz
 from pda_notifications.proactive import (
     ProactiveResolution,
@@ -245,6 +250,13 @@ class NotifyWorker:
                 now=now,
                 error_code="notification_missing",
             )
+            emit_delivery_failed(
+                notification_id=task.notification_id,
+                channel=task.channel,
+                status="failed",
+                attempt=task.attempt_count,
+                reason="notification_missing",
+            )
             return "failed", 0
         if task.channel == "push":
             return await self._process_push_task(task, notification, now)
@@ -267,6 +279,14 @@ class NotifyWorker:
                 now=now,
                 error_code="notification_acked",
             )
+            emit_delivery_finished(
+                notification_id=notification.id,
+                channel="push",
+                status="failed",
+                attempt=task.attempt_count,
+                outcome="skipped",
+                reason="notification_acked",
+            )
             return "skipped", 0
         if notification.status == "read" or notification.read_at is not None:
             await self._store.complete_task(
@@ -276,6 +296,14 @@ class NotifyWorker:
                 state="failed",
                 now=now,
                 error_code="notification_read",
+            )
+            emit_delivery_finished(
+                notification_id=notification.id,
+                channel="push",
+                status="failed",
+                attempt=task.attempt_count,
+                outcome="skipped",
+                reason="notification_read",
             )
             return "skipped", 0
         new_end = self._orchestrator.quiet_deferral_until(notification.severity, now)
@@ -293,6 +321,12 @@ class NotifyWorker:
                 expires_at=new_expires_at,
                 now=now,
                 error_code="quiet_hours_deferred",
+            )
+            emit_dnd_suppressed(
+                severity=notification.severity,
+                notification_id=notification.id,
+                channel="push",
+                reason="quiet_hours",
             )
             return "deferred", 0
         await self._renew_task_lease(task, routing)
@@ -355,6 +389,13 @@ class NotifyWorker:
                 next_attempt_at=next_attempt_at,
                 delivery=retry_delivery,
             )
+            emit_delivery_failed(
+                notification_id=notification.id,
+                channel="push",
+                status="failed",
+                attempt=task.attempt_count,
+                reason=error_code,
+            )
             return "retry_wait", 0
 
         specs, _kinds = await self._orchestrator.prepare_after_push_specs(
@@ -401,6 +442,22 @@ class NotifyWorker:
             enqueue_specs=specs,
             delivery=delivery,
         )
+        if push_sent > 0:
+            emit_delivery_finished(
+                notification_id=notification.id,
+                channel="push",
+                status="sent",
+                attempt=task.attempt_count,
+            )
+        else:
+            emit_delivery_failed(
+                notification_id=notification.id,
+                channel="push",
+                status=delivery_status,
+                attempt=task.attempt_count,
+                outcome="unknown" if delivery_status == "unknown" else "failed",
+                reason=error_code,
+            )
         return state, len(created)
 
     async def _resolve_smtp_recipient(self, task: DeliveryTask) -> str | None:
@@ -436,6 +493,14 @@ class NotifyWorker:
                 now=now,
                 error_code="notification_acked",
             )
+            emit_delivery_finished(
+                notification_id=notification.id,
+                channel=kind,
+                status="failed",
+                attempt=task.attempt_count,
+                outcome="skipped",
+                reason="notification_acked",
+            )
             return "skipped", 0
         if notification.status == "read" or notification.read_at is not None:
             await self._store.complete_task(
@@ -445,6 +510,14 @@ class NotifyWorker:
                 state="failed",
                 now=now,
                 error_code="notification_read",
+            )
+            emit_delivery_finished(
+                notification_id=notification.id,
+                channel=kind,
+                status="failed",
+                attempt=task.attempt_count,
+                outcome="skipped",
+                reason="notification_read",
             )
             return "skipped", 0
         new_end = self._orchestrator.quiet_deferral_until(notification.severity, now)
@@ -462,6 +535,12 @@ class NotifyWorker:
                 expires_at=new_expires_at,
                 now=now,
                 error_code="quiet_hours_deferred",
+            )
+            emit_dnd_suppressed(
+                severity=notification.severity,
+                notification_id=notification.id,
+                channel=kind,
+                reason="quiet_hours",
             )
             return "deferred", 0
         routing = await self._store.get_routing(task.owner_id)
@@ -601,6 +680,22 @@ class NotifyWorker:
             next_attempt_at=next_attempt_at,
             delivery=delivery,
         )
+        if result.outcome == "sent":
+            emit_delivery_finished(
+                notification_id=notification.id,
+                channel=kind,
+                status="sent",
+                attempt=task.attempt_count,
+            )
+        else:
+            emit_delivery_failed(
+                notification_id=notification.id,
+                channel=kind,
+                status=result.outcome,
+                attempt=task.attempt_count,
+                outcome="unknown" if result.outcome == "unknown" else "failed",
+                reason=result.error_code,
+            )
         return state, 0
 
 
@@ -724,6 +819,11 @@ class ProactiveNotificationWorker:
         elif resolution.decision == "defer":
             if resolution.next_review_at is None:
                 raise ValueError("deferred resolution requires next_review_at")
+            if resolution.resolution_code == ProactiveResolutionCode.DEFER_QUIET_HOURS:
+                emit_dnd_suppressed(
+                    severity=claim.proposal.severity or "NORMAL",
+                    reason="quiet_hours",
+                )
             await self._delivery_store.defer(
                 claim, due_at=resolution.next_review_at, now=now
             )
@@ -754,9 +854,26 @@ class ProactiveNotificationWorker:
         )
         if notification.delivered_at is None:
             if resolution.routing.push_allowed and self._dispatcher is not None:
-                await self._dispatcher.deliver(
+                outcome = await self._dispatcher.deliver(
                     owner_id, notification.id, routing=resolution.routing
                 )
+                if outcome.sent > 0:
+                    emit_delivery_finished(
+                        notification_id=notification.id,
+                        channel="push",
+                        status="sent",
+                        attempt=1,
+                    )
+                else:
+                    emit_delivery_failed(
+                        notification_id=notification.id,
+                        channel="push",
+                        status="timeout" if outcome.timeout > 0 else "failed",
+                        attempt=1,
+                        reason="push_timeout"
+                        if outcome.timeout > 0
+                        else "push_not_sent",
+                    )
             else:
                 await self._notifications.record_delivery(
                     owner_id,
@@ -764,6 +881,12 @@ class ProactiveNotificationWorker:
                     channel="inbox",
                     status="sent",
                     provider_id="inbox",
+                )
+                emit_delivery_finished(
+                    notification_id=notification.id,
+                    channel="inbox",
+                    status="sent",
+                    attempt=1,
                 )
         await self._delivery_store.finish(
             claim,

@@ -39,6 +39,12 @@ from pda_notifications.model import (
     Notification,
     NotificationCreate,
 )
+from pda_notifications.observability import (
+    emit_channel_selected,
+    emit_delivery_failed,
+    emit_delivery_finished,
+    emit_dnd_suppressed,
+)
 from pda_notifications.policy import (
     NotificationPolicy,
     Severity,
@@ -121,6 +127,7 @@ def plan_delivery(
     now: datetime,
     *,
     timezone: TimezoneSource = None,
+    notification_id: UUID | None = None,
 ) -> DeliveryPlan:
     """Plan direct/fallback channel kinds for a notification severity."""
     decision = decide_routing(severity, policy, now=now, timezone=timezone)
@@ -132,6 +139,19 @@ def plan_delivery(
         if kind in usable and kind not in direct
     )
     deferred_until = quiet_deferral_until(severity, policy, now, timezone=timezone)
+    emit_channel_selected(
+        severity=severity,
+        direct=direct,
+        fallback=fallback,
+        push_allowed=decision.push_allowed,
+        suppressed_by_quiet_hours=decision.deferred_by_quiet_hours,
+        notification_id=notification_id,
+    )
+    if decision.deferred_by_quiet_hours:
+        emit_dnd_suppressed(
+            severity=severity,
+            notification_id=notification_id,
+        )
     return DeliveryPlan(
         direct=direct,
         fallback=fallback,
@@ -346,6 +366,7 @@ class NotificationDeliveryOrchestrator:
             channels,
             now,
             timezone=self._plan_timezone(),
+            notification_id=notification.id,
         )
         specs: list[DeliveryTaskSpec] = []
         if plan.push_allowed:
@@ -398,6 +419,7 @@ class NotificationDeliveryOrchestrator:
             channels,
             now,
             timezone=self._plan_timezone(),
+            notification_id=notification.id,
         )
         kinds = self._kinds_after_push(plan, push_sent)
         specs = await self._external_specs_async(
@@ -432,6 +454,7 @@ class NotificationDeliveryOrchestrator:
             channels,
             moment,
             timezone=self._plan_timezone(),
+            notification_id=notification.id,
         )
         kinds = self._kinds_after_push(plan, push_sent)
         specs = await self._external_specs_async(
@@ -547,6 +570,22 @@ class NotificationDeliveryOrchestrator:
             detail=detail,
             now=now,
         )
+        if result.outcome == "sent":
+            emit_delivery_finished(
+                notification_id=notification.id,
+                channel=kind,
+                status=result.outcome,
+                attempt=1,
+            )
+        else:
+            emit_delivery_failed(
+                notification_id=notification.id,
+                channel=kind,
+                status=result.outcome,
+                attempt=1,
+                outcome="unknown" if result.outcome == "unknown" else "failed",
+                reason=result.error_code,
+            )
         return ChannelTestResult(
             notification=notification,
             channel=kind,
