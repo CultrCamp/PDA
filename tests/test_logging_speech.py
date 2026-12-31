@@ -7,6 +7,7 @@ import base64
 import io
 import json
 from collections.abc import AsyncGenerator, Iterator
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -53,6 +54,7 @@ from pda_speech import (
     emit_voice_turn_summary,
     normalize_voice_turn_outcome,
 )
+from pda_speech.instrumentation import SPEECH_EXPRESSION_LOSS
 
 
 @pytest.fixture(autouse=True)
@@ -536,6 +538,9 @@ def test_speech_instrumentation_never_logs_transcript_audio_or_speech_ir(
         "chunk_count",
         "bytes",
         "reason",
+        "provider",
+        "model",
+        "config_version",
         "request_to_first_playback_ms",
         "synth_to_first_audio_ms",
         "playback_wait_ms",
@@ -708,6 +713,10 @@ def test_wired_stt_and_tts_paths_emit_structured_events_without_leaking(
         len(audio_secret) / (24000 * 2) * 1000
     )
     assert done.fields["reason"] is None
+    assert done.fields["provider"] == "injected"
+    assert done.fields["model"] is None
+    assert done.fields["config_version"] == 1
+    assert finished.fields["provider"] == "injected"
 
     serialized = "\n".join(
         json.dumps(event.to_dict(), ensure_ascii=False) for event in sink.events
@@ -963,3 +972,159 @@ def test_voice_session_wired_turn_summary_emitted_once_on_text_fallback(
     assert len(tts_failed) == 1
     assert tts_failed[0].reason == "invalid_request"
     assert tts_failed[0].fields["audio_duration_ms"] > 0
+
+
+def test_speech_trackers_record_only_allow_listed_provider_identifiers(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, stream = capture
+    clock = FakeMonotonicClock(5.0)
+    stt = STTRequestTracker(
+        audio_duration_ms=1000,
+        clock=clock,
+        provider="openai_compatible",
+        model="whisper-1",
+        config_version=4,
+    )
+    stt.started()
+    clock.advance_ms(50)
+    stt.record_chunk(b"\x00" * 20)
+    stt.finished(transcript="TRANSCRIPT_SECRET_IDENT_523")
+
+    tts = TTSRequestTracker(
+        audio_duration_ms=500,
+        clock=clock,
+        provider="openai_compatible",
+        model="tts-1",
+        config_version="profile-v2",
+    )
+    tts.started()
+    clock.advance_ms(25)
+    tts.record_chunk(b"\x00" * 10)
+    tts.finished()
+
+    unsafe = TTSRequestTracker(
+        provider="sk-SECRET_KEY_523 with space",
+        model="모델-이름",
+        config_version="x" * 300,
+    )
+    unsafe.started()
+    unsafe.record_chunk(b"\x00" * 4)
+    unsafe.finished()
+
+    stt_finished = sink.find(event=STT_REQUEST_FINISHED)[0]
+    assert stt_finished.fields["provider"] == "openai_compatible"
+    assert stt_finished.fields["model"] == "whisper-1"
+    assert stt_finished.fields["config_version"] == 4
+
+    tts_started = sink.find(event=TTS_REQUEST_STARTED)
+    assert len(tts_started) == 2
+    assert tts_started[0].fields["provider"] == "openai_compatible"
+    assert tts_started[0].fields["model"] == "tts-1"
+    assert tts_started[0].fields["config_version"] == "profile-v2"
+    assert tts_started[1].fields["provider"] is None
+    assert tts_started[1].fields["model"] is None
+    assert tts_started[1].fields["config_version"] is None
+
+    serialized = "\n".join(
+        json.dumps(event.to_dict(), ensure_ascii=False) for event in sink.events
+    )
+    output = stream.getvalue()
+    for secret in (
+        "sk-SECRET_KEY_523",
+        "모델-이름",
+        "TRANSCRIPT_SECRET_IDENT_523",
+    ):
+        assert secret not in serialized
+        assert secret not in output
+
+
+def test_required_feature_failure_and_expression_loss_use_bounded_counts(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, stream = capture
+    owner_id = uuid4()
+    phrase_text = "SYNTHETIC_REQUIRED_FEATURE_PHRASE_523"
+    app = FastAPI()
+    app.state.voice_tts = _SecretTTS(b"\x01\x00" * 240)
+    snapshot = asyncio.run(
+        snapshot_utterance(app, owner_id, generation_id=uuid4())
+    )
+
+    async def run(target_snapshot: Any) -> tuple[str, list[str]]:
+        phrase = plan_phrase(target_snapshot, phrase_text)
+        failures: list[str] = []
+
+        async def emit_plan(payload: dict[str, Any]) -> None:
+            del payload
+
+        async def emit_chunk(payload: dict[str, Any]) -> None:
+            del payload
+
+        async def emit_failure(code: str) -> None:
+            failures.append(code)
+
+        result = await PhraseSynthesizer(target_snapshot).synthesize(
+            phrase,
+            emit_plan=emit_plan,
+            emit_chunk=emit_chunk,
+            emit_failure=emit_failure,
+        )
+        return result, failures
+
+    result, failures = asyncio.run(run(snapshot))
+    assert result == "ok"
+    assert failures == []
+
+    required_profile = snapshot.profile.model_copy(
+        update={"required_features": ("style",)}
+    )
+    required_snapshot = replace(snapshot, profile=required_profile)
+    result, failures = asyncio.run(run(required_snapshot))
+    assert result == "failed"
+    assert failures == ["required_feature_unsatisfied:style"]
+
+    events = sink.find(event=SPEECH_EXPRESSION_LOSS)
+    assert len(events) == 2
+    success_event, failure_event = events
+    expected_keys = {
+        "applied",
+        "approximate",
+        "omitted",
+        "required_feature_failed",
+        "fallback_reason",
+    }
+    for event in events:
+        assert event.component == SPEECH_LOG_COMPONENT
+        assert set(event.fields) == expected_keys
+        counts = [event.fields[key] for key in ("applied", "approximate", "omitted")]
+        assert all(isinstance(value, int) and value >= 0 for value in counts)
+        assert sum(counts) > 0
+
+    assert success_event.outcome == "ok"
+    assert success_event.fields["required_feature_failed"] is None
+    assert success_event.fields["fallback_reason"] is None
+    assert failure_event.outcome == "failed"
+    assert (
+        failure_event.fields["required_feature_failed"]
+        == "required_feature_unsatisfied:style"
+    )
+    assert failure_event.fields["fallback_reason"] == "no_eligible_binding"
+    assert failure_event.fields["omitted"] >= 1
+
+    # The required-feature code survives as a safe reason on the turn summary.
+    emit_voice_turn_summary(
+        outcome="fallback",
+        reason="required_feature_unsatisfied:style",
+        dedup_key="required-feature-summary-523",
+    )
+    summaries = sink.find(event=VOICE_TURN_SUMMARY)
+    assert len(summaries) == 1
+    assert summaries[0].reason == "required_feature_unsatisfied:style"
+
+    serialized = "\n".join(
+        json.dumps(event.to_dict(), ensure_ascii=False) for event in sink.events
+    )
+    output = stream.getvalue()
+    assert phrase_text not in serialized
+    assert phrase_text not in output

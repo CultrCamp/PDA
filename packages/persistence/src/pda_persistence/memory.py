@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
-from sqlalchemy import delete, exists, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +31,8 @@ from pda_memory.model import (
 )
 from pda_memory.store import normalize_content
 from pda_persistence.context_capture import soft_delete_captures_for_memory
-from pda_persistence.db import session_scope
+from pda_persistence.db import affected_rows, session_scope
+from pda_persistence.postgres import emit_deletion_propagation
 from pda_persistence.schema import (
     deletion_tombstone,
     memory,
@@ -540,108 +541,157 @@ class PostgresMemoryStore:
         now: datetime,
         trace_id: UUID | None = None,
     ) -> MemoryRecord:
-        async with self._connection() as session, session.begin():
-            row = (
-                (
-                    await session.execute(
-                        select(memory)
-                        .where(
-                            memory.c.id == memory_id,
-                            memory.c.owner_id == owner_id,
+        stages: list[tuple[str, int]] = []
+        current_stage: str | None = None
+        try:
+            async with self._connection() as session, session.begin():
+                row = (
+                    (
+                        await session.execute(
+                            select(memory)
+                            .where(
+                                memory.c.id == memory_id,
+                                memory.c.owner_id == owner_id,
+                            )
+                            .with_for_update()
                         )
-                        .with_for_update()
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    raise MemoryMissing
+                if int(row["version"]) != expected_version:
+                    raise MemoryConflict("memory_version_conflict")
+                updated = (
+                    (
+                        await session.execute(
+                            update(memory)
+                            .where(
+                                memory.c.id == memory_id,
+                                memory.c.owner_id == owner_id,
+                            )
+                            .values(
+                                status="deleted",
+                                content_cipher=None,
+                                key_version=None,
+                                version=memory.c.version + 1,
+                                updated_at=now,
+                            )
+                            .returning(memory)
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                assert updated is not None
+                # Propagate deletion to revisions (cascading provenance), links and
+                # the durable outbox before recording the tombstone as propagated.
+                current_stage = "provenance"
+                provenance_count = int(
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(memory_source)
+                        .where(
+                            memory_source.c.memory_revision_id.in_(
+                                select(memory_revision.c.id).where(
+                                    memory_revision.c.memory_id == memory_id
+                                )
+                            )
+                        )
+                    )
+                    or 0
+                )
+                current_stage = "revisions"
+                revision_result = await session.execute(
+                    delete(memory_revision).where(
+                        memory_revision.c.memory_id == memory_id
                     )
                 )
-                .mappings()
-                .first()
-            )
-            if row is None:
-                raise MemoryMissing
-            if int(row["version"]) != expected_version:
-                raise MemoryConflict("memory_version_conflict")
-            updated = (
-                (
-                    await session.execute(
-                        update(memory)
-                        .where(
-                            memory.c.id == memory_id,
-                            memory.c.owner_id == owner_id,
-                        )
-                        .values(
-                            status="deleted",
-                            content_cipher=None,
-                            key_version=None,
-                            version=memory.c.version + 1,
-                            updated_at=now,
-                        )
-                        .returning(memory)
+                revision_count = affected_rows(revision_result)
+                current_stage = "provenance"
+                link_result = await session.execute(
+                    delete(memory_link).where(
+                        (memory_link.c.from_memory_id == memory_id)
+                        | (memory_link.c.to_memory_id == memory_id)
                     )
                 )
-                .mappings()
-                .first()
-            )
-            assert updated is not None
-            # Propagate deletion to revisions (cascading provenance), links and
-            # the durable outbox before recording the tombstone as propagated.
-            await session.execute(
-                delete(memory_revision).where(memory_revision.c.memory_id == memory_id)
-            )
-            await session.execute(
-                delete(memory_link).where(
-                    (memory_link.c.from_memory_id == memory_id)
-                    | (memory_link.c.to_memory_id == memory_id)
+                provenance_count += affected_rows(link_result)
+                current_stage = "outbox"
+                outbox_result = await session.execute(
+                    outbox.insert().values(
+                        event_id=uuid4(),
+                        owner_id=owner_id,
+                        topic="memory.deleted",
+                        entity_type="memory",
+                        entity_id=memory_id,
+                        payload={
+                            "version": int(updated["version"]),
+                            "scope_kind": updated["scope_kind"],
+                            "character_id": (
+                                str(updated["character_id"])
+                                if updated["character_id"] is not None
+                                else None
+                            ),
+                        },
+                        schema_version=1,
+                        created_at=now,
+                        trace_id=trace_id or uuid4(),
+                    )
                 )
-            )
-            await session.execute(
-                outbox.insert().values(
-                    event_id=uuid4(),
-                    owner_id=owner_id,
-                    topic="memory.deleted",
+                outbox_count = affected_rows(outbox_result)
+                current_stage = "tombstone"
+                tombstone = insert(deletion_tombstone).values(
                     entity_type="memory",
                     entity_id=memory_id,
-                    payload={
-                        "version": int(updated["version"]),
-                        "scope_kind": updated["scope_kind"],
-                        "character_id": (
-                            str(updated["character_id"])
-                            if updated["character_id"] is not None
-                            else None
-                        ),
-                    },
-                    schema_version=1,
-                    created_at=now,
-                    trace_id=trace_id or uuid4(),
+                    deleted_at=now,
+                    scope_kind=updated["scope_kind"],
+                    version=int(updated["version"]),
+                    propagation_state="propagated",
                 )
-            )
-            tombstone = insert(deletion_tombstone).values(
-                entity_type="memory",
-                entity_id=memory_id,
-                deleted_at=now,
-                scope_kind=updated["scope_kind"],
-                version=int(updated["version"]),
-                propagation_state="propagated",
-            )
-            tombstone = tombstone.on_conflict_do_update(
-                index_elements=["entity_type", "entity_id"],
-                set_={
-                    "deleted_at": tombstone.excluded.deleted_at,
-                    "version": tombstone.excluded.version,
-                    "propagation_state": "propagated",
-                },
-            )
-            await session.execute(tombstone)
-            await soft_delete_captures_for_memory(
-                session,
-                owner_id=owner_id,
-                memory_id=memory_id,
-                scope_kind=updated["scope_kind"],
-                character_id=updated["character_id"],
-                now=now,
-            )
-            sources = await self._sources(session, [updated["current_revision_id"]])
-            return self._record_from_row(
-                updated, sources.get(updated["current_revision_id"], ())
-            )
+                tombstone = tombstone.on_conflict_do_update(
+                    index_elements=["entity_type", "entity_id"],
+                    set_={
+                        "deleted_at": tombstone.excluded.deleted_at,
+                        "version": tombstone.excluded.version,
+                        "propagation_state": "propagated",
+                    },
+                )
+                tombstone_result = await session.execute(tombstone)
+                tombstone_count = affected_rows(tombstone_result)
+                current_stage = "captures"
+                capture_count = await soft_delete_captures_for_memory(
+                    session,
+                    owner_id=owner_id,
+                    memory_id=memory_id,
+                    scope_kind=updated["scope_kind"],
+                    character_id=updated["character_id"],
+                    now=now,
+                )
+                sources = await self._sources(
+                    session, [updated["current_revision_id"]]
+                )
+                record = self._record_from_row(
+                    updated, sources.get(updated["current_revision_id"], ())
+                )
+                stages.extend(
+                    [
+                        ("revisions", revision_count),
+                        ("provenance", provenance_count),
+                        ("outbox", outbox_count),
+                        ("tombstone", tombstone_count),
+                        ("captures", capture_count),
+                    ]
+                )
+        except Exception:
+            if current_stage is not None:
+                emit_deletion_propagation(
+                    stage=current_stage, outcome="failed", count=0
+                )
+            raise
+        for stage, count in stages:
+            emit_deletion_propagation(stage=stage, outcome="completed", count=count)
+        return record
 
     async def add_link(self, owner_id: UUID, link: MemoryLink) -> MemoryLink:
         async with self._connection() as session, session.begin():

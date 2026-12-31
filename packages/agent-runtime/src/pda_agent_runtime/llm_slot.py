@@ -52,7 +52,9 @@ SLOT_ACQUIRE_EVENT = "gateway.slot.acquire"
 SLOT_WAIT_EVENT = "gateway.slot.wait"
 SLOT_MARK_UNKNOWN_EVENT = "gateway.slot.mark_unknown"
 SLOT_CANCEL_REQUESTED_EVENT = "gateway.slot.cancel_requested"
+SLOT_CANCEL_RESULT_EVENT = "gateway.slot.cancel_result"
 SLOT_CANCEL_CONFIRMED_EVENT = "gateway.slot.cancel_confirmed"
+SLOT_TERMINATION_CONFIRMED_EVENT = "gateway.slot.termination_confirmed"
 SLOT_RELEASE_EVENT = "gateway.slot.release"
 SLOT_OPERATOR_RELEASE_EVENT = "gateway.slot.operator_release"
 
@@ -67,6 +69,25 @@ def _safe_slot_reason(reason: object, default: str = "unknown") -> str:
     if isinstance(reason, str) and _SAFE_SLOT_REASON_RE.match(reason):
         return reason
     return default
+
+
+def _safe_slot_state(state: object) -> str:
+    if isinstance(state, str) and state in ("idle", "active", "unknown"):
+        return state
+    return "unknown"
+
+
+def _occupancy_ms(started_at: datetime | None) -> int:
+    """Return non-negative occupancy duration from the UTC slot start time."""
+    if started_at is None:
+        return 0
+    try:
+        elapsed = (datetime.now(UTC) - started_at).total_seconds() * 1000
+    except (TypeError, ValueError):
+        return 0
+    if elapsed <= 0:
+        return 0
+    return round(elapsed)
 
 
 def _safe_slot_epoch(value: object) -> int:
@@ -88,6 +109,9 @@ def emit_slot_event(
     owner_epoch: int,
     reason: str,
     duration_ms: int,
+    previous_state: str = "unknown",
+    new_state: str = "unknown",
+    occupancy_ms: int = 0,
     outcome: str = "ok",
     level: LogLevel = LogLevel.INFO,
 ) -> None:
@@ -104,6 +128,9 @@ def emit_slot_event(
         "owner_epoch": _safe_slot_epoch(owner_epoch),
         "reason": safe_reason,
         "duration_ms": safe_duration,
+        "previous_state": _safe_slot_state(previous_state),
+        "new_state": _safe_slot_state(new_state),
+        "occupancy_ms": _safe_slot_duration(occupancy_ms),
     }
     try:
         _GATEWAY_LOGGER.emit(
@@ -325,8 +352,17 @@ class _LockedSlot:
                 owner_epoch=owner_epoch,
                 reason="slot_claimed",
                 duration_ms=elapsed_ms(started, _monotonic()),
+                previous_state="idle",
+                new_state="active",
+                occupancy_ms=0,
             )
         return owner_epoch
+
+    def _previous_state(self) -> SlotState | None:
+        try:
+            return self.state()
+        except Exception:  # noqa: BLE001 - logging must not change transition result
+            return None
 
     def mark_unknown(
         self,
@@ -338,6 +374,7 @@ class _LockedSlot:
         started = _monotonic()
         now = _utc_now()
         clean_reason = reason.strip()[:120] or "unknown"
+        previous = self._previous_state()
         statement = (
             update(slot_table)
             .where(*self._owner_conditions(request_id, expected_epoch))
@@ -351,16 +388,20 @@ class _LockedSlot:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
         epoch = expected_epoch
         if epoch is None:
-            try:
-                epoch = self.state().owner_epoch
-            except Exception:  # noqa: BLE001 - logging must not change transition result
-                epoch = 0
+            epoch = previous.owner_epoch if previous is not None else 0
         emit_slot_event(
             SLOT_MARK_UNKNOWN_EVENT,
             request_id=request_id,
             owner_epoch=epoch,
             reason=clean_reason,
             duration_ms=elapsed_ms(started, _monotonic()),
+            previous_state=(
+                previous.lifecycle_state if previous is not None else "unknown"
+            ),
+            new_state="unknown",
+            occupancy_ms=_occupancy_ms(
+                previous.started_at if previous is not None else None
+            ),
             outcome="unknown",
             level=LogLevel.WARNING,
         )
@@ -374,6 +415,7 @@ class _LockedSlot:
     ) -> None:
         started = _monotonic()
         now = _utc_now()
+        previous = self._previous_state()
         statement = (
             update(slot_table)
             .where(*self._owner_conditions(request_id, expected_epoch))
@@ -389,16 +431,20 @@ class _LockedSlot:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
         epoch = expected_epoch
         if epoch is None:
-            try:
-                epoch = self.state().owner_epoch
-            except Exception:  # noqa: BLE001 - logging must not change transition result
-                epoch = 0
+            epoch = previous.owner_epoch if previous is not None else 0
         emit_slot_event(
             SLOT_RELEASE_EVENT,
             request_id=request_id,
             owner_epoch=epoch,
             reason=reason,
             duration_ms=elapsed_ms(started, _monotonic()),
+            previous_state=(
+                previous.lifecycle_state if previous is not None else "unknown"
+            ),
+            new_state="idle",
+            occupancy_ms=_occupancy_ms(
+                previous.started_at if previous is not None else None
+            ),
         )
 
     def operator_release(
@@ -412,6 +458,7 @@ class _LockedSlot:
             raise ValueError("Operator release requires a non-empty reason")
         started = _monotonic()
         now = _utc_now()
+        previous = self._previous_state()
         statement = (
             update(slot_table)
             .where(
@@ -441,6 +488,13 @@ class _LockedSlot:
             owner_epoch=expected_epoch,
             reason="operator_release",
             duration_ms=elapsed_ms(started, _monotonic()),
+            previous_state=(
+                previous.lifecycle_state if previous is not None else "unknown"
+            ),
+            new_state="idle",
+            occupancy_ms=_occupancy_ms(
+                previous.started_at if previous is not None else None
+            ),
         )
         return released
 
@@ -610,6 +664,9 @@ class LLMSlotStore:
                     owner_epoch=state.owner_epoch,
                     reason=state.unknown_reason or "owner_process_dead",
                     duration_ms=elapsed_ms(started, _monotonic()),
+                    previous_state="active",
+                    new_state="unknown",
+                    occupancy_ms=_occupancy_ms(state.started_at),
                     outcome="unknown",
                     level=LogLevel.WARNING,
                 )
@@ -722,9 +779,11 @@ __all__ = [
     "SLOT_ACQUIRE_EVENT",
     "SLOT_CANCEL_CONFIRMED_EVENT",
     "SLOT_CANCEL_REQUESTED_EVENT",
+    "SLOT_CANCEL_RESULT_EVENT",
     "SLOT_MARK_UNKNOWN_EVENT",
     "SLOT_OPERATOR_RELEASE_EVENT",
     "SLOT_RELEASE_EVENT",
+    "SLOT_TERMINATION_CONFIRMED_EVENT",
     "SLOT_WAIT_EVENT",
     "LLMSlotStore",
     "LLMSlotUnavailable",

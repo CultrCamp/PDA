@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -67,9 +68,11 @@ from pda_memory.model import (
 )
 from pda_memory.tokenizer import TokenizedDocument, TokenizedQuery
 from pda_persistence.db import (
+    affected_rows,
     is_unique_violation,
     session_scope,
 )
+from pda_persistence.postgres import emit_deletion_propagation
 from pda_persistence.schema import (
     deletion_tombstone,
     embedding_space,
@@ -1161,110 +1164,128 @@ class PostgresKnowledgeStore:
         *,
         trace_id: UUID | None = None,
     ) -> KnowledgeTombstone:
-        async with self._connection() as session, session.begin():
-            await _lock_owner(session, owner_id)
-            row = (
-                (
-                    await session.execute(
-                        select(
-                            knowledge_document.c.version,
-                            knowledge_document.c.scope_kind,
-                            knowledge_document.c.character_id,
-                            knowledge_document.c.deleted_at,
+        progress = _DeletionProgress()
+        try:
+            async with self._connection() as session, session.begin():
+                progress.stage = "tombstone"
+                await _lock_owner(session, owner_id)
+                row = (
+                    (
+                        await session.execute(
+                            select(
+                                knowledge_document.c.version,
+                                knowledge_document.c.scope_kind,
+                                knowledge_document.c.character_id,
+                                knowledge_document.c.deleted_at,
+                            )
+                            .where(
+                                knowledge_document.c.owner_id == owner_id,
+                                knowledge_document.c.id == document_id,
+                            )
+                            .with_for_update()
                         )
-                        .where(
-                            knowledge_document.c.owner_id == owner_id,
-                            knowledge_document.c.id == document_id,
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    raise KnowledgeMissing("Knowledge document not found")
+                previous_version = row["version"] - (row["deleted_at"] is not None)
+                if (
+                    expected_version is not None
+                    and previous_version != expected_version
+                ):
+                    raise KnowledgeConflict("Document version changed")
+                if row["deleted_at"] is not None:
+                    return await _get_tombstone(
+                        session, owner_id, "knowledge_document", document_id
+                    )
+                deleted_at = await session.scalar(select(func.now()))
+                assert deleted_at is not None
+                version = row["version"] + 1
+                progress.stage = "index_vector"
+                chunks = (
+                    (
+                        await session.execute(
+                            delete(knowledge_chunk)
+                            .where(
+                                knowledge_chunk.c.owner_id == owner_id,
+                                knowledge_chunk.c.document_id == document_id,
+                            )
+                            .returning(knowledge_chunk.c.id)
                         )
-                        .with_for_update()
+                    )
+                    .scalars()
+                    .all()
+                )
+                for chunk_id in chunks:
+                    await _record_deletion(
+                        session,
+                        owner_id,
+                        "knowledge_chunk",
+                        chunk_id,
+                        row["scope_kind"],
+                        row["character_id"],
+                        version,
+                        deleted_at,
+                        progress,
+                        trace_id=trace_id,
+                    )
+                progress.stage = "tombstone"
+                await session.execute(
+                    delete(knowledge_conflict_link).where(
+                        knowledge_conflict_link.c.owner_id == owner_id,
+                        or_(
+                            knowledge_conflict_link.c.from_document_id == document_id,
+                            knowledge_conflict_link.c.to_document_id == document_id,
+                        ),
                     )
                 )
-                .mappings()
-                .first()
-            )
-            if row is None:
-                raise KnowledgeMissing("Knowledge document not found")
-            previous_version = row["version"] - (row["deleted_at"] is not None)
-            if expected_version is not None and previous_version != expected_version:
-                raise KnowledgeConflict("Document version changed")
-            if row["deleted_at"] is not None:
-                return await _get_tombstone(
-                    session, owner_id, "knowledge_document", document_id
-                )
-            deleted_at = await session.scalar(select(func.now()))
-            assert deleted_at is not None
-            version = row["version"] + 1
-            chunks = (
-                (
-                    await session.execute(
-                        delete(knowledge_chunk)
-                        .where(
-                            knowledge_chunk.c.owner_id == owner_id,
-                            knowledge_chunk.c.document_id == document_id,
-                        )
-                        .returning(knowledge_chunk.c.id)
+                await session.execute(
+                    delete(knowledge_document_target).where(
+                        knowledge_document_target.c.owner_id == owner_id,
+                        knowledge_document_target.c.document_id == document_id,
                     )
                 )
-                .scalars()
-                .all()
-            )
-            for chunk_id in chunks:
-                await _record_deletion(
+                await session.execute(
+                    update(knowledge_document)
+                    .where(
+                        knowledge_document.c.owner_id == owner_id,
+                        knowledge_document.c.id == document_id,
+                    )
+                    .values(
+                        title_ciphertext=b"",
+                        body_ciphertext=b"",
+                        citation_ciphertext=b"",
+                        content_hash="",
+                        fts_indexed_hash=None,
+                        origin_ref=[],
+                        status="deleted",
+                        deleted_at=func.now(),
+                        updated_at=func.now(),
+                        version=version,
+                    )
+                )
+                tombstone = await _record_deletion(
                     session,
                     owner_id,
-                    "knowledge_chunk",
-                    chunk_id,
+                    "knowledge_document",
+                    document_id,
                     row["scope_kind"],
                     row["character_id"],
                     version,
                     deleted_at,
+                    progress,
                     trace_id=trace_id,
                 )
-            await session.execute(
-                delete(knowledge_conflict_link).where(
-                    knowledge_conflict_link.c.owner_id == owner_id,
-                    or_(
-                        knowledge_conflict_link.c.from_document_id == document_id,
-                        knowledge_conflict_link.c.to_document_id == document_id,
-                    ),
-                )
-            )
-            await session.execute(
-                delete(knowledge_document_target).where(
-                    knowledge_document_target.c.owner_id == owner_id,
-                    knowledge_document_target.c.document_id == document_id,
-                )
-            )
-            await session.execute(
-                update(knowledge_document)
-                .where(
-                    knowledge_document.c.owner_id == owner_id,
-                    knowledge_document.c.id == document_id,
-                )
-                .values(
-                    title_ciphertext=b"",
-                    body_ciphertext=b"",
-                    citation_ciphertext=b"",
-                    content_hash="",
-                    fts_indexed_hash=None,
-                    origin_ref=[],
-                    status="deleted",
-                    deleted_at=func.now(),
-                    updated_at=func.now(),
-                    version=version,
-                )
-            )
-            return await _record_deletion(
-                session,
-                owner_id,
-                "knowledge_document",
-                document_id,
-                row["scope_kind"],
-                row["character_id"],
-                version,
-                deleted_at,
-                trace_id=trace_id,
-            )
+                progress.record("index_vector", len(chunks))
+        except Exception:
+            emit_deletion_propagation(stage=progress.stage, outcome="failed", count=0)
+            raise
+        for stage, count in progress.stages:
+            emit_deletion_propagation(stage=stage, outcome="completed", count=count)
+        emit_deletion_propagation(stage="cache", outcome="unsupported", count=0)
+        return tombstone
 
     async def create_target(
         self,
@@ -1346,82 +1367,96 @@ class PostgresKnowledgeStore:
         *,
         trace_id: UUID | None = None,
     ) -> KnowledgeTombstone:
-        async with self._connection() as session, session.begin():
-            await _lock_owner(session, owner_id)
-            row = (
-                (
-                    await session.execute(
-                        select(target.c.version, target.c.deleted_at)
-                        .where(
-                            target.c.owner_id == owner_id,
-                            target.c.id == target_id,
+        progress = _DeletionProgress()
+        try:
+            async with self._connection() as session, session.begin():
+                progress.stage = "tombstone"
+                await _lock_owner(session, owner_id)
+                row = (
+                    (
+                        await session.execute(
+                            select(target.c.version, target.c.deleted_at)
+                            .where(
+                                target.c.owner_id == owner_id,
+                                target.c.id == target_id,
+                            )
+                            .with_for_update()
                         )
-                        .with_for_update()
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    raise KnowledgeMissing("Infrastructure target not found")
+                if row["deleted_at"] is not None:
+                    return await _get_tombstone(
+                        session, owner_id, "target", target_id
+                    )
+                deleted_at = await session.scalar(
+                    update(target)
+                    .where(
+                        target.c.owner_id == owner_id,
+                        target.c.id == target_id,
+                    )
+                    .values(
+                        status="deleted",
+                        deleted_at=func.now(),
+                        notes_ciphertext=None,
+                        key_version=None,
+                        slug=cast(target.c.id, String),
+                    )
+                    .returning(target.c.deleted_at)
+                )
+                assert deleted_at is not None
+                await session.execute(
+                    delete(target_dependency).where(
+                        target_dependency.c.owner_id == owner_id,
+                        or_(
+                            target_dependency.c.from_target_id == target_id,
+                            target_dependency.c.to_target_id == target_id,
+                        ),
                     )
                 )
-                .mappings()
-                .first()
-            )
-            if row is None:
-                raise KnowledgeMissing("Infrastructure target not found")
-            if row["deleted_at"] is not None:
-                return await _get_tombstone(session, owner_id, "target", target_id)
-            deleted_at = await session.scalar(
-                update(target)
-                .where(
-                    target.c.owner_id == owner_id,
-                    target.c.id == target_id,
+                removed = (
+                    delete(knowledge_document_target)
+                    .where(
+                        knowledge_document_target.c.owner_id == owner_id,
+                        knowledge_document_target.c.target_id == target_id,
+                    )
+                    .returning(knowledge_document_target.c.document_id)
+                    .cte("removed")
                 )
-                .values(
-                    status="deleted",
-                    deleted_at=func.now(),
-                    notes_ciphertext=None,
-                    key_version=None,
-                    slug=cast(target.c.id, String),
+                await session.execute(
+                    update(knowledge_document)
+                    .where(
+                        knowledge_document.c.owner_id == owner_id,
+                        knowledge_document.c.id.in_(select(removed.c.document_id)),
+                    )
+                    .values(
+                        version=knowledge_document.c.version + 1,
+                        updated_at=func.now(),
+                    )
                 )
-                .returning(target.c.deleted_at)
-            )
-            assert deleted_at is not None
-            await session.execute(
-                delete(target_dependency).where(
-                    target_dependency.c.owner_id == owner_id,
-                    or_(
-                        target_dependency.c.from_target_id == target_id,
-                        target_dependency.c.to_target_id == target_id,
-                    ),
+                tombstone = await _record_deletion(
+                    session,
+                    owner_id,
+                    "target",
+                    target_id,
+                    "owner_shared",
+                    None,
+                    row["version"],
+                    deleted_at,
+                    progress,
+                    trace_id=trace_id,
                 )
-            )
-            removed = (
-                delete(knowledge_document_target)
-                .where(
-                    knowledge_document_target.c.owner_id == owner_id,
-                    knowledge_document_target.c.target_id == target_id,
-                )
-                .returning(knowledge_document_target.c.document_id)
-                .cte("removed")
-            )
-            await session.execute(
-                update(knowledge_document)
-                .where(
-                    knowledge_document.c.owner_id == owner_id,
-                    knowledge_document.c.id.in_(select(removed.c.document_id)),
-                )
-                .values(
-                    version=knowledge_document.c.version + 1,
-                    updated_at=func.now(),
-                )
-            )
-            return await _record_deletion(
-                session,
-                owner_id,
-                "target",
-                target_id,
-                "owner_shared",
-                None,
-                row["version"],
-                deleted_at,
-                trace_id=trace_id,
-            )
+        except Exception:
+            emit_deletion_propagation(stage=progress.stage, outcome="failed", count=0)
+            raise
+        for stage, count in progress.stages:
+            emit_deletion_propagation(stage=stage, outcome="completed", count=count)
+        emit_deletion_propagation(stage="index_vector", outcome="unsupported", count=0)
+        emit_deletion_propagation(stage="cache", outcome="unsupported", count=0)
+        return tombstone
 
     async def create_target_dependency(
         self,
@@ -1891,6 +1926,17 @@ async def _get_tombstone(
     return KnowledgeTombstone.model_validate({**dict(row), "owner_id": owner_id})
 
 
+@dataclass(slots=True)
+class _DeletionProgress:
+    """Collect deletion propagation stages for emission after transaction commit."""
+
+    stage: str = "tombstone"
+    stages: list[tuple[str, int]] = field(default_factory=list)
+
+    def record(self, stage: str, count: int) -> None:
+        self.stages.append((stage, count))
+
+
 async def _record_deletion(
     session: AsyncSession,
     owner_id: UUID,
@@ -1900,6 +1946,7 @@ async def _record_deletion(
     character_id: UUID | None,
     version: int,
     deleted_at: datetime,
+    progress: _DeletionProgress,
     *,
     trace_id: UUID | None = None,
 ) -> KnowledgeTombstone:
@@ -1919,12 +1966,17 @@ async def _record_deletion(
             "propagation_state": "pending",
         },
     )
-    await session.execute(tombstone)
-    await session.execute(
+    progress.stage = "tombstone"
+    tombstone_result = await session.execute(tombstone)
+    progress.record("tombstone", affected_rows(tombstone_result))
+    progress.stage = "outbox"
+    outbox_result = await session.execute(
         outbox.insert().values(
             event_id=uuid4(),
             owner_id=owner_id,
-            topic="target.deleted" if entity_type == "target" else "knowledge.deleted",
+            topic=(
+                "target.deleted" if entity_type == "target" else "knowledge.deleted"
+            ),
             entity_type=entity_type,
             entity_id=entity_id,
             payload={
@@ -1936,6 +1988,7 @@ async def _record_deletion(
             trace_id=trace_id or uuid4(),
         )
     )
+    progress.record("outbox", affected_rows(outbox_result))
     return KnowledgeTombstone(
         entity_type=entity_type,
         entity_id=entity_id,

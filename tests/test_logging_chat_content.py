@@ -23,6 +23,7 @@ import pytest
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_api import server as server_module
 from pda_logging import LoggingRuntimeConfig, configure_logging, shutdown_logging
 from pda_logging.content import (
     ContentCaptureConfig,
@@ -32,6 +33,7 @@ from pda_logging.content import (
 from pda_logging.content_sink import ContentFileSink
 from pda_logging.context import clear_trace
 from pda_logging.testing import MemoryCaptureSink
+from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.postgres import PostgresChat
 from pda_providers.llm import LLMProvider, LLMRateLimited
 from pda_providers.mock_llm import MockLLMProvider
@@ -441,3 +443,137 @@ def test_log_raw_model_jsonc_alone_captures_raw_jsonc_once(
     assert record["raw_model_jsonc"] == _RAW_RESPONSE
     operational = _operational_text(sink, stream, caplog)
     assert _RAW_RESPONSE not in operational
+
+
+def _server_config(tmp_path: Path, *, chat_logging: bool) -> ServerEnvConfig:
+    return ServerEnvConfig.model_validate(
+        {
+            "postgres_host": "db.example.test",
+            "postgres_database": "pda",
+            "postgres_username": "owner",
+            "logging": {
+                "chat_logging": chat_logging,
+                "content_file": str(tmp_path / "content.log"),
+            },
+        }
+    )
+
+
+def test_production_boot_wiring_creates_content_sink_only_when_enabled(
+    tmp_path: Path,
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink, stream = capture
+    enabled_config = _server_config(tmp_path, chat_logging=True)
+    policy, content_sink = server_module.build_content_capture(enabled_config)
+    assert content_sink is not None
+    content_path = tmp_path / "content.log"
+    claim = _claim()
+    store = _store(claim)
+    worker = _worker(
+        tmp_path,
+        store,
+        _provider(),
+        uuid4(),
+        content_policy=policy,
+    )
+    try:
+        with caplog.at_level(logging.DEBUG):
+            assert asyncio.run(worker.tick()) is True
+        assert content_sink.close(timeout=2.0) is True
+    finally:
+        content_sink.close(timeout=2.0)
+
+    records = [
+        json.loads(line)
+        for line in content_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 1
+    assert records[0]["category"] == ContentCategory.CHAT_LOGGING.value
+    assert records[0]["user_message"] == _USER_REQUEST
+    assert records[0]["assistant_response"] == _RAW_RESPONSE
+    operational = _operational_text(sink, stream, caplog)
+    for sentinel in (
+        _USER_REQUEST,
+        _RAW_RESPONSE,
+        _SYSTEM_PROMPT,
+        _HISTORY_SECRET,
+        _PERSONALITY_SECRET,
+    ):
+        assert sentinel not in operational
+
+    disabled_dir = tmp_path / "disabled"
+    disabled_dir.mkdir()
+    disabled_config = _server_config(disabled_dir, chat_logging=False)
+    disabled_policy, disabled_sink = server_module.build_content_capture(
+        disabled_config
+    )
+    assert disabled_sink is None
+    assert disabled_policy.content_sink is None
+    assert disabled_policy.config.resolve_content_file() is None
+    assert not (disabled_dir / "content.log").exists()
+
+
+def test_long_multiline_request_and_response_are_stored_untruncated(
+    tmp_path: Path,
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink, stream = capture
+    long_request = json.dumps(
+        {
+            "request": "LONG_REQUEST_527",
+            "lines": [f"line-{index:04d}-" + "r" * 80 for index in range(130)],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    long_response = json.dumps(
+        {
+            "version": 1,
+            "chat": "LONG_RESPONSE_527\n" + "c" * 9500,
+            "voice": "v" * 400,
+            "parts": [{"type": "text", "text": "LONG_PART_527"}],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    assert len(long_request) > 10_000 and "\n" in long_request
+    assert len(long_response) > 10_000 and "\n" in long_response
+    assert len(long_response) < 16_000
+
+    content_sink = _RecordingContentSink()
+    policy = ContentCapturePolicy(
+        ContentCaptureConfig(chat_logging=True),
+        content_sink,
+    )
+    claim = _claim()
+    store = _FakeStore(claim_result=claim, history=[("user", long_request)])
+    provider = MockLLMProvider(
+        model="mock-text",
+        deltas=(long_response[:7000], long_response[7000:]),
+    )
+    worker = _worker(
+        tmp_path,
+        store,
+        provider,
+        uuid4(),
+        content_policy=policy,
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        assert asyncio.run(worker.tick()) is True
+
+    assert len(content_sink.records) == 1
+    record = content_sink.records[0]
+    assert record["user_message"] == long_request
+    assert record["assistant_response"] == long_response
+    operational = _operational_text(sink, stream, caplog)
+    for sentinel in (
+        "LONG_REQUEST_527",
+        "LONG_RESPONSE_527",
+        "LONG_PART_527",
+    ):
+        assert sentinel not in operational

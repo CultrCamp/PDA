@@ -93,6 +93,7 @@ from pda_persistence.schema import (
     conversation,
     deletion_tombstone,
     message,
+    message_attachment,
     message_part,
     outbox,
     persona,
@@ -227,6 +228,66 @@ def _conversation_select():
 
 logger = logging.getLogger(__name__)
 _RETENTION_LOGGER = get_logger("retention")
+_DELETION_LOGGER = get_logger("deletion")
+_DELETION_STAGES = frozenset(
+    {
+        "memory_provenance",
+        "outbox",
+        "attachments",
+        "messages",
+        "captures",
+        "tombstone",
+        "index_vector",
+        "cache",
+        "revisions",
+        "provenance",
+    }
+)
+_DELETION_OUTCOMES = frozenset({"completed", "failed", "unsupported"})
+
+
+def emit_deletion_propagation(
+    *,
+    stage: str,
+    outcome: str,
+    count: int = 0,
+) -> None:
+    """Emit one safe per-stage deletion propagation event (#274).
+
+    Only an allow-listed stage/outcome and a non-negative aggregate count are
+    recorded. Entity identifiers, deleted content and tracking trace context
+    are never attached, and events never claim external provider or immediate
+    all-backup deletion (``external_deletion_guaranteed`` is always ``False``).
+    """
+    safe_stage = stage if stage in _DELETION_STAGES else "unknown"
+    safe_outcome = outcome if outcome in _DELETION_OUTCOMES else "failed"
+    failed = safe_outcome == "failed"
+    try:
+        safe_count = max(0, int(count))
+        _DELETION_LOGGER.emit(
+            (
+                "deletion.propagation.failed"
+                if failed
+                else "deletion.propagation.finished"
+            ),
+            level=LogLevel.ERROR if failed else LogLevel.INFO,
+            message=(
+                "deletion propagation failed"
+                if failed
+                else "deletion propagation finished"
+            ),
+            outcome=safe_outcome,
+            reason=safe_outcome,
+            fields={
+                "stage": safe_stage,
+                "outcome": safe_outcome,
+                "count": safe_count,
+                "external_deletion_guaranteed": False,
+            },
+            trace={},
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break deletion
+        return
 
 
 def _emit_retention_cleanup(
@@ -2067,155 +2128,201 @@ class PostgresChat:
         trace_id: UUID | None = None,
     ) -> None:
         """Manually delete a conversation original and propagate its tombstone."""
-        async with self._connection() as session, session.begin():
-            row = (
-                (
-                    await session.execute(
-                        select(conversation)
-                        .where(
-                            conversation.c.id == conversation_id,
-                            conversation.c.owner_id == owner_id,
+        stages: list[tuple[str, int]] = []
+        current_stage: str | None = None
+        try:
+            async with self._connection() as session, session.begin():
+                row = (
+                    (
+                        await session.execute(
+                            select(conversation)
+                            .where(
+                                conversation.c.id == conversation_id,
+                                conversation.c.owner_id == owner_id,
+                            )
+                            .with_for_update()
                         )
-                        .with_for_update()
                     )
+                    .mappings()
+                    .first()
                 )
-                .mappings()
-                .first()
-            )
-            if row is None:
-                raise ChatMissing
-            if await self._pending_jobs(session, conversation_id) > 0:
-                raise ChatConflict
-            from pda_persistence.schema import memory_source
+                if row is None:
+                    raise ChatMissing
+                if await self._pending_jobs(session, conversation_id) > 0:
+                    raise ChatConflict
+                from pda_persistence.schema import memory_source
 
-            await session.execute(
-                update(memory_source)
-                .where(memory_source.c.conversation_id == conversation_id)
-                .values(source_deleted=True)
-            )
-            job_ids = select(chat_job.c.id).where(
-                chat_job.c.conversation_id == conversation_id
-            )
-            await session.execute(
-                delete(chat_attempt).where(chat_attempt.c.job_id.in_(job_ids))
-            )
-            await session.execute(
-                delete(chat_outbox).where(
-                    chat_outbox.c.conversation_id == conversation_id
+                current_stage = "memory_provenance"
+                provenance_result = await session.execute(
+                    update(memory_source)
+                    .where(memory_source.c.conversation_id == conversation_id)
+                    .values(source_deleted=True)
                 )
-            )
-            # Legacy chat_job rows may not have a receipt (pre-0036); record a
-            # scrubbed tombstone for their idempotency keys before deleting.
-            await session.execute(
-                insert(chat_submission)
-                .from_select(
-                    [
-                        "owner_id",
-                        "idempotency_key",
-                        "conversation_id",
-                        "turn_id",
-                        "request_hash",
-                        "created_at",
-                    ],
-                    select(
-                        literal(owner_id, type_=chat_submission.c.owner_id.type),
-                        chat_job.c.idempotency_key,
-                        cast(null(), chat_submission.c.conversation_id.type),
-                        cast(null(), chat_submission.c.turn_id.type),
-                        cast(literal(b""), chat_submission.c.request_hash.type),
-                        chat_job.c.created_at,
+                memory_provenance_count = affected_rows(provenance_result)
+                current_stage = "outbox"
+                job_ids = select(chat_job.c.id).where(
+                    chat_job.c.conversation_id == conversation_id
+                )
+                await session.execute(
+                    delete(chat_attempt).where(chat_attempt.c.job_id.in_(job_ids))
+                )
+                outbox_result = await session.execute(
+                    delete(chat_outbox).where(
+                        chat_outbox.c.conversation_id == conversation_id
                     )
-                    .where(chat_job.c.conversation_id == conversation_id)
-                    .order_by(chat_job.c.created_at, chat_job.c.id),
                 )
-                .on_conflict_do_nothing(index_elements=["owner_id", "idempotency_key"])
-            )
-            # Scrub the derived plaintext hash and references while keeping the
-            # (owner_id, idempotency_key) tombstone row so retries stay conflicts.
-            await session.execute(
-                update(chat_submission)
-                .where(
-                    chat_submission.c.owner_id == owner_id,
-                    chat_submission.c.conversation_id == conversation_id,
+                outbox_count = affected_rows(outbox_result)
+                # Legacy chat_job rows may not have a receipt (pre-0036); record a
+                # scrubbed tombstone for their idempotency keys before deleting.
+                await session.execute(
+                    insert(chat_submission)
+                    .from_select(
+                        [
+                            "owner_id",
+                            "idempotency_key",
+                            "conversation_id",
+                            "turn_id",
+                            "request_hash",
+                            "created_at",
+                        ],
+                        select(
+                            literal(owner_id, type_=chat_submission.c.owner_id.type),
+                            chat_job.c.idempotency_key,
+                            cast(null(), chat_submission.c.conversation_id.type),
+                            cast(null(), chat_submission.c.turn_id.type),
+                            cast(literal(b""), chat_submission.c.request_hash.type),
+                            chat_job.c.created_at,
+                        )
+                        .where(chat_job.c.conversation_id == conversation_id)
+                        .order_by(chat_job.c.created_at, chat_job.c.id),
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=["owner_id", "idempotency_key"]
+                    )
                 )
-                .values(request_hash=b"", conversation_id=None, turn_id=None)
-            )
-            await delete_conversation_attachments(session, conversation_id)
-            message_count = int(
-                await session.scalar(
-                    select(func.count())
-                    .select_from(message)
-                    .where(message.c.conversation_id == conversation_id)
+                # Scrub the derived plaintext hash and references while keeping the
+                # (owner_id, idempotency_key) tombstone row so retries stay conflicts.
+                await session.execute(
+                    update(chat_submission)
+                    .where(
+                        chat_submission.c.owner_id == owner_id,
+                        chat_submission.c.conversation_id == conversation_id,
+                    )
+                    .values(request_hash=b"", conversation_id=None, turn_id=None)
                 )
-                or 0
-            )
-            # message references chat_job(turn_id), so remove messages first.
-            await session.execute(
-                delete(message).where(message.c.conversation_id == conversation_id)
-            )
-            await session.execute(
-                delete(chat_job).where(chat_job.c.conversation_id == conversation_id)
-            )
-            await session.execute(
-                delete(conversation).where(conversation.c.id == conversation_id)
-            )
-            await soft_delete_captures_for_conversation(
-                session,
-                owner_id=owner_id,
-                conversation_id=conversation_id,
-                now=now,
-            )
-            scope_kind = (
-                "character" if row["character_id"] is not None else "owner_shared"
-            )
-            statement = insert(deletion_tombstone).values(
-                entity_type="conversation",
-                entity_id=conversation_id,
-                deleted_at=now,
-                scope_kind=scope_kind,
-                version=int(row["version"]) + 1,
-                propagation_state="propagated",
-            )
-            statement = statement.on_conflict_do_update(
-                index_elements=["entity_type", "entity_id"],
-                set_={
-                    "deleted_at": statement.excluded.deleted_at,
-                    "version": statement.excluded.version,
-                    "propagation_state": "propagated",
-                },
-            )
-            await session.execute(statement)
-            await session.execute(
-                outbox.insert().values(
-                    event_id=uuid4(),
+                current_stage = "attachments"
+                attachment_count = int(
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(message_attachment)
+                        .where(
+                            message_attachment.c.conversation_id == conversation_id
+                        )
+                    )
+                    or 0
+                )
+                await delete_conversation_attachments(session, conversation_id)
+                current_stage = "messages"
+                message_count = int(
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(message)
+                        .where(message.c.conversation_id == conversation_id)
+                    )
+                    or 0
+                )
+                # message references chat_job(turn_id), so remove messages first.
+                await session.execute(
+                    delete(message).where(message.c.conversation_id == conversation_id)
+                )
+                await session.execute(
+                    delete(chat_job).where(chat_job.c.conversation_id == conversation_id)
+                )
+                await session.execute(
+                    delete(conversation).where(conversation.c.id == conversation_id)
+                )
+                current_stage = "captures"
+                capture_count = await soft_delete_captures_for_conversation(
+                    session,
                     owner_id=owner_id,
-                    topic="conversation.deleted",
+                    conversation_id=conversation_id,
+                    now=now,
+                )
+                scope_kind = (
+                    "character" if row["character_id"] is not None else "owner_shared"
+                )
+                current_stage = "tombstone"
+                statement = insert(deletion_tombstone).values(
                     entity_type="conversation",
                     entity_id=conversation_id,
-                    payload={
-                        "message_count": message_count,
-                        "scope_kind": scope_kind,
-                        "character_id": (
-                            str(row["character_id"])
-                            if row["character_id"] is not None
-                            else None
-                        ),
+                    deleted_at=now,
+                    scope_kind=scope_kind,
+                    version=int(row["version"]) + 1,
+                    propagation_state="propagated",
+                )
+                statement = statement.on_conflict_do_update(
+                    index_elements=["entity_type", "entity_id"],
+                    set_={
+                        "deleted_at": statement.excluded.deleted_at,
+                        "version": statement.excluded.version,
+                        "propagation_state": "propagated",
                     },
-                    schema_version=1,
-                    created_at=now,
-                    trace_id=trace_id or uuid4(),
                 )
-            )
-            if row["active"]:
-                new_id = await self._insert_active(
-                    session, owner_id, row["persona_id"], row["character_id"]
+                tombstone_result = await session.execute(statement)
+                tombstone_count = affected_rows(tombstone_result)
+                current_stage = "outbox"
+                outbox_insert_result = await session.execute(
+                    outbox.insert().values(
+                        event_id=uuid4(),
+                        owner_id=owner_id,
+                        topic="conversation.deleted",
+                        entity_type="conversation",
+                        entity_id=conversation_id,
+                        payload={
+                            "message_count": message_count,
+                            "scope_kind": scope_kind,
+                            "character_id": (
+                                str(row["character_id"])
+                                if row["character_id"] is not None
+                                else None
+                            ),
+                        },
+                        schema_version=1,
+                        created_at=now,
+                        trace_id=trace_id or uuid4(),
+                    )
                 )
-                await self._ensure_active_character(
-                    session, owner_id, row["character_id"], now
+                outbox_count += affected_rows(outbox_insert_result)
+                if row["active"]:
+                    new_id = await self._insert_active(
+                        session, owner_id, row["persona_id"], row["character_id"]
+                    )
+                    await self._ensure_active_character(
+                        session, owner_id, row["character_id"], now
+                    )
+                    await self._append_conversation_changed(
+                        session, owner_id, new_id, now=now, trace_id=trace_id
+                    )
+                stages.extend(
+                    [
+                        ("memory_provenance", memory_provenance_count),
+                        ("outbox", outbox_count),
+                        ("attachments", attachment_count),
+                        ("messages", message_count),
+                        ("captures", capture_count),
+                        ("tombstone", tombstone_count),
+                    ]
                 )
-                await self._append_conversation_changed(
-                    session, owner_id, new_id, now=now, trace_id=trace_id
+        except Exception:
+            if current_stage is not None:
+                emit_deletion_propagation(
+                    stage=current_stage, outcome="failed", count=0
                 )
+            raise
+        for stage, count in stages:
+            emit_deletion_propagation(stage=stage, outcome="completed", count=count)
+        for stage in ("index_vector", "cache"):
+            emit_deletion_propagation(stage=stage, outcome="unsupported", count=0)
 
     async def recalculate_expiry(
         self, owner_id: UUID, retention_days: int, now: datetime

@@ -66,7 +66,7 @@ def test_speech_package_manifest() -> None:
     data = _load_pyproject(ROOT / "packages" / "speech" / "pyproject.toml")
     project = data["project"]
     assert project["name"] == "pda-speech"
-    assert project["version"] == "1.0.0"
+    assert project["version"] == "1.0.28"
     assert project["requires-python"] == ">=3.15,<3.16"
     assert "pydantic>=2.13,<3" in project["dependencies"]
     assert "pda-emotion" in project["dependencies"]

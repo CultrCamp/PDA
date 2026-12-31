@@ -566,6 +566,26 @@ def test_sensitive_identity_and_credential_keys_are_stripped(key: str) -> None:
     assert "synthetic-sensitive-value" not in str(result)
 
 
+def test_safe_auth_identifier_keys_are_preserved_but_session_id_stays_stripped() -> (
+    None
+):
+    session_id = "11111111-1111-4111-8111-111111111111"
+    device_id = "22222222-2222-4222-8222-222222222222"
+    result = sanitize_fields(
+        {
+            "auth_session_id": session_id,
+            "auth_device_id": device_id,
+            "session_id": session_id,
+            "event": "x",
+        }
+    )
+
+    assert result["auth_session_id"] == session_id
+    assert result["auth_device_id"] == device_id
+    assert "session_id" not in result
+    assert result["redacted_field_count"] == 1
+
+
 def test_sanitize_fields_handles_nested_mappings_and_lists() -> None:
     result = sanitize_fields(
         {

@@ -65,6 +65,9 @@ export function VoiceControls({
     const active = current.current;
     current.current = null;
     if (active) {
+      // Emit barge-in playback feedback while the session listener and socket
+      // are still active, then cancel the session and close the socket.
+      active.performance.abort('stopped');
       active.session.cancel();
       active.socket.close();
       active.stream?.getTracks().forEach(track => track.stop());
@@ -72,7 +75,6 @@ export function VoiceControls({
       active.sink?.disconnect();
       if (active.node) active.node.port.onmessage = null;
       clearTimeout(active.timer);
-      active.performance.abort('stopped');
       void active.context.close();
     }
     mute.current = false;

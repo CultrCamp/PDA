@@ -302,6 +302,8 @@ API는 `/api/v1` 경로 아래에서 버전 관리됩니다. health 엔드포인
 - `GET /health/ready`는 PostgreSQL에 연결할 수 있고 워커 heartbeat가 15초 이내인 경우 `200`을, 그렇지 않으면 `503`을 반환합니다. Redis는 워커의 응답 지연을 줄이기 위한 선택적 구성 요소입니다. Redis에 장애가 발생하더라도 다른 필수 구성 요소가 정상이라면 서비스 준비 상태(Readiness)는 유지됩니다.
 - `GET /api/v1/ops/diagnostics`와 `GET /api/v1/ops/metrics`는 인증된 소유자 세션이 필요합니다.
 
+자격 증명이나 민감한 설정을 변경하는 작업(예: MCP 통합 변경·매니페스트 새로고침·삭제)은 최근 사용자 검증(재인증)이 필요합니다. 마지막 WebAuthn 검증 후 `auth_reauth_seconds`(기본 300초)가 지나면 서버는 해당 작업을 `403 step_up_required`로 거부합니다. 이런 재인증이 필요한 동작은 이 브라우저를 신뢰하는 기기로 추가하거나 Passkey로 재인증해야 하며, 웹 클라이언트는 Passkey 재인증을 자동으로 요청한 뒤 작업을 한 번 다시 시도합니다.
+
 ## 개발
 
 ```bash

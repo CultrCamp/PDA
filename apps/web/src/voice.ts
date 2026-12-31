@@ -1,4 +1,6 @@
 import type { ChatMode } from './devicePrefs';
+import { subscribePlaybackFeedback } from './voicePlayer.ts';
+import type { PlaybackFeedback } from './voicePlayer.ts';
 
 export type VoiceOptions = {
   sample_rate: 24000;
@@ -72,6 +74,8 @@ export class VoiceSession {
   private seq = 0;
   private receivedSeq = -1;
   private muted = false;
+  private generationCounter = 0;
+  private unsubscribeFeedback: (() => void) | null = null;
   private send: (frame: string) => void;
   private onStatus: () => void;
   private event: (type: string, payload: Payload) => void;
@@ -89,6 +93,9 @@ export class VoiceSession {
     this.seq = 0;
     this.receivedSeq = -1;
     this.muted = false;
+    this.generationCounter += 1;
+    this.unsubscribeFeedback = subscribePlaybackFeedback(feedback =>
+      this.sendPlaybackFeedback(feedback));
     const payload: VoiceOptions = { sample_rate: options.sample_rate };
     if (options.speech !== undefined) payload.speech = options.speech;
     if (options.mode !== undefined) payload.mode = options.mode;
@@ -112,6 +119,20 @@ export class VoiceSession {
   cancel() {
     this.frame('voice.cancel');
     this.id = null;
+    this.unsubscribeFeedback?.();
+    this.unsubscribeFeedback = null;
+  }
+
+  private sendPlaybackFeedback(feedback: PlaybackFeedback) {
+    if (!this.id || feedback.generationId !== this.id) return;
+    this.frame('voice.playback_feedback', {
+      generation: this.generationCounter,
+      played_chunks: feedback.played_chunks,
+      playback_completed: feedback.playback_completed,
+      playback_started_ms: feedback.playback_started_ms,
+      barge_in_stopped_ms: feedback.barge_in_stopped_ms,
+      late_chunks_dropped: feedback.late_chunks_dropped,
+    });
   }
 
   receive(raw: string) {

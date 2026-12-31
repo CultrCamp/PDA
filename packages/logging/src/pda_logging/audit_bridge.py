@@ -28,6 +28,7 @@ and are counted in :attr:`LoggingAuditBridge.failure_count`.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping
@@ -68,6 +69,18 @@ _DEDUP_KEY_FIELDS: tuple[str, ...] = (
     "audit_record_id",
     "bridge_dedup_key",
 )
+
+# Allow-listed, names-only metadata that may be forwarded from a committed
+# audit record onto the bridged operational event. Values are strictly
+# validated: ``changed_fields`` holds bounded field-name tokens only (never
+# values) and ``previous_version`` is a bounded version token. Anything else
+# in ``record.metadata`` is intentionally ignored so secrets, raw user text and
+# arbitrary metadata can never cross the bridge.
+_MAX_CHANGED_FIELDS = 64
+_MAX_FIELD_NAME_LENGTH = 128
+_MAX_VERSION_LENGTH = 64
+_SAFE_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9_.<>\[\]-]{1,128}$")
+_SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 _GLOBAL_DEDUP_LOCK = threading.Lock()
 _GLOBAL_DEDUP_KEYS: OrderedDict[str, None] = OrderedDict()
@@ -239,6 +252,41 @@ def _require_non_empty_str(name: str, value: object) -> str:
     return value
 
 
+def _safe_changed_fields(value: object) -> list[str] | None:
+    """Return bounded safe field-name tokens or ``None`` when not forwardable."""
+
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        return None
+    names: list[str] = []
+    for item in value:
+        if len(names) >= _MAX_CHANGED_FIELDS:
+            break
+        if not isinstance(item, str):
+            continue
+        stripped = item.strip()
+        if not stripped or len(stripped) > _MAX_FIELD_NAME_LENGTH:
+            continue
+        if not _SAFE_FIELD_NAME_RE.fullmatch(stripped):
+            continue
+        names.append(stripped)
+    if not names and value:
+        return None
+    return names
+
+
+def _safe_version(value: object) -> str | None:
+    """Return a bounded safe version token or ``None`` when not forwardable."""
+
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped or len(stripped) > _MAX_VERSION_LENGTH:
+        return None
+    if not _SAFE_VERSION_RE.fullmatch(stripped):
+        return None
+    return stripped
+
+
 class LoggingAuditBridge:
     """Bridge committed audit records into operational log events.
 
@@ -407,17 +455,22 @@ class LoggingAuditBridge:
         if not self._claim(dedup_key):
             return False
 
-        fields = sanitize_fields(
-            {
-                "bridge_depth": 1,
-                "source": AUDIT_BRIDGE_SOURCE,
-                "audit_bridge": True,
-                "audit_record_id": dedup_key,
-                "actor_scope": record.actor_scope,
-                "object_ref": record.object_ref,
-                "policy_version": record.policy_version,
-            }
-        )
+        fields_payload: dict[str, Any] = {
+            "bridge_depth": 1,
+            "source": AUDIT_BRIDGE_SOURCE,
+            "audit_bridge": True,
+            "audit_record_id": dedup_key,
+            "actor_scope": record.actor_scope,
+            "object_ref": record.object_ref,
+            "policy_version": record.policy_version,
+        }
+        changed_fields = _safe_changed_fields(record.metadata.get("changed_fields"))
+        if changed_fields is not None:
+            fields_payload["changed_fields"] = changed_fields
+        previous_version = _safe_version(record.metadata.get("previous_version"))
+        if previous_version is not None:
+            fields_payload["previous_version"] = previous_version
+        fields = sanitize_fields(fields_payload)
         trace: dict[str, Any] = {}
         for name in _TRACE_ID_FIELDS:
             value = getattr(record, name)

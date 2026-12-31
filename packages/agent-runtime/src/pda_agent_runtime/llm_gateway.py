@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 from pda_agent_runtime.llm_slot import (
     SLOT_CANCEL_CONFIRMED_EVENT,
     SLOT_CANCEL_REQUESTED_EVENT,
+    SLOT_CANCEL_RESULT_EVENT,
+    SLOT_TERMINATION_CONFIRMED_EVENT,
     SLOT_WAIT_EVENT,
     LLMSlotStore,
     LLMSlotUnavailable,
@@ -67,6 +69,14 @@ def _current_owner_epoch(slot_store: LLMSlotStore) -> int:
         return slot_store.state().owner_epoch
     except Exception:  # noqa: BLE001 - diagnostics must never change busy handling
         return 0
+
+
+def _current_lifecycle_state(slot_store: LLMSlotStore) -> str:
+    """Read the current slot lifecycle for diagnostics without failing."""
+    try:
+        return slot_store.state().lifecycle_state
+    except Exception:  # noqa: BLE001 - diagnostics must never change busy handling
+        return "unknown"
 
 
 def _safe_capture_code(exc: BaseException) -> str:
@@ -202,12 +212,15 @@ class LLMGateway:
                 wait_started = _monotonic()
                 with self._slot_store.locked() as slot:
                     if slot is None:
+                        current_state = _current_lifecycle_state(self._slot_store)
                         emit_slot_event(
                             SLOT_WAIT_EVENT,
                             request_id=request.request_id,
                             owner_epoch=_current_owner_epoch(self._slot_store),
                             reason="lock_contended",
                             duration_ms=elapsed_ms(wait_started, _monotonic()),
+                            previous_state=current_state,
+                            new_state=current_state,
                             outcome="wait",
                         )
                         raise LLMGatewayBusy(
@@ -221,6 +234,8 @@ class LLMGateway:
                             owner_epoch=state.owner_epoch,
                             reason="slot_not_idle",
                             duration_ms=elapsed_ms(wait_started, _monotonic()),
+                            previous_state=state.lifecycle_state,
+                            new_state=state.lifecycle_state,
                             outcome="wait",
                         )
                         raise LLMGatewayBusy(
@@ -373,12 +388,15 @@ class LLMGateway:
         wait_started = _monotonic()
         with self._slot_store.locked() as slot:
             if slot is None:
+                current_state = _current_lifecycle_state(self._slot_store)
                 emit_slot_event(
                     SLOT_WAIT_EVENT,
                     request_id=request.request_id,
                     owner_epoch=_current_owner_epoch(self._slot_store),
                     reason="lock_contended",
                     duration_ms=elapsed_ms(wait_started, _monotonic()),
+                    previous_state=current_state,
+                    new_state=current_state,
                     outcome="wait",
                 )
                 raise LLMGatewayBusy("The previous LLM request still holds the slot")
@@ -391,6 +409,8 @@ class LLMGateway:
                     owner_epoch=current.owner_epoch,
                     reason="slot_not_idle",
                     duration_ms=elapsed_ms(wait_started, _monotonic()),
+                    previous_state=current.lifecycle_state,
+                    new_state=current.lifecycle_state,
                     outcome="wait",
                 )
                 raise LLMGatewayBusy("The previous LLM request still holds the slot")
@@ -486,25 +506,45 @@ class LLMGateway:
         if self._stream_request_id != request_id:
             return CancelResult.UNCONFIRMED
         owner_epoch = self._stream_epoch if self._stream_epoch is not None else 0
+        current_state = _current_lifecycle_state(self._slot_store)
         emit_slot_event(
             SLOT_CANCEL_REQUESTED_EVENT,
             request_id=request_id,
             owner_epoch=owner_epoch,
             reason="local_cancel_requested",
             duration_ms=self._stream_elapsed_ms(),
+            previous_state=current_state,
+            new_state=current_state,
             outcome="requested",
         )
         result = await self._cancel(
             request_id, timeout=min(1.0, self._timeout_seconds)
         )
-        if result is CancelResult.CONFIRMED:
+        confirmed = result is CancelResult.CONFIRMED
+        emit_slot_event(
+            SLOT_CANCEL_RESULT_EVENT,
+            request_id=request_id,
+            owner_epoch=owner_epoch,
+            reason=(
+                "remote_cancel_confirmed"
+                if confirmed
+                else "remote_cancel_unconfirmed"
+            ),
+            duration_ms=self._stream_elapsed_ms(),
+            previous_state=current_state,
+            new_state=current_state,
+            outcome="confirmed" if confirmed else "unconfirmed",
+        )
+        if confirmed:
             emit_slot_event(
                 SLOT_CANCEL_CONFIRMED_EVENT,
                 request_id=request_id,
                 owner_epoch=owner_epoch,
                 reason="remote_cancel_confirmed",
                 duration_ms=self._stream_elapsed_ms(),
-                outcome="cancelled",
+                previous_state=current_state,
+                new_state=current_state,
+                outcome="confirmed",
             )
         return result
 
@@ -520,12 +560,15 @@ class LLMGateway:
         started = _monotonic()
         with self._slot_store.locked() as slot:
             if slot is None:
+                current_state = _current_lifecycle_state(self._slot_store)
                 emit_slot_event(
                     SLOT_WAIT_EVENT,
                     request_id=request_id,
                     owner_epoch=_current_owner_epoch(self._slot_store),
                     reason="lock_contended",
                     duration_ms=elapsed_ms(started, _monotonic()),
+                    previous_state=current_state,
+                    new_state=current_state,
                     outcome="wait",
                 )
                 return CancelResult.UNCONFIRMED
@@ -542,7 +585,19 @@ class LLMGateway:
                     owner_epoch=current.owner_epoch,
                     reason="remote_cancel_confirmed",
                     duration_ms=duration_ms,
-                    outcome="cancelled",
+                    previous_state=current.lifecycle_state,
+                    new_state=current.lifecycle_state,
+                    outcome="confirmed",
+                )
+                emit_slot_event(
+                    SLOT_TERMINATION_CONFIRMED_EVENT,
+                    request_id=request_id,
+                    owner_epoch=current.owner_epoch,
+                    reason="termination_confirmed",
+                    duration_ms=duration_ms,
+                    previous_state=current.lifecycle_state,
+                    new_state=current.lifecycle_state,
+                    outcome="confirmed",
                 )
                 slot.release(
                     request_id,

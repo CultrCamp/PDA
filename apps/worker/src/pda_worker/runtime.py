@@ -39,6 +39,8 @@ from pda_agent_runtime.specialist.tools import (
 )
 from pda_agents import SPECIALIST_ROLES, AgentRole
 from pda_emotion import EmotionEngine
+from pda_logging import emit as emit_event
+from pda_logging.content import ContentCapturePolicy
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
@@ -77,6 +79,22 @@ from pda_worker.specialist import (
 )
 
 BUNDLE_FAILURE_THRESHOLD = 3
+
+
+def _emit_worker_lifecycle(event: str) -> None:
+    """Emit a safe worker lifecycle event without identifiers or paths."""
+
+    try:
+        emit_event(
+            "worker",
+            event,
+            level="info",
+            message="",
+            outcome="ok",
+            fields={},
+        )
+    except Exception:  # noqa: BLE001 - lifecycle logging must never break worker
+        return
 
 
 def _bundle_failure_reason(exc: Exception) -> str:
@@ -271,6 +289,7 @@ def build_chat_worker(
     frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
+    content_policy: ContentCapturePolicy | None = None,
     capture_writer: ContextCaptureWriter | None = None,
     result_allowlists: Mapping[str, Collection[str]] | None = None,
 ) -> ChatWorker:
@@ -296,6 +315,7 @@ def build_chat_worker(
         frame_context=frame_context,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
+        content_policy=content_policy,
         result_allowlists=result_allowlists,
     )
 
@@ -549,6 +569,7 @@ async def build_worker_from_provider_store(
     frame_context: FrameContextResolver | None = None,
     principal_mode: Literal["enforce", "disabled"] = "enforce",
     chat_logging: bool = False,
+    content_policy: ContentCapturePolicy | None = None,
     capture_writer: ContextCaptureWriter | None = None,
     result_allowlists: Mapping[str, Collection[str]] | None = None,
 ) -> ChatWorker:
@@ -575,6 +596,7 @@ async def build_worker_from_provider_store(
         frame_context=frame_context,
         principal_mode=principal_mode,
         chat_logging=chat_logging,
+        content_policy=content_policy,
         result_allowlists=result_allowlists,
     )
 
@@ -600,6 +622,7 @@ class DynamicProviderChatWorker:
         frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
+        content_policy: ContentCapturePolicy | None = None,
         capture_writer: ContextCaptureWriter | None = None,
         result_allowlists: Mapping[str, Collection[str]] | None = None,
     ) -> None:
@@ -618,6 +641,7 @@ class DynamicProviderChatWorker:
         self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
+        self._content_policy = content_policy
         self._capture_writer = capture_writer
         self._result_allowlists = result_allowlists
         self._bundle_failures: dict[UUID, int] = {}
@@ -711,6 +735,7 @@ class DynamicProviderChatWorker:
             frame_context=self._frame_context,
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
+            content_policy=self._content_policy,
             result_allowlists=self._result_allowlists,
         )
         return await worker.tick()
@@ -737,6 +762,7 @@ class DynamicAgentWorker:
         frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
+        content_policy: ContentCapturePolicy | None = None,
         capture_writer: ContextCaptureWriter | None = None,
         scheduler: PriorityJobScheduler | None = None,
         bundle_builder: Callable[..., Awaitable[LLMBundle]] | None = None,
@@ -762,6 +788,7 @@ class DynamicAgentWorker:
         self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
+        self._content_policy = content_policy
         self._capture_writer = capture_writer
         self._scheduler = scheduler
         self._bundle_builder = bundle_builder
@@ -773,8 +800,10 @@ class DynamicAgentWorker:
         self._result_allowlists = result_allowlists
         self._bundle: LLMBundle | None = None
         self._bundle_failures: dict[UUID, int] = {}
+        self._stopped = False
         if proactive_runtime is not None and scheduler is not None:
             proactive_runtime.set_scheduler(scheduler)
+        _emit_worker_lifecycle("worker.started")
 
     @property
     def bundle(self) -> LLMBundle | None:
@@ -786,9 +815,14 @@ class DynamicAgentWorker:
             self._proactive_runtime.set_scheduler(scheduler)
 
     async def aclose(self) -> None:
-        if self._bundle is not None:
-            await self._bundle.aclose()
-            self._bundle = None
+        try:
+            if self._bundle is not None:
+                await self._bundle.aclose()
+                self._bundle = None
+        finally:
+            if not self._stopped:
+                self._stopped = True
+                _emit_worker_lifecycle("worker.stopped")
 
     async def _resolve_bundle(self, owner_id: UUID) -> LLMBundle:
         builder = self._bundle_builder or build_llm_bundle_from_provider_store
@@ -1038,6 +1072,7 @@ class DynamicAgentWorker:
             frame_context=self._frame_context,
             principal_mode=self._principal_mode,
             chat_logging=self._chat_logging,
+            content_policy=self._content_policy,
             result_allowlists=self._result_allowlists,
             tool_classes=self._tool_classes,
         )

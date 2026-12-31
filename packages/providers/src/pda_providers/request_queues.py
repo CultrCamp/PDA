@@ -1,6 +1,8 @@
 """Share queue capacity across adapters for a registered provider source."""
 
 import asyncio
+from collections.abc import Iterable
+from dataclasses import dataclass
 from threading import Lock
 from uuid import UUID
 from weakref import WeakKeyDictionary
@@ -48,6 +50,46 @@ def discard_request_queue(provider_id: UUID) -> None:
     loop = asyncio.get_running_loop()
     with _registry_lock:
         _queues_by_loop.get(loop, {}).pop(provider_id, None)
+
+
+@dataclass(frozen=True, slots=True)
+class QueueStats:
+    """Read-only snapshot of one provider source queue's live counters."""
+
+    depth: int
+    inflight: int
+    rejected: int
+
+
+def snapshot_request_queues(
+    provider_ids: Iterable[UUID] | None = None,
+) -> dict[UUID, QueueStats]:
+    """Return live queue counters for the registered sources on this loop.
+
+    When ``provider_ids`` is omitted every tracked source is returned. When
+    explicit ids are supplied, ids without a registered source report zero
+    counters, matching :func:`render_request_queue_metrics`.
+    """
+
+    loop = asyncio.get_running_loop()
+    with _registry_lock:
+        sources = dict(_queues_by_loop.get(loop, {}))
+    if provider_ids is None:
+        ids = sorted(sources)
+    else:
+        ids = sorted(set(provider_ids))
+    result: dict[UUID, QueueStats] = {}
+    for provider_id in ids:
+        source = sources.get(provider_id)
+        if source is None:
+            result[provider_id] = QueueStats(depth=0, inflight=0, rejected=0)
+        else:
+            result[provider_id] = QueueStats(
+                depth=source.queue.depth,
+                inflight=source.queue.inflight,
+                rejected=source.rejected,
+            )
+    return result
 
 
 def render_request_queue_metrics(provider_ids: set[UUID]) -> str:

@@ -31,6 +31,7 @@ from fido2.webauthn import (
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from starlette.exceptions import HTTPException
 
+from pda_logging.context import get_trace, trace_scope
 from pda_logging.logging_audit import AuditRecord
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.auth_credentials import (
@@ -108,6 +109,43 @@ AUTH_ERROR_MESSAGES = {
 }
 logger = logging.getLogger(__name__)
 
+
+def _emit_auth_audit_write_failed(
+    *,
+    action: str,
+    denied: bool,
+    request: Request | WebSocket | None = None,
+    trace_id: str | UUID | None = None,
+    stage: str | None = None,
+) -> None:
+    """Emit the safe auth ``audit.write_failed`` event with trace context."""
+    updates: dict[str, str] = {}
+    current = get_trace()
+    if current is None or current.trace_id is None:
+        resolved_trace = normalize_trace_id(trace_id) or normalize_trace_id(
+            getattr(getattr(request, "state", None), "trace_id", None)
+        )
+        if resolved_trace is not None:
+            updates["trace_id"] = resolved_trace
+    if current is None or current.request_id is None:
+        resolved_request = normalize_trace_id(
+            getattr(getattr(request, "state", None), "request_id", None)
+        )
+        if resolved_request is not None:
+            updates["request_id"] = resolved_request
+    try:
+        if updates:
+            with trace_scope(None, **updates):
+                emit_audit_write_failed(
+                    domain="auth", action=action, denied=denied, stage=stage
+                )
+        else:
+            emit_audit_write_failed(
+                domain="auth", action=action, denied=denied, stage=stage
+            )
+    except Exception:  # noqa: BLE001 - logging must never propagate
+        return
+
 CONNECTION_PURPOSES = frozenset({"events_ws", "events_sse", "voice_ws"})
 CONNECTION_REPROOF_HTM = "POST"
 CONNECTION_REPROOF_PATH = "/api/v1/auth/connection-reproof"
@@ -121,6 +159,7 @@ class ConnectionBinding:
     device_id: UUID | None
     purpose: str
     binding_level: int
+    via_ticket: bool = False
 
 
 def parse_reproof_frame(message: object) -> tuple[str | None, str | None] | None:
@@ -734,7 +773,13 @@ class AuthService:
         *,
         purpose: str,
     ) -> ConnectionBinding:
-        """Authorize a long-lived WS/SSE/voice connection with a single-use ticket."""
+        """Authorize a long-lived WS/SSE/voice connection.
+
+        A single-use connection ticket is consumed when one is presented. Without
+        a ticket, a cookie-authenticated session is treated as a request from a
+        registered trusted device and accepted for the stream connection, while
+        missing, revoked, expired and recovery sessions are still rejected.
+        """
         if purpose not in CONNECTION_PURPOSES:
             raise AuthFailure(401, "challenge_invalid")
         mutation = isinstance(request, WebSocket)
@@ -767,15 +812,10 @@ class AuthService:
                     view is not None
                     and view.revoked_at is None
                     and view.token_revoked_at is None
-                    and view.binding_level >= 1
-                ):
-                    raise AuthFailure(401, "connection_ticket_required")
-                if (
-                    view is not None
-                    and view.revoked_at is None
-                    and view.token_revoked_at is None
                     and not view.recovery
                 ):
+                    if view.binding_level >= 1:
+                        await self._require_trusted_device(tx, view.device_id, now_dt)
                     binding = ConnectionBinding(
                         owner_id=owner.id,
                         session_id=view.session_id,
@@ -798,7 +838,7 @@ class AuthService:
                 if session.recovery:
                     raise HTTPException(401)
                 if session.binding_level >= 1:
-                    raise AuthFailure(401, "connection_ticket_required")
+                    await self._require_trusted_device(tx, session.device_id, now_dt)
                 binding = ConnectionBinding(
                     owner_id=owner.id,
                     session_id=session.session_id,
@@ -814,6 +854,23 @@ class AuthService:
         state.connection_purpose = binding.purpose
         state.connection_binding_level = binding.binding_level
         return binding
+
+    async def _require_trusted_device(
+        self,
+        tx: NormalizedAuthTx,
+        device_id: UUID | None,
+        now_dt: datetime,
+    ) -> None:
+        """Reject stream connections from a missing, revoked or expired device."""
+        if device_id is None:
+            raise AuthFailure(401, "device_proof_invalid")
+        device = await tx.devices.get_device(device_id)
+        if device is None:
+            raise AuthFailure(401, "device_proof_invalid")
+        if device.revoked_at is not None or device.trust_state == "revoked":
+            raise AuthFailure(401, "device_revoked")
+        if not is_device_trust_active(device, now=now_dt):
+            raise AuthFailure(401, "device_trust_expired")
 
     async def _consume_connection_ticket(
         self,
@@ -899,6 +956,7 @@ class AuthService:
             device_id=device_id,
             purpose=purpose,
             binding_level=session.binding_level,
+            via_ticket=True,
         )
 
     async def issue_connection_ticket(
@@ -1145,6 +1203,10 @@ class AuthService:
         )
         if not allowed:
             raise AuthFailure(401, "session_revoked")
+        # Request logs attach the authenticated session/device row identifiers
+        # (never tokens) for frontend requests, including denied ones.
+        request.state.auth_session_id = view.session_id
+        request.state.auth_device_id = view.device_id
         if enforce_device_proof and view.binding_level >= 1:
             await self.enforce_device_proof(
                 tx, view, request, now_dt, revalidate=revalidate
@@ -1493,8 +1555,12 @@ class AuthService:
         try:
             await tx.append_audit(audit)
         except AuthUnavailable:
-            emit_audit_write_failed(
-                domain="auth", action=audit.event, denied=denied
+            _emit_auth_audit_write_failed(
+                action=audit.event,
+                denied=denied,
+                request=request,
+                trace_id=audit.trace_id,
+                stage="append_audit",
             )
             return AuditBridgeResult(record=record, committed=False)
         return result
@@ -1523,7 +1589,12 @@ class AuthService:
             logger.warning(
                 "auth_rejection_audit_unavailable status=%s", failure.status_code
             )
-            emit_audit_write_failed(domain="auth", action=action, denied=True)
+            _emit_auth_audit_write_failed(
+                action=action,
+                denied=True,
+                request=request,
+                stage="transaction",
+            )
             return
         self._emit_committed_audits(committed)
 
@@ -1666,8 +1737,11 @@ class AuthService:
                         raise AuthUnavailable
         except AuthUnavailable:
             if failure is not None:
-                emit_audit_write_failed(
-                    domain="auth", action=action_name, denied=True
+                _emit_auth_audit_write_failed(
+                    action=action_name,
+                    denied=True,
+                    request=request,
+                    stage="transaction",
                 )
                 raise failure from None
             raise
@@ -2061,7 +2135,12 @@ def install_auth(
         except AuthUnavailable:
             service.clear_pending_revocations()
             if failure is not None:
-                emit_audit_write_failed(domain="auth", action=action, denied=True)
+                _emit_auth_audit_write_failed(
+                    action=action,
+                    denied=True,
+                    request=request,
+                    stage="transaction",
+                )
                 raise failure from None
             raise
         except BaseException:

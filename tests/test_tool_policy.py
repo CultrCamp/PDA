@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from uuid import uuid4
 
@@ -23,6 +24,7 @@ from pda_security.tools import (
     ToolCall,
     ToolDefinition,
     ToolRegistry,
+    ToolUnavailable,
 )
 from test_auth import (
     ORIGIN,
@@ -172,8 +174,11 @@ def test_allowed_writes_are_ready_immediately_and_run_only_once(mode, effect):
         again = tool_post(client, f"/{call_id}/execution", payload)
         assert again.status_code == 409
         assert again.json()["code"] == "tool_call_already_claimed"
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == "tool_call_already_claimed"
         assert len(calls) == 1
         assert [event.event for event in store.audit].count("claimed") == 1
+        assert all("synthetic" not in event.model_dump_json() for event in store.audit)
         assert all(event.schema_version == 2 for event in store.audit)
         if mode == "disabled":
             assert all(event.actor_id is None for event in store.audit)
@@ -191,6 +196,8 @@ def test_execution_requires_exact_call_arguments_and_rejects_tokens(mode):
         response = tool_post(client, f"/{call_id}/execution", changed)
         assert response.status_code == 403
         assert response.json()["code"] == "tool_arguments_changed"
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == "tool_arguments_changed"
         # The removed approval token field is rejected by strict request validation.
         assert (
             tool_post(
@@ -206,6 +213,8 @@ def test_execution_requires_exact_call_arguments_and_rejects_tokens(mode):
         assert tool_post(client, f"/{call_id}/execution", body).status_code == 200
         assert len(calls) == 2
         assert tool_post(client, f"/{call_id}/execution", body).status_code == 409
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == "tool_call_already_claimed"
         assert len(calls) == 2
         assert all("synthetic" not in event.model_dump_json() for event in store.audit)
 
@@ -239,10 +248,19 @@ def test_disabled_tool_is_denied_until_reenabled_then_runs_immediately():
 
 
 @pytest.mark.parametrize(
-    "change", ["policy", "definition", "deny", "expiry", "session"]
+    ("change", "expected_code"),
+    [
+        ("policy", "policy_changed"),
+        ("definition", "tool_definition_changed"),
+        ("deny", "immutable_deny"),
+        ("expiry", "tool_call_expired"),
+        ("session", "principal_changed"),
+    ],
 )
-def test_execution_rechecks_current_authority_and_binding(change, monkeypatch):
-    app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+def test_execution_rechecks_current_authority_and_binding(
+    change, expected_code, monkeypatch
+):
+    app, _, token, service, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
     device = Authenticator()
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, device).status_code == 200
@@ -269,6 +287,9 @@ def test_execution_rechecks_current_authority_and_binding(change, monkeypatch):
             403,
             409,
         )
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == expected_code
+        assert all("synthetic" not in event.model_dump_json() for event in store.audit)
         assert calls == []
 
 
@@ -591,6 +612,33 @@ def test_mail_send_policy_enforces_mcp_payload_arguments():
         assert calls == []
 
 
+def test_audit_persistence_failure_returns_unknown_and_never_reexecutes(monkeypatch):
+    app, _, token, _, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        call_id, body = prepared(client)
+        original = store.transaction
+        transactions = 0
+
+        @asynccontextmanager
+        async def failing_finish(identifier, owner_id):
+            nonlocal transactions
+            transactions += 1
+            if transactions == 2:
+                raise ToolUnavailable
+            async with original(identifier, owner_id) as tx:
+                yield tx
+
+        monkeypatch.setattr(store, "transaction", failing_finish)
+        receipt = tool_post(client, f"/{call_id}/execution", body)
+        assert receipt.status_code == 200
+        assert receipt.json()["status"] == "unknown"
+        assert receipt.json()["error_code"] == "tool_audit_unavailable"
+        assert len(calls) == 1
+        assert tool_post(client, f"/{call_id}/execution", body).status_code == 409
+        assert len(calls) == 1
+
+
 @pytest.mark.parametrize("failure", ["exception", "timeout"])
 def test_uncertain_remote_effect_is_not_reexecuted(failure):
     app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
@@ -646,9 +694,16 @@ def test_rate_limit_does_not_release_effects(mode):
         assert calls == []
 
 
-@pytest.mark.parametrize("change", ["role", "scope", "disabled"])
-def test_server_registry_changes_are_rechecked(change):
-    app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+@pytest.mark.parametrize(
+    ("change", "expected_code"),
+    [
+        ("role", "tool_scope_denied"),
+        ("scope", "resource_scope_denied"),
+        ("disabled", "tool_disabled"),
+    ],
+)
+def test_server_registry_changes_are_rechecked(change, expected_code):
+    app, _, token, service, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
         call_id, body = prepared(client)
@@ -665,6 +720,9 @@ def test_server_registry_changes_are_rechecked(change):
         )
         response = tool_post(client, f"/{call_id}/execution", body)
         assert response.status_code == 403
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == expected_code
+        assert all("synthetic" not in event.model_dump_json() for event in store.audit)
         assert calls == []
 
 

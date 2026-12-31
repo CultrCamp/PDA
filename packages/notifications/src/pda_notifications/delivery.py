@@ -128,6 +128,7 @@ def plan_delivery(
     *,
     timezone: TimezoneSource = None,
     notification_id: UUID | None = None,
+    policy_version: int | None = None,
 ) -> DeliveryPlan:
     """Plan direct/fallback channel kinds for a notification severity."""
     decision = decide_routing(severity, policy, now=now, timezone=timezone)
@@ -146,11 +147,13 @@ def plan_delivery(
         push_allowed=decision.push_allowed,
         suppressed_by_quiet_hours=decision.deferred_by_quiet_hours,
         notification_id=notification_id,
+        policy_version=policy_version,
     )
     if decision.deferred_by_quiet_hours:
         emit_dnd_suppressed(
             severity=severity,
             notification_id=notification_id,
+            policy_version=policy_version,
         )
     return DeliveryPlan(
         direct=direct,
@@ -357,7 +360,9 @@ class NotificationDeliveryOrchestrator:
         del trace_id
         notification = await self._service.get(owner_id, notification_id)
         now = self._now()
-        routing = await self._store.get_routing(owner_id)
+        routing, policy_version = await self._store.get_routing_with_version(
+            owner_id
+        )
         channels = await self._channels_for(owner_id)
         plan = plan_delivery(
             notification.severity,
@@ -367,6 +372,7 @@ class NotificationDeliveryOrchestrator:
             now,
             timezone=self._plan_timezone(),
             notification_id=notification.id,
+            policy_version=policy_version,
         )
         specs: list[DeliveryTaskSpec] = []
         if plan.push_allowed:
@@ -410,7 +416,9 @@ class NotificationDeliveryOrchestrator:
         del trace_id
         notification = await self._service.get(owner_id, notification_id)
         now = self._now()
-        routing = await self._store.get_routing(owner_id)
+        routing, policy_version = await self._store.get_routing_with_version(
+            owner_id
+        )
         channels = await self._channels_for(owner_id)
         plan = plan_delivery(
             notification.severity,
@@ -420,6 +428,7 @@ class NotificationDeliveryOrchestrator:
             now,
             timezone=self._plan_timezone(),
             notification_id=notification.id,
+            policy_version=policy_version,
         )
         kinds = self._kinds_after_push(plan, push_sent)
         specs = await self._external_specs_async(
@@ -442,10 +451,17 @@ class NotificationDeliveryOrchestrator:
         *,
         push_sent: int,
         routing: NotificationRouting | None = None,
+        policy_version: int | None = None,
         now: datetime | None = None,
     ) -> tuple[list[DeliveryTaskSpec], tuple[ChannelKind, ...]]:
         moment = now or self._now()
-        routing_value = routing or await self._store.get_routing(owner_id)
+        if routing is None:
+            routing_value, resolved_version = (
+                await self._store.get_routing_with_version(owner_id)
+            )
+        else:
+            routing_value = routing
+            resolved_version = policy_version
         channels = await self._channels_for(owner_id)
         plan = plan_delivery(
             notification.severity,
@@ -455,6 +471,7 @@ class NotificationDeliveryOrchestrator:
             moment,
             timezone=self._plan_timezone(),
             notification_id=notification.id,
+            policy_version=resolved_version,
         )
         kinds = self._kinds_after_push(plan, push_sent)
         specs = await self._external_specs_async(
@@ -499,7 +516,9 @@ class NotificationDeliveryOrchestrator:
         if not record.configured:
             raise NotificationChannelNotConfigured(kind)
         now = self._now()
-        routing = await self._store.get_routing(owner_id)
+        routing, policy_version = await self._store.get_routing_with_version(
+            owner_id
+        )
         notification = await self._service.create(
             owner_id,
             NotificationCreate(
@@ -576,6 +595,7 @@ class NotificationDeliveryOrchestrator:
                 channel=kind,
                 status=result.outcome,
                 attempt=1,
+                policy_version=policy_version,
             )
         else:
             emit_delivery_failed(
@@ -585,6 +605,7 @@ class NotificationDeliveryOrchestrator:
                 attempt=1,
                 outcome="unknown" if result.outcome == "unknown" else "failed",
                 reason=result.error_code,
+                policy_version=policy_version,
             )
         return ChannelTestResult(
             notification=notification,

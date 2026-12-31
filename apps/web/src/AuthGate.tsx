@@ -6,6 +6,8 @@ import { CharacterSettings } from "./CharacterSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
 import { NotificationSettings } from "./NotificationSettings.tsx";
+import { OperationsLogsView } from "./OperationsLogsView";
+import { OperationsSettings } from "./OperationsSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { SecuritySettings } from "./SecuritySettings";
 import { ServerSettings } from "./ServerSettings";
@@ -264,6 +266,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const integrations = page === "/settings/integrations";
   const notifications = page === "/settings/notifications";
   const diagnostics = page === "/settings/diagnostics";
+  const operationsLogs = page === "/settings/operations/logs";
+  const operations = page === "/settings/operations";
   const character = page === "/settings/character" || page.startsWith("/settings/character/");
   const appearance = page === "/settings/appearance";
   const automation = page === "/settings/automation";
@@ -327,6 +331,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
           mobileTopBar={
             isHub ? (
               <MobileTopBar title="설정" badge={authMode} />
+            ) : operationsLogs ? (
+              <MobileTopBar
+                title={title}
+                backHref="/settings/operations"
+                backLabel="운영 · 감사"
+                onNavigate={navigateTo}
+              />
             ) : (
               <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
             )
@@ -366,6 +377,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
             />
           ) : diagnostics ? (
             <DiagnosticsSettings />
+          ) : operationsLogs ? (
+            <OperationsLogsView />
+          ) : operations ? (
+            <OperationsSettings />
           ) : automation ? (
             <AutomationSettings />
           ) : (

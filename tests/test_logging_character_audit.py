@@ -231,6 +231,31 @@ def test_character_audit_record_carries_required_fields_for_all_actions() -> Non
         assert isinstance(record.metadata["generation"], int)
 
 
+def test_character_audit_record_includes_bundle_version_only_when_provided() -> None:
+    without = character_audit_record(
+        action="core_edit",
+        actor_scope=f"owner:{OWNER_ID}",
+        object_ref="character:11111111-1111-1111-1111-111111111111",
+        outcome="ok",
+        previous_version=1,
+        new_version=2,
+        generation=2,
+    )
+    assert "bundle_version" not in without.metadata
+
+    with_bundle = character_audit_record(
+        action="binding_update",
+        actor_scope=f"owner:{OWNER_ID}",
+        object_ref="character:11111111-1111-1111-1111-111111111111",
+        outcome="ok",
+        previous_version=1,
+        new_version=2,
+        generation=2,
+        bundle_version=3,
+    )
+    assert with_bundle.metadata["bundle_version"] == "3"
+
+
 def test_character_switch_audit_and_bridge_event_share_transition() -> None:
     capture = _configure_capture()
     current_bundle = _bundle("Current")
@@ -275,6 +300,7 @@ def test_character_switch_audit_and_bridge_event_share_transition() -> None:
         "previous_version": "3",
         "new_version": "4",
         "generation": 3,
+        "bundle_version": "1",
     }
 
     events = capture.find(event="audit.character.switch")
@@ -292,6 +318,7 @@ def test_character_switch_audit_and_bridge_event_share_transition() -> None:
     assert event.fields["previous_version"] == "3"
     assert event.fields["new_version"] == "4"
     assert event.fields["generation"] == 3
+    assert event.fields["bundle_version"] == "1"
     assert event.trace == {
         "trace_id": str(trace_id),
         "request_id": "req-character-switch",
@@ -352,6 +379,7 @@ def test_character_switch_generation_uses_epoch_and_policy_version_is_consistent
         "previous_version": "3",
         "new_version": "4",
         "generation": 3,
+        "bundle_version": "1",
     }
     assert denied.outcome == "denied"
     assert denied.policy_version == CHARACTER_POLICY_VERSION
@@ -522,12 +550,15 @@ def test_character_core_edit_and_binding_routes_audit_without_raw_content() -> N
         assert record.metadata["generation"] == 2
         assert isinstance(record.metadata["generation"], int)
     assert records[0].metadata["changed_fields"] == ["tone", "system_prompt"]
+    assert "bundle_version" not in records[0].metadata
     assert records[1].metadata["changed_fields"] == ["model_id", "rig_path"]
+    assert records[1].metadata["bundle_version"] == "2"
     assert records[2].metadata["changed_fields"] == [
         "provider_id",
         "voice",
         "style",
     ]
+    assert records[2].metadata["bundle_version"] == "2"
 
     core_events = capture.find(event="audit.character.core_edit")
     binding_events = capture.find(event="audit.character.binding_update")
@@ -540,6 +571,8 @@ def test_character_core_edit_and_binding_routes_audit_without_raw_content() -> N
         assert event.fields["new_version"] == "2"
         assert event.fields["generation"] == 2
         assert should_ignore_for_audit_write(event) is True
+    assert all("bundle_version" not in event.fields for event in core_events)
+    assert all(event.fields["bundle_version"] == "2" for event in binding_events)
     _assert_no_secret_values(
         json.dumps([record.metadata for record in records])
     )
@@ -645,6 +678,71 @@ def test_character_denied_route_keeps_conflict_when_audit_storage_fails() -> Non
     assert event.fields["action"] == "core_edit"
     assert event.fields["denied"] is True
     _assert_no_secret_values(event.to_json())
+
+
+class _RacingConflictStore(_Store):
+    async def activate(
+        self,
+        owner_id: UUID,
+        character_id: UUID,
+        body: CharacterActivate,
+        *,
+        idempotency_key: UUID,
+        trace_id: UUID | None = None,
+        prevalidated_bundle_version: int | None = None,
+        now: datetime | None = None,
+    ) -> ActiveCharacterState:
+        del (
+            owner_id,
+            character_id,
+            body,
+            idempotency_key,
+            trace_id,
+            prevalidated_bundle_version,
+            now,
+        )
+        raise CharacterConflict("character_version_conflict")
+
+
+def test_character_concurrent_version_conflict_audits_denied_not_ok() -> None:
+    _configure_capture()
+    current = _bundle("Current")
+    target = _bundle("Target", version=2)
+    store = _RacingConflictStore(_state(current, version=3, epoch=2), target)
+    bridge = CharacterAuditBridge()
+    service = CharacterActivationService(
+        characters=store,
+        validator=_Validator(),
+        audit_bridge=bridge,
+    )
+    trace_id = uuid4()
+
+    with pytest.raises(CharacterConflict, match="character_version_conflict"):
+        asyncio.run(
+            service.activate(
+                OWNER_ID,
+                target.id,
+                CharacterActivate(expected_version=3, expected_epoch=2),
+                idempotency_key=uuid4(),
+                trace_id=trace_id,
+                request_id="req-character-conflict",
+            )
+        )
+
+    store_audit = bridge.audit_store
+    assert isinstance(store_audit, _BoundedAuditStore)
+    records = store_audit.records
+    assert len(records) == 1
+    record = records[0]
+    assert record.action == "switch"
+    assert record.outcome == "denied"
+    assert record.reason == "character_version_conflict"
+    assert record.trace_id == str(trace_id)
+    assert record.metadata["previous_version"] == "3"
+    assert record.metadata["new_version"] is None
+    assert record.metadata["generation"] == 2
+    assert record.metadata["bundle_version"] == "2"
+    assert all(item.outcome != "ok" for item in records)
 
 
 def test_character_audit_bridge_emits_once_and_blocks_loop_recursion() -> None:

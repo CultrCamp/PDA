@@ -8,6 +8,7 @@ import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx2
 import pytest
@@ -19,6 +20,8 @@ from pda_api import server as server_module
 from pda_api.logging_middleware import (
     RequestLoggingMiddleware,
     isolate_uvicorn_loggers,
+    render_http_metrics,
+    reset_http_metrics,
     restore_uvicorn_loggers,
 )
 from pda_api.server import create_server_app
@@ -27,6 +30,9 @@ from pda_logging.context import clear_trace
 from pda_logging.testing import MemoryCaptureSink
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import InstallConfig, InstallConfigError
+from test_auth import ORIGIN, Authenticator, raw_sessions, setup
+from test_auth import fixture as auth_fixture
+from test_auth_device_binding import register_device
 
 SECRET_MARKERS = (
     "SYNTH_SECRET_SEGMENT",
@@ -539,3 +545,120 @@ def test_create_server_app_preserves_trace_header_and_matches_event_trace() -> N
     assert event.trace is not None
     assert event.trace["trace_id"] == trace_header
     _assert_no_secret_markers(event.to_json() + stream.getvalue())
+
+
+def test_bounded_enum_http_metrics_use_route_template_and_outcome() -> None:
+    reset_http_metrics()
+    try:
+        _sink, _stream = _configure()
+        app = _make_app()
+
+        with TestClient(app) as client:
+            assert (
+                client.get(
+                    "/items/SYNTH_SECRET_SEGMENT?token=SYNTH_SECRET_QUERY"
+                ).status_code
+                == 200
+            )
+            assert client.get("/denied/SYNTH_SECRET_SEGMENT").status_code == 403
+
+        metrics = render_http_metrics()
+        assert (
+            'pda_http_requests_total{method="GET",route="/items/{item_id}",outcome="ok"} 1'
+            in metrics
+        )
+        assert (
+            'pda_http_requests_total{method="GET",route="/denied/{item_id}",outcome="denied"} 1'
+            in metrics
+        )
+        assert (
+            'pda_http_request_duration_seconds_count{method="GET",route="/items/{item_id}",outcome="ok"} 1'
+            in metrics
+        )
+        assert (
+            'pda_http_request_duration_seconds_sum{method="GET",route="/items/{item_id}",outcome="ok"}'
+            in metrics
+        )
+        assert "SYNTH_SECRET_SEGMENT" not in metrics
+        assert "SYNTH_SECRET_QUERY" not in metrics
+        _assert_no_secret_markers(metrics)
+    finally:
+        reset_http_metrics()
+
+
+def test_request_state_session_and_device_ids_are_logged_as_uuid_fields() -> None:
+    sink, _stream = _configure()
+    session_id = "11111111-1111-4111-8111-111111111111"
+    device_id = "22222222-2222-4222-8222-222222222222"
+    app = FastAPI()
+    app.add_middleware(RequestLoggingMiddleware)
+
+    @app.get("/session-bound")
+    async def session_bound(request: Request) -> dict[str, bool]:
+        request.state.auth_session_id = UUID(session_id)
+        request.state.auth_device_id = UUID(device_id)
+        return {"ok": True}
+
+    @app.get("/session-unbound")
+    async def session_unbound(request: Request) -> dict[str, bool]:
+        request.state.auth_session_id = UUID(session_id)
+        request.state.auth_device_id = None
+        return {"ok": True}
+
+    @app.get("/anonymous")
+    async def anonymous() -> dict[str, bool]:
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        assert client.get("/session-bound").status_code == 200
+        assert client.get("/session-unbound").status_code == 200
+        assert client.get("/anonymous").status_code == 200
+
+    events = sink.find(event="api.http.request")
+    assert len(events) == 3
+    bound = next(event for event in events if event.fields["route"] == "/session-bound")
+    assert bound.fields["auth_session_id"] == session_id
+    assert bound.fields["device_id"] == device_id
+    unbound = next(
+        event for event in events if event.fields["route"] == "/session-unbound"
+    )
+    assert unbound.fields["auth_session_id"] == session_id
+    assert "device_id" not in unbound.fields
+    anonymous_event = next(
+        event for event in events if event.fields["route"] == "/anonymous"
+    )
+    assert "auth_session_id" not in anonymous_event.fields
+    assert "device_id" not in anonymous_event.fields
+
+
+def test_authenticated_api_requests_log_auth_session_and_device_ids() -> None:
+    sink, _stream = _configure()
+    app, store, token = auth_fixture()
+    app.add_middleware(RequestLoggingMiddleware)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        level0_session = raw_sessions(store)[0]
+        assert client.get("/api/v1/settings/expression").status_code == 200
+
+    level0 = sink.find(event="api.http.request")[-1]
+    assert level0.fields["route"] == "/api/v1/settings/expression"
+    assert level0.fields["auth_session_id"] == str(level0_session.id)
+    assert "device_id" not in level0.fields
+
+    sink, _stream = _configure()
+    app, _store, token = auth_fixture()
+    app.add_middleware(RequestLoggingMiddleware)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        registered, _key = register_device(client)
+        # The Level 1 request is denied without Device Proof, but the auth
+        # session and registered device row identifiers are still logged.
+        denied = client.get("/api/v1/settings/expression")
+        assert denied.status_code == 401
+        assert denied.json()["code"] == "device_proof_required"
+
+    level1 = sink.find(event="api.http.request")[-1]
+    assert level1.fields["route"] == "/api/v1/settings/expression"
+    assert level1.fields["auth_session_id"] == registered["session_id"]
+    assert level1.fields["device_id"] == registered["device_id"]
+    assert level1.outcome == "denied"

@@ -1,6 +1,6 @@
 [project]
 name = "pda-mail-mcp"
-version = "1.0.0"
+version = "1.0.28"
 requires-python = ">=3.15,<3.16"
 dependencies = [
     "fastmcp>=4.2.11,<5",

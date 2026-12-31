@@ -157,8 +157,10 @@ class VoiceSession:
         self._turn_chunks_sent = 0
         self.generation_counter = 0
         self.late_chunks_dropped = 0
+        self.late_expression_dropped = 0
         self.playback_feedback: ClientPlaybackFeedback | None = None
         self.playback_feedback_invalid = False
+        self._feedback_received = False
         self._defer_stop_finish = False
         self.send_lock = asyncio.Lock()
 
@@ -240,6 +242,7 @@ class VoiceSession:
         kwargs.setdefault("server_chunks_sent", self._turn_chunks_sent)
         kwargs.setdefault("generation", self.generation_counter)
         kwargs.setdefault("late_chunks_dropped", self.late_chunks_dropped)
+        kwargs.setdefault("late_expression_dropped", self.late_expression_dropped)
         tracker.finish(**kwargs)
 
     def _observe_voice_event(self, kind: str, payload: dict[str, Any]) -> None:
@@ -282,6 +285,8 @@ class VoiceSession:
             if self.generation != generation:
                 if kind == "speech.chunk":
                     self.late_chunks_dropped += 1
+                elif kind == "voice.plan":
+                    self.late_expression_dropped += 1
                 return
             self._observe_voice_event(kind, payload)
             data = dict(payload)
@@ -334,14 +339,28 @@ class VoiceSession:
         # This only requests durable cancellation. The worker/Gateway alone releases
         # the LLM slot, after confirmed remote termination.
 
-    async def provider(self, capability: Literal["stt", "tts"]):
+    async def provider_target(self, capability: Literal["stt", "tts"]):
         await self.authorize()
         injected = getattr(self.app.state, f"voice_{capability}", None)
         if injected is not None:
-            return injected
-        from pda_api.voice_providers import resolve_speech_provider
+            from pda_api.voice_providers import SpeechProviderTarget
 
-        return await resolve_speech_provider(self.app, self.owner_id, capability)
+            return SpeechProviderTarget(
+                provider=injected,
+                adapter_type="injected",
+                model="",
+                voice=None,
+                character=None,
+                provider_id=None,
+                provider_key="injected",
+            )
+        from pda_api.voice_providers import resolve_speech_target
+
+        return await resolve_speech_target(self.app, self.owner_id, capability)
+
+    async def provider(self, capability: Literal["stt", "tts"]):
+        target = await self.provider_target(capability)
+        return target.provider
 
     async def handle(self, raw: str) -> None:
         if len(raw) > 48000:
@@ -385,8 +404,10 @@ class VoiceSession:
             self.generation = generation
             self.generation_counter += 1
             self.late_chunks_dropped = 0
+            self.late_expression_dropped = 0
             self.playback_feedback = None
             self.playback_feedback_invalid = False
+            self._feedback_received = False
             self.used.add(generation)
             self.input_seq = self.output_seq = 0
             self.mode = mode
@@ -425,6 +446,11 @@ class VoiceSession:
                 await self.emit(generation, "speech.stopped")
             await self.stop()
         elif frame.type == "voice.playback_feedback":
+            # First feedback frame for this generation wins; duplicates are ignored
+            # so repeated or retried frames never overwrite or double-count.
+            if self._feedback_received:
+                return
+            self._feedback_received = True
             try:
                 self.playback_feedback = ClientPlaybackFeedback.from_payload(data)
             except (TypeError, ValueError):
@@ -465,7 +491,12 @@ class VoiceSession:
         tracker.started()
         tracker.record_chunk(pcm)
         try:
-            provider = await self.provider("stt")
+            target = await self.provider_target("stt")
+            provider = target.provider
+            tracker.set_identifiers(
+                provider=target.adapter_type,
+                model=target.model or None,
+            )
             with io.BytesIO() as buffer:
                 with wave.open(buffer, "wb") as audio:
                     audio.setnchannels(1)
@@ -614,6 +645,7 @@ def install_voice(app: FastAPI) -> None:
                         raise HTTPException(401)
                 if (
                     reproof_challenge is None
+                    and binding.via_ticket
                     and binding.binding_level >= 1
                     and binding.session_id is not None
                     and binding.device_id is not None
